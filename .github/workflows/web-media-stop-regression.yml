@@ -1,0 +1,17 @@
+name: Web media authenticated STOP regression
+on:
+  pull_request:
+    paths:
+      - 'web/stream-native-parity/media-ended-drain-fix.mjs'
+      - 'web/stream-native-parity/qa/live-finished-drain.test.mjs'
+      - '.github/workflows/web-media-stop-regression.yml'
+permissions:
+  contents: read
+jobs:
+  media-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact worker image and run its embedded regressions
+        run: docker build -f web/stream-native-parity/Dockerfile.media web/stream-native-parity
