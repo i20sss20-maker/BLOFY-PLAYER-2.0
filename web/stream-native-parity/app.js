@@ -2017,7 +2017,6 @@ function stopPlayback(sendStop){
   }
   if(old.startupTimer)clearTimeout(old.startupTimer);
   if(old.retryTimer)clearTimeout(old.retryTimer);
-  if(old.recoveryGateTimer)clearTimeout(old.recoveryGateTimer);
   if(old.capacityTimer)clearTimeout(old.capacityTimer);
   if(old.originTimer)clearTimeout(old.originTimer);
   if(old.stableTimer)clearTimeout(old.stableTimer);
@@ -2029,7 +2028,6 @@ function stopPlayback(sendStop){
 }
 function cleanupPlayer(){
  if(S.playerView){
-  if(S.playerView.liveHlsHandoff&&S.playerView.liveHlsHandoff.resumeTimer)clearTimeout(S.playerView.liveHlsHandoff.resumeTimer);
   S.playerView.liveHlsHandoff=null;
   clearVodBufferNotice(S.playerView);
   if(S.playerView.disposeCommentary)S.playerView.disposeCommentary();
@@ -2222,21 +2220,30 @@ function countVisualOutage(record,video,now){
  * Only act after the video was playing; honor explicit user Pause and a hidden
  * browser tab. On a TV the player can become paused after a fatal decoder error.
  */
-function liveRecoveryGate(active,connected,hidden,offline,userPaused){
- if(!active||!connected)return 'discard';
- if(hidden||offline||userPaused)return 'defer';
- return 'resume'
-}
 function liveExpiredSegmentRecovery(record,engine,video,now){
- // An expired fragment is not evidence that the viewer has stalled.
- // Never move currentTime or interrupt a healthy buffered picture.
- if(!record||!video||record.reconnecting||video.paused||video.seeking)return 'waiting';
- var progress=Number(record.lastProgressAt||record.started||0);
- if(progress>0&&now-progress<6500)return 'waiting';
- if(record.lastExpiredSegmentAt&&now-record.lastExpiredSegmentAt<3500)return 'cooling';
+ // HLS occasionally requests a sequence that has fallen off the live
+ // playlist while the viewer catches up. Prefer an in-place live-edge
+ // jump before tearing down a healthy source and FFmpeg decoder.
+ if(now-(record.expiredSegmentWindowAt||0)>30000){
+  record.expiredSegmentWindowAt=now;record.expiredSegmentRecoveries=0
+ }
+ if(now-(record.lastExpiredSegmentAt||0)<3500)return 'cooling';
  record.lastExpiredSegmentAt=now;
- // The existing owned-session recovery path handles a genuine stalled viewer.
- return 'restart'
+ record.expiredSegmentRecoveries=(record.expiredSegmentRecoveries||0)+1;
+ if(record.expiredSegmentRecoveries>2)return 'restart';
+ try{
+  if(!engine||typeof engine.startLoad!=='function'||typeof engine.stopLoad!=='function')
+   return 'restart';
+  engine.stopLoad();
+  var edge=Number(engine.liveSyncPosition);
+  var current=Number(video.currentTime);
+  if(video.readyState>=1&&Number.isFinite(edge)&&edge>0&&
+     (!Number.isFinite(current)||edge-current>2)){
+   video.currentTime=edge
+  }
+  engine.startLoad(-1);
+  return 'resync'
+ }catch(e){return 'restart'}
 }
 function liveTransientRetryMs(attempt){
  // Fatal HLS network errors must not spin at 0 ms. A bounded pause allows
@@ -2485,15 +2492,9 @@ function queueLiveHlsHandoff(state,request,oldKey,ops){
  }else pending.request=request;
  function complete(){
   if(state.liveHlsHandoff!==pending||!ops.current())return;
-  if(!ops.visible()){
-   if(!pending.resumeTimer)pending.resumeTimer=ops.timer(function(){
-    pending.resumeTimer=null;complete()
-   },3000);
-   return
-  }
+  if(!ops.visible()){ops.error();return}
   var latest=pending.request;
   if(!ops.matches(latest))return;
-  if(pending.resumeTimer){ops.clear(pending.resumeTimer);pending.resumeTimer=null}
   state.liveHlsHandoff=null;ops.start(latest)
  }
  if(pending.ack){complete();return true}
@@ -2629,34 +2630,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     setCompatibility(force,false,forceUltra)
   }
  }
- function recoveryGate(){
-  var view=S.playerView;
-  var current=alive()&&(preview?(S.route==='live'&&String(S.selected)===String(id)):
-   (S.route==='player'&&view&&view.video===video&&String(view.id)===String(id)));
-  return liveRecoveryGate(current,video.isConnected,document.hidden,navigator.onLine===false,!preview&&view&&view.userPaused)
- }
- function deferRecovery(callback){
-  if(record.recoveryGateTimer)return;
-  record.recoveryGateTimer=setTimeout(function(){
-   record.recoveryGateTimer=null;
-   var decision=recoveryGate();
-   if(decision==='defer'){deferRecovery(callback);return}
-   if(decision==='resume')callback()
-  },3000)
- }
- function retryHlsLoad(){
-  if(record.reconnecting)return;
-  var decision=recoveryGate();
-  if(decision==='defer'){deferRecovery(retryHlsLoad);return}
-  if(decision!=='resume')return;
-  try{if(record.engine)record.engine.startLoad()}catch(e){recoverConnection()}
- }
  function recoverConnection(){
   if(!alive()||record.reconnecting)return;
-  var decision=recoveryGate();
-  if(decision==='discard')return;
-  if(decision==='defer'){deferRecovery(recoverConnection);return}
-  if(record.recoveryGateTimer){clearTimeout(record.recoveryGateTimer);record.recoveryGateTimer=null}
   if(preview){
    if(S.route!=='live'||String(S.selected)!==String(id)||!video.isConnected)return;
    if(record.recoveryAttempt>=2){
@@ -2701,12 +2676,9 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    playerStatus('انقطع مصدر البث. إعادة محاولة تلقائية بعد 25 ثانية أو اضغط إعادة المحاولة.',true);
    record.retryTimer=setTimeout(function(){
     record.retryTimer=null;
-    function resumeAfterBackoff(){
-     var decision=recoveryGate();
-     if(decision==='defer'){deferRecovery(resumeAfterBackoff);return}
-     if(decision==='resume')playHls(video,kind,id,extension,track,statusElement,false,0)
-    }
-    resumeAfterBackoff()
+    if(!alive()||S.route!=='player'||!video.isConnected||state.userPaused)return;
+    // A decoder may set video.paused=true on a fatal error without user input.
+    playHls(video,kind,id,extension,track,statusElement,false,0)
    },25000);
    return
   }
@@ -2879,7 +2851,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(alive()){
      record.lastFragmentAt=Date.now();
      record.capacityRetries=0;record.originRetries=0;record.transientRetries=0;
-     if(record.retryTimer&&!record.reconnecting){clearTimeout(record.retryTimer);record.retryTimer=null}
+     if(record.retryTimer){clearTimeout(record.retryTimer);record.retryTimer=null}
      if(record.originTimer){clearTimeout(record.originTimer);record.originTimer=null}
     }
    });
@@ -2887,8 +2859,10 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(!alive()||!detail)return;
     var code=Number(detail.response&&detail.response.code)||0;
     if(code===410&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
+     if(!preview)recordLiveIncident('live_edge_resync');
      var edgeAction=liveExpiredSegmentRecovery(record,engine,video,Date.now());
      if(edgeAction==='restart')recoverConnection();
+     else if(edgeAction==='resync')status('تأخرت بعض مقاطع البث؛ جار الانتقال إلى البث المباشر…');
      return
     }
     if(!detail.fatal)return;
@@ -2905,7 +2879,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.capacityTimer)clearTimeout(record.capacityTimer);
      record.capacityTimer=setTimeout(function(){
       record.capacityTimer=null;
-      retryHlsLoad()
+      if(!alive())return;
+      try{engine.startLoad()}catch(e){recoverConnection()}
      },delay);
      return
     }
@@ -2918,7 +2893,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.originTimer)clearTimeout(record.originTimer);
      record.originTimer=setTimeout(function(){
       record.originTimer=null;
-      retryHlsLoad()
+      if(!alive())return;
+      try{engine.startLoad()}catch(e){recoverConnection()}
      },delay);
      return
     }
@@ -2929,7 +2905,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.retryTimer)clearTimeout(record.retryTimer);
      record.retryTimer=setTimeout(function(){
       record.retryTimer=null;
-      retryHlsLoad()
+      if(!alive())return;
+      try{engine.startLoad()}catch(e){recoverConnection()}
      },pause);
      return
     }
