@@ -1,0 +1,46 @@
+name: Verify final STREAM 56.0.4 artifact pin
+on:
+  push:
+    branches: [qa/stream-5604-final-artifact-pin-20261129]
+    paths: ['.github/workflows/stream-5604-final-pin.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: '46195273028'
+      ARTIFACT_ID: '15284197329'
+      EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+    steps:
+      - name: Read exact completed signed artifact and calculate immutable release pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" > "$RUNNER_TEMP/jobs.json"
+          jq -e '[.jobs[] | select(.name=="owner-signed-stream-qa" and .conclusion=="success")] | length==1' "$RUNNER_TEMP/jobs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/artifact.json"
+          jq -e --argjson run "$SOURCE_RUN" '.expired==false and .workflow_run.id==$run and .name=="BLOFY-STREAM-56.0.4-FULL-APP-OWNER-SIGNED-bff16b99d109a228a17c82afc474778fde94794c"' "$RUNNER_TEMP/artifact.json"
+          name="$(jq -r .name "$RUNNER_TEMP/artifact.json")"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name "$name" --dir source
+          apk="$(find source -type f -name 'BLOFY-STREAM-56.0.4-FULL-APP-FIX-OWNER-SIGNED.apk' -print -quit)"
+          test -s "$apk"
+          dir="$(dirname "$apk")"
+          (cd "$dir" && sha256sum -c SHA256SUMS)
+          grep -Fxq 'source_sha=bff16b99d109a228a17c82afc474778fde94794c' "$dir/IDENTITY.txt"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$tools/apksigner" || sdkmanager 'build-tools;35.0.0'
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
+          cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt" | head -n1 | tr -d '[:space:]-:' | tr '[:lower:]' '[:upper:]')"
+          test "$cert" = "$EXPECTED_CERT"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000119' versionName='2.0.0-rc07.56.0.4-STREAM'" "$RUNNER_TEMP/badging.txt"
+          ! grep -Fq application-debuggable "$RUNNER_TEMP/badging.txt"
+          sha="$(sha256sum "$apk" | awk '{print $1}')"
+          bytes="$(stat -c '%s' "$apk")"
+          test "$bytes" -lt 268435456
+          echo "FINAL_STREAM_APK_PIN sha256=$sha bytes=$bytes"
+          echo "sha256=$sha bytes=$bytes" >> "$GITHUB_STEP_SUMMARY"
