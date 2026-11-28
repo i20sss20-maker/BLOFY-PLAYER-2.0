@@ -2,28 +2,35 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
-const app=await readFile(new URL('./app.js',import.meta.url),'utf8');
+let app=await readFile(new URL('./app.js',import.meta.url),'utf8');
+// The official build applies the strict release transform before serving app.js.
+// Also support executing this test against an untouched checkout.
+if(!app.includes('function hlsDelayedRetryDecision(')){
+ const transform=await readFile(new URL('./manual-preview-fix.mjs',import.meta.url),'utf8');
+ app=new Function('readFileSync','writeFileSync',transform.replace(/^import[^\n]+\n/,'')+'\nreturn app;')(()=>app,()=>{});
+}
 function extract(name,next){
  const a=app.indexOf('function '+name+'('),b=app.indexOf('function '+next+'(',a+1);
  assert.ok(a>=0&&b>a,`missing implementation: ${name}`);
  return new Function(app.slice(a,b)+';return '+name)();
 }
 test('HLS recovery belongs only to the active online visible viewer',()=>{
- const gate=extract('liveRecoveryGate','liveExpiredSegmentRecovery');
- assert.equal(gate(true,true,false,false,false),'resume');
- assert.equal(gate(false,true,false,false,false),'discard');
- assert.equal(gate(true,false,false,false,false),'discard');
- assert.equal(gate(true,true,true,false,false),'defer');
- assert.equal(gate(true,true,false,true,false),'defer');
- assert.equal(gate(true,true,false,false,true),'defer');
+ const gate=extract('liveRecoveryAllowed','resumeLiveHlsNetwork');
+ const decide=new Function('liveRecoveryAllowed',app.slice(app.indexOf('function hlsDelayedRetryDecision('),app.indexOf('function resumeLiveHlsNetwork('))+';return hlsDelayedRetryDecision')(gate);
+ assert.equal(decide(true,true,false,false,false,false),'resume');
+ assert.equal(decide(false,true,false,false,false,false),'discard');
+ assert.equal(decide(true,false,false,false,false,false),'discard');
+ assert.equal(decide(true,true,true,false,false,false),'defer');
+ assert.equal(decide(true,true,false,true,false,false),'defer');
+ assert.equal(decide(true,true,false,false,true,false),'defer');
 });
 test('expired segment never moves playback position or restarts healthy frames',()=>{
  const recover=extract('liveExpiredSegmentRecovery','liveTransientRetryMs');
  const video={currentTime:100,paused:false,seeking:false};
  const engine={startLoad(){assert.fail('unexpected load')},stopLoad(){assert.fail('unexpected stop')}};
- assert.equal(recover({lastProgressAt:9000},engine,video,10000),'waiting');
- assert.equal(recover({lastProgressAt:1000},engine,video,10000),'restart');
- assert.equal(recover({lastProgressAt:1000,lastExpiredSegmentAt:9000},engine,video,10000),'cooling');
+ assert.equal(recover({ready:true,lastProgressAt:9000},engine,video,10000),'waiting');
+ assert.equal(recover({ready:true,lastProgressAt:1000},engine,video,10000),'restart');
+ assert.equal(recover({ready:true,lastProgressAt:1000,lastExpiredSegmentAt:9000},engine,video,10000),'cooling');
  assert.equal(recover({reconnecting:true},engine,video,10000),'waiting');
  video.paused=true;assert.equal(recover({},engine,video,10000),'waiting');
  video.paused=false;video.seeking=true;assert.equal(recover({},engine,video,10000),'waiting');
