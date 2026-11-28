@@ -2221,29 +2221,15 @@ function countVisualOutage(record,video,now){
  * browser tab. On a TV the player can become paused after a fatal decoder error.
  */
 function liveExpiredSegmentRecovery(record,engine,video,now){
- // HLS occasionally requests a sequence that has fallen off the live
- // playlist while the viewer catches up. Prefer an in-place live-edge
- // jump before tearing down a healthy source and FFmpeg decoder.
- if(now-(record.expiredSegmentWindowAt||0)>30000){
-  record.expiredSegmentWindowAt=now;record.expiredSegmentRecoveries=0
- }
- if(now-(record.lastExpiredSegmentAt||0)<3500)return 'cooling';
+ // An expired fragment is not evidence that the viewer has stalled.
+ // Never move currentTime or interrupt a healthy buffered picture.
+ if(!record||!video||record.reconnecting||video.paused||video.seeking)return 'waiting';
+ var progress=Number(record.lastProgressAt||record.started||0);
+ if(progress>0&&now-progress<6500)return 'waiting';
+ if(record.lastExpiredSegmentAt&&now-record.lastExpiredSegmentAt<3500)return 'cooling';
  record.lastExpiredSegmentAt=now;
- record.expiredSegmentRecoveries=(record.expiredSegmentRecoveries||0)+1;
- if(record.expiredSegmentRecoveries>2)return 'restart';
- try{
-  if(!engine||typeof engine.startLoad!=='function'||typeof engine.stopLoad!=='function')
-   return 'restart';
-  engine.stopLoad();
-  var edge=Number(engine.liveSyncPosition);
-  var current=Number(video.currentTime);
-  if(video.readyState>=1&&Number.isFinite(edge)&&edge>0&&
-     (!Number.isFinite(current)||edge-current>2)){
-   video.currentTime=edge
-  }
-  engine.startLoad(-1);
-  return 'resync'
- }catch(e){return 'restart'}
+ // The existing owned-session recovery path handles a genuine stalled viewer.
+ return 'restart'
 }
 function liveTransientRetryMs(attempt){
  // Fatal HLS network errors must not spin at 0 ms. A bounded pause allows
@@ -2859,10 +2845,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(!alive()||!detail)return;
     var code=Number(detail.response&&detail.response.code)||0;
     if(code===410&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
-     if(!preview)recordLiveIncident('live_edge_resync');
      var edgeAction=liveExpiredSegmentRecovery(record,engine,video,Date.now());
      if(edgeAction==='restart')recoverConnection();
-     else if(edgeAction==='resync')status('تأخرت بعض مقاطع البث؛ جار الانتقال إلى البث المباشر…');
      return
     }
     if(!detail.fatal)return;
