@@ -20,7 +20,7 @@ import { streamReleaseMetadata, STREAM_RELEASE_FILENAME, STREAM_PREVIOUS_RELEASE
 import { createReleaseFeedCache, PUBLIC_STREAM_RELEASE_CACHE_CONTROL } from './release-feed-cache.mjs';
 import { installGracefulShutdown } from './graceful-shutdown.mjs';
 import { apkRangePolicy, apkCacheControl } from './apk-range-policy.mjs';
-import { createSignedApkMirror } from './signed-apk-mirror.mjs';
+import { createSignedApkMirror, pinnedSignedApks } from './signed-apk-mirror.mjs';
 import { createApkMirrorReadiness } from './apk-readback-probe.mjs';
 import { verifySignedStreamUploadOidc, approvedStreamUpload, STREAM_55836_APK, STREAM_56_APK, STREAM_5602_APK, STREAM_5603_APK, STREAM_5604_APK, STREAM_5604_FINAL_APK } from './stream-upload-oidc.mjs';
 import { UPDATE_SITE_CANONICAL, updateRobotsTxt, updateSitemapXml, renderMissingPublicPage, isPublicHtmlRequest } from './public-search-pages.mjs';
@@ -1323,7 +1323,7 @@ server.listen(PORT, '0.0.0.0', () => {
       console.info('BLOFY_SIGNED_APK_BACKUP', JSON.stringify(snapshot));
       // Read-only, bounded S3 restore proof after successful integrity backup.
       // No subscriber requests, no CDN cutover, no changes to public APKs.
-      if(snapshot?.ready===true&&snapshot.counts?.mirrored===2){
+      if(snapshot?.ready===true&&snapshot.counts?.mirrored===pinnedSignedApks().length){
         const canary=await apkMirrorReadiness.probe();
         console.info('BLOFY_APK_S3_READBACK',JSON.stringify(canary));
       }
