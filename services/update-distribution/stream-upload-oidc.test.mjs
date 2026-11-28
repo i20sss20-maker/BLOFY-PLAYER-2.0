@@ -5,6 +5,7 @@ import { isTrustedStreamUploadClaims, verifySignedStreamUploadOidc,
   STREAM_56_APK, STREAM_56_SHA256, STREAM_56_BYTES,
   STREAM_5601_APK, STREAM_5601_SHA256, STREAM_5601_BYTES,
   STREAM_5603_APK, STREAM_5603_SHA256, STREAM_5603_BYTES,
+  STREAM_5604_FINAL_APK, STREAM_5604_FINAL_SHA256, STREAM_5604_FINAL_BYTES, STREAM_5604_APK,
   approvedStreamUpload } from './stream-upload-oidc.mjs';
 
 const now = 1_799_800_000;
@@ -97,4 +98,16 @@ test('56.0.3 owner-signed image and refresh fix permits only its exact OIDC work
   assert.equal(isTrustedStreamUploadClaims(claims,now,STREAM_5603_APK),false);
   assert.equal(isTrustedStreamUploadClaims({...claims5603,event_name:'pull_request'},now,STREAM_5603_APK),false);
   assert.equal(isTrustedStreamUploadClaims({...claims5603,workflow_ref:claims.workflow_ref},now,STREAM_5603_APK),false);
+});
+
+test('final 56.0.4 bytes have a separate exact owner-signed upload authorization',()=>{
+  const finalClaims={...claims,aud:'blofy-stream-56-0-4-final-owner-signed-upload',
+    workflow_ref:'i20sss20-maker/BLOFY-PLAYER-2.0/.github/workflows/publish-blofy-stream-56-0-4-final.yml@refs/heads/main'};
+  assert.equal(STREAM_5604_FINAL_BYTES,135792510);
+  assert.equal(STREAM_5604_FINAL_SHA256,'aa3e5a0dd77586a012fa1b74e9e27db835d1c26e7c83b823debc9357ef72b785');
+  assert.equal(approvedStreamUpload(STREAM_5604_FINAL_APK)?.sha256,STREAM_5604_FINAL_SHA256);
+  assert.equal(approvedStreamUpload(STREAM_5604_FINAL_APK)?.bytes,STREAM_5604_FINAL_BYTES);
+  assert.equal(isTrustedStreamUploadClaims(finalClaims,now,STREAM_5604_FINAL_APK),true);
+  assert.equal(isTrustedStreamUploadClaims(finalClaims,now,STREAM_5604_APK),false);
+  assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'pull_request'},now,STREAM_5604_FINAL_APK),false);
 });
