@@ -1,6 +1,6 @@
 import {open} from 'node:fs/promises';
 import path from 'node:path';
-import {pinnedSignedApks,makeS3MirrorStore,mirrorConfigFromEnv} from './signed-apk-mirror.mjs';
+import {pinnedSignedApks,makeS3MirrorStore,mirrorConfigFromEnv,signedVersion} from './signed-apk-mirror.mjs';
 
 // Owner-only small-range integrity canary. No public URL and no customer
 // traffic is switched to S3. Byte-for-byte comparison must be proven
@@ -36,7 +36,7 @@ export function createApkMirrorReadiness({
       try{
         store=await storeFactory(config);
         for(const pin of names){
-          const version=pin.filename.includes('56.0-')?'56.0':'55.8.36';
+          const version=signedVersion(pin.filename);
           let file;
           try{
             const key='signed-apk/sha256/'+pin.sha256+'.apk';
@@ -67,7 +67,7 @@ export function createApkMirrorReadiness({
         }
       }catch{
         for(const pin of names)results.push({
-          version:pin.filename.includes('56.0-')?'56.0':'55.8.36',
+          version:signedVersion(pin.filename),
           ok:false,code:'private_storage_unavailable'});
       }finally{try{store?.close?.();}catch{}}
       const ok=results.length===names.length&&results.every(x=>x.ok);
