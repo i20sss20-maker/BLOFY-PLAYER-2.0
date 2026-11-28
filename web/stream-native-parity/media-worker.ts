@@ -517,7 +517,18 @@ async function startHls({bearer,kind,id,ext,track,key,forceCompat=false,ultra=fa
   const losslessVideo=!forceCompat&&sourceInput.copyVideo;
   session.videoMode=losslessVideo?'source_copy':ultra?'ultra_transcode':'compatibility_transcode';
   const videoArgs=losslessVideo?['-c:v','copy']:compatibleVideoArgs(kind,1,ultra?'2160':undefined);
-  const args=['-hide_banner','-loglevel','info','-nostats','-nostdin','-analyzeduration','1200000','-probesize','1200000','-fflags','+genpts','-i','pipe:0',
+  // Optional authenticated one-viewer pilot: cap input read speed when a
+  // source supplies accumulated TS at once. Do not enable for all live users.
+  // This is ingestion pacing, not player speed, seek, or TimeShift.
+  const paceInput=kind==='live'&&ext==='ts'&&
+   Bun.env.BLOFY_WEB_LIVE_INPUT_PACING_PILOT==='1'&&
+   allowedSingleViewerLiveTsContinuity({
+    enabled:true,kind,id,ext,bearer,
+    approvedChannelId:Bun.env.BLOFY_WEB_LIVE_INPUT_PACING_CHANNEL_ID||'',
+    approvedAccessId:Bun.env.BLOFY_WEB_LIVE_INPUT_PACING_ACCESS_ID||''
+   });
+  const args=['-hide_banner','-loglevel','info','-nostats','-nostdin','-analyzeduration','1200000','-probesize','1200000','-fflags','+genpts',
+   ...(paceInput?['-readrate','1.1']:[]),'-i','pipe:0',
    '-map','0:v:0','-map','0:a:'+track+'?',...videoArgs,
    // Correct audio PTS discontinuities by inserting/dropping samples rather
    // than changing playback rate and making speech sound oddly pitched.
