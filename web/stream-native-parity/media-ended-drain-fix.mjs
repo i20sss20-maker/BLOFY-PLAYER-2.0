@@ -42,3 +42,17 @@ change(" const owner=sess.sharedProducer||sess;\n touchHls(sess);"," if(kind==='
 // build script responsible only for drain and retired-SID compatibility.
 
 writeFileSync('media-worker.ts',source);
+
+
+// A pending manifest/segment request may finish after authenticated STOP.
+// Recheck the same viewer and producer after every asynchronous file wait.
+// Do not stop a still-active shared producer on behalf of a departed alias.
+change(" const ready=await awaitHlsFile(owner,filename,manifestDeadline?",` const currentLiveViewer=()=>kind!=='live'||(!sess.stopped&&!owner.stopped&&hlsSessions.get(key)===sess&&(!viewerSid||!liveSidRetired(key)));
+ const ready=await awaitHlsFile(owner,filename,manifestDeadline?`);
+change(" if(ready&&manifestDeadline){\n  const playable=await awaitPlayableLiveManifest(owner,req.signal,manifestDeadline);"," if(!currentLiveViewer())return hlsError(filename==='index.m3u8'?503:404,'hls_session_closed',2);\n if(ready&&manifestDeadline){\n  const playable=await awaitPlayableLiveManifest(owner,req.signal,manifestDeadline);\n  if(!currentLiveViewer())return hlsError(503,'hls_session_closed',2);");
+change("   if(streamed&&kind==='live'&&!owner.finished)noteLiveSourceHealthy(owner);",`   if(!currentLiveViewer()){
+    try{await streamed?.body?.cancel()}catch{}
+    return hlsError(404,'hls_session_closed',2)
+   }
+   if(streamed&&kind==='live'&&!owner.finished)noteLiveSourceHealthy(owner);`);
+writeFileSync('media-worker.ts',source);
