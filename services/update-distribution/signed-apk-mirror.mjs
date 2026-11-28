@@ -2,14 +2,15 @@ import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {approvedStreamUpload,STREAM_55836_APK,STREAM_56_APK} from './stream-upload-oidc.mjs';
+import {approvedStreamUpload,STREAM_55836_APK,STREAM_56_APK,STREAM_5602_APK,STREAM_5604_FINAL_APK} from './stream-upload-oidc.mjs';
 
-const PINNED=[STREAM_55836_APK,STREAM_56_APK].map(filename=>{
+const PINNED=[STREAM_55836_APK,STREAM_56_APK,STREAM_5602_APK,STREAM_5604_FINAL_APK].map(filename=>{
   const pin=approvedStreamUpload(filename);
   if(!pin)throw new Error('apk_mirror_missing_approved_pin');
   return Object.freeze({filename,sha256:pin.sha256,size:pin.bytes});
 });
 const KNOWN=Object.freeze(PINNED);
+export const signedVersion=filename=>filename.match(/^BLOFY-STREAM-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-/)?.[1]??'unknown';
 const SHA=/^[0-9a-f]{64}$/;
 const BUCKET_NAME=/^[a-z0-9][a-z0-9.-]{2,100}$/;
 
@@ -119,7 +120,7 @@ export function createSignedApkMirror({
       // No bucket endpoint, credentials, object URLs or private metadata.
       signedVersions:Object.fromEntries(
         Object.entries(state.records).map(([filename,value])=>
-          [filename.includes('56.0-')?'56.0':'55.8.36',value]))};
+          [signedVersion(filename),value]))};
   }
   async function run(){
     if(!state.enabled||!state.ready)return report();
@@ -151,7 +152,7 @@ export function createSignedApkMirror({
               if(existing){
                 state.records[pin.filename]='failed';
                 logger.warn?.('BLOFY_APK_MIRROR',JSON.stringify({
-                  version:pin.filename.includes('56.0-')?'56.0':'55.8.36',
+                  version:signedVersion(pin.filename),
                   code:'existing_object_conflict'}));
                 continue;
               }
@@ -165,7 +166,7 @@ export function createSignedApkMirror({
             // Never log signed URLs, S3 endpoints or raw SDK exceptions:
             // they may include sensitive bucket names or request headers.
             logger.warn?.('BLOFY_APK_MIRROR',JSON.stringify({
-              version:pin.filename.includes('56.0-')?'56.0':'55.8.36',
+              version:signedVersion(pin.filename),
               code:'replication_failed'}));
           }
         }
