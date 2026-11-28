@@ -1,5 +1,6 @@
 name: Upload final verified 56.0.4 STREAM APK to official direct download
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/publish-blofy-stream-56-0-4-final.yml']
@@ -12,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   signed-apk-qa-stage:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
