@@ -2029,6 +2029,7 @@ function stopPlayback(sendStop){
 }
 function cleanupPlayer(){
  if(S.playerView){
+  if(S.playerView.liveHlsHandoff&&S.playerView.liveHlsHandoff.resumeTimer)clearTimeout(S.playerView.liveHlsHandoff.resumeTimer);
   S.playerView.liveHlsHandoff=null;
   clearVodBufferNotice(S.playerView);
   if(S.playerView.disposeCommentary)S.playerView.disposeCommentary();
@@ -2484,9 +2485,15 @@ function queueLiveHlsHandoff(state,request,oldKey,ops){
  }else pending.request=request;
  function complete(){
   if(state.liveHlsHandoff!==pending||!ops.current())return;
-  if(!ops.visible()){ops.error();return}
+  if(!ops.visible()){
+   if(!pending.resumeTimer)pending.resumeTimer=ops.timer(function(){
+    pending.resumeTimer=null;complete()
+   },3000);
+   return
+  }
   var latest=pending.request;
   if(!ops.matches(latest))return;
+  if(pending.resumeTimer){ops.clear(pending.resumeTimer);pending.resumeTimer=null}
   state.liveHlsHandoff=null;ops.start(latest)
  }
  if(pending.ack){complete();return true}
@@ -2636,6 +2643,13 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    if(decision==='defer'){deferRecovery(callback);return}
    if(decision==='resume')callback()
   },3000)
+ }
+ function retryHlsLoad(){
+  if(record.reconnecting)return;
+  var decision=recoveryGate();
+  if(decision==='defer'){deferRecovery(retryHlsLoad);return}
+  if(decision!=='resume')return;
+  try{if(record.engine)record.engine.startLoad()}catch(e){recoverConnection()}
  }
  function recoverConnection(){
   if(!alive()||record.reconnecting)return;
@@ -2891,8 +2905,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.capacityTimer)clearTimeout(record.capacityTimer);
      record.capacityTimer=setTimeout(function(){
       record.capacityTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
+      retryHlsLoad()
      },delay);
      return
     }
@@ -2905,8 +2918,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.originTimer)clearTimeout(record.originTimer);
      record.originTimer=setTimeout(function(){
       record.originTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
+      retryHlsLoad()
      },delay);
      return
     }
@@ -2917,8 +2929,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.retryTimer)clearTimeout(record.retryTimer);
      record.retryTimer=setTimeout(function(){
       record.retryTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
+      retryHlsLoad()
      },pause);
      return
     }
