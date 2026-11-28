@@ -1124,3 +1124,19 @@ change("  if(!ops.visible())return;\n  var latest=pending.request;\n  if(!ops.ma
   state.liveHlsHandoff=null;ops.start(latest)`);
 change("visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused},","visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused&&!player.externalMode},");
 new Function(app);writeFileSync('app.js',app);
+
+
+// Limit automatic preview recovery when an upstream producer repeatedly ends.
+// A full player may keep its existing paced recovery, but a thumbnail must
+// never cycle forever through new SIDs and contend with other active viewers.
+change("     status('انتهت جلسة المصدر؛ جار استعادة البث خلال '+Math.ceil(delay/1000)+' ثوانٍ…');\n     deferHlsRetry('originTimer',delay,function(){", `     if(preview&&attempt>=2){
+      status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+      return
+     }
+     status('انتهت جلسة المصدر؛ جار استعادة البث خلال '+Math.ceil(delay/1000)+' ثوانٍ…');
+     deferHlsRetry('originTimer',delay,function(){`);
+ // Reject delayed STOP callbacks from another login before they can mutate
+ // the current preview queue or restart a previous account's live channel.
+change("   if(settled)return;settled=true;clearTimeout(timer);\n   if(preview&&(status===200||status===404))confirmPreviewRetired(oldHlsKey,retireEpoch);",
+ "   if(settled)return;settled=true;clearTimeout(timer);\n   if(S.accountEpoch!==retireEpoch)return;\n   if(preview&&(status===200||status===404))confirmPreviewRetired(oldHlsKey,retireEpoch);");
+new Function(app);writeFileSync('app.js',app);
