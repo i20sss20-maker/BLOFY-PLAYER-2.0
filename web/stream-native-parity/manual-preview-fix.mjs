@@ -1110,3 +1110,17 @@ change(" video.onerror=function(){if(alive()){",` if(kind==='live'){
  video.onerror=function(){if(alive()){`);
 change("  if(old.qualityListener&&old.video){","  if(old.cleanEndListener&&old.video)old.video.removeEventListener('ended',old.cleanEndListener);\n  if(old.qualityListener&&old.video){");
 new Function(app);writeFileSync('app.js',app);
+
+ // Resume an acknowledged handoff once the same viewer returns online.
+ // Preserve the production clean-end and retired-session recovery changes.
+change("  S.playerView.liveHlsHandoff=null;", "  if(S.playerView.liveHlsHandoff&&S.playerView.liveHlsHandoff.resumeTimer!=null)clearTimeout(S.playerView.liveHlsHandoff.resumeTimer);\n  S.playerView.liveHlsHandoff=null;");
+change("  if(!ops.visible())return;\n  var latest=pending.request;\n  if(!ops.matches(latest))return;\n  state.liveHlsHandoff=null;ops.start(latest)", `  if(!ops.visible()){
+   if(pending.resumeTimer==null)pending.resumeTimer=ops.timer(function(){pending.resumeTimer=null;complete()},3000);
+   return
+  }
+  var latest=pending.request;
+  if(!ops.matches(latest))return;
+  if(pending.resumeTimer!=null){ops.clear(pending.resumeTimer);pending.resumeTimer=null}
+  state.liveHlsHandoff=null;ops.start(latest)`);
+change("visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused},","visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused&&!player.externalMode},");
+new Function(app);writeFileSync('app.js',app);
