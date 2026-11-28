@@ -45,3 +45,28 @@ test('missing coverage blocks even drain, and a changed licensed quota stops a r
  f.env.BLOFY_RELAY_APPROVED_PROVIDER_QUOTA='6';
  assert.equal((await tick()).reason,'source_capacity_unconfirmed');
 });
+
+
+test('a disabled interval or lost coverage invalidates the previous health window',async()=>{
+ for(const interruption of ['disabled','coverage']){
+  const f=fixture();
+  let covered=true;
+  f.opts.verifyCoverage=async()=>covered;
+  const tick=createProductionRelayHandoff(f.opts);
+  for(let i=0;i<6;i++){
+   assert.equal((await tick()).reason,'no_stable_transition');
+   f.advance(5000);
+  }
+  if(interruption==='disabled')f.env.BLOFY_RELAY_AUTO_HANDOFF='0';
+  else covered=false;
+  assert.equal((await tick()).reason,interruption==='disabled'?'disabled':'coverage_unconfirmed');
+  f.env.BLOFY_RELAY_AUTO_HANDOFF='1';covered=true;
+  f.advance(1000);
+  for(let i=0;i<6;i++){
+   assert.equal((await tick()).reason,'no_stable_transition');
+   f.advance(5000);
+  }
+  assert.deepEqual(f.counts(),{reads:0,commits:0,drains:0,stops:0});
+  assert.equal((await tick()).owner,'linode');
+ }
+});

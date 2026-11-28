@@ -16,22 +16,22 @@ export function createProductionRelayHandoff({
 }={}){
  let runner=null,busy=false;
  return async function tick(){
-  if(env.BLOFY_RELAY_AUTO_HANDOFF!=='1')return hold('disabled');
+  if(env.BLOFY_RELAY_AUTO_HANDOFF!=='1'){if(!busy)runner=null;return hold('disabled')}
   if(busy)return hold('tick_busy');
   if(!['BLOFY_ENGINE_LEGACY_INGRESS_GATE','BLOFY_ENGINE_RELAY_HOLDS',
      'BLOFY_RELAY_ENGINE_OWNERSHIP','BLOFY_RELAY_OWNER_ROUTING',
      'BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER'].every(k=>env[k]==='1'))
-   return hold('production_flags_incomplete');
+   {runner=null;return hold('production_flags_incomplete')}
   if([readProviderAccount,verifyCoverage,stopPreviousOwner].some(x=>typeof x!=='function'))
-   return hold('trusted_adapters_missing');
+   {runner=null;return hold('trusted_adapters_missing')}
   const raw=String(env.BLOFY_RELAY_APPROVED_PROVIDER_QUOTA??'');
   const quota=/^[1-9][0-9]*$/.test(raw)?Number(raw):NaN;
-  if(!Number.isSafeInteger(quota)||quota<1)return hold('source_capacity_unconfirmed');
+  if(!Number.isSafeInteger(quota)||quota<1){runner=null;return hold('source_capacity_unconfirmed')}
   busy=true;
   try{
    const approved=await readApproved();
    if(!uuid.test(approved?.sourceId??'')||approved.reportedMaxConnections!==quota)
-    return hold('source_capacity_unconfirmed');
+    {runner=null;return hold('source_capacity_unconfirmed')}
    const sourceId=approved.sourceId;
    if(runner&&(runner.sourceId!==sourceId||runner.quota!==quota))
     return hold('configured_source_changed');
@@ -60,7 +60,7 @@ export function createProductionRelayHandoff({
     })};
    }
    return await runner.tick();
-  }catch{return hold('production_handoff_unavailable')}
+  }catch{runner=null;return hold('production_handoff_unavailable')}
   finally{busy=false}
  };
 }

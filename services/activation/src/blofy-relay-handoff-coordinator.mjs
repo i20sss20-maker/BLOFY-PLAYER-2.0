@@ -20,9 +20,9 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
   try{
    // Never start a drain until the trusted coverage adapter is actually
    // available. It must prove coverage again after the drain.
-   if(await verifyCoverage({sourceId,phase:'preflight'})!==true)return hold('coverage_unconfirmed');
+   if(await verifyCoverage({sourceId,phase:'preflight'})!==true){tracker?.observe({});return hold('coverage_unconfirmed')}
    const state=await gate.readRelayOwnerState();
-   if(!state?.ok||!['legacy','draining'].includes(state.mode))return hold('owner_state_unavailable');
+   if(!state?.ok||!['legacy','draining'].includes(state.mode)){tracker?.observe({});return hold('owner_state_unavailable')}
    const health=await sampleHealth();
    const now=clock();
    const stable=(id,ok,ms,snapshot=health,at=now)=>{
@@ -74,7 +74,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
    // atomically. An ambiguous commit must be re-read, never forced.
    const result=await gate.commitRelayOwner({expectedOwner:identity.previousOwner,nextOwner:identity.nextOwner,proof});
    return result?.ok===true?{ok:true,action:'owner_committed',owner:identity.nextOwner}:hold('commit_unconfirmed');
-  }catch{return hold('transition_outcome_unknown')}
+  }catch{tracker?.observe({});return hold('transition_outcome_unknown')}
   finally{busy=false}
  };
 }
