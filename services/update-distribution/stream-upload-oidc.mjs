@@ -85,7 +85,7 @@ export function isTrustedStreamUploadClaims(claims, now = Math.floor(Date.now() 
     claims.repository === 'i20sss20-maker/BLOFY-PLAYER-2.0' &&
     String(claims.repository_id) === '1351236912' &&
     claims.ref === 'refs/heads/main' &&
-    claims.event_name === 'push' &&
+    (claims.event_name === 'push' || (filename === STREAM_5604_FINAL_APK && claims.event_name === 'workflow_dispatch')) &&
     claims.workflow_ref === approved.workflowRef &&
     Number.isSafeInteger(Number(claims.exp)) && Number(claims.exp) > now &&
     Number(claims.exp) <= now + 600 &&
