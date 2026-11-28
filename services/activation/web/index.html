@@ -1428,9 +1428,16 @@
       }
     }
 
+    let playlistLoadGeneration = 0;
     async function load() {
+      const owner = auth;
+      if (!owner) return;
+      const generation = ++playlistLoadGeneration;
       showStatus($("listStatus"), t("loadingPlaylists"));
       const data = await api("/api/v1/portal/playlists/list");
+      // A delayed response from a previous login or refresh must never
+      // overwrite the current device's playlist list.
+      if (auth !== owner || generation !== playlistLoadGeneration) return;
       items = data.items || [];
       showStatus($("listStatus"), "");
       render();
