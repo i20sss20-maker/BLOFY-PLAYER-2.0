@@ -108,6 +108,10 @@ test('final 56.0.4 bytes have a separate exact owner-signed upload authorization
   assert.equal(approvedStreamUpload(STREAM_5604_FINAL_APK)?.sha256,STREAM_5604_FINAL_SHA256);
   assert.equal(approvedStreamUpload(STREAM_5604_FINAL_APK)?.bytes,STREAM_5604_FINAL_BYTES);
   assert.equal(isTrustedStreamUploadClaims(finalClaims,now,STREAM_5604_FINAL_APK),true);
+  assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'workflow_dispatch'},now,STREAM_5604_FINAL_APK),true);
+  assert.equal(isTrustedStreamUploadClaims({...claims,event_name:'workflow_dispatch'},now,STREAM_55836_APK),false);
+  assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'workflow_dispatch',ref:'refs/heads/testing'},now,STREAM_5604_FINAL_APK),false);
+  assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'workflow_dispatch',workflow_ref:claims.workflow_ref},now,STREAM_5604_FINAL_APK),false);
   assert.equal(isTrustedStreamUploadClaims(finalClaims,now,STREAM_5604_APK),false);
   assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'pull_request'},now,STREAM_5604_FINAL_APK),false);
 });
