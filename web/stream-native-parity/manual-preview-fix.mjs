@@ -1064,3 +1064,9 @@ for(const [timer,delay] of [['capacityTimer','delay'],['originTimer','delay'],['
   "     deferHlsRetry('"+timer+"',"+delay+",function(){\n      try{resumeLiveHlsNetwork(engine,manifest,record)}catch(e){recoverConnection()}\n     });");
 }
 new Function(app);writeFileSync('app.js',app);
+
+// Resume acknowledged channel handoff only for the current visible online owner.
+change("  S.playerView.liveHlsHandoff=null;\n  clearVodBufferNotice","  if(S.playerView.liveHlsHandoff&&S.playerView.liveHlsHandoff.resumeTimer)clearTimeout(S.playerView.liveHlsHandoff.resumeTimer);\n  S.playerView.liveHlsHandoff=null;\n  clearVodBufferNotice");
+change("  if(!ops.visible())return;\n  var latest=pending.request;\n  if(!ops.matches(latest))return;\n  state.liveHlsHandoff=null;ops.start(latest)","  if(!ops.visible()){\n   if(!pending.resumeTimer)pending.resumeTimer=ops.timer(function(){pending.resumeTimer=null;complete()},3000);\n   return\n  }\n  var latest=pending.request;\n  if(!ops.matches(latest))return;\n  if(pending.resumeTimer){ops.clear(pending.resumeTimer);pending.resumeTimer=null}\n  state.liveHlsHandoff=null;ops.start(latest)");
+change("visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused},","visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused&&!player.externalMode},");
+new Function(app);writeFileSync('app.js',app);
