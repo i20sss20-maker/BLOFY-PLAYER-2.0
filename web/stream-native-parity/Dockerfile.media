@@ -9,6 +9,8 @@ COPY web-media-admission.mjs /app/web-media-admission.mjs
 COPY media-ended-drain-fix.mjs /app/
 COPY qa/live-finished-drain.test.mjs /app/qa/
 RUN bun run media-ended-drain-fix.mjs && bun test qa/live-finished-drain.test.mjs
+COPY qa/live-input-pacing-fixture.sh /app/qa/
+RUN bash /app/qa/live-input-pacing-fixture.sh
 RUN bun build /app/media-worker.ts --target=bun --outfile=/tmp/media-worker-check.js && rm /tmp/media-worker-check.js
 ENV PORT=8080
 EXPOSE 8080
