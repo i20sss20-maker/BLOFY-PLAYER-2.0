@@ -151,3 +151,33 @@ test('auto capacity grows only with measured headroom and retreats without killi
  assert.equal(limit(3,3,.2,.3,6,gb),3);
  assert.equal(limit(12,12,.1,.1,24,gb),12);
 });
+
+
+test('a delayed manifest after STOP cannot serve a retired viewer or stop another alias',async()=>{
+ const producer={kind:'live',key:'producer',dir:'/synthetic',stopped:false,hadPlayableLiveManifest:true};
+ const session={kind:'live',key:'viewer',dir:'/synthetic',sharedProducer:producer,stopped:false};
+ const map=new Map([['viewer',session],['producer',producer]]);
+ const retired=new Set();let ready,reads=0,stops=0;
+ const ctx={SECRET:'f'.repeat(64),secureEquals:()=>true,hlsSessions:map,hlsKey:()=> 'viewer',
+  retireLiveSid:key=>retired.add(key),liveSidRetired:key=>retired.has(key),
+  touchHls(){},expiredLiveSegment:()=>false,
+  awaitHlsFile:()=>new Promise(resolve=>{ready=resolve}),
+  awaitPlayableLiveManifest:async()=>{throw Error('retired viewer must not probe producer')},
+  stopHls(s){stops++;s.stopped=true;map.delete(s.key)},
+  readFileSync(){reads++;return Buffer.from('#EXTM3U')},
+  hlsError:(status,error,retry)=>({status,error,retry}),json:(status,value)=>({status,value})};
+ const run=vm.runInNewContext(source.slice(begin,end)+';hlsRequest',ctx);
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'f'.repeat(64)};
+ const call=(method,file)=>run({method,headers},new URL('http://worker/hls/live/31/ts/0/sid-'+ 'a'.repeat(32)+'/'+file));
+ const pending=call('GET','index.m3u8');
+ assert.equal(typeof ready,'function');
+ assert.equal((await call('POST','stop')).status,200);
+ ready(true);
+ const response=await pending;
+ assert.equal(response.status,503);
+ assert.equal(response.error,'hls_session_closed');
+ assert.equal(stops,1);
+ assert.equal(reads,0);
+ assert.equal(producer.stopped,false);
+ assert.equal(map.get('producer'),producer);
+});
