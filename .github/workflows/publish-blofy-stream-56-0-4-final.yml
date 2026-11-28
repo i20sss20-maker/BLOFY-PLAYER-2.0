@@ -17,7 +17,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       SOURCE_RUN: '46195273028'
-      SOURCE_HEAD: 'bff16b99d109a228a17c82afc474778fde94794c'
+      SOURCE_HEAD: 'd471cc5c3ed32db8f55ee3260c9fb2c35d2d501e'
+      SOURCE_MERGE: 'bff16b99d109a228a17c82afc474778fde94794c'
+      ARTIFACT_ID: '15284197329'
       ARTIFACT_PREFIX: 'BLOFY-STREAM-56.0.4-FULL-APP-OWNER-SIGNED-'
       SOURCE_APK: 'BLOFY-STREAM-56.0.4-FULL-APP-FIX-OWNER-SIGNED.apk'
       APK: 'BLOFY-STREAM-56.0.4-FINAL-OWNER-SIGNED.apk'
@@ -51,7 +53,8 @@ jobs:
           grep -Fxq 'application_id=tv.blofy.player.v2.stream' "$identity"
           grep -Fxq 'version_code=2000119' "$identity"
           merged_sha="${artifact#$ARTIFACT_PREFIX}"
-          [[ "$merged_sha" =~ ^[a-f0-9]{40}$ ]]
+          test "$merged_sha" = "$SOURCE_MERGE"
+          jq -e --argjson id "$ARTIFACT_ID" --arg name "$artifact" '[.artifacts[] | select(.id==$id and .name==$name and .expired==false)] | length==1' "$RUNNER_TEMP/artifacts.json"
           grep -Fxq "source_sha=$merged_sha" "$identity"
           (cd "$(dirname "$source_apk")" && sha256sum -c SHA256SUMS)
           cp "$source_apk" "verified/$APK"
