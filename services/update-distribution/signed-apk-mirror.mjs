@@ -10,7 +10,7 @@ const PINNED=[STREAM_55836_APK,STREAM_56_APK,STREAM_5602_APK,STREAM_5604_FINAL_A
   return Object.freeze({filename,sha256:pin.sha256,size:pin.bytes});
 });
 const KNOWN=Object.freeze(PINNED);
-const signedVersion=filename=>filename.match(/^BLOFY-STREAM-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-/)?.[1]??'unknown';
+export const signedVersion=filename=>filename.match(/^BLOFY-STREAM-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-/)?.[1]??'unknown';
 const SHA=/^[0-9a-f]{64}$/;
 const BUCKET_NAME=/^[a-z0-9][a-z0-9.-]{2,100}$/;
 
