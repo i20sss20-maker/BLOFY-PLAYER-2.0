@@ -1,5 +1,7 @@
 name: Verify final STREAM 56.0.4 artifact pin
 on:
+  pull_request:
+    paths: ['.github/workflows/stream-5604-final-pin.yml']
   push:
     branches: [qa/stream-5604-final-artifact-pin-20261129]
     paths: ['.github/workflows/stream-5604-final-pin.yml']
