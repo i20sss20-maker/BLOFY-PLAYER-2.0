@@ -2017,6 +2017,7 @@ function stopPlayback(sendStop){
   }
   if(old.startupTimer)clearTimeout(old.startupTimer);
   if(old.retryTimer)clearTimeout(old.retryTimer);
+  if(old.recoveryGateTimer)clearTimeout(old.recoveryGateTimer);
   if(old.capacityTimer)clearTimeout(old.capacityTimer);
   if(old.originTimer)clearTimeout(old.originTimer);
   if(old.stableTimer)clearTimeout(old.stableTimer);
@@ -2220,6 +2221,11 @@ function countVisualOutage(record,video,now){
  * Only act after the video was playing; honor explicit user Pause and a hidden
  * browser tab. On a TV the player can become paused after a fatal decoder error.
  */
+function liveRecoveryGate(active,connected,hidden,offline,userPaused){
+ if(!active||!connected)return 'discard';
+ if(hidden||offline||userPaused)return 'defer';
+ return 'resume'
+}
 function liveExpiredSegmentRecovery(record,engine,video,now){
  // An expired fragment is not evidence that the viewer has stalled.
  // Never move currentTime or interrupt a healthy buffered picture.
@@ -2616,8 +2622,27 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     setCompatibility(force,false,forceUltra)
   }
  }
+ function recoveryGate(){
+  var view=S.playerView;
+  var current=alive()&&(preview?(S.route==='live'&&String(S.selected)===String(id)):
+   (S.route==='player'&&view&&view.video===video&&String(view.id)===String(id)));
+  return liveRecoveryGate(current,video.isConnected,document.hidden,navigator.onLine===false,!preview&&view&&view.userPaused)
+ }
+ function deferRecovery(callback){
+  if(record.recoveryGateTimer)return;
+  record.recoveryGateTimer=setTimeout(function(){
+   record.recoveryGateTimer=null;
+   var decision=recoveryGate();
+   if(decision==='defer'){deferRecovery(callback);return}
+   if(decision==='resume')callback()
+  },3000)
+ }
  function recoverConnection(){
   if(!alive()||record.reconnecting)return;
+  var decision=recoveryGate();
+  if(decision==='discard')return;
+  if(decision==='defer'){deferRecovery(recoverConnection);return}
+  if(record.recoveryGateTimer){clearTimeout(record.recoveryGateTimer);record.recoveryGateTimer=null}
   if(preview){
    if(S.route!=='live'||String(S.selected)!==String(id)||!video.isConnected)return;
    if(record.recoveryAttempt>=2){
@@ -2662,9 +2687,12 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    playerStatus('انقطع مصدر البث. إعادة محاولة تلقائية بعد 25 ثانية أو اضغط إعادة المحاولة.',true);
    record.retryTimer=setTimeout(function(){
     record.retryTimer=null;
-    if(!alive()||S.route!=='player'||!video.isConnected||state.userPaused)return;
-    // A decoder may set video.paused=true on a fatal error without user input.
-    playHls(video,kind,id,extension,track,statusElement,false,0)
+    function resumeAfterBackoff(){
+     var decision=recoveryGate();
+     if(decision==='defer'){deferRecovery(resumeAfterBackoff);return}
+     if(decision==='resume')playHls(video,kind,id,extension,track,statusElement,false,0)
+    }
+    resumeAfterBackoff()
    },25000);
    return
   }
@@ -2837,7 +2865,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(alive()){
      record.lastFragmentAt=Date.now();
      record.capacityRetries=0;record.originRetries=0;record.transientRetries=0;
-     if(record.retryTimer){clearTimeout(record.retryTimer);record.retryTimer=null}
+     if(record.retryTimer&&!record.reconnecting){clearTimeout(record.retryTimer);record.retryTimer=null}
      if(record.originTimer){clearTimeout(record.originTimer);record.originTimer=null}
     }
    });
