@@ -735,6 +735,48 @@ const smartV18=function(app,css,html){
  html=html.replace(/2026\.11\.30\.smart\.17/g,'2026.11.30.smart.18');return {app,css,html}
 };
 const v18=smartV18(app,css,html);app=v18.app;css=v18.css;html=v18.html;
+const smartV19=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V19 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ const helper=`function smartVodAdmission(status,attempt){
+ if(status===200)return 'play';
+ if(status===401||status===403)return 'denied';
+ if(attempt<1&&(status===0||status===429||status===502||status===503||status===504))return 'retry';
+ return 'fail'
+}
+function smartVodPreflight(record,endpoint,active,done){
+ var attempt=0;
+ function request(){
+  record.smartAdmissionTimer=null;
+  if(!active())return;
+  smartPreflight(record,endpoint,function(status,body){
+   if(!active())return;
+   if(smartVodAdmission(status,attempt)==='retry'){
+    attempt++;playerStatus('جار إعادة محاولة تجهيز الفيديو…');
+    record.smartAdmissionTimer=setTimeout(request,2500);return
+   }
+   done(status,body)
+  })
+ }
+ request()
+}
+function smartVodAuthMessage(body){
+ return body&&body.error==='activation_required'?'تعذر التحقق من جلسة الاشتراك. ارجع للمكتبة وتحقق من تسجيل الدخول.':'تعذر تفويض الفيديو من السيرفر. أعد المحاولة أو اختر عنوانًا آخر.'
+}
+`;
+ one("function stopPlayback(sendStop){",helper+"function stopPlayback(sendStop){");
+ one("function cancelSmartPreflight(record){\n if(!record||!record.smartPreflight)return;","function cancelSmartPreflight(record){\n if(!record)return;\n if(record.smartAdmissionTimer!=null){clearTimeout(record.smartAdmissionTimer);record.smartAdmissionTimer=null}\n if(!record.smartPreflight)return;");
+ one("smartPreflight(rec,playlist,function(st){\n   if(!alive()||rec.pendingRecovery)return;\n   if(st===401||st===403){fail('تعذر تفويض تشغيل الفيلم. ارجع إلى المكتبة ثم أعد فتحه.');return}","smartVodPreflight(rec,playlist,function(){return alive()&&!rec.pendingRecovery},function(st,body){\n   if(!alive()||rec.pendingRecovery)return;\n   if(st===401||st===403){fail(smartVodAuthMessage(body));return}");
+ one("smartPreflight(rec,manifest,function(st){\n   if(!alive()||rec.failed||rec.pendingRecovery)return;\n   if(st===401||st===403){fail('تعذر تفويض تشغيل الفيديو. ارجع للمكتبة ثم أعد فتحه.');return}","smartVodPreflight(rec,manifest,function(){return alive()&&!rec.failed&&!rec.pendingRecovery},function(st,body){\n   if(!alive()||rec.failed||rec.pendingRecovery)return;\n   if(st===401||st===403){fail(smartVodAuthMessage(body));return}");
+ // A fatal error callback from a retired EVENT engine must not overwrite a new state.
+ const start=app.indexOf("function playVodSegments("),end=app.indexOf("function playerIcon(",start);
+ let part=app.slice(start,end);const anchor="if(!alive()||!detail||!detail.fatal)return;";
+ if(part.split(anchor).length!==2)throw Error("EVENT error anchor");
+ app=app.slice(0,start)+part.replace(anchor,"if(!alive()||rec.failed||rec.pendingRecovery||!detail||!detail.fatal)return;")+app.slice(end);
+ one("2026.11.30.smart.18&refresh=","2026.11.30.smart.19&refresh=");
+ one("BLOFY STREAM Smart TV · V18","BLOFY STREAM Smart TV · V19");
+ html=html.replace(/2026\.11\.30\.smart\.18/g,'2026.11.30.smart.19');return {app,css,html}
+};
+const v19=smartV19(app,css,html);app=v19.app;css=v19.css;html=v19.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
