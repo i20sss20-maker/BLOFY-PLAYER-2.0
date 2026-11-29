@@ -38,3 +38,22 @@ test('cooldown prevents repeated decoder seeks',()=>{
 test('both HLS and direct TS watchdogs call the same helper',()=>{
  assert.equal((app.match(/liveLatencyCatchup\(record,record\.engine,video,now/g)||[]).length,2);
 });
+
+test('suspended watchdog must observe fresh lag before moving playback',()=>{
+ const v=fixture(),r={},e={liveSyncPosition:420};
+ assert.equal(fn(r,e,v,10000,false,false),false);
+ assert.equal(fn(r,e,v,40000,false,false),false);
+ assert.equal(v.currentTime,100);
+ assert.equal(fn(r,e,v,46000,false,false),true);
+ assert.equal(v.currentTime,420);
+});
+test('detached HLS engine getter cannot crash watchdog or move playhead',()=>{
+ const v=fixture(),r={};
+ assert.equal(fn(r,{get liveSyncPosition(){throw Error('detached')}},v,10000,false,false),false);
+ assert.equal(v.currentTime,100);
+});
+test('TS catchup does not read an HLS-only engine property',()=>{
+ const v=fixture(),r={mode:'mpegts'},e={get liveSyncPosition(){throw Error('not HLS')}};
+ assert.equal(catchup(r,e,v),true);
+ assert.equal(v.currentTime,127);
+});
