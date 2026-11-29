@@ -15,21 +15,25 @@ export function createProductionRelayHandoff({
  readPair=()=>checkProductionRelayPair({env}),clock=Date.now
 }={}){
  let runner=null,busy=false;
+ const requiredFlags=['BLOFY_ENGINE_LEGACY_INGRESS_GATE','BLOFY_ENGINE_RELAY_HOLDS',
+  'BLOFY_RELAY_ENGINE_OWNERSHIP','BLOFY_RELAY_OWNER_ROUTING','BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER'];
+ const flagsReady=()=>env.BLOFY_RELAY_AUTO_HANDOFF==='1'&&requiredFlags.every(k=>env[k]==='1');
+ let generation=0;
  return async function tick(){
-  if(env.BLOFY_RELAY_AUTO_HANDOFF!=='1'){if(!busy)runner=null;return hold('disabled')}
+  if(env.BLOFY_RELAY_AUTO_HANDOFF!=='1'){generation++;runner=null;return hold('disabled')}
+  if(!flagsReady()){generation++;runner=null;return hold('production_flags_incomplete')}
   if(busy)return hold('tick_busy');
-  if(!['BLOFY_ENGINE_LEGACY_INGRESS_GATE','BLOFY_ENGINE_RELAY_HOLDS',
-     'BLOFY_RELAY_ENGINE_OWNERSHIP','BLOFY_RELAY_OWNER_ROUTING',
-     'BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER'].every(k=>env[k]==='1'))
-   {runner=null;return hold('production_flags_incomplete')}
   if([readProviderAccount,verifyCoverage,stopPreviousOwner].some(x=>typeof x!=='function'))
    {runner=null;return hold('trusted_adapters_missing')}
   const raw=String(env.BLOFY_RELAY_APPROVED_PROVIDER_QUOTA??'');
   const quota=/^[1-9][0-9]*$/.test(raw)?Number(raw):NaN;
   if(!Number.isSafeInteger(quota)||quota<1){runner=null;return hold('source_capacity_unconfirmed')}
   busy=true;
+  const startedGeneration=generation;
+  const stillEnabled=()=>generation===startedGeneration&&flagsReady()&&String(env.BLOFY_RELAY_APPROVED_PROVIDER_QUOTA??'')===raw;
   try{
    const approved=await readApproved();
+   if(!stillEnabled()){runner=null;return hold('runtime_guard_disabled')}
    if(!uuid.test(approved?.sourceId??'')||approved.reportedMaxConnections!==quota)
     {runner=null;return hold('source_capacity_unconfirmed')}
    const sourceId=approved.sourceId;
@@ -38,9 +42,10 @@ export function createProductionRelayHandoff({
    if(!runner){
     const gate=createGate({sourceId,enabled:true,expectedRelayMaxConnections:quota});
     const coverage=async identity=>{
+     if(!stillEnabled())return false;
      const source=await readApproved();
-     return source?.sourceId===sourceId&&source.reportedMaxConnections===quota&&
-      await verifyCoverage(identity)===true;
+     return stillEnabled()&&source?.sourceId===sourceId&&source.reportedMaxConnections===quota&&
+      await verifyCoverage(identity)===true&&stillEnabled();
     };
     const observeProviderRelease=createRelayProviderReleaseObserver({
      sourceId,expectedRelayMaxConnections:quota,readApprovedSource:readApproved,
@@ -56,10 +61,12 @@ export function createProductionRelayHandoff({
     runner={sourceId,quota,tick:createRelayHandoffCoordinator({
      enabled:true,gate,sourceId,readHealth,verifyCoverage:coverage,
      stopPreviousOwner,observeProviderRelease,clock,
-     expectedRelayMaxConnections:quota,trackHealthContinuity:true
+     expectedRelayMaxConnections:quota,trackHealthContinuity:true,canContinue:stillEnabled
     })};
    }
-   return await runner.tick();
+   const result=await runner.tick();
+   if(!stillEnabled()||result.reason==='runtime_guard_disabled')runner=null;
+   return result;
   }catch{runner=null;return hold('production_handoff_unavailable')}
   finally{busy=false}
  };
