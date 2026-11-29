@@ -1,0 +1,17 @@
+name: Web approved Y host QA
+on:
+  push:
+    branches: [fix/web-approved-y-host-20261130]
+permissions:
+  contents: read
+jobs:
+  login:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: cd web/stream-native-parity && bun test qa/direct-provider-entry.test.mjs
+      - run: cd web/stream-native-parity && node --check app.js && node --test qa/native-56-0-3-login.test.mjs
