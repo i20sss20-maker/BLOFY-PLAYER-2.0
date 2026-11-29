@@ -826,6 +826,19 @@ function smartReleaseFailedVod(state,record){
  html=html.replace(/2026\.11\.30\.smart\.19/g,'2026.11.30.smart.20');return {app,css,html}
 };
 const v20=smartV20(app,css,html);app=v20.app;css=v20.css;html=v20.html;
+const smartV201=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error("V20.1 anchor "+a.slice(0,100));app=app.replace(a,b)}
+ one("function startVod(at,metadataGeneration){\n  state.smartFailedPosition=null;","function startVod(at,metadataGeneration){\n  state.smartFailedPosition=Math.max(0,Number(at)||0);");
+ const i=app.indexOf("function playFullVod("),j=app.indexOf("function playVodSegments(",i);let p=app.slice(i,j);
+ const anchor="video.onplaying=function(){\n  if(!alive())return;";if(p.split(anchor).length!==2)throw Error("full playing");
+ p=p.replace(anchor,"video.onplaying=function(){\n  if(!alive()||rec.pendingRecovery)return;\n  state.smartFailedPosition=null;");
+ app=app.slice(0,i)+p+app.slice(j);
+ one("if(rec.failed||rec.pendingRecovery)return;rec.ready=true;if(rec.timer)","if(rec.failed||rec.pendingRecovery)return;state.smartFailedPosition=null;rec.ready=true;if(rec.timer)");
+ one("2026.11.30.smart.20&refresh=","2026.11.30.smart.20.1&refresh=");
+ one("BLOFY STREAM Smart TV · V20","BLOFY STREAM Smart TV · V20.1");
+ html=html.replace(/2026\.11\.30\.smart\.20/g,'2026.11.30.smart.20.1');return {app,css,html}
+};
+const v201=smartV201(app,css,html);app=v201.app;css=v201.css;html=v201.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
