@@ -496,12 +496,12 @@
       });
       const c=r?.credentials;
       let host;try{host=new URL(c?.serverUrl);}catch{throw Error('activation_host_invalid');}
-      if(r?.ok!==true||r.manualActivation!==true||host.origin!=='https://x.blofyplayer.com'||
+      if(r?.ok!==true||r.manualActivation!==true||host.origin!=='https://y.blofyplayer.com'||
         host.username||host.password||host.search||host.hash||host.pathname!=='/'||
         typeof c.username!=='string'||!c.username||typeof c.password!=='string'||!c.password||
         c.username.length>256||c.password.length>256||/[\x00-\x1f]/.test(c.username+c.password))
         throw Error('activation_not_confirmed');
-      state.rows.push({enabled:true,mode:'xtream',host:host.origin,username:c.username,password:c.password});
+      state.rows.push({enabled:true,mode:'xtream',host:'https://y.blofyplayer.com:443',username:c.username,password:c.password});
       state.pending.shift();state.uncertainVoucher=null;onProgress();
     }
     state.phase='complete';onProgress();
