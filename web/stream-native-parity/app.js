@@ -2245,60 +2245,6 @@ function liveExpiredSegmentRecovery(record,engine,video,now){
   return 'resync'
  }catch(e){return 'restart'}
 }
-function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
- // Forward only; HLS uses the playlist sync position, native HLS uses
- // its seekable window, and direct TS uses received media only.
- // Neither is a measurement of wall-clock delay from the broadcaster.
- if(!record||!video||userPaused||hidden||video.paused||video.ended||video.seeking||
-    record.reconnecting||Number(video.readyState)<2||now<(record.localBufferSeekUntil||0)){
-  if(record)record.liveLagSince=0;return false
- }
- // Do not count a suspended/background watchdog gap as observed live lag.
- var prior=record.lastLiveLagSampleAt;
- record.lastLiveLagSampleAt=now;
- if(Number.isFinite(prior)&&(now<prior||now-prior>8000))record.liveLagSince=0;
- var at=Number(video.currentTime);
- if(!Number.isFinite(at)||at<0){record.liveLagSince=0;return false}
- var seekable=video.seekable,target=NaN;
- try{
-  if(!seekable||!seekable.length){record.liveLagSince=0;return false}
-  var last=seekable.length-1,start=Number(seekable.start(last)),end=Number(seekable.end(last));
-  if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<3){record.liveLagSince=0;return false}
-  if(record.mode==='mpegts'){
-   // Direct TS has no manifest edge. Seek only within received media.
-   var ranges=video.buffered;
-   if(!ranges||!ranges.length){record.liveLagSince=0;return false}
-   var i=ranges.length-1;
-   start=Math.max(start,Number(ranges.start(i)));
-   end=Math.min(end,Number(ranges.end(i)));
-   target=end-3
-  }else if(engine){
-   // The HLS engine may fetch the target on seek; requiring it already
-   // buffered would strand a viewer outside the current playlist window.
-   var edge=Number(engine.liveSyncPosition);
-   if(!Number.isFinite(edge)||edge<=0){record.liveLagSince=0;return false}
-   target=edge
-  }else{
-   // Native HLS exposes the current seekable playlist window.
-   target=end-6
-  }
-  if(!Number.isFinite(target)||target<start+0.25||target>end-0.25){
-   record.liveLagSince=0;return false
-  }
- }catch(e){record.liveLagSince=0;return false}
- var gap=target-at;
- // No upper lag cutoff: a viewer several minutes behind still qualifies.
- if(!Number.isFinite(gap)||gap<10){record.liveLagSince=0;return false}
- if(!record.liveLagSince){record.liveLagSince=now;return false}
- if(now-record.liveLagSince<6000)return false;
- if(record.lastLiveCatchupAt&&now-record.lastLiveCatchupAt<30000)return false;
- try{
-  if(target<=Number(video.currentTime)+0.5)return false;
-  video.currentTime=target;
-  record.lastLiveCatchupAt=now;record.liveLagSince=0;
-  return true
- }catch(e){record.liveLagSince=0;return false}
-}
 function liveTransientRetryMs(attempt){
  // Fatal HLS network errors must not spin at 0 ms. A bounded pause allows
  // a home router/Wi-Fi connection to settle without hammering Railway.
@@ -2333,7 +2279,7 @@ function recordLiveIncident(code,now){
   picture_missing:'توقيت البث يتحرك لكن لم تظهر أبعاد الصورة',
   reconnect:'بدء استعادة اتصال القناة',decoder_error:'خطأ فك ترميز الصورة',
   source_error:'فشل مؤقت في اتصال المصدر',encoder_capacity:'المحرك مشغول',
-  live_edge_resync:'تجاوز مقطع قديم إلى البث الحي',live_catchup:'اللحاق بالبث المباشر',
+  live_edge_resync:'تجاوز مقطع قديم إلى البث الحي',
   channel_switch:'تغيير القناة'
  };
  if(!Object.prototype.hasOwnProperty.call(names,code))return false;
@@ -2508,7 +2454,6 @@ function playDirectMpegts(video,id,statusElement){
    record.progressWatchdog=setInterval(function(){
     if(!alive())return;
     if(document.hidden||video.paused||state.userPaused||video.seeking){
-     record.liveLagSince=0;record.lastLiveLagSampleAt=null;
      record.lastProgressAt=Date.now();
      record.lastVisualSampleAt=record.lastProgressAt;
      record.visualProgressSeen=false;
@@ -2521,9 +2466,6 @@ function playDirectMpegts(video,id,statusElement){
      return
     }
     if(!record.ready)return;
-    if(liveLatencyCatchup(record,record.engine,video,now,!!state.userPaused,document.hidden)){
-     recordLiveIncident('live_catchup',now);return
-    }
     var progress=livePlaybackProgress(record,video,now);
     if(!progress.advanced&&progress.idleMs>18000)
      fallback('تجمّدت صورة MPEG-TS؛ جار العودة إلى HLS.')
@@ -2870,12 +2812,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     recoverConnection();return
    }
    if(video.paused||video.ended||video.seeking||document.hidden||intentionalPause){
-    record.liveLagSince=0;record.lastLiveLagSampleAt=null;
     record.lastProgressAt=now;record.lastVisualSampleAt=now;
     record.visualProgressSeen=false;return
-   }
-   if(!preview&&liveLatencyCatchup(record,record.engine,video,now,!!intentionalPause,document.hidden)){
-    recordLiveIncident('live_catchup',now);return
    }
    var progress=livePlaybackProgress(record,video,now);
    if(progress.advanced){clearRecoveredLiveLoading();return}
@@ -3822,7 +3760,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
      var labels={playing:'بدأت الصورة',buffering:'انتظار الفيديو',decoder_paused:'توقف المشغل',
       picture_freeze:'تجمد الصورة',picture_missing:'الصورة غير ظاهرة',reconnect:'استعادة الاتصال',decoder_error:'فك الترميز',
       source_error:'المصدر',encoder_capacity:'ازدحام المعالجة',
-      live_edge_resync:'العودة للبث المباشر',live_catchup:'تسريع اللحاق بالبث',channel_switch:'تغيير القناة'};
+      live_edge_resync:'العودة للبث المباشر',channel_switch:'تغيير القناة'};
      return ' '+new Date(item.at).toISOString().slice(11,19)+' '+(labels[item.code]||'تشغيل')
     }).join(' ؛ '):' لا توجد أحداث مسجلة'),
    'النتيجة الأولية: '+assessment,
