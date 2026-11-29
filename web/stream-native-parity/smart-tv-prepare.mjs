@@ -549,6 +549,19 @@ function smartCatalogRemote(code,active){
  html=html.replace(/2026\.11\.30\.smart\.13/g,'2026.11.30.smart.14');return {app,css,html};
 };
 const v14=smartV14(app,css,html);app=v14.app;css=v14.css;html=v14.html;
+const smartV141=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V14.1 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ one("if(code===38||code===40){\n  var root=cat?cats:channels?list:null","if(code===40&&active.closest('.toolbar'))return smartListFocus(selected(cats,'[data-cat]'));\n if(code===38||code===40){\n  var root=cat?cats:channels?list:null");
+ one(" if(code===40&&active.closest('.toolbar'))return smartListFocus(selected(cats,'[data-cat]'));\n return false\n}\nfunction directional"," return false\n}\nfunction directional");
+ one("target=root.querySelector('.cat-item.selected,.detail-actions .btn,.hero-actions .btn,.poster,.channel-item,.story,.episode-row,.btn:not([disabled])')","target=root.querySelector('.cat-item.selected')||root.querySelector('.detail-actions .btn,.hero-actions .btn,.poster,.channel-item,.story,.episode-row,.btn:not([disabled])')");
+ one("if(code===40&&channels&&smartRequestNextPage(active))return true;","if(code===40&&channels){if(smartRequestNextPage(active))return true;var more=channels.querySelector('[data-more]:not([disabled])');if(more&&active!==more)return smartListFocus(more)}");
+ // Do not force navigation back to the first channel when the more button is pressed.
+ one("var items=root.querySelectorAll(selector),target=smartListTarget(items,active,code===40?1:-1);","var items=root.querySelectorAll(selector);if(channels&&active.hasAttribute('data-more'))return code===38?smartListFocus(items[items.length-1]):true;\n  var target=smartListTarget(items,active,code===40?1:-1);");
+ one("2026.11.30.smart.14&refresh=","2026.11.30.smart.14.1&refresh=");
+ one("BLOFY STREAM Smart TV · V14","BLOFY STREAM Smart TV · V14.1");
+ html=html.replace(/2026\.11\.30\.smart\.14/g,'2026.11.30.smart.14.1');return {app,css,html};
+};
+const v141=smartV141(app,css,html);app=v141.app;css=v141.css;html=v141.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
