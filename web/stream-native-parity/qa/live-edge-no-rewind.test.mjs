@@ -57,3 +57,23 @@ test('TS catchup does not read an HLS-only engine property',()=>{
  assert.equal(catchup(r,e,v),true);
  assert.equal(v.currentTime,127);
 });
+
+test('released HLS playlist reset recovery honors playback ownership and preview retry cap',()=>{
+ const start=app.indexOf('engine.on(window.Hls.Events.LEVEL_LOADED');
+ const end=app.indexOf('engine.on(window.Hls.Events.MANIFEST_PARSED',start);
+ assert.ok(start>=0&&end>start,'run release transform before testing');
+ const handler=app.slice(start,end);
+ assert.match(handler,/deferHlsRetry\('originTimer',liveSessionRetryDelay\(attempt,0\)/);
+ assert.match(handler,/if\(preview&&attempt>=2\)/);
+ assert.doesNotMatch(handler,/setTimeout\(/);
+ const a=app.indexOf('function liveRecoveryAllowed('),b=app.indexOf('\nfunction ',a+10);
+ const c=app.indexOf('function hlsDelayedRetryDecision('),d=app.indexOf('\nfunction ',c+10);
+ const decide=runInNewContext(app.slice(a,b)+app.slice(c,d)+';hlsDelayedRetryDecision');
+ assert.equal(decide(true,true,false,false,false,false),'resume');
+ for(let i=2;i<6;i++){
+  const flags=[true,true,false,false,false,false];flags[i]=true;
+  assert.equal(decide(...flags),'defer');
+ }
+ assert.equal(decide(false,true,false,false,false,false),'discard');
+ assert.equal(decide(true,false,false,false,false,false),'discard');
+});
