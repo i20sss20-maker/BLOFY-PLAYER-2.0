@@ -2065,30 +2065,45 @@ function liveExpiredSegmentRecovery(record,engine,video,now){
  * The 90-second cool-down protects decoders and slower Wi-Fi connections.
  */
 function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
- if(!engine||userPaused||hidden||video.paused||video.ended||video.seeking||
+ // Forward only; HLS target is a sync position, native/TS target is
+ // the latest locally buffered continuous range minus a safety margin.
+ // Neither is a measurement of wall-clock delay from the broadcaster.
+ if(!record||!video||userPaused||hidden||video.paused||video.ended||video.seeking||
     record.reconnecting||Number(video.readyState)<2||now<(record.localBufferSeekUntil||0)){
-  record.liveLagSince=0;return false
+  if(record)record.liveLagSince=0;return false
  }
- var edge=Number(engine.liveSyncPosition),at=Number(video.currentTime);
- var gap=edge-at;
- if(!Number.isFinite(edge)||!Number.isFinite(at)||edge<=0||at<0||
-    !Number.isFinite(gap)||gap<16||gap>180){
-  record.liveLagSince=0;return false
- }
- var ranges=video.seekable;
- if(ranges&&ranges.length){
-  try{
-   var last=ranges.length-1,first=Number(ranges.start(last)),end=Number(ranges.end(last));
-   if(!Number.isFinite(first)||!Number.isFinite(end)||edge<first||edge>end+1){
-    record.liveLagSince=0;return false
-   }
-  }catch(e){record.liveLagSince=0;return false}
- }
- if(!record.liveLagSince){record.liveLagSince=now;return false}
- if(now-record.liveLagSince<8000)return false;
- if(record.lastLiveCatchupAt&&now-record.lastLiveCatchupAt<90000)return false;
+ var at=Number(video.currentTime),edge=engine?Number(engine.liveSyncPosition):NaN;
+ if(!Number.isFinite(at)||at<0){record.liveLagSince=0;return false}
+ var ranges=video.buffered,seekable=video.seekable,target=NaN;
  try{
-  video.currentTime=edge;
+  if(!ranges||!ranges.length){record.liveLagSince=0;return false}
+  var last=ranges.length-1,start=Number(ranges.start(last)),end=Number(ranges.end(last));
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<3){record.liveLagSince=0;return false}
+  if(Number.isFinite(edge)&&edge>0){
+   if(edge<start||edge>end-0.5){record.liveLagSince=0;return false}
+   target=edge
+  }else{
+   // Native HLS and MPEG-TS: preserve a small playable forward reserve.
+   target=end-3;
+   if(target<start+0.25){record.liveLagSince=0;return false}
+  }
+  if(seekable&&seekable.length){
+   var valid=false;
+   for(var i=0;i<Math.min(seekable.length,32);i++){
+    if(target>=seekable.start(i)&&target<=seekable.end(i)-0.25){valid=true;break}
+   }
+   if(!valid){record.liveLagSince=0;return false}
+  }else{record.liveLagSince=0;return false}
+ }catch(e){record.liveLagSince=0;return false}
+ var gap=target-at;
+ // No upper lag cutoff: a viewer several minutes behind still qualifies.
+ if(!Number.isFinite(gap)||gap<10){record.liveLagSince=0;return false}
+ if(!record.liveLagSince){record.liveLagSince=now;return false}
+ if(now-record.liveLagSince<6000)return false;
+ if(record.lastLiveCatchupAt&&now-record.lastLiveCatchupAt<30000)return false;
+ try{
+  if(target<=Number(video.currentTime)+0.5)return false;
+  video.currentTime=target;
   record.lastLiveCatchupAt=now;record.liveLagSince=0;
   return true
  }catch(e){record.liveLagSince=0;return false}
@@ -2314,6 +2329,9 @@ function playDirectMpegts(video,id,statusElement){
      return
     }
     if(!record.ready)return;
+    if(liveLatencyCatchup(record,record.engine,video,now,!!state.userPaused,document.hidden)){
+     recordLiveIncident('live_catchup',now);return
+    }
     var progress=livePlaybackProgress(record,video,now);
     if(!progress.advanced&&progress.idleMs>18000)
      fallback('تجمّدت صورة MPEG-TS؛ جار العودة إلى HLS.')
