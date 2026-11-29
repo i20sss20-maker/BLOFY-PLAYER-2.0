@@ -777,6 +777,55 @@ function smartVodAuthMessage(body){
  html=html.replace(/2026\.11\.30\.smart\.18/g,'2026.11.30.smart.19');return {app,css,html}
 };
 const v19=smartV19(app,css,html);app=v19.app;css=v19.css;html=v19.html;
+const smartV20=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V20 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ const helper=`function smartVodRetryPosition(state){
+ if(state.seekIncomplete&&state.lastSeekTarget!==undefined&&state.lastSeekTarget!==null)return Math.max(0,Number(state.lastSeekTarget)||0);
+ if(typeof state.smartFailedPosition==='number')return Math.max(0,state.smartFailedPosition);
+ return checkpointPosition(state)
+}
+function smartRememberVodFailure(state,record){
+ if(record.smartFailed)return false;
+ record.smartFailed=true;
+ var at=smartVodRetryPosition(state);
+ if(!state.ready&&!record.ready&&state.mode==='fullvod')at=Math.max(at,Number(state.resume)||0);
+ state.smartFailedPosition=at;
+ if(state.ready&&at>=5)saveResume(state.kind,state.id,at,state.duration,true);
+ return true
+}
+function smartReleaseFailedVod(state,record){
+ // Use the same serialized STOP path as a seek. A retry may replace the
+ // no-op continuation, but cannot start while STOP is unconfirmed.
+ if(S.play!==record)return;
+ var url=record.stopUrl;
+ retireVodBeforeUpgrade(state,url,{
+  detach:function(){stopPlayback(false);state.ready=false},
+  current:function(){return S.route==='player'&&S.playerView===state&&S.userVerified},
+  stop:function(path,done){api('POST',path,{},done)},
+  error:function(){},
+  start:function(){}
+ })
+}
+`;
+ one("function smartVodTransition(state,video,nextStop,resume){",helper+"function smartVodTransition(state,video,nextStop,resume){");
+ one("function fail(msg){\n  if(!alive())return;\n  if(rec.timer)","function fail(msg){\n  if(!alive()||!smartRememberVodFailure(state,rec))return;\n  if(rec.timer)");
+ one("function fail(text){\n  if(!alive())return;\n  rec.failed=true;","function fail(text){\n  if(!alive()||!smartRememberVodFailure(state,rec))return;\n  rec.failed=true;");
+ // Detach media only after remembering its actual position.
+ one("  playerStatus(msg,true);\n  var retry=document.getElementById('player-retry');","  smartReleaseFailedVod(state,rec);\n  playerStatus(msg,true);\n  var retry=document.getElementById('player-retry');");
+ one("  playerStatus(text,true);\n  var button=document.getElementById('player-retry');","  smartReleaseFailedVod(state,rec);\n  playerStatus(text,true);\n  var button=document.getElementById('player-retry');");
+ // EVENT metadata starts the worker on its own in current production;
+ // request only once actual playing confirms the session already exists.
+ one(" // Source duration lookup is independent of transcoding and safe before first segment.\n if(!(state.duration>0)&&!rec.durationPending){"," // Read metadata only after playback begins, not in parallel with admission.\n function requestDuration(){\n if(!(state.duration>0)&&!rec.durationPending&&!rec.durationRequested){\n  rec.durationRequested=true;");
+ one("   }else if(state.onDuration)state.onDuration()\n  })\n }\n function fail(text){","   }else if(state.onDuration)state.onDuration()\n  })\n }\n }\n function fail(text){");
+ one("if(rec.failed)return;rec.ready=true;if(rec.timer)clearTimeout(rec.timer);if(rec.startupTimer){clearTimeout(rec.startupTimer);rec.startupTimer=null}ready()","if(rec.failed||rec.pendingRecovery)return;rec.ready=true;if(rec.timer)clearTimeout(rec.timer);if(rec.startupTimer){clearTimeout(rec.startupTimer);rec.startupTimer=null}ready();if(alive())requestDuration()");
+ one("  else startVod(Math.round(state.seekIncomplete&&state.lastSeekTarget!==undefined&&state.lastSeekTarget!==null?\n   state.lastSeekTarget:checkpointPosition(state)))","  else startVod(Math.round(smartVodRetryPosition(state)))");
+ one("function startVod(at,metadataGeneration){","function startVod(at,metadataGeneration){\n  state.smartFailedPosition=null;");
+ one("if(S.play!==record)return;\n var url=record.stopUrl;","if(S.play!==record)return;\n var url=record.stopUrl;");
+ one("2026.11.30.smart.19&refresh=","2026.11.30.smart.20&refresh=");
+ one("BLOFY STREAM Smart TV · V19","BLOFY STREAM Smart TV · V20");
+ html=html.replace(/2026\.11\.30\.smart\.19/g,'2026.11.30.smart.20');return {app,css,html}
+};
+const v20=smartV20(app,css,html);app=v20.app;css=v20.css;html=v20.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
