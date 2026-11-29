@@ -12,6 +12,20 @@ app=one(app,"if(attempt<3){setTimeout(function(){if(S.route==='boot'&&!S.userVer
 app=one(app,"افتح tv.blofyplayer.com في متصفح التلفزيون","افتح smart.blofyplayer.com في متصفح التلفزيون");
 app=one(app,"if('serviceWorker' in navigator&&window.isSecureContext){","if(document.documentElement.getAttribute('data-blofy-edition')!=='smart-tv'&&'serviceWorker' in navigator&&window.isSecureContext){");
 profile+='\n/* Independent ES5 boot watchdog: never modifies an authenticated session. */\n(function(){if(typeof document==="undefined"||document.documentElement.getAttribute("data-blofy-edition")!=="smart-tv")return;var retry=document.getElementById("smart-boot-retry");if(retry)retry.onclick=function(){window.location.reload()};window.setTimeout(function(){var status=document.getElementById("smart-boot-status"),button=document.getElementById("smart-boot-retry");if(!status||!button)return;status.textContent="تعذر بدء الواجهة أو الاتصال. اشتراكك لم يتغير." ;button.hidden=false;button.removeAttribute("hidden");try{button.focus()}catch(e){}},30000)})();\n';
+
+// TVs cannot use the OPFS offline library reliably. Keep the main UI parseable
+// without async/await, even on browsers without native generator support.
+function replaceSection(start,end,replacement){
+ const a=app.indexOf(start),b=app.indexOf(end,a+start.length);
+ if(a<0||b<0||app.indexOf(start,a+start.length)!==-1)throw Error('Unexpected offline section '+start);
+ app=app.slice(0,a)+replacement+'\n'+app.slice(b);
+}
+replaceSection('function offlineSupported(){','function offlineRows(','function offlineSupported(){return false}');
+replaceSection('async function offlineFolder(','function offlineMessage(','function offlineFolder(){throw Error("unsupported")}');
+replaceSection('function drawOfflineDownloads(','function offlineOnlyScreen(','function drawOfflineDownloads(){closeOfflineVideo();var root=document.getElementById("offline-library");if(root)root.textContent="التنزيل دون إنترنت غير متاح على نسخة التلفزيون."}');
+replaceSection('async function saveOfflineDownload(','function downloadsScreen(','function saveOfflineDownload(){offlineMessage("التنزيل دون إنترنت غير متاح على نسخة التلفزيون.")}');
+replaceSection('function downloadsScreen(){','function requestWebDownload(','function downloadsScreen(){shell("التنزيلات",\'<div class="empty-state">التنزيل دون إنترنت متاح على نسخة الجوال المدعومة، وليس التلفزيون.</div>\');restoreView("downloads")}');
+if(/\basync\s+function\b/.test(app))throw Error('Unsupported async syntax remains in Smart TV shell');
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
