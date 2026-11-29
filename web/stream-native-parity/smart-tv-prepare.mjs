@@ -99,6 +99,67 @@ const smartV3=function(app,css,html){
  html=html.replace(/2026\.11\.30\.smart\.2/g,'2026.11.30.smart.3');return {app,css,html};
 };
 const v3=smartV3(app,css,html);app=v3.app;css=v3.css;html=v3.html;
+const smartV4=function(app,css,html){
+ function one(s,a,b){if(s.split(a).length!==2)throw Error('V4 anchor '+a.slice(0,100));return s.replace(a,b)}
+ const start=app.indexOf("function playVodSegments("),end=app.indexOf("function playerIcon(",start);let p=app.slice(start,end);
+ p=one(p," function fail(text){if(alive()){if(rec.timer)clearTimeout(rec.timer);playerStatus(text,true)}}",` function fail(text){
+  if(!alive())return;
+  rec.failed=true;
+  if(rec.timer)clearTimeout(rec.timer);
+  if(rec.startupTimer)clearTimeout(rec.startupTimer);
+  if(rec.retryTimer)clearTimeout(rec.retryTimer);
+  video.onerror=null;video.onwaiting=null;video.onstalled=null;
+  if(rec.engine)try{rec.engine.stopLoad()}catch(e){}
+  try{video.pause();video.removeAttribute('src');video.load()}catch(e){}
+  playerStatus(text,true);
+  var button=document.getElementById('player-retry');if(button)try{button.focus()}catch(e){}
+ }`);
+ p=one(p,"  if(!alive())return;\n  var current=Math.max(at,at+Math.max(0,video.currentTime||0)-1);","  if(!alive()||rec.failed||rec.pendingRecovery)return;\n  rec.pendingRecovery=true;\n  var current=Math.max(at,at+Math.max(0,video.currentTime||0)-1);");
+ p=one(p," video.onerror=function(){if(!alive())return;diagnose(kind,'media_error','video',video.error&&video.error.code);interrupted('media_error')};",` rec.startupTimer=setTimeout(function(){if(alive()&&!rec.ready&&!rec.failed)fail('تعذر بدء الفيديو خلال مهلة التشغيل. اضغط إعادة المحاولة.')},82000);
+ video.onerror=function(){
+  if(!alive()||rec.failed||rec.pendingRecovery)return;
+  var code=video.error&&video.error.code;diagnose(kind,'media_error','video',code);
+  if(code===4&&!rec.ready){
+   if(rec.smartNative&&!state.smartVodMse&&window.MediaSource&&window.MediaSource.isTypeSupported){
+    rec.pendingRecovery=true;state.smartVodMse=true;
+    setTimeout(function(){if(alive())playVodSegments(video,kind,id,ext,track,at,state,ready)},0);return
+   }
+   fail('تعذر فتح الفيديو على هذا المتصفح. اضغط إعادة المحاولة أو اختر عنوانًا آخر.');return
+  }
+  interrupted('media_error')
+ };`);
+ p=one(p,"  rec.ready=true;if(rec.timer)clearTimeout(rec.timer);ready()","  if(rec.failed)return;rec.ready=true;if(rec.timer)clearTimeout(rec.timer);if(rec.startupTimer){clearTimeout(rec.startupTimer);rec.startupTimer=null}ready()");
+ p=one(p," if(shouldUseNativeHls(video)){\n  video.src=manifest;try{var promise=video.play();if(promise&&promise.catch)promise.catch(function(){fail('اضغط ▶ داخل المشغّل للبدء')})}catch(e){}return\n }",` function attachNative(){
+  rec.smartNative=true;
+  playerStatus('جار التحقق من إذن تشغيل الفيديو…');
+  api('GET',manifest,null,function(st){
+   if(!alive()||rec.failed||rec.pendingRecovery)return;
+   if(st===401||st===403){fail('تعذر تفويض تشغيل الفيديو. ارجع للمكتبة ثم أعد فتحه.');return}
+   if(st!==200){fail('تعذر تجهيز الفيديو (رمز '+st+'). اضغط إعادة المحاولة.');return}
+   video.setAttribute('crossorigin','use-credentials');
+   video.src=window.location.protocol+'//'+window.location.host+manifest;
+   playerStatus('جار تشغيل الفيديو…');
+   try{var promise=video.play();if(promise&&promise.catch)promise.catch(function(){if(alive()&&!rec.failed&&!rec.pendingRecovery)playerStatus('اضغط تشغيل للمتابعة')})}catch(e){fail('تعذر بدء الفيديو')}
+  })
+ }
+ if(!state.smartVodMse&&shouldUseNativeHls(video)){attachNative();return}`);
+ p=one(p,"   if(video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl')){\n    video.src=manifest;try{video.play()}catch(e){};return\n   }","   if(!state.smartVodMse&&video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl')){attachNative();return}");
+ p=one(p,"    diagnose(kind,'hls_error','video',0);\n    if(recovered<2",`    diagnose(kind,'hls_error','video',0);
+    var status=Number(detail.response&&detail.response.code||detail.networkDetails&&detail.networkDetails.status||0);
+    if(status===401||status===403){fail('تعذر تفويض تشغيل الفيديو. ارجع للمكتبة ثم أعد فتحه.');return}
+    if(recovered<2`);
+ p=one(p,"if(state.duration>=120&&state.duration<=21600&&state.mode==='vodhls'){","if(!rec.failed&&!rec.pendingRecovery&&state.duration>=120&&state.duration<=21600&&state.mode==='vodhls'){");
+ app=app.slice(0,start)+p+app.slice(end);
+ app=one(app,"}).catch(function(){if(alive())deferAdmission(0)}).finally(function(){clearTimeout(timeout)});","}).then(function(){clearTimeout(timeout)},function(){clearTimeout(timeout);if(alive())deferAdmission(0)});");
+ app=one(app,"  if(alive()&&!rec.ready&&!video.paused)recoverFilm()","  if(alive()&&!rec.ready&&!rec.pendingRecovery){if(video.paused)fail('لم يبدأ الفيديو خلال مهلة التشغيل. اضغط إعادة المحاولة.');else recoverFilm()}");
+ app=one(app,"if(state.externalMode){returnFromExternal();return}\n  diagnose(kind,'vod_retry',state.mode,0);","if(state.externalMode){returnFromExternal();return}\n  state.fullRecoveryCount=0;state.fullRecoveryStart=0;state.recoveries=0;state.recoveryWindow=0;\n  diagnose(kind,'vod_retry',state.mode,0);");
+ app=one(app,"   var report=document.getElementById('player-diagnostic-panel');","   var health=document.getElementById('player-health-panel');\n   if(health&&!health.hidden){health.hidden=true;if(S.playerView&&S.playerView.revealControls)S.playerView.revealControls();e.preventDefault();return}\n   var report=document.getElementById('player-diagnostic-panel');");
+ app=one(app,"   if(panel&&!panel.hidden){panel.hidden=true;var more=document.getElementById('player-options-toggle');if(more)more.setAttribute('aria-expanded','false');e.preventDefault();return}","   if(panel&&!panel.hidden){panel.hidden=true;var more=document.getElementById('player-options-toggle');if(more){more.setAttribute('aria-expanded','false');more.focus()}if(S.playerView&&S.playerView.revealControls)S.playerView.revealControls();e.preventDefault();return}");
+ css+='\nhtml[data-blofy-edition="smart-tv"] .player-more-panel .btn{font-size:17px;min-height:46px;margin:4px;padding:8px 16px}\nhtml[data-blofy-edition="smart-tv"] .native-player-choice-item,html[data-blofy-edition="smart-tv"] .native-channel-item{font-size:18px;min-height:46px}\n';
+ html=html.replace(/2026\.11\.30\.smart\.3/g,'2026.11.30.smart.4');
+ return {app,css,html};
+};
+const v4=smartV4(app,css,html);app=v4.app;css=v4.css;html=v4.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
