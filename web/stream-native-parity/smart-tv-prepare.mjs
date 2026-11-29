@@ -26,6 +26,64 @@ replaceSection('function drawOfflineDownloads(','function offlineOnlyScreen(','f
 replaceSection('async function saveOfflineDownload(','function downloadsScreen(','function saveOfflineDownload(){offlineMessage("التنزيل دون إنترنت غير متاح على نسخة التلفزيون.")}');
 replaceSection('function downloadsScreen(){','function requestWebDownload(','function downloadsScreen(){shell("التنزيلات",\'<div class="empty-state">التنزيل دون إنترنت متاح على نسخة الجوال المدعومة، وليس التلفزيون.</div>\');restoreView("downloads")}');
 if(/\basync\s+function\b/.test(app))throw Error('Unsupported async syntax remains in Smart TV shell');
+const smartV2=function(app,css,html){
+function change(a,b){if(app.split(a).length!==2)throw Error("Unexpected TV V2 source: "+a.slice(0,120));app=app.replace(a,b)}
+change("function setDeviceInput(mode){","function setDeviceInput(mode){\n mode='remote';");
+change("['downloads','↓','التنزيلات'],","");
+change("if(selected)selectChannel(itemId(selected,'live'),true,true);","if(selected)selectChannel(itemId(selected,'live'),false,false);");
+change("selectChannel(S.selected,true,true)\n","selectChannel(S.selected,false,false)\n");
+change("if(S.route==='live'&&channelList.isConnected&&channelList.contains(document.activeElement))selectChannel(id,true)","if(S.route==='live'&&channelList.isConnected&&channelList.contains(document.activeElement)&&!(S.play&&S.play.preview))selectChannel(id,false,false)");
+change("function selectChannel(id,activate,explicit){","function selectChannel(id,activate,explicit){\n activate=false;");
+change("if(phoneLiveLayout())return;\n if(installedWebApp()&&!explicit){","if(!activate){if(desc)desc.textContent='OK لتشغيل القناة • المعاينة اختيارية';return}\n if(installedWebApp()&&!explicit){");
+change("if(ch){\n  if(phoneLiveLayout()){","if(ch){\n  if(true){");
+app=app.replace(/جار تشغيل معاينة القناة…/g,"اختر قناة واضغط OK للتشغيل");
+change("المعاينة تبدأ تلقائيًا عند تحديد القناة.","اضغط OK لتشغيل القناة أو اختر المعاينة.");
+change(" root.addEventListener('keydown',revealControls);"," // Smart TV handles keys in directional(), before changing the HUD.");
+change("   root.classList.add('controls-hidden')\n  },document.documentElement.getAttribute('data-blofy-input')==='touch'?3200:3800)","   hideSmartHud()\n  },3000)");
+change(" state.revealControls=revealControls;"," function hideSmartHud(){\n  if(state.hudTimer){clearTimeout(state.hudTimer);state.hudTimer=null}\n  if(hud.contains(document.activeElement)){try{video.focus()}catch(e){}}\n  if(state.hudTimer){clearTimeout(state.hudTimer);state.hudTimer=null}\n  root.classList.add('controls-hidden')\n }\n state.hideSmartHud=hideSmartHud;\n state.revealControls=revealControls;\n var smartLastTime=-1,smartLastId=null;\n video.addEventListener('timeupdate',function(){\n  if(S.playerView!==state||S.route!=='player'||video.paused||video.seeking||video.readyState<2)return;\n  var at=Number(video.currentTime)||0;\n  if(smartLastId!==state.id){smartLastId=state.id;smartLastTime=-1}\n  if(smartLastTime>=0&&at>smartLastTime+0.05&&video.videoWidth>0){\n   var notice=document.getElementById('player-status');\n   if(notice&&notice.blofyNoticeMode==='transport'&&notice.className!=='player-error'&&/^جار (تشغيل|تجهيز|تحميل|استعادة)/.test(notice.textContent||''))renderPlaybackNotice(notice,'','transport');\n  }\n  smartLastTime=at\n });");
+change("  if(e&&e.target===video&&document.documentElement.getAttribute('data-blofy-input')==='touch')return;","  if(!e||e.type==='pointermove')return;");
+change(" S.playerView=state;\n if(isLive)"," S.playerView=state;\n var extra=document.getElementById('player-more-panel');\n if(extra){['player-channel-prev','player-channel-next','player-previous-episode','player-next-episode','player-quality','player-skip-back','player-skip-forward'].forEach(function(id){var btn=document.getElementById(id);if(btn){var label=btn.getAttribute('aria-label')||btn.title||id;btn.textContent=label;btn.className='btn secondary';extra.appendChild(btn)}})}\n revealControls();\n if(isLive)");
+const anchor=" if(code===27||code===461||code===10009||code===8){";
+change(anchor,` if(S.route==='player'&&!editable&&S.playerView){
+  var smartRoot=document.getElementById('player-root'),smartState=S.playerView;
+  var smartPanels=['player-more-panel','player-info-panel','player-health-panel','player-diagnostic-panel','player-jump-panel','player-choice-panel','player-channel-panel'];
+  var smartOpen=smartPanels.some(function(id){var el=document.getElementById(id);return el&&!el.hidden});
+  var smartRetry=document.getElementById('player-retry'),smartBlocked=smartRetry&&smartRetry.style.display!=='none';
+  if(smartRoot&&!smartOpen&&!smartBlocked){
+   var smartHidden=smartRoot.classList.contains('controls-hidden');
+   if((code===27||code===461||code===10009||code===8)&&!smartHidden&&smartState.hideSmartHud&&!smartState.video.paused){e.preventDefault();smartState.hideSmartHud();return}
+   if(smartHidden&&code===13){e.preventDefault();smartState.revealControls();var toggle=document.getElementById('player-toggle');if(toggle)toggle.focus();return}
+   if(smartHidden&&smartState.kind==='live'&&(code===38||code===40)&&smartState.openChannels){e.preventDefault();smartState.revealControls();smartState.openChannels();return}
+   if(smartHidden&&smartState.kind!=='live'&&(code===37||code===39)&&smartState.seekBy){e.preventDefault();smartState.revealControls();smartState.seekBy(code===37?-10:10);return}
+  }
+  if(code>=37&&code<=40||code===13)smartState.revealControls()
+ }
+`+anchor);
+change("if(document.documentElement.getAttribute('data-blofy-input')==='touch'&&video.paused)return;","if(video.paused)return;");
+css+=`
+/* Smart TV V2: no :focus-within, CSS Grid, dynamic viewport or animations required. */
+html[data-blofy-edition="smart-tv"] .player-overlay{position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%;display:block;background:#000}
+html[data-blofy-edition="smart-tv"] .player-overlay>video{position:absolute;top:0;left:0;width:100%;height:100%;background:#000}
+html[data-blofy-edition="smart-tv"] .player-overlay .player-hud{position:absolute;left:0;right:0;bottom:0;display:block;width:100%;padding:12px 24px 17px;background:rgba(8,18,25,.94);transition:none;animation:none}
+html[data-blofy-edition="smart-tv"] .player-overlay.controls-hidden .player-hud{display:none!important;visibility:hidden!important;pointer-events:none!important}
+html[data-blofy-edition="smart-tv"] .native-player-dock{display:flex;justify-content:center;gap:0;margin:4px auto;padding:4px}
+html[data-blofy-edition="smart-tv"] .native-player-control{width:58px;height:54px;min-height:54px;margin:3px 8px;padding:12px}
+html[data-blofy-edition="smart-tv"] .native-player-topline button{font-size:16px;min-height:42px;margin:3px}
+html[data-blofy-edition="smart-tv"] .native-player-eyebrow,html[data-blofy-edition="smart-tv"] .native-player-hint,html[data-blofy-edition="smart-tv"] .mobile-player-actions{display:none!important}
+html[data-blofy-edition="smart-tv"] .player-loading,html[data-blofy-edition="smart-tv"] .player-error{top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px;background:#101b26;color:#fff}
+html[data-blofy-edition="smart-tv"] .rail-link{font-size:19px;min-height:52px}
+html[data-blofy-edition="smart-tv"] .channel-item,html[data-blofy-edition="smart-tv"] .cat-item{font-size:19px;min-height:52px;line-height:1.35}
+html[data-blofy-edition="smart-tv"] .channel-name strong{font-size:19px}
+html[data-blofy-edition="smart-tv"] .pane-head strong,html[data-blofy-edition="smart-tv"] .poster-caption strong{font-size:19px}
+html[data-blofy-edition="smart-tv"] .poster-caption span{font-size:14px}
+html[data-blofy-edition="smart-tv"] button:focus,html[data-blofy-edition="smart-tv"] a:focus,html[data-blofy-edition="smart-tv"] input:focus,html[data-blofy-edition="smart-tv"] .remote-focus{outline:3px solid #54ded0!important;outline-offset:-3px!important;transform:none!important}
+html[data-blofy-edition="smart-tv"] .screen-appear,html[data-blofy-edition="smart-tv"] .skeleton,html[data-blofy-edition="smart-tv"] .poster,html[data-blofy-edition="smart-tv"] .hero-art{animation:none!important;transition:none!important;filter:none}
+html[data-blofy-edition="smart-tv"][data-blofy-input="remote"] .player-overlay,html[data-blofy-edition="smart-tv"][data-blofy-input="remote"] .player-overlay video{cursor:none}
+`;
+html=html.replace(/2026\.11\.30\.smart\.1/g,'2026.11.30.smart.2');
+return {app,css,html};
+};
+const v2=smartV2(app,css,html);app=v2.app;css=v2.css;html=v2.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
