@@ -260,6 +260,53 @@ const smartV6=function(app,css,html){
  html=html.replace(/2026\.11\.30\.smart\.5/g,'2026.11.30.smart.6');return {app,css,html};
 };
 const v6=smartV6(app,css,html);app=v6.app;css=v6.css;html=v6.html;
+const smartV7=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V7 anchor '+a.slice(0,110));app=app.replace(a,b)}
+ const helper=`// Vertical navigation stays in the active pane, with physical scroll fallback.
+function smartNavPane(node){
+ if(!node||!node.closest)return null;
+ return node.closest('.pane-scroll,.poster-panel,.episode-list,.rail,.preview,.workspace')
+}
+function smartVerticalStep(node,code){
+ var direction=code===40||code===34?1:-1;
+ var p=node&&node.nodeType===1?node:document.getElementById('workspace');
+ for(;p&&p.nodeType===1&&p!==document.body;p=p.parentNode){
+  var style=window.getComputedStyle(p);
+  if(!/auto|scroll/.test(style.overflowY))continue;
+  var max=Math.max(0,p.scrollHeight-p.clientHeight),old=p.scrollTop;
+  var next=Math.max(0,Math.min(max,old+direction*Math.max(100,Math.round(p.clientHeight*.65))));
+  if(Math.abs(next-old)>1){p.scrollTop=next;scheduleSmartArt();return true}
+ }
+ return false
+}
+function smartNavScore(from,n,code,activePane){
+ var dx=n.x-from.x,dy=n.y-from.y,vertical=code===38||code===40;
+ if(code===37&&dx>=-3||code===39&&dx<=3||code===38&&dy>=-3||code===40&&dy<=3)return Infinity;
+ if(vertical&&activePane&&smartNavPane(n.node)!==activePane)return Infinity;
+ return (vertical?Math.abs(dy):Math.abs(dx))+(vertical?Math.abs(dx):Math.abs(dy))*2.7
+}
+function smartRequestNextPage(active){
+ if(!active||['live','movie','series'].indexOf(S.route)<0)return false;
+ var pane=smartNavPane(active),kind=S.route;
+ if(!pane||!(pane.id==='channel-list'||pane.classList.contains('poster-panel')))return false;
+ var listing=S.loaded[keyOf(kind,S.cat[kind]||'all')];
+ if(!listing||!listing.hasMore)return false;
+ if(listing.loadingMore)return true;
+ var remaining=pane.scrollHeight-pane.scrollTop-pane.clientHeight;
+ if(remaining>8)return false;
+ loadMore(kind);return true
+}
+`;
+ one("function directional(e){",helper+"function directional(e){");
+ one(" if(code!==37&&code!==38&&code!==39&&code!==40)return;\n if(editable){"," if(S.route!=='player'&&!editable&&(code===33||code===34)){if(smartVerticalStep(document.activeElement,code)){e.preventDefault();return}}\n if(code!==37&&code!==38&&code!==39&&code!==40)return;\n if(editable){");
+ one("if(preferred){preferred.focus();e.preventDefault()}return","if(preferred){preferred.focus();smartScrollFocused(preferred);e.preventDefault()}else if(S.route!=='player'&&(code===38||code===40)&&smartVerticalStep(document.getElementById('workspace'),code))e.preventDefault();return");
+ one(" var best=null,score=1e9;\n for(var k=0;k<arr.length;k++){"," var best=null,score=1e9;\n var pane=S.route!=='player'&&(code===38||code===40)?smartNavPane(active):null;\n for(var k=0;k<arr.length;k++){");
+ one("  var metric=primary+secondary*2.7;","  var metric=smartNavScore(from,n,code,pane);");
+ one("  smartScrollFocused(best.node)\n  e.preventDefault()\n }\n}","  smartScrollFocused(best.node)\n  e.preventDefault()\n }else if(S.route!=='player'&&(code===38||code===40)){\n  if(smartVerticalStep(active,code)||(code===40&&smartRequestNextPage(active)))e.preventDefault();\n }\n}");
+ css+='\n/* Fixed-height flex scrollers for pre-Grid SRAF browsers. */\nhtml[data-blofy-edition="smart-tv"] .app{height:100%;height:100vh;min-height:0;overflow:hidden}\nhtml[data-blofy-edition="smart-tv"] .app>.workspace{height:100%;min-height:0;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;padding-bottom:48px}\nhtml[data-blofy-edition="smart-tv"] .catalog-app .catalog{height:calc(100vh - 120px);min-height:0;max-height:calc(100vh - 120px);overflow:hidden}\nhtml[data-blofy-edition="smart-tv"] .catalog .cat-rail,html[data-blofy-edition="smart-tv"] .catalog .channels{height:100%;min-height:0;box-sizing:border-box}\nhtml[data-blofy-edition="smart-tv"] .catalog .pane-scroll{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden}\nhtml[data-blofy-edition="smart-tv"] .catalog .pane-head,html[data-blofy-edition="smart-tv"] .catalog .pane-bottom{flex:none}\nhtml[data-blofy-edition="smart-tv"] .catalog .poster-panel{height:100%;min-height:0;overflow-y:auto;overflow-x:hidden;box-sizing:border-box}\nhtml[data-blofy-edition="smart-tv"] .catalog .preview{min-height:0;overflow-y:auto}\nhtml[data-blofy-edition="smart-tv"] .h-scroll{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden}\n';
+ html=html.replace(/2026\.11\.30\.smart\.6/g,'2026.11.30.smart.7');return {app,css,html};
+};
+const v7=smartV7(app,css,html);app=v7.app;css=v7.css;html=v7.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
