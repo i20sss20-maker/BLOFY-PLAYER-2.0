@@ -203,6 +203,7 @@ if(method==='GET'&&(isNativeArabicFont||p==='/app.js'||p==='/profile-transfer.js
  if(isNativeArabicFont)headers['Cache-Control']='public,max-age=604800';
  return new Response(asset,{headers});
 }
+if(p==='/smart-browser-check'&&method==='GET')return new Response("<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>اختبار التلفزيون</title></head><body style=\"margin:0;padding:40px;background:#101b26;color:#fff;font:24px Tahoma,Arial,sans-serif\"><h1>اختبار دائرة المتصفح</h1><p>هذه صفحة ثابتة بدون فيديو أو صور أو JavaScript أو طلبات للمكتبة.</p><p>إذا بقيت دائرة التحميل هنا، فهي ليست مؤشر تحميل داخل واجهة المشغل.</p><a style=\"color:#54ded0\" href=\"/\">العودة إلى BLOFY STREAM</a></body></html>",{status:200,headers:noCache({'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"})});
 if(p==='/'&&method==='GET')return new Response(HTML,{status:200,headers:noCache({'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self' https: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})});
 
 
