@@ -832,6 +832,35 @@ async function localSource(req,url){
  * An extra ffprobe connection can cause some providers to close the movie stream.
  * The /meta request therefore shares one authorized upstream connection with HLS.
  */
+// Inspect only the first input's demuxer header; never retain URLs or titles.
+function vodTrackDiscovery(){
+ let buffer='',done=false,inside=false;
+ const tracks=[],seen=new Set(),counts={audio:0,subtitle:0};
+ const textCodecs=new Set(['subrip','srt','ass','ssa','webvtt','mov_text','text','ttml','microdvd','sami','realtext','subviewer','subviewer1','mpl2','jacosub','pjs','vplayer']);
+ function line(raw){
+  if(done)return;
+  if(/^Input #0,/.test(raw)){inside=true;return}
+  if(/^Input #\d+,|^Stream mapping:|^Output #|^Press \[q\]/.test(raw)){if(inside)done=true;return}
+  if(!inside)return;
+  const m=/^\s*Stream #0:(\d+)(?:\[[^\]]*\])?(?:\(([A-Za-z0-9-]{1,24})\))?:\s*(Audio|Subtitle):\s*([A-Za-z0-9_]+)/.exec(raw);
+  if(!m||tracks.length>=32)return;
+  const index=Number(m[1]),kind=m[3].toLowerCase(),codec=m[4].toLowerCase();
+  if(!Number.isSafeInteger(index)||index>4096||seen.has(index))return;
+  seen.add(index);
+  tracks.push({index,ordinal:counts[kind]++,kind,language:(m[2]||'und').toLowerCase(),codec,text:kind==='subtitle'&&textCodecs.has(codec)});
+ }
+ return {push(value){
+  if(done)return;
+  buffer+=String(value||'');let pos;
+  while((pos=buffer.indexOf('\n'))>=0){line(buffer.slice(0,pos).replace(/\r$/,''));buffer=buffer.slice(pos+1);if(done){buffer='';return}}
+  if(buffer.length>16384){buffer='';done=true}
+ },result(){return {complete:done,tracks:tracks.map(t=>({...t}))}}}
+}
+function vodTrackSummary(session){
+ const found=session.trackDiscovery?.result();
+ return found||{complete:false,tracks:[]}
+}
+
 async function startVod({bearer,kind,id,ext,track,start,key}){
  // Replace old legacy transcodes for the SAME title only; never terminate
  // another movie, or a VOD session in use on another page/device.
@@ -864,10 +893,12 @@ async function startVod({bearer,kind,id,ext,track,start,key}){
    join(dir,'index.m3u8')];
   const proc=Bun.spawn([FFMPEG,...args],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:abort.signal});
   session.proc=proc;
+  session.trackDiscovery=vodTrackDiscovery();
   (async()=>{try{
    let buf='';const reader=proc.stderr.getReader();while(true){
     const part=await reader.read();if(part.done)break;
-    buf=(buf+new TextDecoder().decode(part.value)).slice(-6000);
+    const decoded=new TextDecoder().decode(part.value);session.trackDiscovery.push(decoded);
+    buf=(buf+decoded).slice(-6000);
     if(!session.sourceDuration){
      const m=/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(buf);
      if(m){const seconds=Number(m[1])*3600+Number(m[2])*60+Number(m[3]);if(seconds>0&&seconds<172800)session.sourceDuration=Math.round(seconds)}
@@ -914,7 +945,7 @@ async function vodRequest(req,url){
   const until=Date.now()+6500;
   while(!sess.sourceDuration&&!sess.finished&&!sess.stopped&&!req.signal?.aborted&&Date.now()<until)await nap(180);
   if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
-  return json(200,{ok:true,durationSec:sess.sourceDuration||null,reason:sess.sourceDuration?'source_demuxer':'duration_not_available'})
+  return json(200,{ok:true,durationSec:sess.sourceDuration||null,reason:sess.sourceDuration?'source_demuxer':'duration_not_available',...vodTrackSummary(sess)})
  }
  const success=await awaitHlsFile(sess,file,file==='index.m3u8'?25000:11000,req.signal);
  if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
@@ -1027,7 +1058,7 @@ function fullVodChunk(session,first){
  pruneFullVod(session,first);
  session.abort=new AbortController();
  const source='http://127.0.0.1:'+Number(Bun.env.PORT||3000)+'/_source/'+session.key;
- const args=['-hide_banner','-loglevel','warning','-nostats','-nostdin','-analyzeduration','2000000','-probesize','2000000',
+ const args=['-hide_banner','-loglevel','info','-nostats','-nostdin','-analyzeduration','2000000','-probesize','2000000',
  '-reconnect','1','-reconnect_streamed','1','-reconnect_on_network_error','1','-reconnect_delay_max','2',
  '-ss',String(begin),'-i',source,'-t',String(seconds),
  '-map','0:v:0','-map','0:a:'+session.track+'?',
@@ -1040,6 +1071,7 @@ function fullVodChunk(session,first){
  try{
   const proc=Bun.spawn([FFMPEG,...args],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:session.abort.signal});
   session.proc=proc;const began=Date.now();
+  const discovery=vodTrackDiscovery();session.trackDiscovery=discovery;
   // Bound a hung upstream or FFmpeg process; two stalled conversions
   // otherwise exhaust the entire pilot's capacity.
   session.chunkTimer=setTimeout(()=>{
@@ -1051,7 +1083,7 @@ function fullVodChunk(session,first){
   session.chunkTimer.unref?.();
   let stderrTail='';
   const stderrDone=(async()=>{try{const reader=proc.stderr.getReader();
-   while(true){const next=await reader.read();if(next.done)break;stderrTail=(stderrTail+new TextDecoder().decode(next.value)).slice(-2800)}
+   while(true){const next=await reader.read();if(next.done)break;const decoded=new TextDecoder().decode(next.value);discovery.push(decoded);stderrTail=(stderrTail+decoded).slice(-2800)}
   }catch{}})();
   proc.exited.then(async code=>{
    // Exit is authoritative. Wait briefly for error diagnostics, not for a
@@ -1097,7 +1129,7 @@ function fullVodChunk(session,first){
 }
 async function fullVodRequest(req,url){
  if(!SECRET||!secureEquals(req.headers.get('x-compat-secret'),SECRET))return json(403,{error:'forbidden'});
- const m=url.pathname.match(/^\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/);
+ const m=url.pathname.match(/^\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|meta|stop)$/);
  if(!m)return json(404,{error:'invalid_full_vod_path'});
  const [all,kind,id,ext,rawTrack,rawDuration,file]=m,track=Number(rawTrack),duration=Number(rawDuration);
  if(!Number.isInteger(duration)||duration<120||duration>21600)return json(400,{error:'invalid_vod_duration'});
@@ -1117,6 +1149,8 @@ async function fullVodRequest(req,url){
  if(req.method!=='GET')return json(405,{error:'method_not_allowed'});
  if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
  let session=hlsSessions.get(key);
+ // Metadata reads never start a new source or allocate an encoder.
+ if(file==='meta')return session&&!session.stopped?json(200,{ok:true,...vodTrackSummary(session)}):json(404,{error:'vod_session_missing'});
  if(!session){
   const dir=join(hlsRoot,key+'-'+randomBytes(6).toString('hex'));
   try{mkdirSync(dir,{recursive:true})}catch{return hlsError(503,'vod_storage_unavailable',2)}
