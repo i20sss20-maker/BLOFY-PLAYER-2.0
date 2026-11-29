@@ -6,9 +6,10 @@ const hold=reason=>({ok:false,action:'hold',reason});
 const validOwner=x=>x==='hostbrr'||x==='linode';
 export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
  readHealth,verifyCoverage,stopPreviousOwner,observeProviderRelease,clock=Date.now,
- failoverAfterMs=30000,failbackAfterMs=300000,trackHealthContinuity=false,expectedRelayMaxConnections=1}={}){
+ failoverAfterMs=30000,failbackAfterMs=300000,trackHealthContinuity=false,expectedRelayMaxConnections=1,canContinue=()=>true}={}){
  const tracker=trackHealthContinuity?createRelayHealthTracker({clock}):null;
  const sampleHealth=async()=>{const snapshot=await readHealth();return tracker?tracker.observe(snapshot):snapshot};
+ const runtimeHold=()=>{tracker?.observe({});return hold('runtime_guard_disabled')};
  let busy=false;
  return async function tick(){
   if(!enabled)return hold('disabled');
@@ -21,6 +22,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
    // Never start a drain until the trusted coverage adapter is actually
    // available. It must prove coverage again after the drain.
    if(await verifyCoverage({sourceId,phase:'preflight'})!==true){tracker?.observe({});return hold('coverage_unconfirmed')}
+   if(canContinue()!==true)return runtimeHold();
    const state=await gate.readRelayOwnerState();
    if(!state?.ok||!['legacy','draining'].includes(state.mode)){tracker?.observe({});return hold('owner_state_unavailable')}
    const health=await sampleHealth();
@@ -38,6 +40,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
     const failed=stable(state.owner,false,failoverAfterMs)&&stable(next,true,failoverAfterMs);
     const returning=state.owner==='linode'&&stable('hostbrr',true,failbackAfterMs)&&stable('linode',true,failbackAfterMs);
     if(!failed&&!returning)return hold('no_stable_transition');
+    if(canContinue()!==true)return runtimeHold();
     transition=await gate.beginRelayDrain({expectedOwner:state.owner,nextOwner:next});
     if(!transition?.ok)return hold('drain_conflict');
    }
@@ -49,6 +52,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
    if(!stable(identity.nextOwner,true,failoverAfterMs,health,clock()))return hold('destination_unavailable');
    // Repeated calls must be safe: adapter stops only the recorded prior owner
    // for this exact epoch, never the proposed destination.
+   if(canContinue()!==true)return runtimeHold();
    if(await stopPreviousOwner(identity)!==true)return hold('stop_unconfirmed');
    const latest=await gate.readRelayOwnerState();
    if(!latest?.ok||latest.mode!=='draining'||latest.owner!==identity.previousOwner||
@@ -56,6 +60,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
      return hold('drain_changed');
    if(latest.openHolds!==0)return hold('holds_open');
    if(await verifyCoverage({...identity,phase:'drained'})!==true)return hold('coverage_unconfirmed');
+   if(canContinue()!==true)return runtimeHold();
    const proof=await observeProviderRelease(identity);
    if(proof?.sourceId!==sourceId||proof.previousOwner!==identity.previousOwner||
      proof.drainStartedAt!==identity.drainStartedAt||proof.authoritative!==true||
@@ -72,6 +77,7 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
       return hold('provider_release_unconfirmed');
    // The gate revalidates freshness, holds, intent and the worker ledger
    // atomically. An ambiguous commit must be re-read, never forced.
+   if(canContinue()!==true)return runtimeHold();
    const result=await gate.commitRelayOwner({expectedOwner:identity.previousOwner,nextOwner:identity.nextOwner,proof});
    return result?.ok===true?{ok:true,action:'owner_committed',owner:identity.nextOwner}:hold('commit_unconfirmed');
   }catch{tracker?.observe({});return hold('transition_outcome_unknown')}
