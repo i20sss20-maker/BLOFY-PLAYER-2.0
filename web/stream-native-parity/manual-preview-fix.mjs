@@ -124,13 +124,15 @@ change("   engine.on(window.Hls.Events.MANIFEST_PARSED,function(){if(!alive())re
     try{engine.stopLoad()}catch(e){}
     status('تغيّر تسلسل البث؛ جار العودة إلى البث المباشر…');
     var attempt=record.recoveryAttempt||0;
-    record.originTimer=setTimeout(function(){
-     record.originTimer=null;
-     if(!alive()||!video.isConnected)return;
-     if(preview&&(S.route!=='live'||String(S.selected)!==String(id)))return;
-     if(!preview&&(S.route!=='player'||!S.playerView||S.playerView.video!==video||String(S.playerView.id)!==String(id)||S.playerView.userPaused))return;
+    // Sequence resets must follow the same owner/visibility/online guard
+    // as terminal-source recovery, including the preview retry budget.
+    if(preview&&attempt>=2){
+     status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+     return
+    }
+    deferHlsRetry('originTimer',liveSessionRetryDelay(attempt,0),function(){
      playHls(video,kind,id,extension,track,statusElement,preview,attempt>=4?0:attempt+1)
-    },liveSessionRetryDelay(attempt,0))
+    })
    });
    engine.on(window.Hls.Events.MANIFEST_PARSED,function(){if(!alive())return;record.manifestParsed=true;`);
 

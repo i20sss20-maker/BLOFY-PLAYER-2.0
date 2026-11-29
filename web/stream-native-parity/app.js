@@ -2279,7 +2279,7 @@ function recordLiveIncident(code,now){
   picture_missing:'توقيت البث يتحرك لكن لم تظهر أبعاد الصورة',
   reconnect:'بدء استعادة اتصال القناة',decoder_error:'خطأ فك ترميز الصورة',
   source_error:'فشل مؤقت في اتصال المصدر',encoder_capacity:'المحرك مشغول',
-  live_edge_resync:'تجاوز مقطع قديم إلى البث الحي',live_catchup:'اللحاق بالبث المباشر',
+  live_edge_resync:'تجاوز مقطع قديم إلى البث الحي',
   channel_switch:'تغيير القناة'
  };
  if(!Object.prototype.hasOwnProperty.call(names,code))return false;
@@ -2811,7 +2811,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(!preview)recordLiveIncident('decoder_paused');
     recoverConnection();return
    }
-   if(video.paused||video.ended||video.seeking||document.hidden){
+   if(video.paused||video.ended||video.seeking||document.hidden||intentionalPause){
     record.lastProgressAt=now;record.lastVisualSampleAt=now;
     record.visualProgressSeen=false;return
    }
@@ -3760,7 +3760,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
      var labels={playing:'بدأت الصورة',buffering:'انتظار الفيديو',decoder_paused:'توقف المشغل',
       picture_freeze:'تجمد الصورة',picture_missing:'الصورة غير ظاهرة',reconnect:'استعادة الاتصال',decoder_error:'فك الترميز',
       source_error:'المصدر',encoder_capacity:'ازدحام المعالجة',
-      live_edge_resync:'العودة للبث المباشر',live_catchup:'تسريع اللحاق بالبث',channel_switch:'تغيير القناة'};
+      live_edge_resync:'العودة للبث المباشر',channel_switch:'تغيير القناة'};
      return ' '+new Date(item.at).toISOString().slice(11,19)+' '+(labels[item.code]||'تشغيل')
     }).join(' ؛ '):' لا توجد أحداث مسجلة'),
    'النتيجة الأولية: '+assessment,
