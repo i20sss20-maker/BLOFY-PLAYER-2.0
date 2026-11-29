@@ -18,7 +18,7 @@
 <link rel="stylesheet" href="/blofy-one-stream.css?v=20261118-v1">
 <script src="/blofy-one-stream.js?v=20261118-v1" defer></script>
 <link rel="stylesheet" href="/blofy-one-operations.css?v=20261118-v1">
-<script src="/blofy-one-operations.js?v=20261118-v1" defer></script>
+<script src="/blofy-one-operations.js?v=20261130-qa-batch-v1" defer></script>
 <link rel="stylesheet" href="/blofy-one-modern.css?v=20261118-v2">
 <script src="/blofy-one-modern.js?v=20261118-v2" defer></script>
 <script src="/blofy-one-code-center.js?v=20261122-trialleads-v1" defer></script>
@@ -204,6 +204,18 @@
         </div>
         <button id="one-issue-submit" type="submit"><span aria-hidden="true">＋</span> إنشاء الأكواد وتأكيدها</button>
       </form>
+      <div class="one-issue-result" id="one-qa-batch">
+        <div class="one-issue-success-heading"><div><strong>مختبر BLOFY · استخراج 30 حساب اختبار</strong>
+          <small>15 كود STREAM + 15 حساب Xtream، يوم واحد واتصال واحد لكل اشتراك. حسابات جديدة مخصصة للفحص، لا تشمل العملاء أو مخزون المتجر.</small></div></div>
+        <p class="one-footnote">تبدأ مدة Xtream عند الاستخراج. تبدأ مدة أكواد STREAM عند التفعيل. الملف يحتوي بيانات دخول سرية؛ احتفظ به على جهازك فقط. الاختبار بالتتابع وليس 30 اتصالًا بالمصدر.</p>
+        <div class="one-stream-secret-actions">
+          <button type="button" id="one-qa-create">إنشاء 30 حساب اختبار</button>
+          <button type="button" id="one-qa-download" disabled>تنزيل accounts.json</button>
+          <button type="button" id="one-qa-recovery" disabled>تنزيل سجل الدفعة عند التعثر</button>
+          <button type="button" id="one-qa-clear" disabled>إخفاء بيانات الدفعة</button>
+        </div>
+        <p id="one-qa-status" class="one-ops-status" role="status" aria-live="polite">لن يتم إنشاء أي اشتراك قبل التأكيد.</p>
+      </div>
       <p class="one-ops-status" id="one-issue-status" aria-live="polite" role="status">لن يصدر أي كود حتى تؤكد الطلب بنفسك.</p>
       <div id="one-issue-result" class="one-issue-result" hidden>
         <div class="one-issue-success-heading"><span class="one-issue-success-icon" aria-hidden="true">✓</span>
