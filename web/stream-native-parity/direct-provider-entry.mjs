@@ -1,6 +1,6 @@
 // Direct provider entry phase 1: normalize only approved BLOFY Xtream origins.
 // No arbitrary URL fetches, browser credentials storage or production routing.
-const APPROVED_ORIGINS=new Set(['https://x.blofyplayer.com']);
+const APPROVED_ORIGINS=new Set(['https://y.blofyplayer.com','https://x.blofyplayer.com']);
 const forbidden=/[\x00-\x1f\x7f]/;
 const error=(code)=>Object.assign(new Error(code),{code});
 function credential(value){
