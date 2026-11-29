@@ -318,3 +318,20 @@ test('one input tee preserves HLS if subtitle sidecar fails, and copyts preserve
   assert.match(cues,/00:06\.\d{3} --> 00:09\.\d{3}\nالجملة الثانية/);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+
+test('subtitle sidecar command is opt-in, bounded to MKV and uses a single input',()=>{
+ const a=source.indexOf('function fullVodSubtitleArgs('),b=source.indexOf('function fullVodChunk(',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodSubtitleArgs',{join:(...parts)=>parts.join('/')});
+ const args=['-i','local','-map','0:v:0','-map','0:a:0?','-c:a','aac','-output_ts_offset','24','-f','hls','test'];
+ assert.equal(run(args,'/tmp/test',6,'mkv',false),args);
+ assert.equal(run(args,'/tmp/test',6,'mp4',true),args);
+ assert.equal(run(args,'/tmp/bad|path',6,'mkv',true),args);
+ assert.equal(run(args,'/tmp/test',-1,'mkv',true),args);
+ const out=run(args,'/tmp/test',6,'mkv',true);
+ assert.equal(out.filter(x=>x==='-i').length,1);
+ assert.ok(out.includes('0:s?'));assert.ok(out.includes('copy'));
+ assert.match(out.at(-1),/start_number=6/);assert.match(out.at(-1),/onfail=ignore/);
+ assert.match(out.at(-1),/tracks-6\.mks$/);
+ assert.equal(args.length,13);
+});
