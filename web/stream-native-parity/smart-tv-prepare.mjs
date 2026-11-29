@@ -408,6 +408,41 @@ function smartPreflight(record,endpoint,done){
  return {app,css,html}
 };
 const v10=smartV10(app,css,html);app=v10.app;css=v10.css;html=v10.html;
+const smartV11=function(app,css,html){
+ function one(s,a,b){if(s.split(a).length!==2)throw Error('V11 anchor '+a.slice(0,120));return s.replace(a,b)}
+ const helper=`function smartTrackName(label,language,index,kind){
+ var lang=String(language||'').trim().toLowerCase(),name=String(label||'').trim();
+ var names={ar:'العربية',ara:'العربية',en:'الإنجليزية',eng:'الإنجليزية',fr:'الفرنسية',fra:'الفرنسية',fre:'الفرنسية',es:'الإسبانية',spa:'الإسبانية',tr:'التركية',tur:'التركية',fa:'الفارسية',fas:'الفارسية',per:'الفارسية',hi:'الهندية',hin:'الهندية',ur:'الأردية',urd:'الأردية',de:'الألمانية',deu:'الألمانية',ger:'الألمانية'};
+ var readable=names[lang]||names[lang.split('-')[0]]||lang;
+ if(name&&name.toLowerCase()!==lang)return name+(readable?' • '+readable:'');
+ return readable||((kind==='audio'?'المسار الصوتي ':'الترجمة ')+(index+1))
+}
+function smartCueText(cue){
+ try{if(cue&&typeof cue.getCueAsHTML==='function'){var node=cue.getCueAsHTML();if(node&&typeof node.textContent==='string')return node.textContent}}catch(e){}
+ return String(cue&&cue.text||'').replace(/<[^>]*>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&')
+}
+`;
+ app=one(app,"function subtitleTrackLabel(",helper+"function subtitleTrackLabel(");
+ app=one(app,"if(tracks&&tracks.length>1){","if(tracks&&tracks.length>0){");
+ app=one(app,"track.label||track.language||('المسار الصوتي '+(index+1))","smartTrackName(track.label,track.language,index,'audio')");
+ app=one(app,"engine&&engine.audioTracks&&engine.audioTracks.length>1","engine&&engine.audioTracks&&engine.audioTracks.length>0");
+ app=one(app,"track.name||track.lang||('المسار الصوتي '+(index+1))","smartTrackName(track.name,track.lang,index,'audio')");
+ app=one(app,"if(!isLive){showPlayerChoices('المسارات الصوتية',options,this);return}","if(!isLive){if(!options.length)options.push({name:'الصوت الحالي للفيلم',selected:true,select:function(){}});showPlayerChoices('المسارات الصوتية',options,this);return}");
+ app=one(app,"var raw=String(cues[i].text||'').replace(/<[^>]*>/g,'');","var raw=smartCueText(cues[i]);");
+ app=one(app,"video.addEventListener('timeupdate',drawSmartCaption);video.addEventListener('seeking',function(){smartCaptionNode.hidden=true});","function smartCaptionSeek(){smartCaptionNode.hidden=true;smartCaptionNode.textContent=''}\n video.addEventListener('timeupdate',drawSmartCaption);video.addEventListener('seeking',smartCaptionSeek);video.addEventListener('seeked',drawSmartCaption);");
+ app=one(app,"video.removeEventListener('timeupdate',drawSmartCaption)};","video.removeEventListener('timeupdate',drawSmartCaption);video.removeEventListener('seeking',smartCaptionSeek);video.removeEventListener('seeked',drawSmartCaption)};");
+ app=one(app,"try{localSubtitle.element.track.mode='disabled';localSubtitle.element.remove();URL.revokeObjectURL(localSubtitle.url)}catch(e){}","try{localSubtitle.element.track.mode='disabled';if(localSubtitle.element.parentNode)localSubtitle.element.parentNode.removeChild(localSubtitle.element)}catch(e){}\n  try{URL.revokeObjectURL(localSubtitle.url)}catch(e){}");
+ app=one(app,"track.onload=function(){if(localSubtitle===chosen&&S.playerView===state)try{track.track.mode='showing'}catch(e){}};","track.onload=function(){if(localSubtitle===chosen&&S.playerView===state)showSmartCaption(track.track)};");
+ app=one(app,"video.appendChild(track);try{track.track.mode='showing'}catch(e){}","video.appendChild(track);showSmartCaption(track.track)");
+ app=one(app,"subtitleTrackLabel(track.name,track.lang,index)","smartTrackName(track.name,track.lang,index,'subtitle')");
+ app=one(app,"subtitleTrackLabel(track.label,track.language,index)","smartTrackName(track.label,track.language,index,'subtitle')");
+ app=one(app,"2026.11.30.smart.10&refresh=","2026.11.30.smart.11&refresh=");
+ app=one(app,"BLOFY STREAM Smart TV · V10","BLOFY STREAM Smart TV · V11");
+ css+='\nhtml[data-blofy-edition="smart-tv"] .smart-caption-layer{direction:rtl;unicode-bidi:plaintext;overflow-wrap:break-word;max-height:35%;overflow:hidden}\n';
+ html=html.replace(/2026\.11\.30\.smart\.10/g,'2026.11.30.smart.11');
+ return {app,css,html};
+};
+const v11=smartV11(app,css,html);app=v11.app;css=v11.css;html=v11.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
