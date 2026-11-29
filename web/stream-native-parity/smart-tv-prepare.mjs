@@ -698,6 +698,43 @@ function smartPageCategories(step,active){
  html=html.replace(/2026\.11\.30\.smart\.16/g,'2026.11.30.smart.17');return {app,css,html}
 };
 const v17=smartV17(app,css,html);app=v17.app;css=v17.css;html=v17.html;
+const smartV18=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V18 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ const old=` var previous=S.play;
+ if(retireVodBeforeUpgrade(state,previous&&previous.stopUrl&&previous.stopUrl.indexOf('/api/vod/')===0?previous.stopUrl:null,{
+  detach:function(){stopPlayback(false);state.ready=false},
+  current:function(){return S.route==='player'&&S.playerView===state&&video.isConnected&&S.userVerified},
+  stop:function(url,done){playerStatus('');api('POST',url,{},done)},
+  error:function(){playerStatus('تعذر إغلاق اتصال الفيلم السابق. أعد المحاولة.',true)},
+  start:function(){playFullVod(video,kind,id,ext,track,duration,state,ready)}
+ }))return
+`;
+ one(old,"");
+ const helper=`function smartVodTransition(state,video,nextStop,resume){
+ var prev=S.play,previous=prev&&prev.stopUrl;
+ var stop=previous&&previous!==nextStop&&/^\\/api\\/vod(?:full)?\\//.test(previous)?previous:null;
+ return retireVodBeforeUpgrade(state,stop,{
+  detach:function(){stopPlayback(false);state.ready=false},
+  current:function(){return S.route==='player'&&S.playerView===state&&video.isConnected&&S.userVerified},
+  stop:function(url,done){playerStatus('جار إنهاء اتصال الفيديو السابق…');api('POST',url,{},done)},
+  error:function(){playerStatus('تعذر إغلاق اتصال الفيديو السابق. اضغط إعادة المحاولة.',true);var btn=document.getElementById('player-retry');if(btn)try{btn.focus()}catch(e){}},
+  start:resume
+ })
+}
+`;
+ // Full and EVENT sessions both wait for the previous worker session to retire.
+ one("function playFullVod(video,kind,id,ext,track,duration,state,ready){",helper+"function playFullVod(video,kind,id,ext,track,duration,state,ready){");
+ one(" var stopUrl=path+'/stop?'+sid;\n // A retry", " var stopUrl=path+'/stop?'+sid;\n if(smartVodTransition(state,video,stopUrl,function(){playFullVod(video,kind,id,ext,track,duration,state,ready)}))return;\n // A retry");
+ one("var newStop='/api/vod/'+key+'/stop',sameSession=!!(S.play&&S.play.stopUrl===newStop);\n state.ready=false;","var newStop='/api/vod/'+key+'/stop',sameSession=!!(S.play&&S.play.stopUrl===newStop);\n if(smartVodTransition(state,video,newStop,function(){playVodSegments(video,kind,id,ext,track,start,state,ready)}))return;\n state.ready=false;");
+ // A duration lookup belongs to the playback record, never to a subsequent seek.
+ one("if(!(state.duration>0)&&!state.durationPending){\n  state.durationPending=true;\n  api('GET','/api/vod/'+key+'/meta',null,function(st,r){\n   state.durationPending=false;","if(!(state.duration>0)&&!rec.durationPending){\n  rec.durationPending=true;\n  rec.smartMetadata=api('GET','/api/vod/'+key+'/meta',null,function(st,r){\n   rec.durationPending=false;rec.smartMetadata=null;");
+ one(" cancelSmartPreflight(old);\n if(old.preview)"," cancelSmartPreflight(old);\n if(old.smartMetadata)try{old.smartMetadata.abort()}catch(e){}\n if(old.preview)");
+ one("var timeout=setTimeout(launch,4200);","var timeout=setTimeout(launch,smartLiteMode()?1200:4200);");
+ one("2026.11.30.smart.17&refresh=","2026.11.30.smart.18&refresh=");
+ one("BLOFY STREAM Smart TV · V17","BLOFY STREAM Smart TV · V18");
+ html=html.replace(/2026\.11\.30\.smart\.17/g,'2026.11.30.smart.18');return {app,css,html}
+};
+const v18=smartV18(app,css,html);app=v18.app;css=v18.css;html=v18.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
