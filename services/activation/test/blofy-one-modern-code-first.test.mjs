@@ -52,7 +52,7 @@ test('modern interface is local, CSP-compatible, responsive and uses real KPIs',
   assert.doesNotMatch(js,/localStorage|sessionStorage|eval\(|\.innerHTML\s*=/);
   assert.doesNotMatch(js,/\/api\/v1\/admin|\/operator\/api|fetch\(/);
   assert.doesNotMatch(css,/@import|url\(https?:/);
-  assert.equal(html.split('/blofy-one-operations.js?v=20261118-v1').length-1,1);
+  assert.equal(html.split('/blofy-one-operations.js?v=20261130-qa-batch-v1').length-1,1);
 });
 test('new code issue is still the validated explicit-confirm owner action, not auto issuance',async()=>{
   const [operations,modern]=await Promise.all([
