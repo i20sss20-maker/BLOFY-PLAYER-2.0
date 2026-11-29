@@ -35,3 +35,12 @@ test('probe uses only the fixed account endpoint and never returns credentials o
  const oversized=await probeDirectAccount(input,{fetchImpl:async()=>new Response('x'.repeat(65537))});assert.equal(oversized.error,'provider_response_too_large');
  const denied=await probeDirectAccount({...input,host:'https://evil.test'},{fetchImpl:async()=>{throw Error('must never call')}});assert.equal(denied.error,'provider_not_approved');
 });
+
+test('approved Y host accepts standard HTTPS port and both login modes; legacy X stays compatible',()=>{
+ for(const host of ['https://y.blofyplayer.com','https://y.blofyplayer.com:443','https://x.blofyplayer.com']){
+  const expected={origin:new URL(host).origin,username:'u&1',password:'p+2'};
+  assert.deepEqual(normalizeDirectEntry({mode:'xtream',host,username:'u&1',password:'p+2'}),expected);
+  assert.deepEqual(normalizeDirectEntry({mode:'m3u',url:host+'/get.php?username=u%261&password=p%2B2&type=m3u_plus&output=ts'}),expected);
+ }
+ for(const host of ['https://y.blofyplayer.com.evil.test','https://y.blofyplayer.com:8443','http://y.blofyplayer.com','https://y.blofyplayer.com@evil.test'])assert.throws(()=>normalizeDirectEntry({mode:'xtream',host,username:'u',password:'p'}));
+});
