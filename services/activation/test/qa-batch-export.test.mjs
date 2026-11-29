@@ -18,7 +18,7 @@ function fixture(failAt=-1){
     const b=options.body;
     if(b.channel)return {ok:true,items:codes(b.channel==='app'?10000000:20000000)};
     if(calls.length===failAt)throw Error('uncertain response');
-    return {ok:true,manualActivation:true,credentials:{serverUrl:'https://x.blofyplayer.com:443',username:'qa-'+calls.length,password:'fixture-pass'}};
+    return {ok:true,manualActivation:true,credentials:{serverUrl:'https://y.blofyplayer.com:443',username:'qa-'+calls.length,password:'fixture-pass'}};
   };
   return {calls,call};
 }
@@ -35,7 +35,7 @@ test('creates exactly 15 stream and 15 Xtream cases with normal issuance and one
   assert.equal(s.rows.length,30);
   assert.equal(s.rows.filter(x=>x.mode==='code').length,15);
   assert.equal(s.rows.filter(x=>x.mode==='xtream').length,15);
-  assert.equal(s.rows[15].host,'https://x.blofyplayer.com');
+  assert.equal(s.rows[15].host,'https://y.blofyplayer.com:443');
   assert.equal(s.pending.length,0);
   assert.equal(f.calls.length,17);
   for(const c of f.calls.slice(0,2)){
