@@ -357,7 +357,7 @@ if(p==='/vendor/hls.min.js'&&method==='GET'){
  }});
 }
 
-const h=auth(req);if(!h)return json(401,{ok:false,error:'activation_required'});
+const h=auth(req);if(!h){if(p.startsWith('/api/vodfull/')||p.startsWith('/api/vod/'))console.warn('BLOFY_SMART_VOD_AUTH',{stage:'web_session_missing',status:401});return json(401,{ok:false,error:'activation_required'})}
 if(p==='/api/ai/translate'&&method==='POST'){
  const input=await readBoundedJson(req,18000);if(!input.ok)return json(input.status,{ok:false,error:'invalid_request'});
  const overview=typeof input.value?.overview==='string'?input.value.overview.trim():'';
