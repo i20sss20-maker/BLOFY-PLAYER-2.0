@@ -22,7 +22,7 @@ RUN bun test ./qa/native-56-0-3-login.test.mjs ./qa/native-vod-download.test.mjs
 COPY audio-worker.ts /app/
 RUN bun build audio-worker.ts --target=bun --outfile=/tmp/audio-worker-check.js && rm /tmp/audio-worker-check.js
 COPY smart-tv-prepare.mjs /app/
-RUN bun run ./smart-tv-prepare.mjs && bunx esbuild@0.25.0 app.js --target=chrome49,safari10 --outfile=/tmp/smart-tv-app.js && mv /tmp/smart-tv-app.js app.js
+RUN bun run ./smart-tv-prepare.mjs && bun build app.js --target=browser --outfile=/tmp/smart-tv-syntax-check.js && rm /tmp/smart-tv-syntax-check.js
 ENV PORT=8080
 EXPOSE 8080
 USER bun
