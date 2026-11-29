@@ -627,6 +627,33 @@ function smartPreviewOverlay(){
  html=html.replace(/2026\.11\.30\.smart\.14\.1/g,'2026.11.30.smart.15');return {app,css,html}
 };
 const v15=smartV15(app,css,html);app=v15.app;css=v15.css;html=v15.html;
+const smartV16=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V16 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ const helper=`function smartLiveIntentCurrent(intent,state){
+ return !!(intent&&state&&state.queuedLiveOpen===intent&&state.route===intent.route&&state.accountEpoch===intent.epoch&&String(state.selected)===intent.id&&state.userVerified)
+}
+function smartClearObsoleteIntent(state,id){
+ if(state.queuedLiveOpen&&String(id)!==state.queuedLiveOpen.id)state.queuedLiveOpen=null
+}
+`;
+ one("function openPlayer(kind,id,extension,name,from,replacePlayerHistory){",helper+"function openPlayer(kind,id,extension,name,from,replacePlayerHistory){");
+ one("if(S.queuedLiveOpen!==intent||S.route!==intent.route||S.accountEpoch!==intent.epoch||String(S.selected)!==intent.id||!S.userVerified)return;","if(!smartLiveIntentCurrent(intent,S)){if(S.queuedLiveOpen===intent)S.queuedLiveOpen=null;return}");
+ one("if(isLive&&((installedWebApp()&&pendingMediaStops>0)||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending)){","if(isLive&&(pendingMediaStops>0||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending)){");
+ one("if((installedWebApp()&&pendingMediaStops>0)||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending){","if(pendingMediaStops>0||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending){");
+ one("if(!row||!list||S.route!=='live'||document.hidden||S.previewToFullPending||S.queuedLiveOpen)return;\n var id=row.getAttribute('data-channel');\n if(!id||!list.contains(row)||smartPreviewCandidate===row)return;","if(!row||!list||S.route!=='live'||document.hidden)return;\n var id=row.getAttribute('data-channel');\n if(!id||!list.contains(row)||smartPreviewCandidate===row)return;\n smartClearObsoleteIntent(S,id);\n if(S.queuedLiveOpen)return;");
+ one("function selectChannel(id,activate,explicit){\n var item=findItem('live',id);if(!item)return;","function selectChannel(id,activate,explicit){\n var item=findItem('live',id);if(!item)return;\n smartClearObsoleteIntent(S,id);");
+ one("video.style.visibility='hidden'\n }\n}\nfunction buildCatalog","video.style.visibility='hidden';video.muted=true\n }else if(S.play&&S.play.preview&&String(S.livePreview)===String(S.selected)){\n  empty.style.display='none';video.style.visibility='visible';applyPreviewAudio(video,!!S.previewAudioEnabled)\n }\n}\nfunction buildCatalog");
+ one("if(S.livePreview===id&&S.play&&S.play.preview&&S.play.video===video){","if(S.livePreview===id&&S.play&&S.play.preview&&S.play.video===video&&!S.play.smartPreviewFailed){");
+ one("video.style.visibility='visible';if(empty)empty.style.display='none';\n  if(video.paused","video.style.visibility='visible';if(empty)empty.style.display='none';applyPreviewAudio(video,!!S.previewAudioEnabled);\n  if(video.paused");
+ one("if(record.recoveryAttempt>=2){\n    status('المعاينة توقفت بعد محاولات الاستعادة؛ افتح القناة أو اخترها مجددًا.');","if(record.recoveryAttempt>=2){\n    record.smartPreviewFailed=true;\n    if(record.progressWatchdog)clearInterval(record.progressWatchdog);\n    if(record.startupTimer)clearTimeout(record.startupTimer);\n    if(record.stallTimer)clearTimeout(record.stallTimer);\n    renderPlaybackNotice(statusElement,'تعذرت المعاينة. اضغط المعاينة لإعادة المحاولة.','transport');");
+ one("if(preview)status(msg);else playerStatus(msg,true);return","if(preview){record.smartPreviewFailed=true;renderPlaybackNotice(statusElement,msg,'transport')}else playerStatus(msg,true);return");
+ one("function togglePreviewAudio(){\n var video=document.getElementById('live-video');if(S.route!=='live'||!video)return;\n S.previewAudioEnabled=!S.previewAudioEnabled;applyPreviewAudio(video,S.previewAudioEnabled);","function togglePreviewAudio(){\n var video=document.getElementById('live-video');if(S.route!=='live'||!video)return;\n S.previewAudioEnabled=!S.previewAudioEnabled;\n if(!S.play||!S.play.preview||String(S.livePreview)!==String(S.selected)||S.play.smartPreviewFailed){var chosen=findItem('live',S.selected);if(chosen)beginPreview(chosen);return}\n applyPreviewAudio(video,S.previewAudioEnabled);");
+ one("function changeCatalogCategory(kind,category){\n smartCancelPreviewFocus();","function changeCatalogCategory(kind,category){\n smartCancelPreviewFocus();S.queuedLiveOpen=null;\n if(S.autoPreviewTimer){clearTimeout(S.autoPreviewTimer);S.autoPreviewTimer=null}");
+ one("2026.11.30.smart.15&refresh=","2026.11.30.smart.16&refresh=");
+ one("BLOFY STREAM Smart TV · V15","BLOFY STREAM Smart TV · V16");
+ html=html.replace(/2026\.11\.30\.smart\.15/g,'2026.11.30.smart.16');return {app,css,html}
+};
+const v16=smartV16(app,css,html);app=v16.app;css=v16.css;html=v16.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
