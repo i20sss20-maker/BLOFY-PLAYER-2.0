@@ -286,3 +286,35 @@ test('VOD track metadata is read-only, authenticated and never allocates a new f
  assert.equal((await run({method:'POST',headers},url)).status,405);
  assert.equal(map.size,1);
 });
+
+
+test('one input tee preserves HLS if subtitle sidecar fails, and copyts preserves absolute cue positions',async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,mkdirSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-tee-'));
+ function ff(args){const r=spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ function tee(input,folder,sidecar,seek){
+  mkdirSync(join(dir,folder));
+  ff([...(seek?['-ss','5']:[]),'-i',input,...(seek?['-t','6']:[]),'-map','0:v:0','-map','0:a:0?','-map','0:s?','-c:v','libx264','-preset','ultrafast','-g','25','-c:a','aac','-c:s','copy',...(seek?['-output_ts_offset','5']:[]),'-f','tee','[f=hls:hls_time=1:hls_list_size=0:hls_segment_filename='+folder+'/seg-%06d.ts:select=v,a]'+folder+'/index.m3u8|[f=matroska:onfail=ignore:select=a,s]'+sidecar]);
+  assert.match(readFileSync(join(dir,folder,'index.m3u8'),'utf8'),/#EXT-X-ENDLIST/);
+ }
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:01,000 --> 00:00:03,000\nترجمة عربية\n\n2\n00:00:06,000 --> 00:00:09,000\nالجملة الثانية\n');
+  writeFileSync(join(dir,'en.srt'),'1\n00:00:01,000 --> 00:00:03,000\nEnglish first\n\n2\n00:00:06,000 --> 00:00:09,000\nEnglish second\n');
+  ff(['-f','lavfi','-i','testsrc2=s=320x180:r=25:d=12','-f','lavfi','-i','sine=frequency=440:duration=12','-i','ar.srt','-i','en.srt','-map','0:v','-map','1:a','-map','2:s','-map','3:s','-c:v','libx264','-preset','ultrafast','-c:a','aac','-c:s','srt','-metadata:s:s:0','language=ara','-metadata:s:s:1','language=eng','sample.mkv']);
+  tee('sample.mkv','normal','normal/tracks.mks',false);
+  ff(['-copyts','-i','normal/tracks.mks','-map','0:s:0','-c:s','webvtt','normal/ar.vtt']);
+  ff(['-copyts','-i','normal/tracks.mks','-map','0:s:1','-c:s','webvtt','normal/en.vtt']);
+  assert.match(readFileSync(join(dir,'normal/ar.vtt'),'utf8'),/ترجمة عربية/);
+  assert.match(readFileSync(join(dir,'normal/en.vtt'),'utf8'),/English second/);
+  ff(['-i','sample.mkv','-map','0:v','-map','0:a','-c','copy','no-subs.mkv']);
+  tee('no-subs.mkv','nosubs','nosubs/tracks.mks',false);
+  tee('sample.mkv','failure','missing-dir/tracks.mks',false);
+  tee('sample.mkv','seek','seek/tracks.mks',true);
+  ff(['-copyts','-i','seek/tracks.mks','-map','0:s:0','-c:s','webvtt','seek/ar.vtt']);
+  const cues=readFileSync(join(dir,'seek/ar.vtt'),'utf8');
+  assert.match(cues,/00:06\.\d{3} --> 00:09\.\d{3}\nالجملة الثانية/);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
