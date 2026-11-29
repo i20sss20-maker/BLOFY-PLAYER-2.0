@@ -72,6 +72,14 @@ export function safeGatewayExtension(value, fallback = 'ts') {
   return /^[a-z0-9]{1,8}$/.test(ext) ? ext : fallback;
 }
 
+// Keep existing TS default and VOD container extensions; only explicit HLS
+// output changes live playlist URLs. The authorized media route still checks
+// account, source, item and provider format on every request.
+export function m3uExportExtension(mediaType, containerExtension, output) {
+  if (mediaType !== 'live') return safeGatewayExtension(containerExtension, 'mp4');
+  return ['m3u8', 'hls'].includes(String(output || '').trim().toLowerCase()) ? 'm3u8' : 'ts';
+}
+
 export function stripUpstreamSecrets(value) {
   if (Array.isArray(value)) return value.map(stripUpstreamSecrets);
   if (!value || typeof value !== 'object') return value;
