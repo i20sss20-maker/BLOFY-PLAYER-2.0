@@ -471,6 +471,26 @@ smartApplyLite();
  html=html.replace(/2026\.11\.30\.smart\.11/g,'2026.11.30.smart.12');return {app,css,html}
 };
 const v12=smartV12(app,css,html);app=v12.app;css=v12.css;html=v12.html;
+const smartV13=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V13 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ one("function smartLiteMode(){\n try{var value=localStorage.getItem('blofy_smart_lite_v1');if(value==='1'||value==='0')return value==='1'}catch(e){}\n return String(navigator.userAgent||'').indexOf('SRAF/')>=0\n}","var smartLiteCached=null;\nfunction smartLiteMode(){\n if(smartLiteCached!==null)return smartLiteCached;\n try{var value=localStorage.getItem('blofy_smart_lite_v1');if(value==='1'||value==='0')return smartLiteCached=value==='1'}catch(e){}\n return smartLiteCached=String(navigator.userAgent||'').indexOf('SRAF/')>=0\n}\nfunction smartSetLite(value){smartLiteCached=!!value;try{localStorage.setItem('blofy_smart_lite_v1',value?'1':'0')}catch(e){}smartApplyLite()}");
+ one("try{localStorage.setItem('blofy_smart_lite_v1',smartLiteMode()?'0':'1')}catch(e){return}smartApplyLite();","smartSetLite(!smartLiteMode());");
+ one("var hadScreen=!!target.querySelector('.home-hero');","var hadScreen=!!target.querySelector('.home-hero,.story-row');");
+ one("target.innerHTML=smartLiteMode()?shortcuts+watch+shelfMovies+shelfSeries:hero+watch+shelfMovies+shelfSeries+shortcuts;","target.innerHTML=smartLiteMode()?shortcuts+watch:hero+watch+shelfMovies+shelfSeries+shortcuts;");
+ one(" draw();\n if(!movies)getListing('movie','all',function(st,d){movies=d||{items:[]};draw()});"," draw();\n if(smartLiteMode())return;\n if(!movies)getListing('movie','all',function(st,d){movies=d||{items:[]};draw()});");
+ one("var nodes=document.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex=\"-1\"])'),arr=[];","var active=document.activeElement,navPane=S.route!=='player'&&(code===38||code===40)?smartNavPane(active):null;\n var navRoot=navPane&&navPane!==active?navPane:document;\n var nodes=navRoot.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex=\"-1\"])'),arr=[];");
+ one(" var active=document.activeElement,from=null;\n for(var j=0;j<arr.length;j++)"," var from=null;\n for(var j=0;j<arr.length;j++)");
+ one(" var pane=S.route!=='player'&&(code===38||code===40)?smartNavPane(active):null;"," var pane=navPane;");
+ one("if(!rec.failed&&!rec.pendingRecovery&&state.duration>=120&&state.duration<=21600&&state.mode==='vodhls'){","if(!smartLiteMode()&&!rec.failed&&!rec.pendingRecovery&&state.duration>=120&&state.duration<=21600&&state.mode==='vodhls'){");
+ one("if(state.duration>=120&&state.duration<=21600&&state.mode==='vodhls')startVod(realPos());","if(!smartLiteMode()&&state.duration>=120&&state.duration<=21600&&state.mode==='vodhls')startVod(realPos());");
+ one("يقلل الصور والطلبات على التلفزيونات القديمة، دون تغيير جودة الفيديو.","يعرض الرئيسية المختصرة ويؤجل تحميل المكتبة إلى فتح القسم، دون تغيير جودة الفيديو.");
+ one("اختبار أزرار الريموت <span>‹</span></button><div id=\"smart-remote-panel\"","اختبار أزرار الريموت <span>‹</span></button><a class=\"customer-setting-row\" href=\"/smart-browser-check\">اختبار دائرة المتصفح <span>‹</span></a><div id=\"smart-remote-panel\"");
+ one("2026.11.30.smart.12&refresh=","2026.11.30.smart.13&refresh=");
+ one("BLOFY STREAM Smart TV · V12","BLOFY STREAM Smart TV · V13");
+ css+='\nhtml[data-blofy-edition="smart-tv"][data-smart-lite="1"] .story-row{display:flex;flex-wrap:wrap;gap:0}\nhtml[data-blofy-edition="smart-tv"][data-smart-lite="1"] .story{flex:1 1 30%;margin:5px;min-height:84px}\nhtml[data-blofy-edition="smart-tv"] a.customer-setting-row{display:block;text-decoration:none;color:inherit;box-sizing:border-box}\n';
+ html=html.replace(/2026\.11\.30\.smart\.12/g,'2026.11.30.smart.13');return {app,css,html}
+};
+const v13=smartV13(app,css,html);app=v13.app;css=v13.css;html=v13.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
