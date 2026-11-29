@@ -998,7 +998,7 @@ function pruneFullVod(session,near){
  try{
   const min=Math.max(0,near-36),max=near+60;
   for(const file of readdirSync(session.dir)){
-   const match=/^seg-(\d{6})\.ts$/.exec(file);
+   const match=/^seg-(\d{6})\.ts$/.exec(file)||/^tracks-(\d{1,6})\.mks$/.exec(file);
    if(!match)continue;
    const n=Number(match[1]);
    if(n<min||n>max)try{rmSync(join(session.dir,file),{force:true})}catch{}
@@ -1039,6 +1039,19 @@ function fullVodExitReason(code,stderr,existing,hasFirst,hasLast){
  return /Connection reset|ECONNRESET|end of file|timed out/i.test(stderr)?'vod_source_connection_lost':
   /\b416\b|range not satisfiable|source_range_unavailable/i.test(stderr)?'vod_source_seek_unsupported':'vod_chunk_processing_failed'
 }
+// Opt-in QA only. Both outputs consume the same demuxer input.
+function fullVodSubtitleArgs(args,dir,first,ext,enabled){
+ if(!enabled||ext!=='mkv'||!/^\/[A-Za-z0-9_./-]+$/.test(dir)||!Number.isSafeInteger(first)||first<0)return args;
+ const at=args.indexOf('-output_ts_offset');
+ if(at<0||args[at+2]!=='-f'||args[at+3]!=='hls')return args;
+ const primary=join(dir,'chunk-'+first+'.m3u8'),sidecar=join(dir,'tracks-'+first+'.mks');
+ const options='f=hls:hls_time=4:hls_segment_type=mpegts:hls_list_size=0:hls_playlist_type=vod:start_number='+first+
+  ':hls_flags=independent_segments+temp_file:hls_segment_filename='+join(dir,'seg-%06d.ts')+':select=v,a';
+ const prefix=args.slice(0,at),audioMap=prefix.indexOf('-map',prefix.indexOf('-map')+1);
+ if(audioMap<0)return args;
+ prefix.splice(audioMap+2,0,'-map','0:s?');
+ return [...prefix,'-c:s','copy','-output_ts_offset',args[at+1],'-f','tee','['+options+']'+primary+'|[f=matroska:onfail=ignore:select=a,s]'+sidecar]
+}
 function fullVodChunk(session,first){
  if(session.proc&&!session.finished&&session.chunkStart===first)return {ok:true};
  // Never "release" a slot on kill() before FFmpeg has actually exited.
@@ -1068,8 +1081,9 @@ function fullVodChunk(session,first){
  '-hls_list_size','0','-hls_playlist_type','vod','-start_number',String(first),
  '-hls_flags','independent_segments+temp_file',
  '-hls_segment_filename',join(session.dir,'seg-%06d.ts'),join(session.dir,'chunk-'+first+'.m3u8')];
+ const outputArgs=fullVodSubtitleArgs(args,session.dir,first,session.ext,Bun.env.BLOFY_QA_VOD_SUBTITLE_TEE==='1');
  try{
-  const proc=Bun.spawn([FFMPEG,...args],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:session.abort.signal});
+  const proc=Bun.spawn([FFMPEG,...outputArgs],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:session.abort.signal});
   session.proc=proc;const began=Date.now();
   const discovery=vodTrackDiscovery();session.trackDiscovery=discovery;
   // Bound a hung upstream or FFmpeg process; two stalled conversions
