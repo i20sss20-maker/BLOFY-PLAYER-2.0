@@ -654,6 +654,50 @@ function smartClearObsoleteIntent(state,id){
  html=html.replace(/2026\.11\.30\.smart\.15/g,'2026.11.30.smart.16');return {app,css,html}
 };
 const v16=smartV16(app,css,html);app=v16.app;css=v16.css;html=v16.html;
+const smartV17=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error('V17 anchor '+a.slice(0,120));app=app.replace(a,b)}
+ const helper=`function smartPageListTarget(items,active,step,visible){
+ if(!items.length)return null;
+ var index=Array.prototype.indexOf.call(items,active);
+ var jump=Math.max(1,Math.floor(Number(visible)||1)-1);
+ if(index<0)return items[step>0?0:items.length-1];
+ return items[Math.max(0,Math.min(items.length-1,index+step*jump))]
+}
+function smartListSibling(active,attribute,step){
+ if(!active||!active.hasAttribute(attribute))return null;
+ var node=active;
+ while((node=step>0?node.nextElementSibling:node.previousElementSibling)){
+  if(node.hasAttribute(attribute)&&!node.disabled&&!node.hidden)return node
+ }
+ return null
+}
+function smartPageCategories(step,active){
+ var list=document.querySelector('.smart-cat-scroll');if(!list)return false;
+ var items=list.querySelectorAll('[data-cat]');if(!items.length)return false;
+ if(!active||!list.contains(active)){
+  var edge=list.getBoundingClientRect().top;
+  for(var i=0;i<items.length;i++){if(items[i].getBoundingClientRect().bottom>edge+4){active=items[i];break}}
+ }
+ var height=active&&active.offsetHeight||54;
+ var target=smartPageListTarget(items,active,step,Math.floor(list.clientHeight/Math.max(1,height)));
+ return smartListFocus(target)
+}
+`;
+ one("function smartCatalogRemote(code,active){",helper+"function smartCatalogRemote(code,active){");
+ one("var target=smartListTarget(items,active,code===40?1:-1);","var target=smartListSibling(active,cat?'data-cat':'data-channel',code===40?1:-1)||smartListTarget(items,active,code===40?1:-1);");
+ one("if(cat&&active.hasAttribute('data-smart-cat-page'))return code===38?smartListFocus(items[items.length-1]):true;","if(cat&&active.hasAttribute('data-smart-cat-page'))return code===38?smartPageCategories(-1,null):smartPageCategories(1,null);");
+ one("if(code===40&&active.closest('.toolbar'))return smartListFocus(selected(cats,'[data-cat]'));","if(code===40&&active.closest('.toolbar'))return smartListFocus(selected(cats,'[data-cat]'));\n if((code===33||code===34)&&cat)return smartPageCategories(code===33?-1:1,active);");
+ one("if(S.route!=='player'&&!editable&&(code===33||code===34)){if(smartVerticalStep(document.activeElement,code))","if(S.route!=='player'&&!editable&&(code===33||code===34)){if(smartCatalogRemote(code,document.activeElement)||smartVerticalStep(document.activeElement,code))");
+ one("if(pageButton){var scroll=document.querySelector('.smart-cat-scroll');if(scroll){var delta=Number(pageButton.getAttribute('data-smart-cat-page'));scroll.scrollTop=Math.max(0,Math.min(scroll.scrollHeight-scroll.clientHeight,scroll.scrollTop+delta*Math.max(80,scroll.clientHeight-50)));scheduleSmartArt()}return}","if(pageButton){smartPageCategories(Number(pageButton.getAttribute('data-smart-cat-page')),null);return}");
+ one("data-smart-cat-page=\"-1\">▲","data-smart-cat-page=\"-1\" aria-label=\"الفئات السابقة\">▲");
+ one("data-smart-cat-page=\"1\">▼","data-smart-cat-page=\"1\" aria-label=\"الفئات التالية\">▼");
+ one("if(list){var rows=list.querySelectorAll('[data-channel]');for(var i=0;i<rows.length;i++){var chosen=rows[i].getAttribute('data-channel')===String(id);if(rows[i].classList.contains('selected')!==chosen)rows[i].classList.toggle('selected',chosen)}}","if(list){var old=list.querySelector('.channel-item.selected'),focused=document.activeElement;\n  var chosen=focused&&list.contains(focused)&&focused.getAttribute('data-channel')===String(id)?focused:null;\n  if(!chosen){var rows=list.querySelectorAll('[data-channel]');for(var i=0;i<rows.length;i++)if(rows[i].getAttribute('data-channel')===String(id)){chosen=rows[i];break}}\n  if(old&&old!==chosen)old.classList.remove('selected');if(chosen)chosen.classList.add('selected')}");
+ one("if(S.route!==kind||panel.scrollHeight-panel.scrollTop-panel.clientHeight>480)return;","if(S.route!==kind||!panel.isConnected||panel.scrollHeight-panel.scrollTop-panel.clientHeight>(smartLiteMode()?160:480))return;");
+ one("2026.11.30.smart.16&refresh=","2026.11.30.smart.17&refresh=");
+ one("BLOFY STREAM Smart TV · V16","BLOFY STREAM Smart TV · V17");
+ html=html.replace(/2026\.11\.30\.smart\.16/g,'2026.11.30.smart.17');return {app,css,html}
+};
+const v17=smartV17(app,css,html);app=v17.app;css=v17.css;html=v17.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
