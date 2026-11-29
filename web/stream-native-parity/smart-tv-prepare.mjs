@@ -84,6 +84,21 @@ html=html.replace(/2026\.11\.30\.smart\.1/g,'2026.11.30.smart.2');
 return {app,css,html};
 };
 const v2=smartV2(app,css,html);app=v2.app;css=v2.css;html=v2.html;
+const smartV3=function(app,css,html){
+ const start=app.indexOf("function playFullVod("),end=app.indexOf("function playVodSegments(",start);
+ if(start<0||end<0)throw Error("Full VOD missing");let part=app.slice(start,end);
+ function one(a,b){if(part.split(a).length!==2)throw Error("VOD anchor "+a);part=part.replace(a,b)}
+ one("  playerStatus(msg,true)\n }","  rec.pendingRecovery=true;\n  video.onerror=null;video.onwaiting=null;video.onstalled=null;\n  if(rec.engine)try{rec.engine.stopLoad()}catch(e){}\n  try{video.pause();video.removeAttribute('src');video.load()}catch(e){}\n  playerStatus(msg,true);\n  var retry=document.getElementById('player-retry');if(retry)try{retry.focus()}catch(e){}\n }");
+ one("  diagnose(kind,'media_error','video',video.error&&video.error.code);\n  recoverFilm()","  var code=video.error&&video.error.code;diagnose(kind,'media_error','video',code);\n  if(code===4&&!rec.ready){\n   if(rec.smartNative&& !state.smartVodMse && window.MediaSource&&window.MediaSource.isTypeSupported){\n    if(rec.pendingRecovery)return;rec.pendingRecovery=true;state.smartVodMse=true;\n    setTimeout(function(){if(alive())playFullVod(video,kind,id,ext,track,seconds,state,ready)},0);return\n   }\n   fail('تعذر بدء الفيديو على هذا المتصفح. اضغط إعادة المحاولة أو اختر فيلمًا آخر.');return\n  }\n  recoverFilm()");
+ one("  video.src=playlist;\n  try{var p=video.play();if(p&&p.catch)p.catch(function(){if(alive())playerStatus('اضغط تشغيل للمتابعة')})}\n  catch(e){fail('تعذر بدء الفيلم')}","  rec.smartNative=true;\n  playerStatus('جار التحقق من إذن تشغيل الفيلم…');\n  api('GET',playlist,null,function(st){\n   if(!alive()||rec.pendingRecovery)return;\n   if(st===401||st===403){fail('تعذر تفويض تشغيل الفيلم. ارجع إلى المكتبة ثم أعد فتحه.');return}\n   if(st!==200){fail('تعذر تجهيز الفيلم (رمز '+st+'). اضغط إعادة المحاولة.');return}\n   video.setAttribute('crossorigin','use-credentials');\n   video.src=window.location.protocol+'//'+window.location.host+playlist;\n   playerStatus('جار تشغيل الفيلم…');\n   try{var p=video.play();if(p&&p.catch)p.catch(function(){if(alive()&&!rec.pendingRecovery)playerStatus('اضغط تشغيل للمتابعة')})}catch(e){fail('تعذر بدء الفيلم')}\n  })");
+ one(" if(shouldUseNativeHls(video)){attachNative();return}"," if(!state.smartVodMse&&shouldUseNativeHls(video)){attachNative();return}");
+ one("   if(video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl')){attachNative();return}","   if(!state.smartVodMse&&video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl')){attachNative();return}");
+ app=app.slice(0,start)+part+app.slice(end);
+ // Error notice has its own explicit old-browser positioning, separate from retry.
+ css+='\nhtml[data-blofy-edition="smart-tv"] .player-overlay .player-error{position:absolute;z-index:205;top:38%;left:50%;right:auto;bottom:auto;width:70%;max-width:650px;text-align:center;transform:translate(-50%,-50%);font-size:20px;padding:18px;background:#351b24;color:#fff}\\nhtml[data-blofy-edition="smart-tv"] .player-overlay .player-retry{top:58%;left:50%;right:auto;min-height:48px;padding:12px 26px;font-size:18px;transform:translate(-50%,-50%)}\n';
+ html=html.replace(/2026\.11\.30\.smart\.2/g,'2026.11.30.smart.3');return {app,css,html};
+};
+const v3=smartV3(app,css,html);app=v3.app;css=v3.css;html=v3.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
