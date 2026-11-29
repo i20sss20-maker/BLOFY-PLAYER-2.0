@@ -29,6 +29,7 @@ import {
   normalizeGatewayPassword,
   normalizeGatewayUsername,
   safeGatewayExtension,
+  m3uExportExtension,
   stripUpstreamSecrets,
   verifyGatewayCredential
 } from './xtream-gateway-core.mjs';
@@ -2810,7 +2811,7 @@ async function handleM3u(req, res, url) {
       const group = escapeM3uAttribute(row.category_name || row.metadata?.genre || (mediaType === 'live' ? 'Live' : 'Movies'));
       const name = escapeM3uAttribute(row.name);
       const logo = escapeM3uAttribute(row.icon_url || '');
-      const ext = mediaType === 'live' ? 'ts' : safeGatewayExtension(row.container_extension, 'mp4');
+      const ext = m3uExportExtension(mediaType, row.container_extension, url.searchParams.get('output'));
       const kind = mediaType === 'live' ? 'live' : 'movie';
       // One write/drain check per entry rather than two: quicker exports
       // without changing M3U order, paths, credentials or authorization.
