@@ -379,6 +379,35 @@ const smartV9=function(app,css,html){
  return {app,css,html};
 };
 const v9=smartV9(app,css,html);app=v9.app;css=v9.css;html=v9.html;
+const smartV10=function(app,css,html){
+ function one(s,a,b){if(s.split(a).length!==2)throw Error('V10 anchor '+a.slice(0,115));return s.replace(a,b)}
+ const helper=`function cancelSmartPreflight(record){
+ if(!record||!record.smartPreflight)return;
+ var ticket=record.smartPreflight;record.smartPreflight=null;ticket.cancelled=true;
+ if(ticket.xhr)try{ticket.xhr.abort()}catch(e){}
+}
+function smartPreflight(record,endpoint,done){
+ cancelSmartPreflight(record);
+ var ticket={cancelled:false,xhr:null};record.smartPreflight=ticket;
+ ticket.xhr=api('GET',endpoint,null,function(status,body){
+  if(ticket.cancelled||record.smartPreflight!==ticket)return;
+  record.smartPreflight=null;done(status,body)
+ });
+}
+`;
+ app=one(app,"function stopPlayback(sendStop){",helper+"function stopPlayback(sendStop){");
+ app=one(app,"if(!S.play)return;var old=S.play;S.play=null;","if(!S.play)return;var old=S.play;S.play=null;\n cancelSmartPreflight(old);");
+ app=one(app,"    api('GET',manifest,null,function(st,body){","    smartPreflight(record,manifest,function(st,body){");
+ app=one(app,"  api('GET',playlist,null,function(st){","  smartPreflight(rec,playlist,function(st){");
+ app=one(app,"  api('GET',manifest,null,function(st){","  smartPreflight(rec,manifest,function(st){");
+ app=one(app,"  rec.pendingRecovery=true;\n  video.onerror=null;video.onwaiting=null;video.onstalled=null;","  rec.pendingRecovery=true;cancelSmartPreflight(rec);\n  video.onerror=null;video.onwaiting=null;video.onstalled=null;");
+ app=one(app,"  rec.failed=true;\n  if(rec.timer)clearTimeout(rec.timer);","  rec.failed=true;cancelSmartPreflight(rec);\n  if(rec.timer)clearTimeout(rec.timer);");
+ app=one(app,"2026.11.30.smart.9&refresh=","2026.11.30.smart.10&refresh=");
+ app=one(app,"BLOFY STREAM Smart TV · V9","BLOFY STREAM Smart TV · V10");
+ html=html.replace(/2026\.11\.30\.smart\.9/g,'2026.11.30.smart.10');
+ return {app,css,html}
+};
+const v10=smartV10(app,css,html);app=v10.app;css=v10.css;html=v10.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
