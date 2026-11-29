@@ -282,10 +282,10 @@ function stopHls(session,reason){
 }
 function releaseHls(session){if(!session.released){session.released=true;active=Math.max(0,active-1)}}
 const nap=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function awaitHlsFile(session,filename,limitMs){
+async function awaitHlsFile(session,filename,limitMs,signal){
  const until=Date.now()+limitMs;
  while(Date.now()<until){
-  if(session.stopped)return false;
+  if(session.stopped||signal?.aborted)return false;
   if(existsSync(join(session.dir,filename)))return true;
   if(session.finished)return false;
   await nap(220);
@@ -682,6 +682,7 @@ async function hlsRequest(req,url){
  if(!match)return hlsError(404,'hls_invalid_resource');
  const bearer=req.headers.get('authorization')||'';
  if(!/^Bearer v1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(bearer))return hlsError(401,'authorization_missing');
+ if(req.signal?.aborted)return hlsError(410,'hls_request_cancelled');
  const [whole,kind,id,ext,track,viewerSid,compat,filename]=match;
  // The browser sets 30s for manifests; include source headers, FFmpeg
  // startup, index creation AND a real TS chunk in one 27.5s deadline.
@@ -703,6 +704,8 @@ async function hlsRequest(req,url){
   if(start.error)return hlsError(start.status,start.error,start.retryAfterSeconds??(start.status===429?5:0));
   sess=start.session
  }
+ // A cancelled viewer request must not stop a producer shared by other viewers.
+ if(req.signal?.aborted)return hlsError(410,'hls_request_cancelled');
  // Aliases have their own auth/SID and idle timer; only the producer owns
  // FFmpeg, its playlist/segment files and source/decoder errors.
  const owner=sess.sharedProducer||sess;
@@ -712,7 +715,8 @@ async function hlsRequest(req,url){
   return hlsError(410,'hls_segment_evicted');
  const ready=await awaitHlsFile(owner,filename,manifestDeadline?
   Math.max(0,manifestDeadline-Date.now()):
-  filename==='index.m3u8'?25000:8000);
+  filename==='index.m3u8'?25000:8000,req.signal);
+ if(req.signal?.aborted)return hlsError(410,'hls_request_cancelled');
  if(ready&&manifestDeadline){
   const playable=await awaitPlayableLiveManifest(owner,req.signal,manifestDeadline);
   if(playable!=='ready'){
@@ -896,6 +900,7 @@ async function vodRequest(req,url){
  const key=vodKey(bearer,kind,id,ext,track,start);
  if(file==='stop'&&req.method==='POST'){const sess=hlsSessions.get(key);if(sess)stopHls(sess,'user_stopped');return json(200,{ok:true})}
  if(req.method!=='GET')return json(405,{error:'method_not_allowed'});
+ if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
  let sess=hlsSessions.get(key);
  // Recover the same playback position if a previous source connection ended.
  if((file==='index.m3u8'||file==='meta')&&sess&&sess.finished&&sess.exitCode!==0){
@@ -903,13 +908,16 @@ async function vodRequest(req,url){
  }
  if(!sess&&file!=='index.m3u8'&&file!=='meta')return json(410,{error:'vod_session_expired'});
  if(!sess){const created=await startVod({bearer,kind,id,ext,track,start,key});if(created.error)return created.status===429?hlsError(429,created.error,5):json(created.status||502,{error:created.error});sess=created.session}
+ if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
  touchHls(sess);
  if(file==='meta'){
   const until=Date.now()+6500;
-  while(!sess.sourceDuration&&!sess.finished&&!sess.stopped&&Date.now()<until)await nap(180);
+  while(!sess.sourceDuration&&!sess.finished&&!sess.stopped&&!req.signal?.aborted&&Date.now()<until)await nap(180);
+  if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
   return json(200,{ok:true,durationSec:sess.sourceDuration||null,reason:sess.sourceDuration?'source_demuxer':'duration_not_available'})
  }
- const success=await awaitHlsFile(sess,file,file==='index.m3u8'?25000:11000);
+ const success=await awaitHlsFile(sess,file,file==='index.m3u8'?25000:11000,req.signal);
+ if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
  if(!success)return json(sess.error?502:504,{error:sess.error||'vod_initial_segment_pending'});
  if(file==='index.m3u8'){
   if(sess.finished&&sess.exitCode!==0)return json(502,{error:sess.error||'vod_processing_interrupted'});
@@ -1107,6 +1115,7 @@ async function fullVodRequest(req,url){
   return json(200,{ok:true})
  }
  if(req.method!=='GET')return json(405,{error:'method_not_allowed'});
+ if(req.signal?.aborted)return json(410,{error:'vod_request_cancelled'});
  let session=hlsSessions.get(key);
  if(!session){
   const dir=join(hlsRoot,key+'-'+randomBytes(6).toString('hex'));
