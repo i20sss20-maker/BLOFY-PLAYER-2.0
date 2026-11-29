@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const a=app.indexOf('function liveLatencyCatchup('),b=app.indexOf('\nfunction liveTransientRetryMs(',a);
+const fn=runInNewContext(app.slice(a,b)+';liveLatencyCatchup');
+const range=(a,b)=>({length:1,start:()=>a,end:()=>b});
+function fixture(at=100,end=430){
+ return {currentTime:at,readyState:4,paused:false,ended:false,seeking:false,seekable:range(90,end),buffered:range(90,130)};
+}
+function catchup(r,e,v){assert.equal(fn(r,e,v,10000,false,false),false);return fn(r,e,v,16000,false,false)}
+test('HLS catches up even more than three minutes behind, without requiring target already buffered',()=>{
+ const v=fixture(),r={};assert.equal(catchup(r,{liveSyncPosition:420},v),true);assert.equal(v.currentTime,420);
+});
+test('native HLS uses current seekable window',()=>{
+ const v=fixture(),r={};assert.equal(catchup(r,null,v),true);assert.equal(v.currentTime,424);
+});
+test('direct TS uses buffered media, not unreceived playlist range',()=>{
+ const v=fixture(),r={mode:'mpegts'};assert.equal(catchup(r,{},v),true);assert.equal(v.currentTime,127);
+});
+test('never seek backwards, even when playlist rolls back',()=>{
+ const v=fixture(200),r={};assert.equal(catchup(r,{liveSyncPosition:120},v),false);assert.equal(v.currentTime,200);
+});
+test('no catchup on paused, hidden, explicit seek, or reconnecting session',()=>{
+ for(const [patch,paused,hidden] of [[{},true,false],[{},false,true],[{localBufferSeekUntil:30000},false,false],[{reconnecting:true},false,false]]){
+  const v=fixture();assert.equal(fn({...patch,liveLagSince:1},{liveSyncPosition:420},v,16000,paused,hidden),false);assert.equal(v.currentTime,100);
+ }
+});
+test('no jump to expired or unknown sync position',()=>{
+ for(const edge of [NaN,0,80,440]){
+  const v=fixture(),r={};assert.equal(catchup(r,{liveSyncPosition:edge},v),false);assert.equal(v.currentTime,100);
+ }
+});
+test('cooldown prevents repeated decoder seeks',()=>{
+ const v=fixture(),r={liveLagSince:1,lastLiveCatchupAt:15000};assert.equal(fn(r,{liveSyncPosition:420},v,16000,false,false),false);
+});
+test('both HLS and direct TS watchdogs call the same helper',()=>{
+ assert.equal((app.match(/liveLatencyCatchup\(record,record\.engine,video,now/g)||[]).length,2);
+});
