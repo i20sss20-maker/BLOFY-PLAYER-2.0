@@ -70,3 +70,42 @@ test('a disabled interval or lost coverage invalidates the previous health windo
   assert.equal((await tick()).owner,'linode');
  }
 });
+
+test('disabling handoff during the final health read prevents drain',async()=>{
+ const f=fixture();let checks=0;
+ f.opts.readPair=async()=>{
+  if(++checks===7)f.env.BLOFY_RELAY_AUTO_HANDOFF='0';
+  return {hostbrr:{ok:false},linode:{ok:true}};
+ };
+ const tick=createProductionRelayHandoff(f.opts);
+ for(let i=0;i<6;i++){assert.equal((await tick()).reason,'no_stable_transition');f.advance(5000)}
+ assert.equal((await tick()).reason,'runtime_guard_disabled');
+ assert.deepEqual(f.counts(),{reads:0,commits:0,drains:0,stops:0});
+});
+test('disabling handoff during previous owner stop prevents provider read and commit',async()=>{
+ const f=fixture();const stop=f.opts.stopPreviousOwner;
+ f.opts.stopPreviousOwner=async identity=>{
+  const result=await stop(identity);
+  f.env.BLOFY_RELAY_AUTO_HANDOFF='0';return result;
+ };
+ const tick=createProductionRelayHandoff(f.opts);
+ for(let i=0;i<6;i++){await tick();f.advance(5000)}
+ assert.equal((await tick()).ok,false);
+ assert.deepEqual(f.counts(),{reads:0,commits:0,drains:1,stops:1});
+});
+test('disabled tick while a health read is in flight invalidates that attempt even if reenabled',async()=>{
+ const f=fixture();let checks=0,tick;
+ f.opts.readPair=async()=>{
+  if(++checks===7){
+   f.env.BLOFY_RELAY_AUTO_HANDOFF='0';
+   assert.equal((await tick()).reason,'disabled');
+   f.env.BLOFY_RELAY_AUTO_HANDOFF='1';
+  }
+  return {hostbrr:{ok:false},linode:{ok:true}};
+ };
+ tick=createProductionRelayHandoff(f.opts);
+ for(let i=0;i<6;i++){await tick();f.advance(5000)}
+ assert.equal((await tick()).reason,'runtime_guard_disabled');
+ assert.equal((await tick()).reason,'no_stable_transition');
+ assert.deepEqual(f.counts(),{reads:0,commits:0,drains:0,stops:0});
+});
