@@ -80,3 +80,18 @@ test('recursive HLS variants retain initial session deadline; old tickets cannot
  assert.equal(unsealXtreamHlsTicket(child,{keyHex,now:now+13*60*1000}).b,now);
  assert.equal(refreshExpiredXtreamHlsTicket(rotated.ticket,{keyHex,now:now+12*60*60*1000+1}),null);
 });
+
+import {m3uExportExtension} from '../src/xtream-gateway-core.mjs';
+import {readFileSync} from 'node:fs';
+
+test('M3U export honors explicit HLS output for live only, retaining TS default and VOD extensions',()=>{
+  for(const value of [undefined,null,'','ts','unsupported','../../m3u8'])
+    assert.equal(m3uExportExtension('live','mp4',value),'ts');
+  for(const value of ['m3u8','hls',' M3U8 ']){
+    assert.equal(m3uExportExtension('live','ts',value),'m3u8');
+    assert.equal(m3uExportExtension('movie','mkv',value),'mkv');
+  }
+  assert.equal(m3uExportExtension('movie','../invalid','m3u8'),'mp4');
+  const hook=readFileSync(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+  assert.match(hook,/m3uExportExtension\(mediaType, row\.container_extension, url\.searchParams\.get\('output'\)\)/);
+});
