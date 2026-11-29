@@ -2065,8 +2065,8 @@ function liveExpiredSegmentRecovery(record,engine,video,now){
  * The 90-second cool-down protects decoders and slower Wi-Fi connections.
  */
 function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
- // Forward only; HLS target is a sync position, native/TS target is
- // the latest locally buffered continuous range minus a safety margin.
+ // Forward only; HLS uses the playlist sync position, native HLS uses
+ // its seekable window, and direct TS uses received media only.
  // Neither is a measurement of wall-clock delay from the broadcaster.
  if(!record||!video||userPaused||hidden||video.paused||video.ended||video.seeking||
     record.reconnecting||Number(video.readyState)<2||now<(record.localBufferSeekUntil||0)){
@@ -2074,26 +2074,31 @@ function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
  }
  var at=Number(video.currentTime),edge=engine?Number(engine.liveSyncPosition):NaN;
  if(!Number.isFinite(at)||at<0){record.liveLagSince=0;return false}
- var ranges=video.buffered,seekable=video.seekable,target=NaN;
+ var seekable=video.seekable,target=NaN;
  try{
-  if(!ranges||!ranges.length){record.liveLagSince=0;return false}
-  var last=ranges.length-1,start=Number(ranges.start(last)),end=Number(ranges.end(last));
+  if(!seekable||!seekable.length){record.liveLagSince=0;return false}
+  var last=seekable.length-1,start=Number(seekable.start(last)),end=Number(seekable.end(last));
   if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<3){record.liveLagSince=0;return false}
-  if(Number.isFinite(edge)&&edge>0){
-   if(edge<start||edge>end-0.5){record.liveLagSince=0;return false}
+  if(record.mode==='mpegts'){
+   // Direct TS has no manifest edge. Seek only within received media.
+   var ranges=video.buffered;
+   if(!ranges||!ranges.length){record.liveLagSince=0;return false}
+   var i=ranges.length-1;
+   start=Math.max(start,Number(ranges.start(i)));
+   end=Math.min(end,Number(ranges.end(i)));
+   target=end-3
+  }else if(engine){
+   // The HLS engine may fetch the target on seek; requiring it already
+   // buffered would strand a viewer outside the current playlist window.
+   if(!Number.isFinite(edge)||edge<=0){record.liveLagSince=0;return false}
    target=edge
   }else{
-   // Native HLS and MPEG-TS: preserve a small playable forward reserve.
-   target=end-3;
-   if(target<start+0.25){record.liveLagSince=0;return false}
+   // Native HLS exposes the current seekable playlist window.
+   target=end-6
   }
-  if(seekable&&seekable.length){
-   var valid=false;
-   for(var i=0;i<Math.min(seekable.length,32);i++){
-    if(target>=seekable.start(i)&&target<=seekable.end(i)-0.25){valid=true;break}
-   }
-   if(!valid){record.liveLagSince=0;return false}
-  }else{record.liveLagSince=0;return false}
+  if(!Number.isFinite(target)||target<start+0.25||target>end-0.25){
+   record.liveLagSince=0;return false
+  }
  }catch(e){record.liveLagSince=0;return false}
  var gap=target-at;
  // No upper lag cutoff: a viewer several minutes behind still qualifies.
