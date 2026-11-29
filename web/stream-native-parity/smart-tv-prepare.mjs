@@ -332,6 +332,53 @@ function directional(e){
  html=html.replace(/2026\.11\.30\.smart\.7/g,'2026.11.30.smart.8');return {app,css,html};
 };
 const v8=smartV8(app,css,html);app=v8.app;css=v8.css;html=v8.html;
+const smartV9=function(app,css,html){
+ function one(s,a,b){if(s.split(a).length!==2)throw Error('V9 anchor '+a.slice(0,115));return s.replace(a,b)}
+ const start=app.indexOf("function playHls("),end=app.indexOf("function playFullVod(",start);let p=app.slice(start,end);
+ const helper="function smartLiveAdmission(status,reason,attempt){\n if(status===200)return 'play';\n if(status===400||status===401||status===403)return 'denied';\n if(status===503&&reason==='live_source_channel_limit')return 'quota';\n if(status===404||status===410||status===503&&liveSessionTerminalReason(reason))return 'retired';\n return attempt>=3?'fail':'retry'\n}\n";
+ let lo=p.indexOf("  if(record.recoveryAttempt>=4){\n   // Allow a struggling source"),hi=p.indexOf("\n  playerStatus('جار استعادة القناة",lo);if(lo<0||hi<0)throw Error('cooldown section');
+ p=p.slice(0,lo)+"  if(record.recoveryAttempt>=4){\n   playerStatus('تعذر استعادة البث. اضغط إعادة المحاولة لتشغيل القناة.',true);\n   var retryButton=document.getElementById('player-retry');if(retryButton)try{retryButton.focus()}catch(e){}\n   return\n  }"+p.slice(hi);
+ p=one(p,"  video.src=manifest;try{var p=video.play();if(p&&p.catch)p.catch(handleLivePlayRejection)}catch(e){}return\n }\n loadHls",`  if(String(navigator.userAgent||'').indexOf('SRAF/')>=0){
+   var smartAttempt=0;
+   function smartOpenManifest(){
+    record.originTimer=null;
+    if(!alive()||!video.isConnected)return;
+    if(document.hidden||navigator.onLine===false||!preview&&S.playerView&&S.playerView.userPaused){
+     record.originTimer=setTimeout(smartOpenManifest,3000);return
+    }
+    api('GET',manifest,null,function(st,body){
+     if(!alive()||record.reconnecting||!video.isConnected)return;
+     if(document.hidden||navigator.onLine===false||!preview&&S.playerView&&S.playerView.userPaused){record.originTimer=setTimeout(smartOpenManifest,3000);return}
+     var decision=smartLiveAdmission(st,body&&body.error,smartAttempt);
+     if(decision==='play'){
+      record.startupTimer=setTimeout(startupCheck,35000);
+      video.setAttribute('crossorigin','use-credentials');
+      video.src=window.location.protocol+'//'+window.location.host+manifest;
+      try{var play=video.play();if(play&&play.catch)play.catch(handleLivePlayRejection)}catch(e){recoverConnection()}
+      return
+     }
+     if(decision==='quota'){showSourceQuota();return}
+     if(decision==='retired'&&record.recoveryAttempt<2){record.originTimer=setTimeout(function(){if(alive())recoverConnection()},5000);return}
+     if(decision==='denied'||decision==='fail'||decision==='retired'){
+      var msg=decision==='denied'?'تعذر تفويض القناة. تحقق من الاشتراك وأعد المحاولة.':'القناة غير متاحة الآن. أعد المحاولة.';
+      if(preview)status(msg);else playerStatus(msg,true);return
+     }
+     record.originTimer=setTimeout(smartOpenManifest,liveSessionRetryDelay(smartAttempt++,0))
+    })
+   }
+   if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
+   smartOpenManifest();return
+  }
+  video.src=manifest;try{var p=video.play();if(p&&p.catch)p.catch(handleLivePlayRejection)}catch(e){}return
+ }
+ loadHls`);
+ app=app.slice(0,start)+helper+p+app.slice(end);
+ app=one(app,"2026.11.30.smart.8&refresh=","2026.11.30.smart.9&refresh=");
+ app=one(app,"BLOFY STREAM Smart TV · V8","BLOFY STREAM Smart TV · V9");
+ html=html.replace(/2026\.11\.30\.smart\.8/g,'2026.11.30.smart.9');
+ return {app,css,html};
+};
+const v9=smartV9(app,css,html);app=v9.app;css=v9.css;html=v9.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
