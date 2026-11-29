@@ -27,7 +27,7 @@ test('BLOFY ONE integrates sources, Content Hub, distributors and releases on th
   if(separated)assert.match(html,/href="\/admin"/);
   assert.equal(html.split('/blofy-one-stream.js?v=20261118-v1').length-1,1);
   for(const asset of ['/blofy-one-operations.js','/blofy-one-operations.css']){
-    assert.ok(html.includes(asset+'?v=20261118-v1'));
+    assert.ok(html.includes(asset+'?v='+(asset.endsWith('.js')?'20261130-qa-batch-v1':'20261118-v1')));
     assert.ok(handler.includes("['"+asset+"'"));
   }
   assert.match(css,/@media\(max-width:680px\)/);
