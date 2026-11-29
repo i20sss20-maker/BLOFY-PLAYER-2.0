@@ -250,3 +250,39 @@ test('single FFmpeg input can emit HLS and embedded Arabic WebVTT; absent tracks
   assert.match(readFileSync(join(dir,'safe.m3u8'),'utf8'),/#EXTINF:/);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+
+test('VOD input metadata distinguishes audio, text and image subtitles without retaining private input',()=>{
+ const a=source.indexOf('function vodTrackDiscovery('),b=source.indexOf('async function startVod(',a);
+ const discover=vm.runInNewContext(source.slice(a,b)+';vodTrackDiscovery')();
+ discover.push("Input #0, matroska, from 'private-url':\n Stream #0:0: Video: h264\n Stream #0:1(ara): Audio: aac\n Stream #0:2(eng): Audio: aac\n Stream #0:3(ara): Sub");
+ discover.push("title: subrip\n Stream #0:4(eng): Subtitle: hdmv_pgs_subtitle\nStream mapping:\n Stream #0:5: Subtitle: webvtt\n");
+ const result=discover.result();
+ assert.equal(result.complete,true);
+ assert.equal(result.tracks.length,4);
+ assert.equal(result.tracks[0].language,'ara');
+ assert.equal(result.tracks[1].ordinal,1);
+ assert.equal(result.tracks[2].text,true);
+ assert.equal(result.tracks[3].text,false);
+ assert.equal(JSON.stringify(result).includes('private-url'),false);
+});
+test('VOD track metadata is read-only, authenticated and never allocates a new full-VOD job',async()=>{
+ const a=source.indexOf('async function fullVodRequest('),b=source.indexOf('function fullVodSeekSelfTest(',a);
+ const map=new Map();
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodRequest',{
+  SECRET:'secret',secureEquals:(a,b)=>a===b,hlsSessions:map,vodKey:()=> 'test',
+  vodTrackSummary:()=>({complete:true,tracks:[{language:'ara'}]}),
+  json:(status,value)=>({status,value}),
+  mkdirSync(){throw Error('metadata cannot create directories')},
+  fullVodChunk(){throw Error('metadata cannot allocate conversion')}
+ });
+ const url=new URL('http://worker/vodfull/movie/31/mkv/0/120/meta');
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'secret'};
+ assert.equal((await run({method:'GET',headers},url)).status,404);
+ map.set('test',{stopped:false});
+ const result=await run({method:'GET',headers},url);
+ assert.equal(result.status,200);assert.equal(result.value.tracks[0].language,'ara');
+ assert.equal((await run({method:'GET',headers:{get:()=>''}},url)).status,403);
+ assert.equal((await run({method:'POST',headers},url)).status,405);
+ assert.equal(map.size,1);
+});
