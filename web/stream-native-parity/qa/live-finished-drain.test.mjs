@@ -221,3 +221,32 @@ test('file wait honors cancellation before reading and after one poll',async()=>
  signal.aborted=false;exists=true;
  assert.equal(await wait(session,'seg-000001.ts',1000,signal),true);
 });
+
+
+/* Synthetic subtitle feasibility: never use an upstream/customer stream.
+ * A missing optional subtitle map is NOT safe as an independent VTT output;
+ * discovery and timeline validation are required before enabling production. */
+test('single FFmpeg input can emit HLS and embedded Arabic WebVTT; absent tracks fail closed',async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-subtitle-'));
+ function ff(args){return spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000})}
+ function ok(args){const r=ff(args);assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:00,500 --> 00:00:02,500\nترجمة عربية تجريبية\n\n2\n00:00:03,000 --> 00:00:05,000\nاختبار التزامن\n');
+  ok(['-f','lavfi','-i','testsrc2=size=320x180:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-i','ar.srt','-map','0:v','-map','1:a','-map','2:s','-metadata:s:s:0','language=ara','-c:v','libx264','-preset','ultrafast','-c:a','aac','-c:s','srt','-t','6','sample.mkv']);
+  const video=['-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','ultrafast','-g','25','-c:a','aac','-f','hls','-hls_time','1','-hls_list_size','0'];
+  ok(['-i','sample.mkv',...video,'index.m3u8','-map','0:s:0','-c:s','webvtt','-f','webvtt','ar.vtt']);
+  const vtt=readFileSync(join(dir,'ar.vtt'),'utf8'),manifest=readFileSync(join(dir,'index.m3u8'),'utf8');
+  assert.match(vtt,/^WEBVTT/);assert.match(vtt,/ترجمة عربية تجريبية/);
+  assert.match(vtt,/اختبار التزامن/);assert.match(manifest,/#EXTINF:/);
+  assert.ok(existsSync(join(dir,'index0.ts')));
+  ok(['-i','sample.mkv','-map','0:v','-map','0:a','-c','copy','no-subs.mkv']);
+  const missing=ff(['-i','no-subs.mkv',...video,'no-subs.m3u8','-map','0:s:0?','-c:s','webvtt','-f','webvtt','absent.vtt']);
+  assert.notEqual(missing.status,0,'optional map is not a safe absent-track fallback for a separate output');
+  ok(['-i','no-subs.mkv',...video,'safe.m3u8']);
+  assert.match(readFileSync(join(dir,'safe.m3u8'),'utf8'),/#EXTINF:/);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
