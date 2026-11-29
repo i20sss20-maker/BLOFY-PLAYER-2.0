@@ -2245,6 +2245,55 @@ function liveExpiredSegmentRecovery(record,engine,video,now){
   return 'resync'
  }catch(e){return 'restart'}
 }
+function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
+ // Forward only; HLS uses the playlist sync position, native HLS uses
+ // its seekable window, and direct TS uses received media only.
+ // Neither is a measurement of wall-clock delay from the broadcaster.
+ if(!record||!video||userPaused||hidden||video.paused||video.ended||video.seeking||
+    record.reconnecting||Number(video.readyState)<2||now<(record.localBufferSeekUntil||0)){
+  if(record)record.liveLagSince=0;return false
+ }
+ var at=Number(video.currentTime),edge=engine?Number(engine.liveSyncPosition):NaN;
+ if(!Number.isFinite(at)||at<0){record.liveLagSince=0;return false}
+ var seekable=video.seekable,target=NaN;
+ try{
+  if(!seekable||!seekable.length){record.liveLagSince=0;return false}
+  var last=seekable.length-1,start=Number(seekable.start(last)),end=Number(seekable.end(last));
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<3){record.liveLagSince=0;return false}
+  if(record.mode==='mpegts'){
+   // Direct TS has no manifest edge. Seek only within received media.
+   var ranges=video.buffered;
+   if(!ranges||!ranges.length){record.liveLagSince=0;return false}
+   var i=ranges.length-1;
+   start=Math.max(start,Number(ranges.start(i)));
+   end=Math.min(end,Number(ranges.end(i)));
+   target=end-3
+  }else if(engine){
+   // The HLS engine may fetch the target on seek; requiring it already
+   // buffered would strand a viewer outside the current playlist window.
+   if(!Number.isFinite(edge)||edge<=0){record.liveLagSince=0;return false}
+   target=edge
+  }else{
+   // Native HLS exposes the current seekable playlist window.
+   target=end-6
+  }
+  if(!Number.isFinite(target)||target<start+0.25||target>end-0.25){
+   record.liveLagSince=0;return false
+  }
+ }catch(e){record.liveLagSince=0;return false}
+ var gap=target-at;
+ // No upper lag cutoff: a viewer several minutes behind still qualifies.
+ if(!Number.isFinite(gap)||gap<10){record.liveLagSince=0;return false}
+ if(!record.liveLagSince){record.liveLagSince=now;return false}
+ if(now-record.liveLagSince<6000)return false;
+ if(record.lastLiveCatchupAt&&now-record.lastLiveCatchupAt<30000)return false;
+ try{
+  if(target<=Number(video.currentTime)+0.5)return false;
+  video.currentTime=target;
+  record.lastLiveCatchupAt=now;record.liveLagSince=0;
+  return true
+ }catch(e){record.liveLagSince=0;return false}
+}
 function liveTransientRetryMs(attempt){
  // Fatal HLS network errors must not spin at 0 ms. A bounded pause allows
  // a home router/Wi-Fi connection to settle without hammering Railway.
@@ -2466,6 +2515,9 @@ function playDirectMpegts(video,id,statusElement){
      return
     }
     if(!record.ready)return;
+    if(liveLatencyCatchup(record,record.engine,video,now,!!state.userPaused,document.hidden)){
+     recordLiveIncident('live_catchup',now);return
+    }
     var progress=livePlaybackProgress(record,video,now);
     if(!progress.advanced&&progress.idleMs>18000)
      fallback('تجمّدت صورة MPEG-TS؛ جار العودة إلى HLS.')
@@ -2814,6 +2866,9 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    if(video.paused||video.ended||video.seeking||document.hidden){
     record.lastProgressAt=now;record.lastVisualSampleAt=now;
     record.visualProgressSeen=false;return
+   }
+   if(!preview&&liveLatencyCatchup(record,record.engine,video,now,!!intentionalPause,document.hidden)){
+    recordLiveIncident('live_catchup',now);return
    }
    var progress=livePlaybackProgress(record,video,now);
    if(progress.advanced){clearRecoveredLiveLoading();return}
