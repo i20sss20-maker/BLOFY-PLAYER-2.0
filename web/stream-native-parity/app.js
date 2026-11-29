@@ -2253,7 +2253,11 @@ function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
     record.reconnecting||Number(video.readyState)<2||now<(record.localBufferSeekUntil||0)){
   if(record)record.liveLagSince=0;return false
  }
- var at=Number(video.currentTime),edge=engine?Number(engine.liveSyncPosition):NaN;
+ // Do not count a suspended/background watchdog gap as observed live lag.
+ var prior=record.lastLiveLagSampleAt;
+ record.lastLiveLagSampleAt=now;
+ if(Number.isFinite(prior)&&(now<prior||now-prior>8000))record.liveLagSince=0;
+ var at=Number(video.currentTime);
  if(!Number.isFinite(at)||at<0){record.liveLagSince=0;return false}
  var seekable=video.seekable,target=NaN;
  try{
@@ -2271,6 +2275,7 @@ function liveLatencyCatchup(record,engine,video,now,userPaused,hidden){
   }else if(engine){
    // The HLS engine may fetch the target on seek; requiring it already
    // buffered would strand a viewer outside the current playlist window.
+   var edge=Number(engine.liveSyncPosition);
    if(!Number.isFinite(edge)||edge<=0){record.liveLagSince=0;return false}
    target=edge
   }else{
@@ -2503,6 +2508,7 @@ function playDirectMpegts(video,id,statusElement){
    record.progressWatchdog=setInterval(function(){
     if(!alive())return;
     if(document.hidden||video.paused||state.userPaused||video.seeking){
+     record.liveLagSince=0;record.lastLiveLagSampleAt=null;
      record.lastProgressAt=Date.now();
      record.lastVisualSampleAt=record.lastProgressAt;
      record.visualProgressSeen=false;
@@ -2863,7 +2869,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     if(!preview)recordLiveIncident('decoder_paused');
     recoverConnection();return
    }
-   if(video.paused||video.ended||video.seeking||document.hidden){
+   if(video.paused||video.ended||video.seeking||document.hidden||intentionalPause){
+    record.liveLagSince=0;record.lastLiveLagSampleAt=null;
     record.lastProgressAt=now;record.lastVisualSampleAt=now;
     record.visualProgressSeen=false;return
    }
