@@ -67,7 +67,7 @@ test('live player reports audio-without-picture separately and recovers within a
  assert.match(app,/picture_freeze:'تجمد الصورة'/,
   'visible frozen-frame diagnosis remains available');
  assert.match(hls,/recoverConnection\(\)/);
- assert.match(hls,/if\(video.paused\|\|video.ended\|\|video.seeking\|\|document.hidden\)/,
+ assert.match(hls,/if\(video.paused\|\|video.ended\|\|video.seeking\|\|document.hidden\|\|intentionalPause\)/,
   'never restart a user-paused or hidden TV player');
 });
 
