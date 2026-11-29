@@ -181,3 +181,43 @@ test('a delayed manifest after STOP cannot serve a retired viewer or stop anothe
  assert.equal(producer.stopped,false);
  assert.equal(map.get('producer'),producer);
 });
+
+
+test('cancelled native HLS request returns promptly without stopping shared producer',async()=>{
+ const producer={kind:'live',key:'producer',dir:'/synthetic',stopped:false,hadPlayableLiveManifest:true};
+ const viewer={kind:'live',key:'viewer',dir:'/synthetic',sharedProducer:producer,stopped:false};
+ const sessions=new Map([['viewer',viewer],['producer',producer]]);
+ const signal={aborted:false};let reads=0,stops=0,opens=0;
+ const ctx={SECRET:'f'.repeat(64),secureEquals:()=>true,hlsSessions:sessions,hlsKey:()=> 'viewer',
+  liveSidRetired:()=>false,touchHls(){},expiredLiveSegment:()=>false,
+  awaitHlsFile:async(owner,name,ms,abort)=>{assert.equal(owner,producer);assert.equal(abort,signal);abort.aborted=true;return false},
+  awaitPlayableLiveManifest:async()=>{throw Error('cancelled request cannot probe')},
+  stopHls(){stops++},startHls(){opens++},readFileSync(){reads++},
+  hlsError:(status,error,retry)=>({status,error,retry}),json:(status,value)=>({status,value})};
+ const run=vm.runInNewContext(source.slice(begin,end)+';hlsRequest',ctx);
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'f'.repeat(64)};
+ const url={pathname:'/hls/live/31/ts/0/sid-'+ 'a'.repeat(32)+'/index.m3u8'};
+ const result=await run({method:'GET',headers,signal},url);
+ assert.equal(result.status,410);assert.equal(result.error,'hls_request_cancelled');
+ assert.equal(reads,0);assert.equal(stops,0);assert.equal(opens,0);
+ assert.equal(sessions.get('producer'),producer);assert.equal(producer.stopped,false);
+ const prior=await run({method:'GET',headers,signal},url);
+ assert.equal(prior.status,410);assert.equal(opens,0);
+});
+test('file wait honors cancellation before reading and after one poll',async()=>{
+ const a=source.indexOf('async function awaitHlsFile('),b=source.indexOf('function hlsError(',a);
+ assert.ok(a>=0&&b>a);
+ let reads=0,polls=0,exists=false;const signal={aborted:true};
+ const wait=vm.runInNewContext(source.slice(a,b)+';awaitHlsFile',{
+  existsSync(){reads++;return exists},join:(...parts)=>parts.join('/'),
+  nap:async()=>{polls++;signal.aborted=true}
+ });
+ const session={dir:'/synthetic',stopped:false,finished:false};
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),false);
+ assert.equal(reads,0);
+ signal.aborted=false;
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),false);
+ assert.equal(polls,1);assert.equal(reads,1);
+ signal.aborted=false;exists=true;
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),true);
+});
