@@ -322,7 +322,7 @@
   const issueForm=$('one-issue-form');
   const issueResult=$('one-issue-result'),issueArea=$('one-issue-code-list');
   const issueStatus=$('one-issue-status'),issueButton=$('one-issue-submit');
-  let issuedCodes=[],issuing=false;
+  let issuedCodes=[],issuing=false,qaIssuing=false;
   // Display a complete standard HTTPS Xtream URL, including its default port.
   const completeHost=raw=>{try{const u=new URL(String(raw));return u.protocol==='https:'
     ?'https://'+u.hostname+':443'+(u.pathname==='/'?'':u.pathname):u.origin;}catch{return String(raw||'');}};
@@ -346,7 +346,7 @@
   }
   async function issueCodes(event){
     event.preventDefault();
-    if(issuing||!issueForm.reportValidity())return;
+    if(issuing||qaIssuing||!issueForm.reportValidity())return;
     const f=issueForm.elements;
     const payload={
       durationDays:Number(f.durationDays.value),quantity:Number(f.quantity.value),
@@ -410,7 +410,7 @@
   // Never place voucher secrets in query strings, localStorage or logs.
   issueArea.addEventListener('click',async event=>{
     const target=event.target.closest('button[data-one-extract-xtream]');
-    if(!target||extractingXtream||issueResult.hidden)return;
+    if(!target||qaIssuing||extractingXtream||issueResult.hidden)return;
     const code=target.closest('.one-issue-code')?.querySelector('code')?.textContent||'';
     if(!issuedCodes.includes(code)||!/^[0-9]{8,12}$/.test(code))return;
     if(!window.confirm('تفعيل هذا الكود واستخراج Xtream الآن؟\n' +
@@ -464,6 +464,89 @@
       issueMessage('تم نسخ رابط M3U الخاص بالاشتراك.');
     }catch{issueMessage('تعذر نسخ M3U تلقائيًا.',true);}
   });
+
+  // Dedicated QA accounts: never select, reveal or modify existing customer codes.
+  // Two supported issuance calls of 15 each, then explicit activation of only
+  // the returned Xtream vouchers. Stop at first uncertain response; no retries.
+  async function createQaBatch(call,label,state,onProgress,canContinue){
+    const check=()=>{if(!canContinue())throw Error('cancelled');};
+    async function issue(channel){
+      check();
+      const result=await call('/api/v1/admin/xtream-gateway/codes',{method:'POST',body:{
+        channel,quantity:15,durationDays:1,maxConnections:1,label:label+' '+channel,
+        sourceId:'d2bb0397-1c56-4751-adc9-1a17758022f6'
+      }});
+      const items=Array.isArray(result?.items)?result.items:[];
+      const codes=items.map(x=>x?.code);
+      if(result?.ok!==true||codes.length!==15||new Set(codes).size!==15||
+        codes.some(c=>typeof c!=='string'||!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(c)))
+        throw Error('issue_not_confirmed');
+      return codes;
+    }
+    state.phase='issue_stream';onProgress();
+    const appCodes=await issue('app');
+    state.rows.push(...appCodes.map(code=>({enabled:true,mode:'code',code})));
+    state.phase='issue_xtream';onProgress();
+    const xtreamCodes=await issue('xtream');
+    state.pending=xtreamCodes.slice();onProgress();
+    for(const code of xtreamCodes){
+      check();state.phase='activate_xtream';state.uncertainVoucher=code;onProgress();
+      const r=await call('/api/v1/admin/xtream-gateway/codes/activate-xtream',{
+        method:'POST',body:{code,confirmActivation:true}
+      });
+      const c=r?.credentials;
+      let host;try{host=new URL(c?.serverUrl);}catch{throw Error('activation_host_invalid');}
+      if(r?.ok!==true||r.manualActivation!==true||host.origin!=='https://x.blofyplayer.com'||
+        host.username||host.password||host.search||host.hash||host.pathname!=='/'||
+        typeof c.username!=='string'||!c.username||typeof c.password!=='string'||!c.password||
+        c.username.length>256||c.password.length>256||/[\x00-\x1f]/.test(c.username+c.password))
+        throw Error('activation_not_confirmed');
+      state.rows.push({enabled:true,mode:'xtream',host:host.origin,username:c.username,password:c.password});
+      state.pending.shift();state.uncertainVoucher=null;onProgress();
+    }
+    state.phase='complete';onProgress();
+  }
+  // End of createQaBatch; UI holds credentials only in memory.
+  const qaCreate=$('one-qa-create'),qaDownload=$('one-qa-download'),qaRecovery=$('one-qa-recovery'),
+    qaClear=$('one-qa-clear'),qaStatus=$('one-qa-status');
+  if(qaCreate&&qaDownload&&qaRecovery&&qaClear&&qaStatus){
+    let qaState=null,qaBusy=false,qaLeaving=false;
+    function qaRefresh(){
+      qaCreate.disabled=qaBusy||!!qaState;
+      qaDownload.disabled=qaBusy||!qaState?.rows.length;
+      qaRecovery.disabled=qaBusy||!qaState||qaState.phase==='complete';
+      qaClear.disabled=qaBusy||!qaState;
+      issueButton.disabled=qaBusy||issuing;
+      if(qaState)qaStatus.textContent='دفعة '+qaState.label+' · الحسابات الجاهزة '+qaState.rows.length+' / 30'+
+        (qaBusy?' · جارٍ التنفيذ…':qaState.phase==='complete'?' · جاهز لتنزيل الملف.':' · توقفت الدفعة؛ نزّل النتائج المتاحة وسجل الاستعادة وافحص السجل قبل أي إصدار آخر.');
+    }
+    function qaFile(data,name){
+      const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      const a=document.createElement('a');a.href=u;a.download=name;
+      document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
+    }
+    qaCreate.addEventListener('click',async()=>{
+      if(qaBusy||qaState||issuing||extractingXtream)return;
+      if(!window.confirm('إنشاء 15 كود STREAM و15 حساب Xtream جديدًا للاختبار؟ المدة يوم واحد، اتصال واحد لكل اشتراك. يبدأ اشتراك Xtream فورًا. لا تستخدم حسابات العملاء ولا تتجاوز سعة المصدر المصرح بها.'))return;
+      qaState={label:'QA-'+new Date().toISOString().replace(/[^0-9]/g,'').slice(0,14)+'-'+crypto.randomUUID().slice(0,8),rows:[],pending:[],uncertainVoucher:null,phase:'start'};
+      qaBusy=true;qaIssuing=true;qaRefresh();
+      try{await createQaBatch(request,qaState.label,qaState,qaRefresh,()=>!qaLeaving);}
+      catch{ /* retain confirmed rows, never repeat uncertain mutations */ }
+      finally{qaBusy=false;qaIssuing=false;qaRefresh();$('one-stream-refresh')?.click();}
+    });
+    qaDownload.addEventListener('click',()=>{if(!qaBusy&&qaState?.rows.length)qaFile(qaState.rows,'accounts.json');});
+    qaRecovery.addEventListener('click',()=>{if(!qaBusy&&qaState&&qaState.phase!=='complete')qaFile({
+      label:qaState.label,phase:qaState.phase,pendingXtreamVouchers:qaState.pending,uncertainVoucher:qaState.uncertainVoucher,
+      confirmedAccounts:qaState.rows.length,note:'Do not retry automatically. Inspect the admin register; this file is not a runner input.'
+    },'qa-batch-recovery.json');});
+    qaClear.addEventListener('click',()=>{
+      if(qaBusy||!qaState||!window.confirm('إخفاء بيانات الدفعة من الصفحة؟ تأكد من تنزيل الملف قبل المتابعة. لا يتم إلغاء الاشتراكات.'))return;
+      qaState=null;qaStatus.textContent='أُخفيت البيانات. يمكنك إنشاء دفعة جديدة بعد التأكد من عدم وجود طلب سابق معلق.';qaRefresh();
+    });
+    window.addEventListener('beforeunload',event=>{if(qaBusy||qaState){event.preventDefault();event.returnValue='';}});
+    window.addEventListener('pagehide',()=>{qaLeaving=true;qaState=null;});
+  }
+
   $('one-issue-xtream-hide').addEventListener('click',hideXtream);
   $('one-issue-hide').addEventListener('click',hideIssued);
   // Switching browser tabs no longer discards issued codes or credentials.
