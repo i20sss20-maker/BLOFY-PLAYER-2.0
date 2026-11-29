@@ -26,3 +26,21 @@ test('external Xtream uses approved HTTPS export and correctly encodes credentia
  assert.equal(target.searchParams.get('output'),'m3u8');
  for(const host of ['https://evil.example','http://provider.example','https://provider.example/admin','https://provider.example/?a=1','https://user:pass@provider.example'])assert.throws(()=>approvedXtreamPlaylistUrl({host,username:'a',password:'b'},approvedOrigins));
 });
+
+test('abandoned playlist response is cancelled and cannot install a catalog',async()=>{
+ const controller=new AbortController();let cancelled=false;
+ const stream=new ReadableStream({cancel(){cancelled=true}});
+ await assert.rejects(loadApprovedM3u(url,{approvedOrigins,signal:controller.signal,fetchImpl:async()=>{
+  controller.abort();
+  return new Response(stream);
+ }}),/playlist_aborted/);
+ assert.equal(cancelled,true);
+});
+test('rejected oversized or invalid HTTP playlist releases its response',async()=>{
+ for(const init of [{headers:{'content-length':'99999999'}},{status:403}]){
+  let cancelled=false;
+  const body=new ReadableStream({cancel(){cancelled=true}});
+  await assert.rejects(loadApprovedM3u(url,{approvedOrigins,fetchImpl:async()=>new Response(body,init)}),/playlist_too_large|playlist_response_invalid/);
+  assert.equal(cancelled,true);
+ }
+});
