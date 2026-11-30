@@ -258,3 +258,21 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
  navigator.userAgent='Mozilla/5.0 (iPad)';navigator.maxTouchPoints=5;
  S.preferMseHls=true;assert.equal(run(video),false);
 });
+
+
+test('external player cancels stale startup timeout when switching and clears loading on playing',()=>{
+ const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
+ const stopStart=source.indexOf('function stop(){'),stopEnd=source.indexOf('\nfunction clear(',stopStart);
+ const playStart=source.indexOf('function play(item){'),playEnd=source.indexOf('\nfunction selectMode(',playStart);
+ assert.ok(stopStart>=0&&stopEnd>stopStart&&playStart>=0&&playEnd>playStart);
+ const first={url:'https://example.com/first.mp4',name:'first'},second={url:'https://example.com/second.mp4',name:'second'};
+ const timers=[],cleared=[],messages=[],video={pause(){},removeAttribute(){},load(){},play(){return Promise.resolve()},canPlayType(){return ''}};
+ const run=vm.runInNewContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(playStart,playEnd)+';play',{
+  epoch:0,playEpoch:0,startTimer:null,engine:null,video,catalog:[first,second],activeOrigins:['https://example.com'],URL,
+  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(id){cleared.push(id)},notice:t=>messages.push(t),window:{}
+ });
+ run(first);run(second);
+ assert.ok(cleared.includes(1));timers[0]();
+ assert.equal(video.src,second.url);video.onplaying();assert.ok(cleared.includes(2));
+ assert.equal(messages.at(-1),'second');
+});
