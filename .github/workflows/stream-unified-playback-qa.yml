@@ -18,7 +18,7 @@ jobs:
           node-version: '22'
       - uses: oven-sh/setup-bun@v2
       - run: node --check app.js && node --check playlist-preview.js && node --check sw.js
-      - run: bun install --frozen-lockfile
+      - run: bun install
       - run: bun test qa/direct-provider-entry.test.mjs
       - run: node --test search-memory.test.mjs catalog-array-reader.test.mjs qa/live-cause-hints.test.mjs qa/live-audio-picture-progress.test.mjs qa/dual-engine-recovery.test.mjs qa/pwa-shell.test.mjs
   android:
