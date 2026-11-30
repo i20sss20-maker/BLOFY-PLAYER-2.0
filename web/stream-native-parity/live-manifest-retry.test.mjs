@@ -292,7 +292,11 @@ test('delayed HLS retry discards obsolete viewer and defers offline, hidden or p
   const flags=[true,true,false,false,false,false];flags[i]=true;
   assert.equal(decide(...flags),'defer');
  }
- assert.equal((app.match(/deferHlsRetry\('/g)||[]).length,4);
+ // All five recovery routes must use the guarded scheduler, including a
+ // playlist sequence reset. Keep the route-specific checks, not just a count.
+ assert.deepEqual(Array.from(app.matchAll(/deferHlsRetry\('([^']+)'/g),m=>m[1]),
+  ['originTimer','originTimer','capacityTimer','originTimer','retryTimer']);
+ assert.match(app,/deferHlsRetry\('originTimer',liveSessionRetryDelay\(attempt,0\)/);
 });
 
 test('expired live segment does not jump a healthy playhead or seek during recovery',()=>{
