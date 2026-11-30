@@ -209,3 +209,18 @@ test('subtitle rescan discovers late source tracks without starting playback',()
  playback.engine.subtitleTrack=-1;S.play={engine:playback.engine};
  option.select();assert.equal(playback.engine.subtitleTrack,-1);
 });
+
+
+test('explicit channel choice cancels an outstanding remote preview timer',()=>{
+ const start=app.indexOf('function selectChannel('),end=app.indexOf('\nfunction decodeEpgField(',start);
+ assert.ok(start>=0&&end>start);
+ const cleared=[],started=[],state={selected:'old',previewFocusTimer:42};
+ const item={id:'chosen'};
+ const select=vm.runInNewContext(app.slice(start,end)+';selectChannel',{
+  S:state,findItem:()=>item,document:{querySelectorAll:()=>[],getElementById:()=>null},
+  clearTimeout:id=>cleared.push(id),loadShortEpg(){},beginPreview:i=>started.push(i)
+ });
+ select('chosen',true);
+ assert.deepEqual(cleared,[42]);assert.equal(state.previewFocusTimer,null);
+ assert.equal(state.selected,'chosen');assert.equal(started[0],item);
+});
