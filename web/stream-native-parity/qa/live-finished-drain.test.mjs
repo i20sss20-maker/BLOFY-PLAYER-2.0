@@ -335,3 +335,37 @@ test('subtitle sidecar command is opt-in, bounded to MKV and uses a single input
  assert.match(out.at(-1),/tracks-6\.mks$/);
  assert.equal(args.length,13);
 });
+
+
+test('absolute WebVTT cues are clipped to their chunk and unsafe markup is removed',()=>{
+ const a=source.indexOf('function vodCueSeconds('),b=source.indexOf('let subtitleReadBusy',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';clipVodCues');
+ const vtt='WEBVTT\n\n00:01.023 --> 00:03.023\nold\n\n00:23.023 --> 00:27.023\ncross\n\n00:28.023 --> 00:30.023\n<b>inside</b>\n\n00:47.023 --> 00:49.023\nend';
+ const cues=run(vtt,24,48);
+ assert.equal(cues.length,3);assert.equal(cues[0].start,24);assert.equal(cues[0].end,27.023);
+ assert.equal(cues[1].text,'inside');assert.equal(cues[2].end,48);
+ assert.equal(run(vtt,50,54).length,0);
+ assert.equal(run('x'.repeat(262145),24,48).length,0);
+});
+test('subtitle chunk access is authenticated, bounded, and never allocates a source',async()=>{
+ const a=source.indexOf('async function fullVodRequest('),b=source.indexOf('function fullVodSeekSelfTest(',a);
+ const map=new Map(),calls=[];
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodRequest',{
+  SECRET:'secret',secureEquals:(a,b)=>a===b,hlsSessions:map,vodKey:()=> 'test',
+  FULL_CHUNK_SEGMENTS:6,FULL_SEGMENT_SECONDS:4,
+  json:(status,value)=>({status,value}),
+  readFullVodCues:(session,first,ordinal)=>{calls.push({first,ordinal});return {status:session?200:404}},
+  mkdirSync(){throw Error('subtitle read cannot allocate a source')}
+ });
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'secret'};
+ const url=file=>new URL('http://worker/vodfull/movie/31/mkv/0/120/'+file);
+ const req={method:'GET',headers};
+ assert.equal((await run(req,url('subs-6-0.json'))).status,404);
+ assert.equal(map.size,0);
+ for(const invalid of ['subs-7-0.json','subs-30-0.json','subs-6-32.json'])assert.equal((await run(req,url(invalid))).status,400);
+ assert.equal((await run({...req,method:'POST'},url('subs-6-0.json'))).status,405);
+ assert.equal((await run({...req,headers:{get:()=>''}},url('subs-6-0.json'))).status,403);
+ map.set('test',{stopped:false});
+ assert.equal((await run(req,url('subs-6-1.json'))).status,200);
+ assert.equal(calls.length,2);assert.equal(calls[1].ordinal,1);assert.equal(map.size,1)
+});
