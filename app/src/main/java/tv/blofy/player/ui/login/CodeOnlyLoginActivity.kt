@@ -251,6 +251,26 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         languageButton.nextFocusUpId = submitButton.id
         languageButton.nextFocusDownId = externalButton.id
         externalButton.nextFocusUpId = languageButton.id
+        val m3uButton = Button(this).apply {
+            id = View.generateViewId()
+            text = "M3U"
+            isAllCaps = false
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
+            }
+        }
+        panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        externalButton.nextFocusDownId = m3uButton.id
+        m3uButton.nextFocusUpId = externalButton.id
         if (intent.getBooleanExtra("choose_source", false) && StreamCodeSession.isClaimed(this)) {
             val savedCode = Button(this).apply {
                 id = View.generateViewId()
@@ -266,8 +286,8 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 setOnClickListener { if (!busy) restoreSession() }
             }
             panel.addView(savedCode, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-            externalButton.nextFocusDownId = savedCode.id
-            savedCode.nextFocusUpId = externalButton.id
+            m3uButton.nextFocusDownId = savedCode.id
+            savedCode.nextFocusUpId = m3uButton.id
         }
 
         codeInput.nextFocusDownId = submitButton.id
