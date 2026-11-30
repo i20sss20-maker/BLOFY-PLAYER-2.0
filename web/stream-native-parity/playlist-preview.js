@@ -4,7 +4,7 @@ const form=$('playlist-form'),video=$('playlist-video'),status=$('playlist-statu
 let catalog=[],shown=0,engine=null,request=null,startTimer=null,epoch=0,playEpoch=0,policy=[],activeOrigins=[],userOrigin=false,mode='m3u';
 function notice(text){status.textContent=text}
 function stop(){playEpoch++;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}video.onerror=video.onplaying=null;if(engine){try{engine.destroy()}catch{}engine=null}video.pause();video.removeAttribute('src');video.load();video.hidden=true}
-function clear(){epoch++;if(request)request.abort();request=null;stop();catalog=[];activeOrigins=[];shown=0;items.replaceChildren();group.replaceChildren();query.value='';$('playlist-url').value='';$('external-password').value='';$('external-username').value='';$('playlist-controls').hidden=true;more.hidden=true;$('playlist-load').disabled=false}
+function clear(){epoch++;if(request)request.abort();request=null;stop();catalog=[];activeOrigins=[];shown=0;items.replaceChildren();group.replaceChildren();query.value='';$('playlist-url').value='';$('external-password').value='';$('external-username').value='';$('external-host').value='';$('playlist-controls').hidden=true;more.hidden=true;$('playlist-load').disabled=!policy.length&&!userOrigin}
 function options(){group.replaceChildren();group.add(new Option('الكل',''));const names=Array.from(new Set(catalog.map(x=>x.group).filter(Boolean))).sort((a,b)=>a.localeCompare(b,'ar'));for(const name of names)group.add(new Option(name,name))}
 function render(reset){
  if(reset){shown=0;items.replaceChildren()}
@@ -13,6 +13,11 @@ function render(reset){
  for(const item of filtered.slice(shown,shown+100)){const b=document.createElement('button');b.type='button';b.className='btn secondary playlist-item';b.textContent=item.name;b.onclick=()=>play(item);items.appendChild(b)}
  shown=Math.min(shown+100,filtered.length);more.hidden=shown>=filtered.length;
 }
+function preferNativeHls(video,ua,touchPoints,mse){
+ if(!video.canPlayType||!video.canPlayType('application/vnd.apple.mpegurl'))return false;
+ const agent=String(ua||'');
+ return /iPhone|iPad|iPod|VIDAA|Hisense|Toshiba|SRAF\//i.test(agent)||(/Macintosh/i.test(agent)&&Number(touchPoints)>1)||(/Safari/i.test(agent)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(agent))||!mse;
+}
 function play(item){
  if(!catalog.includes(item))return;
  stop();video.hidden=false;notice('جار التشغيل…');
@@ -20,7 +25,7 @@ function play(item){
  function current(){return generation===epoch&&playGeneration===playEpoch}
  function failed(){if(!current())return;stop();notice('تعذر تشغيل هذا المصدر في المتصفح. تحقق من دعم HTTPS وCORS والترميز.')}
  function ready(){if(!current())return;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}notice(item.name)}
- function gesture(){if(!current())return;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}notice('اضغط تشغيل لبدء المشاهدة.')}
+ function gesture(error){if(!current())return;if(error&&error.name!=='NotAllowedError'){failed();return}if(startTimer!==null){clearTimeout(startTimer);startTimer=null}notice('اضغط تشغيل لبدء المشاهدة.')}
  video.onerror=failed;
  video.onplaying=ready;
  startTimer=setTimeout(failed,25000);
@@ -28,7 +33,7 @@ function play(item){
  if(!activeOrigins.includes(url.origin)){failed();return}
  // HLS.js requests are additionally restricted by CSP to approved origins.
  // No custom provider cookies, headers, credentials or server proxy.
- if(/\.m3u8$/i.test(url.pathname)&&!video.canPlayType('application/vnd.apple.mpegurl')&&window.Hls&&window.Hls.isSupported()){
+ if(/\.m3u8$/i.test(url.pathname)&&!preferNativeHls(video,window.navigator&&window.navigator.userAgent,window.navigator&&window.navigator.maxTouchPoints,!!window.MediaSource)&&window.Hls&&window.Hls.isSupported()){
   const allowed=new Set(activeOrigins);
   engine=new window.Hls({enableWorker:true,xhrSetup(xhr,target){try{if(!allowed.has(new URL(target).origin))throw Error('origin_denied');xhr.withCredentials=false}catch{ xhr.abort();throw Error('origin_denied') }}});
   engine.on(window.Hls.Events.ERROR,(_,event)=>{if(event.fatal)failed()});
