@@ -32,6 +32,7 @@ class PlaybackSessionReleaseTest {
         var releases = 0
         var prepares = 0
         var playReady = false
+        var playbackState = Player.STATE_IDLE
         var releaseError = false
         var throwOnRelease = false
         val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
@@ -39,10 +40,10 @@ class PlaybackSessionReleaseTest {
                 "addListener" -> { listener = args!![0] as Player.Listener; Unit }
                 "getCurrentMediaItem" -> MediaItem.fromUri("https://example.test/live/u/p/1.ts")
                 "getCurrentPosition" -> 0L
-                "getPlaybackState" -> Player.STATE_IDLE
+                "getPlaybackState" -> playbackState
                 "getPlayWhenReady" -> playReady
                 "getVideoFormat" -> null
-                "prepare" -> { prepares++; Unit }
+                "prepare" -> { prepares++; playbackState = Player.STATE_BUFFERING; Unit }
                 "release" -> { releases++; if (releaseError) timeout(ExoTimeoutException.TIMEOUT_OPERATION_RELEASE); if (throwOnRelease) error("release failed"); Unit }
                 "setPlayWhenReady" -> { playReady = args!![0] as Boolean; Unit }
                 "setAudioAttributes", "stop", "setMediaItem" -> Unit
@@ -132,6 +133,7 @@ class PlaybackSessionReleaseTest {
         try {
             session.play("https://example.test/live/u/p/1.ts")
             assertEquals(1, fake.prepares)
+            fake.playbackState = Player.STATE_ENDED
             fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
             shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
             assertEquals(2, fake.prepares)
@@ -144,6 +146,7 @@ class PlaybackSessionReleaseTest {
         try {
             session.play("https://example.test/live/u/p/1.ts")
             fake.playReady = false
+            fake.playbackState = Player.STATE_ENDED
             fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
             shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
             assertEquals(1, fake.prepares)
@@ -154,11 +157,42 @@ class PlaybackSessionReleaseTest {
         val fake = FakePlayer()
         val session = session(fake)
         session.play("https://example.test/live/u/p/1.ts")
-        fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        fake.playbackState = Player.STATE_ENDED
+            fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
         session.release()
         shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
         assertEquals(1, fake.prepares)
         assertEquals(1, fake.releases)
+    }
+
+    @Test fun pendingCleanEndClearsOnPauseAndReschedulesWhenResumed() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.playbackState = Player.STATE_ENDED
+            fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+            fake.playReady = false
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+            fake.playReady = true
+            fake.listener.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(2, fake.prepares)
+        } finally { session.release() }
+    }
+
+    @Test fun obsoleteCleanEndRetryNeverRestartsAnAlreadyRecoveredPlayer() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.playbackState = Player.STATE_ENDED
+            fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+            fake.playbackState = Player.STATE_READY
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+        } finally { session.release() }
     }
 
     @Test fun duplicateCloseDetachesAndReleasesOnlyOnce() {
