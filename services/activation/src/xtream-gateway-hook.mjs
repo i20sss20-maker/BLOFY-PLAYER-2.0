@@ -1654,6 +1654,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
             timeoutMs: headerTimeoutMs, headers, signal: controller.signal
           });
         } finally { clearTimeout(timer); }
+        if(client.signal.aborted||viewerGone())return;
         if (!(response.ok || response.status === 206)) {
           // An independent relay may surface provider 404 as outer HTTP 502.
           // Do not retry that same unavailable file or count it as a transient
@@ -1755,7 +1756,8 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
           }
           if (retryable && transientRetried < (kind==='live'?2:1) && attempt < maxAttempts) {
             transientRetried++;
-            if(!(await waitXtreamMediaRetry({attempt,signal:client.signal})))return;
+            controller.abort();
+            if(viewerGone()||!(await waitXtreamMediaRetry({attempt,signal:client.signal})))return;
             continue;
           }
           // The authenticated STREAM relay may envelope a provider 404 as
@@ -2054,6 +2056,18 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
           route:usingIndependentRelay?'independent_relay':'direct',
           vodResume:kind==='live'?null:vodResumeEvidence
         }));
+        // Abort a failed prestart attempt before waiting or issuing a relay
+        // ticket. Keeping its socket alive during backoff can occupy a source
+        // slot even though the viewer has received no playable bytes.
+        if(!res.headersSent){
+          controller.abort();
+          if(reader){
+            try{await reader.cancel()}catch{}
+            try{reader.releaseLock()}catch{}
+            reader=null;
+          }
+          if(client.signal.aborted||viewerGone())return;
+        }
         // Switch egress ONLY if the original connection failed before
         // headers/media; never on a provider 403/404/456 or after bytes begin.
         // Existing working playback remains on its original direct route.
