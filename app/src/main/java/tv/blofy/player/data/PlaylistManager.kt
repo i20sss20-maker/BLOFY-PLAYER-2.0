@@ -41,6 +41,16 @@ class PlaylistManager(
         onSectionComplete: suspend (String) -> Unit = {},
         onProgress: suspend (PlaylistSyncProgress) -> Unit = {}
     ): PlaylistSyncResult {
+        if (provider.providerType.equals("m3u", true)) {
+            onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1))
+            val catalog = ExternalM3uCatalog.load(provider)
+            currentCoroutineContext().ensureActive()
+            val flags = PreviousStreamFlags(dao.persistedStreamFlags(provider.id, "live") +
+                dao.persistedStreamFlags(provider.id, "movie"))
+            dao.replaceM3uCatalog(provider.id, catalog.categories, flags.applyTo(catalog.streams), emptyList())
+            onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, 100))
+            return PlaylistSyncResult(catalog.streams.size)
+        }
         require(provider.providerType.equals("xtream", true)) { "Xtream provider required" }
         require((BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST && provider.username.isEmpty() && provider.password.isEmpty()) ||
             (provider.username.isNotBlank() && provider.password.isNotBlank())) {
