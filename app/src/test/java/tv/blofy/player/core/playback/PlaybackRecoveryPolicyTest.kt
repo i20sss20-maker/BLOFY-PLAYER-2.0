@@ -78,4 +78,15 @@ class PlaybackRecoveryPolicyTest {
         assertNull(selection.externalId("code", "code"))
         assertEquals("external", selection.externalId("external", "code"))
     }
+
+    @Test fun explicitHlsVodDoesNotDependOnLiveFormatPreference() {
+        val ts = tv.blofy.player.core.provider.LiveFormat.TS
+        val hls = tv.blofy.player.core.provider.LiveFormat.HLS
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("movie", ts, "https://source.example/movie/index.m3u8?token=fixture"))
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("episode", ts, "https://source.example/series/index.M3U8"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("movie", hls, "https://source.example/movie/7.mp4"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("movie", hls, "https://source.example/movie/7"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("live", hls, "https://source.example/live/7.ts"))
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("live", hls, "https://source.example/live/7"))
+    }
 }
