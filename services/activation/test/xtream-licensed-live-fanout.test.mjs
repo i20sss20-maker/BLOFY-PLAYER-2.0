@@ -338,3 +338,83 @@ test('explicit pending handoff retries the same pinned relay exactly once',async
  await run(req,res,ticket,()=>{});
  assert.deepEqual(calls,[ticket,ticket]);assert.equal(res.status,503);
 });
+
+
+test('shared live records terminal events even when pipeline already destroyed the response',async()=>{
+ const gateway=await readFile(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+ const fn=gateway.slice(gateway.indexOf('async function proxySharedLiveTicket('),gateway.indexOf('async function proxyMedia('));
+ const ticket='https://media2.blofyplayer.com/relay/'+'a'.repeat(48);
+ for(const scenario of ['upstream_or_proxy_failure','explicit_client_abort','clean_eof']){
+  const calls=[],events=[];
+  const req={once(){},off(){},aborted:false};
+  const res={once(){},off(){},destroyed:false,headersSent:false,writableEnded:false,
+   writeHead(){this.headersSent=true},destroy(){this.destroyed=true}};
+  const run=new Function('fetch','text','pipeline','Readable','isConfiguredRelayTicket','waitSharedLiveHandoff',fn+'\nreturn proxySharedLiveTicket;')(
+   async url=>{calls.push(String(url));return new Response(new Uint8Array(188),{status:200,headers:{'content-type':'video/mp2t'}})},
+   ()=>{throw Error('unexpected replacement response')},async()=>{
+    if(scenario==='clean_eof'){res.writableEnded=true;return;}
+    req.aborted=scenario==='explicit_client_abort';res.destroyed=true;
+    throw Error('synthetic pipeline interruption');
+   },{fromWeb:x=>x},url=>String(url)===ticket,async()=>false);
+  await run(req,res,ticket,(phase,details)=>events.push({phase,...details}));
+  assert.deepEqual(calls,[ticket],'no reconnect or direct fallback');
+  assert.deepEqual(events.map(x=>x.phase),['started',scenario==='clean_eof'?'ended':scenario==='explicit_client_abort'?'client_closed':'interrupted']);
+  const final=events[1];
+  assert.equal(final.reason,scenario==='clean_eof'?'upstream_stream_ended':scenario==='explicit_client_abort'?'client_or_proxy_closed':'licensed_fanout_unavailable');
+  assert.ok(Number.isFinite(final.durationMs)&&final.durationMs>=0);
+ }
+});
+
+
+test('disconnected viewer never opens a new source after asynchronous ingress acquisition',async()=>{
+ const gateway=await readFile(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+ const start=gateway.indexOf('async function proxyMedia(');
+ const end=gateway.indexOf('// Per-request ACL on every HLS',start);
+ const fn=gateway.slice(start,end);
+ for(const scenario of ['before_auth','during_auth','during_ingress']){
+  let auth=0,holds=0,releases=0;
+  const req={method:'GET',aborted:scenario==='before_auth'};
+  const res={destroyed:false,writableEnded:false};
+  const dependencies={
+   requirePublicBudget:()=>true,
+   authenticate:async()=>{auth++;if(scenario==='during_auth')res.destroyed=true;return {id:'fixture',source_id:'fixture'}},
+   gatewayItemById:async()=>({server_enabled:true,server_id:'fixture',source_id:'1',container_extension:'ts'}),
+   distributorCatalog:{forAccount:async()=>({}),isHidden:async()=>false},
+   enterLegacyIngress:async()=>{holds++;res.destroyed=true;return {ok:true,close:async()=>{releases++;return true}}},
+   process:{env:{}}
+  };
+  const run=new Function(...Object.keys(dependencies),fn+'\nreturn proxyMedia;')(...Object.values(dependencies));
+  await run(req,res,'live','fixture','fixture','1','ts');
+  assert.equal(auth,scenario==='before_auth'?0:1);
+  assert.equal(holds,scenario==='during_ingress'?1:0);
+  assert.equal(releases,holds,'a granted ingress hold must be released exactly once');
+ }
+});
+
+
+test('failed direct prestart closes source attempt before retry backoff',async()=>{
+ const gateway=await readFile(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+ const start=gateway.indexOf('async function proxyMedia(');
+ const end=gateway.indexOf('// Per-request ACL on every HLS',start);
+ const fn=gateway.slice(start,end);
+ let attemptSignal,attempts=0,waits=0,releases=0;
+ const req={method:'GET',headers:{},once(){},off(){},aborted:false};
+ const res={once(){},off(){},destroyed:false,writableEnded:false,headersSent:false};
+ const dependencies={
+  requirePublicBudget:()=>true,authenticate:async()=>({id:'fixture',source_id:'fixture'}),
+  gatewayItemById:async()=>({server_enabled:true,server_id:'fixture',source_id:'1',container_extension:'ts'}),
+  distributorCatalog:{forAccount:async()=>({}),isHidden:async()=>false},
+  enterLegacyIngress:async()=>({ok:true,close:async()=>{releases++;return true}}),
+  process:{env:{}},mediaRegistryKey:()=>null,mediaDenialCooldown:{active:()=>null},
+  mediaUpstreamUrl:()=>new URL('https://example.invalid/fixture.ts'),
+  permittedLicensedLiveFanout:()=>false,relayEligible:()=>false,shouldUseIndependentSourceMedia:()=>false,
+  firstByteXtreamRange:()=>false,shouldFallbackIndependentVod:()=>false,shouldCompareRelay404Direct:()=>false,
+  checkedFetch:async(_url,options)=>{attempts++;attemptSignal=options.signal;throw Error('fixture connection failed')},
+  safeXtreamTransportCategory:()=> 'xtream_transport_connection_reset',
+  waitXtreamMediaRetry:async()=>{waits++;assert.equal(attemptSignal.aborted,true);return false},
+  console:{warn(){},info(){}}
+ };
+ const run=new Function(...Object.keys(dependencies),fn+'\nreturn proxyMedia;')(...Object.values(dependencies));
+ await run(req,res,'live','fixture','fixture','1','ts');
+ assert.equal(attempts,1);assert.equal(waits,1);assert.equal(releases,1);
+});
