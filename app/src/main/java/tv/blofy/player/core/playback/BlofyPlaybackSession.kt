@@ -56,6 +56,9 @@ class BlofyPlaybackSession(
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
     private var liveQuickEnds = 0
     private var liveEndRecoveryPending = false
+    private var liveAttemptFirstFrame = false
+    private var livePlayingSinceMs: Long? = null
+    private var livePlayedMs = 0L
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
     private val fallbackState = PlaybackFallbackState()
@@ -85,29 +88,24 @@ class BlofyPlaybackSession(
                         resetLiveStallTimer(keepPosition = true)
                         if (!contentKind.isLiveContent()) seekRecoveryGeneration++
                     }
-                    // A live TS response that ends cleanly is still LIVE content:
-                    // Media3 reports ENDED, not a network error, and would leave
-                    // the TV stopped until the viewer manually reopens the channel.
-                    if (playbackState == Player.STATE_ENDED && contentKind.isLiveContent() &&
-                        playWhenReady && currentMediaItem != null && !liveEndRecoveryPending) {
-                        val elapsed = (SystemClock.elapsedRealtime() - playStartedAtMs).coerceAtLeast(0L)
-                        val plan = LiveCleanEndRecoveryPolicy.next(elapsed, liveQuickEnds)
-                        if (plan == null) {
-                            val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
-                            if (failedUrl.isNotBlank()) onTerminalError?.invoke(failedUrl)
-                        } else {
-                            liveQuickEnds = plan.quickEnds
-                            liveEndRecoveryPending = true
-                            val generation = liveRecoveryGeneration
-                            val item = currentMediaItem
-                            retryHandler.postDelayed({
-                                if (!closing && generation == liveRecoveryGeneration &&
-                                    currentMediaItem == item && playWhenReady) {
-                                    liveEndRecoveryPending = false
-                                    retrySameUrl()
-                                }
-                            }, plan.delayMs)
-                        }
+                    if (playbackState == Player.STATE_ENDED) scheduleLiveCleanEnd()
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (closing || !contentKind.isLiveContent()) return
+                    if (playWhenReady && player.playbackState == Player.STATE_ENDED) {
+                        scheduleLiveCleanEnd()
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (closing || !contentKind.isLiveContent()) return
+                    val now = SystemClock.elapsedRealtime()
+                    if (isPlaying) {
+                        if (livePlayingSinceMs == null) livePlayingSinceMs = now
+                    } else {
+                        livePlayingSinceMs?.let { livePlayedMs += (now - it).coerceAtLeast(0L) }
+                        livePlayingSinceMs = null
                     }
                 }
 
@@ -125,6 +123,7 @@ class BlofyPlaybackSession(
                 override fun onRenderedFirstFrame() {
                     if (closing) return
                     automaticRetries = 0
+                    liveAttemptFirstFrame = true
                     if (!firstFrameRecorded) {
                         metric?.let {
                             val updated = PlaybackDiagnostics.firstFrame(it)
@@ -241,6 +240,35 @@ class BlofyPlaybackSession(
             })
         }
 
+    private fun resetLiveAttempt() {
+        liveAttemptFirstFrame = false
+        livePlayingSinceMs = null
+        livePlayedMs = 0L
+    }
+
+    private fun scheduleLiveCleanEnd() {
+        if (closing || !contentKind.isLiveContent() || !player.playWhenReady || liveEndRecoveryPending) return
+        val item = player.currentMediaItem ?: return
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = livePlayedMs + (livePlayingSinceMs?.let { (now - it).coerceAtLeast(0L) } ?: 0L)
+        val plan = LiveCleanEndRecoveryPolicy.next(elapsed, liveQuickEnds)
+        if (plan == null) {
+            val failedUrl = item.localConfiguration?.uri?.toString().orEmpty()
+            if (failedUrl.isNotBlank()) onTerminalError?.invoke(failedUrl)
+            return
+        }
+        liveEndRecoveryPending = true
+        val generation = liveRecoveryGeneration
+        retryHandler.postDelayed({
+            if (closing || generation != liveRecoveryGeneration) return@postDelayed
+            // Always release the pending latch, including if the user paused.
+            liveEndRecoveryPending = false
+            if (player.currentMediaItem != item || !player.playWhenReady || player.playbackState != Player.STATE_ENDED) return@postDelayed
+            liveQuickEnds = plan.quickEnds
+            retrySameUrl()
+        }, plan.delayMs)
+    }
+
     fun play(url: String, resumeMs: Long = 0L, fallbackUrl: String? = null, fallbackUrls: List<String> = emptyList()) {
         if (closing) return
         retryHandler.removeCallbacksAndMessages(null)
@@ -267,6 +295,7 @@ class BlofyPlaybackSession(
         resumeFallbackUrls = (listOf(url) + fallbackUrls + listOfNotNull(fallbackUrl)).distinct()
         fallbackState.begin(preferredUrl, fallbackUrl, listOf(url) + fallbackUrls)
         firstFrameRecorded = false
+        resetLiveAttempt()
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric = PlaybackDiagnostics.begin(profile.providerKey, contentKind, preferredUrl)
         val item = mediaItem(preferredUrl)
@@ -287,6 +316,7 @@ class BlofyPlaybackSession(
         // A stalled seek may report zero or the old position until buffering recovers.
         val position = (resumePositionMs ?: player.currentPosition).coerceAtLeast(0L)
         seekRecoveryGeneration++
+        resetLiveAttempt()
         resetLiveStallTimer(keepPosition = false)
         playStartedAtMs = SystemClock.elapsedRealtime()
         liveStallTerminalReported = false
@@ -330,7 +360,7 @@ class BlofyPlaybackSession(
         // stream that has rendered even one frame. Cap recovery per channel.
         val hasVideoTrack = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
         if (player.playbackState == Player.STATE_READY &&
-            !firstFrameRecorded && hasVideoTrack &&
+            !liveAttemptFirstFrame && hasVideoTrack &&
             now - playStartedAtMs >= LIVE_FIRST_FRAME_TIMEOUT_MS &&
             noFirstFrameRecoveries < MAX_NO_FIRST_FRAME_RECOVERIES
         ) {
@@ -346,7 +376,7 @@ class BlofyPlaybackSession(
             return
         }
         if (player.playbackState == Player.STATE_READY &&
-            !firstFrameRecorded && hasVideoTrack &&
+            !liveAttemptFirstFrame && hasVideoTrack &&
             now - playStartedAtMs >= LIVE_FIRST_FRAME_TIMEOUT_MS &&
             noFirstFrameRecoveries == MAX_NO_FIRST_FRAME_RECOVERIES
         ) {
@@ -374,7 +404,8 @@ class BlofyPlaybackSession(
         if (liveStallStartedAtMs == 0L) liveStallStartedAtMs = now
 
         val stalledForMs = now - liveStallStartedAtMs
-        val recoveryCooldownPassed = now - lastLiveStallRecoveryAtMs >= LIVE_STALL_RECOVERY_COOLDOWN_MS
+        val recoveryCooldownPassed = lastLiveStallRecoveryAtMs == 0L ||
+            now - lastLiveStallRecoveryAtMs >= LIVE_STALL_RECOVERY_COOLDOWN_MS
         if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS &&
             liveStallRecoveries >= MAX_LIVE_STALL_RECOVERIES_PER_ITEM &&
             !liveStallTerminalReported
@@ -418,6 +449,7 @@ class BlofyPlaybackSession(
         // A new route needs its own stall window, not the old host's one-minute cooldown.
         lastLiveStallRecoveryAtMs = 0L
         firstFrameRecorded = false
+        resetLiveAttempt()
         playStartedAtMs = SystemClock.elapsedRealtime()
         resetLiveStallTimer(keepPosition = false)
         metric?.let { PlaybackDiagnostics.finish(it) }
