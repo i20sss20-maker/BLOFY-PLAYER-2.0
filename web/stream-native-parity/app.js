@@ -4682,13 +4682,14 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   if(native)for(var i=0;i<native.length;i++)if(native[i].kind==='subtitles'||native[i].kind==='captions')list.push(native[i]);
   var options=[{name:'إيقاف الترجمة',selected:(!subs.length||engine.subtitleTrack===-1)&&list.every(function(track){return track.mode!=='showing'}),select:function(){subtitleGeneration++;disableSubtitles()}}];
   // HLS.js manages its own subtitle tracks. Native textTracks may include
-  // duplicate generated tracks; prefer the HLS API for those tracks.
+  // duplicate generated subtitle tracks; prefer the HLS API for those tracks.
+  // Keep independent in-band native closed captions and local subtitle files.
   for(var k=0;k<subs.length;k++)(function(track,index){
    options.push({name:subtitleTrackLabel(track.name,track.lang,index),selected:engine.subtitleTrack===index&&engine.subtitleDisplay!==false,
     select:function(){if(S.playerView!==state||!S.play||S.play.engine!==engine||!engine.subtitleTracks||engine.subtitleTracks[index]!==track)return;subtitleGeneration++;disableSubtitles();engine.subtitleTrack=index;engine.subtitleDisplay=true}})
   })(subs[k],k);
   for(var j=0;j<list.length;j++)(function(track,index){
-   if(subs.length&&(!localSubtitle||track!==localSubtitle.element.track))return;
+   if(subs.length&&track.kind!=='captions'&&(!localSubtitle||track!==localSubtitle.element.track))return;
    options.push({name:subtitleTrackLabel(track.label,track.language,index),selected:track.mode==='showing',
     select:function(){if(S.playerView!==state||!video.textTracks||Array.prototype.indexOf.call(video.textTracks,track)<0)return;subtitleGeneration++;disableSubtitles();track.mode='showing'}})
   })(list[j],j);
