@@ -2,11 +2,14 @@ name: STREAM V5 isolated Android recovery QA
 on:
   push:
     branches: [qa/stream-android-live-recovery-v5-20261130]
+  pull_request:
+    branches: [qa/stream-5605-verification-base-20261130]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   android:
+    if: github.event_name != 'pull_request' || github.head_ref == 'qa/stream-android-live-recovery-v5-20261130'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
