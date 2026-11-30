@@ -1403,8 +1403,10 @@ async function proxySharedLiveTicket(req,res,destination,observe){
 }
 
 async function proxyMedia(req, res, kind, username, password, gatewayId, requestedExtension, authorizedAccount=null) {
-  if (!requirePublicBudget(req, res)) return;
+  const viewerGone=()=>req.aborted===true||res.destroyed===true||res.writableEnded===true;
+  if(viewerGone()||!requirePublicBudget(req, res))return;
   const account = await authenticate(username, password, { touch: false }) || authorizedAccount;
+  if(viewerGone())return;
   if (!account) {
     // A rejected BLOFY account is not an upstream media 403/404.
     if(req.method!=='HEAD')recordXtreamPlayback({kind,phase:'failed',itemId:gatewayId,reason:'gateway_auth_denied'});
@@ -1435,6 +1437,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       kind,phase:'failed',itemId:gatewayId,reason:'merchant_catalog_hidden'});
     return text(res,404,'Stream not found');
   }
+  if(viewerGone())return;
   // Default-disabled, exact-account TS canary. Preserve existing URL and auth.
   if(process.env.BLOFY_ENGINE_GATEWAY_TS_CANARY==='1'&&kind==='live'&&
      account.id===process.env.BLOFY_LINODE_MEDIA_TEST_ACCOUNT_ID&&
@@ -1458,11 +1461,16 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
         return {ok:true,accountQuota:Number(a.max_connections),authorizedUntil:new Date(a.expires_at).toISOString()};
       }
     });
+    if(viewerGone())return;
     if(await route(req,res,{account,row,kind,extension:requestedExtension||extension}))return;
   }
+  if(viewerGone())return;
   const ingress=await enterLegacyIngress(row.server_id);
   if(!ingress.ok)return text(res,503,'Source temporarily unavailable','text/plain; charset=utf-8',{'retry-after':'5','cache-control':'no-store'});
   try {
+  // Always release the acquired ingress hold, even if the viewer disconnected
+  // while the asynchronous reservation was being acquired.
+  if(viewerGone())return;
   // A media client's requested filename extension might be guessed. Movies and
   // episodes use the authoritative extension stored at import time, not a guess.
   // Live streams may choose TS or HLS when the source supports those formats.
@@ -1511,6 +1519,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
         accountId:account.id,gatewayId,sourceName:row.source_name
       })))){
     try{
+      if(viewerGone())return;
       const destination=await issueStreamRelayGrant({routingSourceId:row.server_id,
         sourceUrl:upstream.href,kind,sharedLive:true,
         requireSharedLive:true,licensedCdnRedirect:true,
@@ -1526,6 +1535,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       if(process.env.BLOFY_ENGINE_RELAY_HOLDS==='1'&&isConfiguredRelayTicket(destination)){
         if(!await ingress.close())return text(res,503,'Source temporarily unavailable','text/plain; charset=utf-8',{'retry-after':'5'});
       }
+      if(viewerGone())return;
       observe('shared_grant'); // capability issued, not proven playback
       return await proxySharedLiveTicket(req,res,destination,observe);
     }catch{
@@ -1538,6 +1548,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
   // Optional one-account canary: transfer the data plane to the isolated
   // Railway project. Authentication, catalog restrictions, source selection
   // and subscriber expiry stay checked here first. Disabled by default.
+  if(viewerGone())return;
   if(relayEligible({accountId:account.id,kind,extension:mediaExtension})){
     try{
       const destination=await issueStreamRelayGrant({routingSourceId:row.server_id,
@@ -1547,6 +1558,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
         // branch above, which requires actual upstream restream rights.
         sharedLive:false
       });
+      if(viewerGone())return;
       res.writeHead(307,{'location':destination,'cache-control':'no-store',
         'referrer-policy':'no-referrer','x-content-type-options':'nosniff'});
       return res.end();
@@ -1556,6 +1568,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       console.warn('BLOFY_STREAM_RELAY_CANARY_FALLBACK',{kind,reason:'relay_unavailable'});
     }
   }
+  if(viewerGone())return;
   let mediaFetchTarget=upstream;
   let directSourceTarget=upstream;
   let usingIndependentRelay=false;
@@ -1622,8 +1635,10 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
   let noRangeRetried=false, transientRetried=0,extensionRefreshTried=false,
     fallbackTried=false,directCompareTried=false;
   try {
+    // The close event may already have fired before the listeners existed.
+    if(viewerGone())abort();
     for (let attempt=1;attempt<=maxAttempts;attempt++) {
-      if (client.signal.aborted) return;
+      if (client.signal.aborted||viewerGone()) return;
       const controller = new AbortController();
       const cancel = () => controller.abort();
       client.signal.addEventListener('abort', cancel, { once: true });
