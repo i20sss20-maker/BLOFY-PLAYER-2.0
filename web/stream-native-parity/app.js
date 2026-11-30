@@ -2251,6 +2251,13 @@ function liveTransientRetryMs(attempt){
  var n=Math.max(1,Math.min(3,Math.floor(Number(attempt)||1)));
  return [0,950,1800,3600][n]
 }
+// Match the Android device-aware memory budget without changing HLS live
+// sync distance. These are HLS.js buffer targets, not hard browser RAM caps.
+function liveHlsBufferBudget(ua,memoryGb){
+ var constrained=(Number(memoryGb)>0&&Number(memoryGb)<=2)||
+  /VIDAA|Hisense|SRAF\/|SmartTV|Tizen|WebOS|Web0S|Android 9(?:[;.) ]|$)/i.test(String(ua||''));
+ return constrained?{forward:28,back:12,bytes:16*1024*1024}:{forward:35,back:20,bytes:32*1024*1024}
+}
 function hlsRemuxWorkerSupported(){
  // MPEG-TS remuxing can block scrolling and remote response on desktop.
  // Keep legacy VIDAA/Android TV on the known main-thread compatibility path.
@@ -2842,7 +2849,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    status('تعذر تحميل مشغّل HLS أو المتصفح لا يدعم MSE.');return
   }
   try{
-   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:35,maxBufferHole:1.5,maxLiveSyncPlaybackRate:1,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});record.engine=engine;
+   var budget=liveHlsBufferBudget(navigator.userAgent,navigator.deviceMemory);
+   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:budget.forward,maxMaxBufferLength:budget.forward,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxBufferHole:1.5,maxLiveSyncPlaybackRate:1,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});record.engine=engine;
    engine.on(window.Hls.Events.MANIFEST_PARSED,function(){if(!alive())return;try{var p=video.play();if(p&&p.catch)p.catch(function(){status('اضغط تشغيل ▶')})}catch(e){}});
    // Network and decoder are separate signals. If HLS fragments arrive while
    // actual decoded frames remain frozen, the report can flag a TV decoder
