@@ -1945,7 +1945,7 @@ function settingsScreen(){
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
- '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
+ '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1-r2</p></div>');
  var switchButton=document.getElementById('switch-saved-login');
  api('GET','/api/login-modes',null,function(st,data){
   if(st!==200||!data||data.savedLogins!==true||!switchButton.isConnected)return;
@@ -1971,7 +1971,7 @@ function settingsScreen(){
   // Bypass a restored WebKit document with a fresh navigation. Never clear
   // localStorage, cookies, account data, or caches belonging to other apps.
   var target=new URL('/',window.location.origin);
-  target.searchParams.set('shell','56.0.5-rc1');
+  target.searchParams.set('shell','56.0.5-rc1-r2');
   target.searchParams.set('refresh',String(Date.now()));
   try{window.location.replace(target.href)}catch(e){window.location.reload()}
  };
@@ -3034,6 +3034,13 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     setCompatibility(force,false,forceUltra)
   }
  }
+ function finishFailedPreview(message){
+  if(!preview||!alive())return;
+  status(message);
+  // Retire only this viewer's failed SID and clear every recovery timer.
+  // The existing serialized STOP guard gates the next preview.
+  stopPlayback(true)
+ }
  function recoverConnection(){
   if(!alive()||record.reconnecting)return;
   var owner=!preview&&S.playerView;
@@ -3048,7 +3055,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
   if(preview){
    if(S.route!=='live'||String(S.selected)!==String(id)||!video.isConnected)return;
    if(record.recoveryAttempt>=2){
-    status('المعاينة توقفت بعد محاولات الاستعادة؛ افتح القناة أو اخترها مجددًا.');
+    finishFailedPreview('المعاينة توقفت بعد محاولات الاستعادة؛ افتح القناة أو اخترها مجددًا.');
     return
    }
    record.reconnecting=true;
@@ -3358,7 +3365,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
       if(preview)status('تعذر التحقق من صلاحية تشغيل القناة.');else playerStatus('تعذر التحقق من صلاحية تشغيل القناة.',true);return
      }
      if(response.status===404||response.status===503&&failure&&liveSessionTerminalReason(failure.error)){
-      if((record.recoveryAttempt||0)>=4){if(preview)status('انتهت جلسة المعاينة.');else playerStatus('انتهت جلسة البث. أعد المحاولة.',true);return}
+      if((record.recoveryAttempt||0)>=4){if(preview)finishFailedPreview('انتهت جلسة المعاينة.');else playerStatus('انتهت جلسة البث. أعد المحاولة.',true);return}
       // A retired session cannot be revived. Start a new SID using the
       // existing serialized STOP path after the server's cooldown.
       record.originTimer=setTimeout(function(){
@@ -3374,7 +3381,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      record.admissionAbort=null;
      if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
      if(admissionAttempt>=5){
-      if(preview)status('القناة غير متاحة حاليًا.');else playerStatus('القناة غير متاحة حاليًا. أعد المحاولة.',true);return
+      if(preview)finishFailedPreview('القناة غير متاحة حاليًا.');else playerStatus('القناة غير متاحة حاليًا. أعد المحاولة.',true);return
      }
      status('مصدر البث مشغول أو غير متاح مؤقتًا؛ جار انتظار اتصال متاح…');
      record.originTimer=setTimeout(openInstalledManifest,liveSessionRetryDelay(admissionAttempt++,hint))
@@ -3414,7 +3421,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     // Sequence resets must follow the same owner/visibility/online guard
     // as terminal-source recovery, including the preview retry budget.
     if(preview&&attempt>=2){
-     status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+     finishFailedPreview('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
      return
     }
     deferHlsRetry('originTimer',liveSessionRetryDelay(attempt,0),function(){
@@ -3478,7 +3485,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(record.originTimer)clearTimeout(record.originTimer);
      try{engine.stopLoad()}catch(e){}
      if(preview&&attempt>=2){
-      status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+      finishFailedPreview('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
       return
      }
      status('انتهت جلسة المصدر؛ جار استعادة البث خلال '+Math.ceil(delay/1000)+' ثوانٍ…');
