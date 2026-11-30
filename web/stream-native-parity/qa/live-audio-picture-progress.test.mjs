@@ -171,7 +171,7 @@ test('commentary pauses with picture and resumes only the same channel',()=>{
 });
 
 test('late local subtitle load respects a newer off or track choice',()=>{
- const start=app.indexOf(' var subtitleButton='),end=app.indexOf('\n if(subtitleButton)subtitleButton.onclick=',start);
+ const start=app.indexOf(' var subtitleButton='),end=app.indexOf('\n function openSubtitleChoices(',start);
  assert.ok(start>=0&&end>start);
  const state={},S={playerView:state,route:'player'},video={textTracks:[],appendChild(el){video.textTracks.push(el.track)}};
  let input,track,reader;
@@ -186,4 +186,26 @@ test('late local subtitle load respects a newer off or track choice',()=>{
  actions.picker();input.onchange();reader.onload();assert.equal(track.track.mode,'showing');
  actions.off();track.onload();
  assert.equal(track.track.mode,'disabled');
+});
+
+
+test('subtitle rescan discovers late source tracks without starting playback',()=>{
+ const start=app.indexOf(' function openSubtitleChoices('),end=app.indexOf('\n if(subtitleButton)subtitleButton.onclick=',start);
+ assert.ok(start>=0&&end>start);
+ const state={},playback={engine:{subtitleTracks:[],subtitleTrack:-1}},S={route:'player',playerView:state,play:playback};
+ const shown=[],video={textTracks:[]};
+ const open=vm.runInNewContext(app.slice(start,end)+';openSubtitleChoices',{
+  S,state,video,window:{},localSubtitle:null,isLive:false,subtitleGeneration:0,
+  subtitleTrackLabel:(label,language)=>label||language,disableSubtitles(){},localSubtitlePicker(){},
+  showPlayerChoices(heading,options,origin){shown.push({heading,options,origin})}
+ });
+ const button={};open(button);
+ const refresh=shown[0].options.find(o=>o.keepOpen);
+ assert.ok(refresh);
+ playback.engine.subtitleTracks.push({name:'Arabic',lang:'ar'});
+ refresh.select();assert.equal(shown.length,2);
+ const option=shown[1].options.find(o=>o.name==='Arabic');assert.ok(option);
+ option.select();assert.equal(playback.engine.subtitleTrack,0);
+ playback.engine.subtitleTrack=-1;S.play={engine:playback.engine};
+ option.select();assert.equal(playback.engine.subtitleTrack,-1);
 });
