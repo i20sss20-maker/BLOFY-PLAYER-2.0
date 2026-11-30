@@ -72,9 +72,9 @@ object XtreamClient {
         .addNetworkInterceptor { chain ->
             val original=chain.request()
             if (!BuildConfig.CODE_ONLY_LOGIN) return@addNetworkInterceptor chain.proceed(original)
-            val url=original.url
-            val trusted=url.scheme=="https" && url.host=="blofyplayer.com" &&
-                url.encodedPath=="/player_api.php"
+            // A redirect from an external provider must never acquire the saved BLOFY bearer.
+            val trusted=isCodeCatalogRequest(chain.call().request().url) &&
+                isCodeCatalogRequest(original.url)
             val next=original.newBuilder().removeHeader("Authorization")
             if (trusted) {
                 application?.let { StreamCodeSession.authorization(it) }?.let {
@@ -84,6 +84,11 @@ object XtreamClient {
             chain.proceed(next.build())
         }
         .build()
+
+    internal fun isCodeCatalogRequest(url: okhttp3.HttpUrl): Boolean =
+        url.scheme == "https" && url.host == "blofyplayer.com" && url.port == 443 &&
+            url.encodedPath == "/player_api.php" && url.username.isEmpty() && url.password.isEmpty() &&
+            "username" !in url.queryParameterNames && "password" !in url.queryParameterNames
 
     val api: XtreamApi by lazy { createApi(okHttp) }
 
