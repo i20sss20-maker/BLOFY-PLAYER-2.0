@@ -14,6 +14,27 @@ on:
   workflow_dispatch:
 
 jobs:
+  live-continuity-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install local media fixture tools
+        run: |
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+      - name: Verify replay and timestamp detection
+        run: |
+          node services/activation/qa/live-continuity-evidence.mjs --self-test
+          node services/activation/qa/live-continuity-evidence-fixtures.mjs
+
   downloads-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
