@@ -49,9 +49,9 @@ android {
         targetSdk = 36
         // Isolated STREAM 56.0.4 final: nonblocking catalog refresh, poster recovery, and Android 9 compatibility fixes. This branch does
         // not change the main app, customer updater or Google Play releases.
-        versionCode = 2000119
+        versionCode = 2000120
         // VersionCode is higher than the published signed STREAM 55.8.24 (2000101).
-        versionName = "2.0.0-rc07.56.0.4" // STREAM build type appends -STREAM
+        versionName = "2.0.0-rc07.56.0.5" // STREAM build type appends -STREAM
         manifestPlaceholders["blofyApplicationLabel"] = "@string/app_name"
         manifestPlaceholders["blofyApplicationIcon"] = "@drawable/blofy_logo"
         manifestPlaceholders["blofyApplicationBanner"] = "@drawable/blofy_tv_banner"
@@ -221,5 +221,5 @@ val validateReleaseConfiguration = tasks.register("validateReleaseConfiguration"
 tasks.configureEach {
     val releaseTaskName = name.lowercase()
     val packagesRelease = listOf("assemble", "bundle", "package", "install", "publish").any { releaseTaskName.startsWith(it) }
-    if (name == "validateSigningRelease" || ("release" in releaseTaskName && packagesRelease)) dependsOn(validateReleaseConfiguration)
+    if (name == "validateSigningRelease" || (("release" in releaseTaskName || "streamcodeonly" in releaseTaskName) && packagesRelease)) dependsOn(validateReleaseConfiguration)
 }
