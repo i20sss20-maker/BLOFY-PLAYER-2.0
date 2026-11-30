@@ -910,6 +910,26 @@ function smartServerCaptionText(cues,at){
  html=html.replace(/2026\.11\.30\.smart\.20\.1/g,'2026.11.30.smart.21');return {app,css,html}
 };
 const v21=smartV21(app,css,html);app=v21.app;css=v21.css;html=v21.html;
+const smartV22=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error("V22 anchor "+a.slice(0,100));app=app.replace(a,b)}
+ one("if(tracks&&tracks.length>0){","if(tracks&&tracks.length>0&&!(engine&&engine.audioTracks&&engine.audioTracks.length>tracks.length)){");
+ one("serverMeta=null,serverMetaRequest=null;","serverMeta=null,serverMetaRequest=null,serverMetaTicket=null;");
+ one(" function paintCaption(line){"," function cancelServerMeta(){var old=serverMetaRequest;serverMetaRequest=null;serverMetaTicket=null;if(old)try{old.abort()}catch(e){}}\n state.clearServerCaptionTransport=function(){clearServerCaption();cancelServerMeta();serverMeta=null;clearSmartCaption()};\n function paintCaption(line){");
+ one("if(c.first!==first){var old=c.xhr;c.first=first;c.cues=null;c.xhr=null;c.ticket=null;c.next=0;if(old)try{old.abort()}catch(e){}}","if(c.first!==first){var old=c.xhr;c.first=first;c.cues=null;c.xhr=null;c.ticket=null;c.next=0;c.attempts=0;if(old)try{old.abort()}catch(e){}}");
+ one("if(c.cues||c.ticket||now<c.next)return;","if(c.cues||c.ticket||now<c.next||(c.attempts||0)>=18)return;");
+ one("var ticket={};c.ticket=ticket;c.next=now+4000;","var ticket={};c.ticket=ticket;c.next=now+5000;c.attempts=(c.attempts||0)+1;");
+ one("else if(st===401||st===403){clearServerCaption();paintCaption('')}","else if(st===401||st===403){clearServerCaption();paintCaption('')}\n   else if(st===400||st===416)c.attempts=18;");
+ one("state.disposeSubtitles=function(){clearServerCaption();if(serverMetaRequest)try{serverMetaRequest.abort()}catch(e){}serverMetaRequest=null;clearSmartCaption();","state.disposeSubtitles=function(){state.clearServerCaptionTransport();");
+ one("if(path&&(!serverMeta||serverMeta.record!==record)){\n   if(serverMetaRequest)return;\n   serverMeta={record:record,tracks:[]};\n   serverMetaRequest=api('GET',path,null,function(st,r){\n    serverMetaRequest=null;\n    if(S.playerView!==state||S.play!==record||S.route!=='player')return;","if(path&&(!serverMeta||serverMeta.record!==record||(!serverMeta.complete&&Date.now()-serverMeta.checkedAt>=5000))){\n   cancelServerMeta();\n   var ticket={record:record};serverMetaTicket=ticket;\n   serverMeta={record:record,tracks:[],complete:false,checkedAt:Date.now()};\n   renderSubtitleChoices(origin);\n   serverMetaRequest=api('GET',path,null,function(st,r){\n    if(serverMetaTicket!==ticket)return;\n    serverMetaTicket=null;serverMetaRequest=null;\n    if(S.playerView!==state||S.play!==record||S.route!=='player')return;\n    serverMeta.complete=st===200&&!!(r&&r.complete);");
+ one("    renderSubtitleChoices(origin)\n   });return","    if(!choicePanel.hidden&&choiceOrigin===origin)renderSubtitleChoices(origin)\n   });return");
+ one("select:function(){disableSubtitles();serverCaption={record:S.play,ordinal:track.ordinal,first:null,cues:null,next:0,xhr:null,ticket:null};drawServerCaption()}})","select:function(){if(!serverMeta||serverMeta.record!==S.play||serverMeta.tracks.indexOf(track)<0)return;disableSubtitles();serverCaption={record:S.play,ordinal:track.ordinal,first:null,cues:null,next:0,xhr:null,ticket:null,attempts:0};drawServerCaption()}})");
+ one("select:function(){serverMeta=null;subtitleButton.click()}});","select:function(){cancelServerMeta();serverMeta=null;setTimeout(function(){if(S.playerView===state&&S.route==='player')subtitleButton.click()},0)}});");
+ one("if(!S.play)return;var old=S.play;S.play=null;\n cancelSmartPreflight(old);","if(!S.play)return;var old=S.play;S.play=null;\n if(S.playerView&&S.playerView.video===old.video&&S.playerView.clearServerCaptionTransport)S.playerView.clearServerCaptionTransport();\n cancelSmartPreflight(old);");
+ one("2026.11.30.smart.21&refresh=","2026.11.30.smart.22&refresh=");
+ one("BLOFY STREAM Smart TV · V21","BLOFY STREAM Smart TV · V22");
+ html=html.replace(/2026\.11\.30\.smart\.21/g,'2026.11.30.smart.22');return {app,css,html}
+};
+const v22=smartV22(app,css,html);app=v22.app;css=v22.css;html=v22.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
