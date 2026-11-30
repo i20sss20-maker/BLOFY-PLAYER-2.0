@@ -263,7 +263,7 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
 test('external player cancels stale startup timeout when switching and clears loading on playing',()=>{
  const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
  const stopStart=source.indexOf('function stop(){'),stopEnd=source.indexOf('\nfunction clear(',stopStart);
- const playStart=source.indexOf('function play(item){'),playEnd=source.indexOf('\nfunction selectMode(',playStart);
+ const playStart=source.indexOf('function preferNativeHls('),playEnd=source.indexOf('\nfunction selectMode(',playStart);
  assert.ok(stopStart>=0&&stopEnd>stopStart&&playStart>=0&&playEnd>playStart);
  const first={url:'https://example.com/first.mp4',name:'first'},second={url:'https://example.com/second.mp4',name:'second'};
  const timers=[],cleared=[],messages=[],video={pause(){},removeAttribute(){},load(){},play(){return Promise.resolve()},canPlayType(){return ''}};
@@ -350,4 +350,36 @@ test('preview stop from a previous account cannot start playback in a new accoun
  wait('new',ok=>results.push(ok));calls[0](200);
  assert.equal(S.previewStopRecord.key,'new');assert.equal(results.length,0);
  calls[1](200);assert.deepEqual(results,[true]);
+});
+
+test('external buffer budget follows low-memory television policy without forcing worker',()=>{
+ const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
+ const start=source.indexOf('function externalPlaybackBudget('),end=source.indexOf('\nfunction play(',start);
+ assert.ok(start>=0&&end>start);
+ const budget=vm.runInNewContext(source.slice(start,end)+';externalPlaybackBudget');
+ assert.equal(budget('VIDAA',undefined,true).forward,28);
+ assert.equal(budget('VIDAA',undefined,true).worker,false);
+ assert.equal(budget('Chrome',2,true).bytes,16*1024*1024);
+ assert.equal(budget('Chrome',8,true).worker,true);
+ assert.equal(budget('Chrome',8,false).worker,false);
+});
+test('preview automatic recovery waits for acknowledged teardown and ignores obsolete selection',()=>{
+ const start=app.indexOf('function playHls('),end=app.indexOf(' var player=S.playerView;',start);
+ assert.ok(start>=0&&end>start);
+ const S={accountEpoch:1,route:'live',userVerified:true,selected:'7',play:{preview:true,hlsKey:'old'}};
+ const calls=[],starts=[],video={isConnected:true},box={};
+ let pending=null;
+ const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); };playHls',{
+  S,starts,document:{hidden:false},navigator:{onLine:true},
+  pendingPreviewStop(){return pending},
+  stopPlayback(){S.play=null},
+  waitForPreviewStop(key,cb){pending=key||pending;calls.push({key:pending,cb})}
+ });
+ run(video,'live','7','ts',0,box,true,1);
+ assert.equal(starts.length,0);assert.equal(calls[0].key,'old');
+ calls[0].cb(false);assert.equal(starts.length,0);
+ run(video,'live','7','ts',0,box,true,1);S.selected='8';
+ pending=null;calls[1].cb(true);assert.equal(starts.length,0);
+ S.play={preview:true,hlsKey:'second'};
+ run(video,'live','8','ts',0,box,true,1);pending=null;calls[2].cb(true);assert.deepEqual(starts,['8']);
 });
