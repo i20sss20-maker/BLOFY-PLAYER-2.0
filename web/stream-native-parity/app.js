@@ -968,8 +968,14 @@ function applyPreviewAudio(video,enabled){
 }
 function togglePreviewAudio(){
  var video=document.getElementById('live-video');if(S.route!=='live'||!video)return;
+ var intent=S.previewAudioIntent=(S.previewAudioIntent||0)+1,epoch=S.accountEpoch,play=S.play;
  S.previewAudioEnabled=!S.previewAudioEnabled;applyPreviewAudio(video,S.previewAudioEnabled);
- if(S.previewAudioEnabled&&video.paused){try{var p=video.play();if(p&&p.catch)p.catch(function(){if(document.getElementById('live-video')===video){S.previewAudioEnabled=false;applyPreviewAudio(video,false)}})}catch(e){S.previewAudioEnabled=false;applyPreviewAudio(video,false)}}
+ function rejected(){
+  if(S.previewAudioIntent!==intent||S.accountEpoch!==epoch||S.route!=='live'||S.play!==play||
+     document.getElementById('live-video')!==video||!S.previewAudioEnabled)return;
+  S.previewAudioEnabled=false;applyPreviewAudio(video,false)
+ }
+ if(S.previewAudioEnabled&&video.paused){try{var p=video.play();if(p&&p.catch)p.catch(rejected)}catch(e){rejected()}}
 }
 function beginPreview(item){
  var video=document.getElementById('live-video'),box=document.getElementById('live-status'),empty=document.getElementById('preview-empty');
@@ -5193,10 +5199,15 @@ function directional(e){
  // below the viewport. Geometric navigation can jump into another pane.
  var focused=document.activeElement;
  if((code===38||code===40)&&focused&&focused.matches&&focused.matches('.cat-item[data-cat]')&&focused.parentElement){
-  var cats=Array.prototype.slice.call(focused.parentElement.querySelectorAll('.cat-item[data-cat]:not([disabled])'));
+  var cats=Array.prototype.slice.call(focused.parentElement.querySelectorAll('.cat-item[data-cat]:not([disabled])')).filter(function(node){
+   return node.tabIndex>=0&&node.getClientRects().length>0&&getComputedStyle(node).visibility!=='hidden'&&
+    (!node.closest||!node.closest('[hidden],[aria-hidden="true"],[inert]'))
+  });
   var index=cats.indexOf(focused),next=index+(code===38?-1:1);
-  if(index>=0&&next>=0&&next<cats.length){
+  if(index>=0){
    e.preventDefault();
+   // At either edge, stay in the category rail; Left/Right still changes panes.
+   if(next<0||next>=cats.length)return;
    try{cats[next].focus({preventScroll:true})}catch(err){cats[next].focus()}
    try{cats[next].scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){cats[next].scrollIntoView(false)}
    return
