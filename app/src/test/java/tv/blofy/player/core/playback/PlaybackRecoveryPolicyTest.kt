@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackRecoveryPolicyTest {
+    @Test fun livePlaybackNeverReadsStaleCachedMediaButVodPolicyStaysUnchanged() {
+        val kinds = listOf("live", "live_preview")
+        kinds.forEach { assertFalse(tv.blofy.player.core.network.TransportFactory.usePlaybackCache(it)) }
+        listOf("movie", "episode", "unknown").forEach {
+            assertTrue(tv.blofy.player.core.network.TransportFactory.usePlaybackCache(it))
+        }
+    }
+
     @Test fun permanentMissingEpisodeAndInvalidAccountAreNeverRetriedOnSameUrl() {
         for (status in listOf(400, 401, 403, 404, 410, 416, 422)) {
             assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(
