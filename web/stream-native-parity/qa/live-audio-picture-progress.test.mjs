@@ -77,3 +77,43 @@ test('live playback has no latency-driven catch-up or manual TimeShift',()=>{
  assert.doesNotMatch(app,/function liveLatencyCatchup\(|function setLiveTimeshiftMode\(/);
  assert.match(app,/if\(progress\.idleMs>=16000\)/);
 });
+
+
+test('remote category navigation skips hidden rows and stays inside the rail at both edges',()=>{
+ const start=app.indexOf('function directional('),end=app.indexOf("\ndocument.addEventListener('pointerdown'",start);
+ assert.ok(start>=0&&end>start);
+ const doc={activeElement:null,querySelectorAll(){throw new Error('unexpected geometric navigation')}};
+ const rail={querySelectorAll:()=>rows};
+ const row=(hidden=false)=>({tagName:'BUTTON',tabIndex:0,parentElement:rail,matches:()=>true,
+  getClientRects:()=>hidden?[]:[{}],closest:()=>null,focus(){doc.activeElement=this},
+  scrollIntoView(){this.scrolled=true}});
+ const first=row(),hidden=row(true),last=row(),rows=[first,hidden,last];
+ const directional=vm.runInNewContext(app.slice(start,end)+';directional',{
+  document:doc,S:{route:'live'},setDeviceInput(){},getComputedStyle:()=>({visibility:'visible'}),lastRemoteKeyAt:0
+ });
+ function press(keyCode){let consumed=false;directional({keyCode,target:doc.activeElement,preventDefault(){consumed=true}});assert.ok(consumed)}
+ doc.activeElement=first;
+ press(38);assert.equal(doc.activeElement,first);
+ press(40);assert.equal(doc.activeElement,last);assert.equal(last.scrolled,true);
+ press(40);assert.equal(doc.activeElement,last);
+ press(38);assert.equal(doc.activeElement,first);
+});
+
+test('an obsolete preview audio rejection cannot undo a newer intent or playback',()=>{
+ const start=app.indexOf('function applyPreviewAudio('),end=app.indexOf('\nfunction beginPreview(',start);
+ assert.ok(start>=0&&end>start);
+ const rejects=[];
+ const video={paused:true,removeAttribute(){},setAttribute(){},play(){return {catch(fn){rejects.push(fn)}}}};
+ const state={route:'live',accountEpoch:1,play:{},previewAudioEnabled:false};
+ const toggle=vm.runInNewContext(app.slice(start,end)+';togglePreviewAudio',{
+  S:state,document:{getElementById:id=>id==='live-video'?video:null}
+ });
+ toggle();toggle();toggle();
+ assert.equal(rejects.length,2);
+ rejects[0]();assert.equal(state.previewAudioEnabled,true);assert.equal(video.muted,false);
+ rejects[1]();assert.equal(state.previewAudioEnabled,false);assert.equal(video.muted,true);
+ toggle();state.play={};rejects[2]();
+ assert.equal(state.previewAudioEnabled,true);
+ toggle();toggle();state.accountEpoch++;rejects[3]();
+ assert.equal(state.previewAudioEnabled,true);
+});
