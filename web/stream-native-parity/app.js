@@ -4696,24 +4696,23 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  function openSubtitleChoices(origin){
   if(S.playerView!==state||S.route!=='player')return;
   var playback=S.play,engine=playback&&playback.engine,native=video.textTracks,list=[],subs=engine&&engine.subtitleTracks||[];
-  if(native)for(var i=0;i<native.length;i++)if(native[i].kind==='subtitles'||native[i].kind==='captions')list.push(native[i]);
+  if(native)for(var i=0;i<native.length;i++)if((native[i].kind==='subtitles'||native[i].kind==='captions')&&(!localSubtitle||native[i]!==localSubtitle.element.track))list.push(native[i]);
   var options=[{name:'إيقاف الترجمة',selected:(!subs.length||engine.subtitleTrack===-1)&&list.every(function(track){return track.mode!=='showing'}),select:function(){if(S.playerView!==state||S.route!=='player')return;subtitleGeneration++;disableSubtitles()}}];
   // HLS.js manages its own subtitle tracks. Native textTracks may include
   // duplicate generated subtitle tracks; prefer the HLS API for those tracks.
-  // Keep independent in-band native closed captions and local subtitle files.
+  // Keep independent in-band source captions; never offer external files as source tracks.
   for(var k=0;k<subs.length;k++)(function(track,index){
    options.push({name:subtitleTrackLabel(track.name,track.lang,index),selected:engine.subtitleTrack===index&&engine.subtitleDisplay!==false,
     select:function(){if(S.playerView!==state||S.route!=='player'||S.play!==playback||!S.play||S.play.engine!==engine||!engine.subtitleTracks||engine.subtitleTracks[index]!==track)return;subtitleGeneration++;disableSubtitles();engine.subtitleTrack=index;engine.subtitleDisplay=true}})
   })(subs[k],k);
   for(var j=0;j<list.length;j++)(function(track,index){
-   if(subs.length&&track.kind!=='captions'&&(!localSubtitle||track!==localSubtitle.element.track))return;
+   if(subs.length&&track.kind!=='captions')return;
    options.push({name:subtitleTrackLabel(track.label,track.language,index),selected:track.mode==='showing',
     select:function(){if(S.playerView!==state||S.route!=='player'||S.play!==playback||!video.textTracks||Array.prototype.indexOf.call(video.textTracks,track)<0)return;subtitleGeneration++;disableSubtitles();track.mode='showing'}})
   })(list[j],j);
-  if(!isLive&&window.FileReader&&window.URL&&URL.createObjectURL)options.push({name:'اختيار ملف ترجمة SRT / VTT',selected:false,select:localSubtitlePicker});
-  var hasSourceTracks=subs.length>0||list.some(function(t){return !localSubtitle||t!==localSubtitle.element.track});
+  var hasSourceTracks=subs.length>0||list.length>0;
   if(!hasSourceTracks)options.push({name:'إعادة فحص المسارات المتاحة',selected:false,keepOpen:true,select:function(){openSubtitleChoices(origin)}});
-  showPlayerChoices(hasSourceTracks?'الترجمة':'لم تصل مسارات ترجمة من التشغيل الحالي',options,origin)
+  showPlayerChoices(hasSourceTracks?'ترجمة المصدر':'لم تصل مسارات ترجمة من المصدر حتى الآن',options,origin)
  }
  if(subtitleButton)subtitleButton.onclick=function(){openSubtitleChoices(this)};
  if(qualityButton)qualityButton.onclick=function(){
