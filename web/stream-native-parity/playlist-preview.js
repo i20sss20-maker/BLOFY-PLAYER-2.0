@@ -34,6 +34,13 @@ function play(item){
   engine.on(window.Hls.Events.ERROR,(_,event)=>{if(event.fatal)failed()});
   engine.on(window.Hls.Events.MANIFEST_PARSED,()=>{if(current())video.play().catch(gesture)});
   engine.loadSource(item.url);engine.attachMedia(video);
+ }else if(/\.ts$/i.test(url.pathname)&&window.mpegts&&window.mpegts.isSupported()){
+  // Reuse the bundled TS player; never forward external streams through BLOFY.
+  try{
+   engine=window.mpegts.createPlayer({type:'mpegts',isLive:!/\/(movie|series)\//i.test(url.pathname),url:item.url,cors:true,withCredentials:false},{enableWorker:true,enableStashBuffer:true});
+   engine.on(window.mpegts.Events.ERROR,failed);
+   engine.attachMediaElement(video);engine.load();video.play().catch(gesture);
+  }catch(e){failed()}
  }else{video.src=item.url;video.play().catch(gesture)}
 }
 function selectMode(next){
