@@ -390,3 +390,31 @@ test('disconnected viewer never opens a new source after asynchronous ingress ac
   assert.equal(releases,holds,'a granted ingress hold must be released exactly once');
  }
 });
+
+
+test('failed direct prestart closes source attempt before retry backoff',async()=>{
+ const gateway=await readFile(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+ const start=gateway.indexOf('async function proxyMedia(');
+ const end=gateway.indexOf('// Per-request ACL on every HLS',start);
+ const fn=gateway.slice(start,end);
+ let attemptSignal,attempts=0,waits=0,releases=0;
+ const req={method:'GET',headers:{},once(){},off(){},aborted:false};
+ const res={once(){},off(){},destroyed:false,writableEnded:false,headersSent:false};
+ const dependencies={
+  requirePublicBudget:()=>true,authenticate:async()=>({id:'fixture',source_id:'fixture'}),
+  gatewayItemById:async()=>({server_enabled:true,server_id:'fixture',source_id:'1',container_extension:'ts'}),
+  distributorCatalog:{forAccount:async()=>({}),isHidden:async()=>false},
+  enterLegacyIngress:async()=>({ok:true,close:async()=>{releases++;return true}}),
+  process:{env:{}},mediaRegistryKey:()=>null,mediaDenialCooldown:{active:()=>null},
+  mediaUpstreamUrl:()=>new URL('https://example.invalid/fixture.ts'),
+  permittedLicensedLiveFanout:()=>false,relayEligible:()=>false,shouldUseIndependentSourceMedia:()=>false,
+  firstByteXtreamRange:()=>false,shouldFallbackIndependentVod:()=>false,shouldCompareRelay404Direct:()=>false,
+  checkedFetch:async(_url,options)=>{attempts++;attemptSignal=options.signal;throw Error('fixture connection failed')},
+  safeXtreamTransportCategory:()=> 'xtream_transport_connection_reset',
+  waitXtreamMediaRetry:async()=>{waits++;assert.equal(attemptSignal.aborted,true);return false},
+  console:{warn(){},info(){}}
+ };
+ const run=new Function(...Object.keys(dependencies),fn+'\nreturn proxyMedia;')(...Object.values(dependencies));
+ await run(req,res,'live','fixture','fixture','1','ts');
+ assert.equal(attempts,1);assert.equal(waits,1);assert.equal(releases,1);
+});
