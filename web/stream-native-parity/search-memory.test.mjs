@@ -59,3 +59,22 @@ test('AI verifies only exact titles with bounded parallel work, deduplicates and
  assert.equal(result.failed,true);
  assert.equal(timers.size,0);
 });
+
+test('search retains distinct live channel identities even when display names are identical',()=>{
+ const f=fixture();f.search('News');
+ f.calls[0].cb(200,{items:[
+  {id:9,stream_id:101,name:'News'},
+  {id:9,stream_id:102,name:'News'},
+  {id:10,stream_id:101,name:'News'}
+ ]});
+ assert.deepEqual(Array.from(f.S.loaded['live:search'].items,x=>x.stream_id),[101,102]);
+});
+test('series deduplication uses series identity, not an unrelated stream field',()=>{
+ const f=fixture();f.search('Series');
+ f.calls[2].cb(200,{items:[
+  {id:1,stream_id:9,series_id:201,name:'Series'},
+  {id:1,stream_id:9,series_id:202,name:'Series'},
+  {id:2,stream_id:10,series_id:201,name:'Series'}
+ ]});
+ assert.deepEqual(Array.from(f.S.loaded['series:search'].items,x=>x.series_id),[201,202]);
+});
