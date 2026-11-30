@@ -986,6 +986,35 @@ function togglePreviewAudio(){
  }
  if(S.previewAudioEnabled&&video.paused){try{var p=video.play();if(p&&p.catch)p.catch(rejected)}catch(e){rejected()}}
 }
+function pendingPreviewStop(){
+ var pending=S.previewStopRecord;
+ return pending&&pending.account===S.accountEpoch?pending:null
+}
+function waitForPreviewStop(key,done){
+ var pending=pendingPreviewStop();
+ if(!pending){
+  if(!key){done(true);return}
+  pending={key:key,account:S.accountEpoch,inFlight:false,next:null};
+  S.previewStopRecord=pending
+ }
+ // Only the most recent navigation intent may start a new media session.
+ pending.next=done;
+ if(pending.inFlight)return;
+ pending.inFlight=true;
+ var settled=false,timer=null;
+ function finish(status){
+  if(settled)return;
+  settled=true;clearTimeout(timer);
+  if(S.previewStopRecord!==pending||S.accountEpoch!==pending.account)return;
+  pending.inFlight=false;
+  var next=pending.next;pending.next=null;
+  var ok=status===200||status===404;
+  if(ok)S.previewStopRecord=null;
+  if(next)next(ok)
+ }
+ timer=setTimeout(function(){finish(0)},6500);
+ api('POST','/api/hls/'+pending.key+'/stop',{},finish)
+}
 function beginPreview(item){
  var video=document.getElementById('live-video'),box=document.getElementById('live-status'),empty=document.getElementById('preview-empty');
  if(!video||!item||S.route!=='live')return;
@@ -996,33 +1025,18 @@ function beginPreview(item){
   return
  }
  if(empty)empty.style.display='none';
- // Never start the next live FFmpeg session until the server confirms
- // shutdown of the previous preview. We retain only the latest remote choice.
- if(S.previewStopPending){
-  S.previewPendingItem=item;
-  if(box)box.textContent='جار تبديل المعاينة للقناة المحددة…';
-  return
- }
+ // A failed or timed-out stop retains its key until the server confirms closure.
  var previous=S.play;
- if(previous&&previous.preview&&previous.hlsKey){
-  S.previewStopPending=true;S.previewPendingItem=item;
-  var previousKey=previous.hlsKey,settled=false,guard=null;
-  stopPlayback(false);
+ var previousKey=previous&&previous.preview&&previous.hlsKey;
+ if(previousKey||pendingPreviewStop()){
+  if(previousKey)stopPlayback(false);
+  var account=S.accountEpoch;
   if(box)box.textContent='جار تبديل القناة…';
-  function finished(st){
-   if(settled)return;
-   settled=true;if(guard)clearTimeout(guard);
-   S.previewStopPending=false;
-   var next=S.previewPendingItem;S.previewPendingItem=null;
-   if(S.route!=='live'||!video.isConnected)return;
-   if(st!==200&&st!==404){
-    if(box)box.textContent='تعذر إنهاء اتصال المعاينة السابقة؛ اضغط المعاينة لإعادة المحاولة.';
-    return
-   }
-   if(next&&String(itemId(next,'live'))===String(S.selected))beginPreview(next)
-  }
-  guard=setTimeout(function(){finished(0)},6500);
-  api('POST','/api/hls/'+previousKey+'/stop',{},function(st){finished(st)});
+  waitForPreviewStop(previousKey,function(ok){
+   if(S.accountEpoch!==account||S.route!=='live'||!video.isConnected||String(S.selected)!==String(id))return;
+   if(ok)beginPreview(item);
+   else if(box)box.textContent='تعذر إنهاء اتصال المعاينة السابقة؛ اضغط المعاينة لإعادة المحاولة.'
+  });
   return
  }
  S.livePreview=id;
@@ -3374,36 +3388,19 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  var item=findItem(kind,id)||S.item&&S.item.data,ext=String(extension||item&&item.container_extension||(kind==='live'?'ts':'mp4')).toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
  if(['ts','mp4','mkv','avi','mov'].indexOf(ext)<0)ext=kind==='live'?'ts':'mp4';
  var explicitStart=from!==undefined&&from!==null&&from!=='';var initial=Math.max(0,Number(from)||0),isLive=kind==='live',prior=getResume(kind,id),resume=isLive?0:(explicitStart?initial:(prior&&prior.position||0));
- // The preview and fullscreen player share one upstream media-worker HLS key.
- // Never send asynchronous /stop for that key after starting fullscreen:
- // late /stop responses would kill the newly opened FFmpeg session.
- if(isLive&&(S.previewStopPending||S.previewToFullPending))return;
- var oldPreview=S.play,fullKey='live/'+id+'/ts/0';
- if(isLive&&oldPreview&&oldPreview.preview&&(
-  oldPreview.hlsKey===fullKey||oldPreview.hlsKey===fullKey+'/compat'||
-  (oldPreview.hlsKey||'').indexOf(fullKey+'/sid-')===0)){
-  if(S.previewToFullPending)return;
-  S.previewToFullPending=true;
-  var expectedRoute=S.route,expectedId=String(id);
-  var previewStopKey=oldPreview.hlsKey;
+ // Confirm closure of any prior preview, even when opening a different channel.
+ var oldPreview=S.play,previewStopKey=oldPreview&&oldPreview.preview&&oldPreview.hlsKey;
+ if(previewStopKey||pendingPreviewStop()){
+  var expectedRoute=S.route,expectedId=String(S.selected),account=S.accountEpoch;
   var previewStatus=document.getElementById('live-status');
   if(previewStatus)previewStatus.textContent='جار نقل القناة إلى المشغّل الكامل…';
-  stopPlayback(false);
-  var promotionSettled=false,promotionTimer=null;
-  function promotionComplete(status){
-   if(promotionSettled)return;
-   promotionSettled=true;
-   if(promotionTimer)clearTimeout(promotionTimer);
-   S.previewToFullPending=false;
-   if(S.route!==expectedRoute||!S.userVerified||String(S.selected)!==expectedId)return;
-   if(status===200||status===404){
-    openPlayer(kind,id,extension,name,from,replacePlayerHistory)
-   }else{
-    if(previewStatus)previewStatus.textContent='تعذر إغلاق المعاينة السابقة بأمان؛ أعد محاولة فتح القناة.'
-   }
-  }
-  promotionTimer=setTimeout(function(){promotionComplete(0)},6500);
-  api('POST','/api/hls/'+previewStopKey+'/stop',{},function(status){promotionComplete(status)});
+  if(previewStopKey)stopPlayback(false);
+  waitForPreviewStop(previewStopKey,function(ok){
+   if(S.accountEpoch!==account||S.route!==expectedRoute||!S.userVerified||
+      (expectedRoute==='live'&&String(S.selected)!==expectedId))return;
+   if(ok)openPlayer(kind,id,extension,name,from,replacePlayerHistory);
+   else if(previewStatus)previewStatus.textContent='تعذر إغلاق المعاينة السابقة بأمان؛ أعد محاولة فتح القناة.'
+  });
   return
  }
  var detail=S.detailInfo&&S.detailInfo.kind===kind&&S.detailInfo.id===id?S.detailInfo.info:
