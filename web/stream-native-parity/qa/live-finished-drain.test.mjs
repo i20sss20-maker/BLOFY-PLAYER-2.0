@@ -369,3 +369,70 @@ test('subtitle chunk access is authenticated, bounded, and never allocates a sou
  assert.equal((await run(req,url('subs-6-1.json'))).status,200);
  assert.equal(calls.length,2);assert.equal(calls[1].ordinal,1);assert.equal(map.size,1)
 });
+
+
+test('real worker HTTP: synthetic seek, embedded Arabic and English cues, isolated session and STOP',{timeout:90000},async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,copyFileSync,mkdirSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-worker-http-'));
+ const secret='f'.repeat(64),bearer='Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43);
+ const headers={'X-Compat-Secret':secret,'Authorization':bearer};
+ let origin,worker,originReads=0;
+ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ function ff(args){const r=spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:01,000 --> 00:00:03,000\nقديم\n\n2\n00:00:25,000 --> 00:00:28,000\nترجمة عربية بعد القفز\n');
+  writeFileSync(join(dir,'en.srt'),'1\n00:00:25,000 --> 00:00:28,000\nEnglish after seek\n');
+  ff(['-f','lavfi','-i','testsrc2=s=160x90:r=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-i','ar.srt','-i','en.srt','-map','0:v','-map','1:a','-map','2:s','-map','3:s','-c:v','libx264','-preset','ultrafast','-g','100','-c:a','aac','-c:s','srt','-metadata:s:s:0','language=ara','-metadata:s:s:1','language=eng','-t','122','sample.mkv']);
+  const bytes=readFileSync(join(dir,'sample.mkv'));
+  origin=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
+   if(new URL(req.url).pathname!=='/movie/31.mkv'||req.headers.get('authorization')!==bearer)return new Response(null,{status:403});
+   originReads++;
+   const range=req.headers.get('range'),h={'Content-Type':'video/x-matroska','Accept-Ranges':'bytes'};
+   if(range){
+    const m=/^bytes=(\d+)-(\d*)$/.exec(range);if(!m)return new Response(null,{status:416});
+    const start=Number(m[1]),end=m[2]?Math.min(Number(m[2]),bytes.length-1):bytes.length-1;
+    if(start>end||start>=bytes.length)return new Response(null,{status:416});
+    return new Response(req.method==='HEAD'?null:bytes.subarray(start,end+1),{status:206,headers:{...h,'Content-Range':'bytes '+start+'-'+end+'/'+bytes.length,'Content-Length':String(end-start+1)}})
+   }
+   return new Response(req.method==='HEAD'?null:bytes,{headers:{...h,'Content-Length':String(bytes.length)}})
+  }});
+  // Replace the fixed upstream only in a throwaway test copy; production stays unchanged.
+  const anchor="const BASE='https://blofyplayer.com/api/v1/stream/media/';";
+  assert.equal(source.split(anchor).length,2);
+  writeFileSync(join(dir,'worker.ts'),source.replace(anchor,"const BASE='http://127.0.0.1:"+origin.port+"/';"));
+  for(const name of ['live-source-continuity.mjs','stream-media-file.mjs','web-media-admission.mjs'])copyFileSync(new URL('../'+name,import.meta.url),join(dir,name));
+  const probe=Bun.serve({hostname:'127.0.0.1',port:0,fetch(){return new Response('reserved')}});
+  const port=probe.port;probe.stop(true);
+  mkdirSync(join(dir,'runtime'));
+  worker=Bun.spawn([process.execPath,'run',join(dir,'worker.ts')],{cwd:dir,env:{PATH:process.env.PATH||'/usr/bin:/bin',TMPDIR:join(dir,'runtime'),PORT:String(port),VIDAA_COMPAT_KEY:secret,BLOFY_QA_VOD_SUBTITLE_TEE:'1',VIDAA_VOD_VIDEO_PROFILE:'480'},stdout:'ignore',stderr:'ignore'});
+  const base='http://127.0.0.1:'+port+'/vodfull/movie/31/mkv/0/122/',sid='a'.repeat(32),other='b'.repeat(32);
+  function get(file,session=sid,auth=headers){return fetch(base+file+(file.includes('?')?'&':'?')+'sid='+session,{headers:auth,signal:AbortSignal.timeout(35000)})}
+  let ready=false;
+  for(let i=0;i<50;i++){try{const r=await get('meta');if(r.status===404){ready=true;break}}catch{}await wait(100)}
+  assert.ok(ready,'worker did not start');
+  assert.equal((await get('subs-6-0.json')).status,404);assert.equal(originReads,0);
+  const manifest=await get('index.m3u8?at=24');assert.equal(manifest.status,200);assert.match(await manifest.text(),/seg-000006\.ts/);
+  const seg=await get('seg-000006.ts');assert.equal(seg.status,200);assert.ok((await seg.arrayBuffer()).byteLength>188);
+  let ar=null;
+  for(let i=0;i<60;i++){const r=await get('subs-6-0.json');if(r.status===200){ar=await r.json();break}assert.ok([404,429].includes(r.status),'unexpected cue status '+r.status);await wait(250)}
+  assert.ok(ar,'Arabic cues did not arrive');
+  const count=originReads;
+  const meta=await (await get('meta')).json();
+  assert.ok(meta.tracks.some(t=>t.kind==='subtitle'&&t.language==='ara'));
+  assert.ok(meta.tracks.some(t=>t.kind==='subtitle'&&t.language==='eng'));
+  assert.ok(ar.cues.some(c=>c.text.includes('ترجمة عربية بعد القفز')&&c.start>=24&&c.start<26&&c.end>27&&c.end<29));
+  assert.ok(ar.cues.every(c=>!c.text.includes('قديم')));
+  const en=await get('subs-6-1.json');assert.equal(en.status,200);assert.ok((await en.json()).cues.some(c=>c.text.includes('English after seek')));
+  assert.equal((await get('subs-6-0.json',other)).status,404);
+  assert.equal((await get('subs-6-0.json',sid,{'X-Compat-Secret':secret})).status,401);
+  assert.equal(originReads,count,'local subtitle reads reopened upstream');
+  const stop=await fetch(base+'stop?sid='+sid,{method:'POST',headers});assert.equal(stop.status,200);
+  assert.equal((await get('subs-6-0.json')).status,404);
+ }finally{
+  if(worker){try{worker.kill(9)}catch{};try{await worker.exited}catch{}}
+  origin?.stop(true);rmSync(dir,{recursive:true,force:true});
+ }
+});
