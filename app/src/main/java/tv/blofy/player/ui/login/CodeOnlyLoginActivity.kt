@@ -42,7 +42,7 @@ import tv.blofy.player.ui.home.HomeActivity
 /**
  * Dedicated BLOFY STREAM ocean/cyan identity with readable mobile layout,
  * bundled Arabic font and TV D-pad access; no PLAYER sign-in options.
- * Only a numeric code is shown. Host, M3U, usernames and passwords are hidden.
+ * BLOFY codes stay on their dedicated activation path. External Xtream opens the existing local provider form.
  */
 class CodeOnlyLoginActivity : AppCompatActivity() {
     private lateinit var codeInput: EditText
@@ -251,6 +251,24 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         languageButton.nextFocusUpId = submitButton.id
         languageButton.nextFocusDownId = externalButton.id
         externalButton.nextFocusUpId = languageButton.id
+        if (intent.getBooleanExtra("choose_source", false) && StreamCodeSession.isClaimed(this)) {
+            val savedCode = Button(this).apply {
+                id = View.generateViewId()
+                text = if (ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar")
+                    "العودة لاشتراك BLOFY المحفوظ" else "Use saved BLOFY subscription"
+                isAllCaps = false
+                setTextColor(BlofyTvDesign.TextPrimary)
+                backgroundTintList = null
+                background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+                setOnFocusChangeListener { view, focused ->
+                    view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+                }
+                setOnClickListener { if (!busy) restoreSession() }
+            }
+            panel.addView(savedCode, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+            externalButton.nextFocusDownId = savedCode.id
+            savedCode.nextFocusUpId = externalButton.id
+        }
 
         codeInput.nextFocusDownId = submitButton.id
         submitButton.nextFocusUpId = codeInput.id
