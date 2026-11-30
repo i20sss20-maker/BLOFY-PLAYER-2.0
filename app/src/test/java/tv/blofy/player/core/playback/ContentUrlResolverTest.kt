@@ -205,4 +205,17 @@ class ContentUrlResolverTest {
         val stream = StreamEntity(key = "external-unregistered:live:42", providerId = "external-unregistered", remoteId = "42", categoryId = null, kind = "live", name = "Channel", directSource = "https://media.example.com/channel.m3u8")
         assertEquals(listOf(stream.directSource), ContentUrlResolver.recoveryUrls(stream))
     }
+
+    @Test fun codeBearerOnlyTargetsExactFirstPartyCatalogWithoutXtreamCredentials() {
+        val accepted = okhttp3.HttpUrl.Builder().scheme("https").host("blofyplayer.com")
+            .addPathSegment("player_api.php").addQueryParameter("action", "get_live_streams").build()
+        val client = tv.blofy.player.data.remote.XtreamClient
+        org.junit.Assert.assertTrue(client.isCodeCatalogRequest(accepted))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().host("external.example.com").build()))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().port(8443).build()))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().scheme("http").port(80).build()))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().addQueryParameter("username", "external").build()))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().addQueryParameter("password", "external").build()))
+        assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().username("external").build()))
+    }
 }
