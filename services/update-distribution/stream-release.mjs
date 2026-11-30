@@ -12,7 +12,25 @@ export const STREAM_TEST_PATH = '/d/blofy-stream/foxfm-test';
 export const STREAM_LIVE_FIX_TEST_FILENAME = 'BLOFY-STREAM-56.0.1-LIVE-RECONNECT-FIX-OWNER-SIGNED.apk';
 export const STREAM_LIVE_FIX_TEST_PATH = '/d/blofy-stream/live-fix-test';
 
+import { STREAM_5605_APK, STREAM_5605_SHA256, STREAM_5605_BYTES } from './stream-upload-oidc.mjs';
+export const STREAM_5605_RELEASE_URL = 'https://updates.blofyplayer.com/files/releases/' + STREAM_5605_APK;
+
 export function streamReleaseMetadata(app) {
+  if (app?.slug === 'blofy-stream' && app.enabled === true &&
+      app.downloadMode === 'direct' && app.version === '56.0.5' &&
+      app.downloadUrl === STREAM_5605_RELEASE_URL) {
+    return { release: { app: {
+      versionCode: 2000120,
+      versionName: '2.0.0-rc07.56.0.5-STREAM',
+      minSupportedVersionCode: 1,
+      packageName: 'tv.blofy.player.v2.stream',
+      sha256: STREAM_5605_SHA256,
+      apkSizeBytes: STREAM_5605_BYTES,
+      downloadUrl: STREAM_PUBLIC_DOWNLOAD,
+      releaseNotes: 'BLOFY STREAM 56.0.5 — تحسين استعادة الاتصال وتشغيل البث والأفلام والمسلسلات، وتسجيل الدخول وإدارة المصادر وتوافق المشغل. يحتفظ التطبيق بكود التفعيل والمكتبة والمفضلة.'
+    }}};
+  }
+  // Preserve the exact 56.0.2 feed until the verified catalog transition commits.
   if (!app || app.slug !== 'blofy-stream' || app.enabled !== true ||
       app.version !== '56.0.2' || app.downloadUrl !== STREAM_RELEASE_URL ||
       app.downloadMode !== 'direct') return null;
