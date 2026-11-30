@@ -189,4 +189,20 @@ class ContentUrlResolverTest {
     fun automaticExternalFallbackIsDisabledByDefault() {
         assertFalse(ProviderProfile(providerKey = "provider-under-test").allowVlcFallback)
     }
+
+    @Test fun externalProviderRecoveryNeverUsesBlofyCodeMedia() {
+        val provider = ProviderEntity(id = "external-qa", name = "External", baseUrl = "https://panel.example.com:8443", username = "u", password = "p")
+        val stream = StreamEntity(key = "external-qa:live:7", providerId = provider.id, remoteId = "7", categoryId = null, kind = "live", name = "Channel")
+        val route = ContentUrlResolver.liveRoute(provider, xtreamProfile, stream)
+        assertEquals("https://panel.example.com:8443/live/u/p/7.ts", route.primaryUrl)
+        val recovery = ContentUrlResolver.recoveryUrls(stream)
+        assertFalse(recovery.isEmpty())
+        assertFalse(recovery.any { it.contains("blofyplayer.com") })
+        assertEquals("https://panel.example.com:8443/live/u/p/7.m3u8", ContentUrlResolver.alternateLiveFormat(route.primaryUrl, xtreamProfile))
+    }
+
+    @Test fun contextFreeExternalRecoveryPreservesExplicitSource() {
+        val stream = StreamEntity(key = "external-unregistered:live:42", providerId = "external-unregistered", remoteId = "42", categoryId = null, kind = "live", name = "Channel", directSource = "https://media.example.com/channel.m3u8")
+        assertEquals(listOf(stream.directSource), ContentUrlResolver.recoveryUrls(stream))
+    }
 }
