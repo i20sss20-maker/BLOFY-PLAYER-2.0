@@ -29,7 +29,9 @@ class BlofyPlaybackSession(
     context: Context,
     private val profile: ProviderProfile,
     private val contentKind: String = "unknown",
-    private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = ::createPlaybackPlayer,
+    private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = { ctx, provider ->
+        createPlaybackPlayer(ctx, provider, contentKind)
+    },
     private val onTerminalError: ((String) -> Unit)? = null
 ) {
     private var closing = false
@@ -529,14 +531,14 @@ class BlofyPlaybackSession(
 }
 
 @OptIn(markerClass = [UnstableApi::class])
-private fun createPlaybackPlayer(context: Context, profile: ProviderProfile): ExoPlayer {
+private fun createPlaybackPlayer(context: Context, profile: ProviderProfile, contentKind: String): ExoPlayer {
     val builder = ExoPlayer.Builder(context)
         .setRenderersFactory(
             DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         )
-        .setMediaSourceFactory(DefaultMediaSourceFactory(TransportFactory.create(context, profile)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(TransportFactory.create(context, profile, contentKind)))
     if (BuildConfig.CODE_ONLY_LOGIN) {
         val device = StreamDeviceCompatibility.current(context)
         builder.setLoadControl(DefaultLoadControl.Builder()
