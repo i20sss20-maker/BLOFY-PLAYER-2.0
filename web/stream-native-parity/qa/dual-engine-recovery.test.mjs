@@ -11,7 +11,7 @@ function extract(name,next){
  return app.slice(a,b)
 }
 test('HLS transient network recoveries are bounded and spaced (Wi-Fi recovery no tight source storm)',()=>{
- const fn=runInNewContext(extract('liveTransientRetryMs','hlsRemuxWorkerSupported')+';liveTransientRetryMs');
+ const fn=runInNewContext(extract('liveTransientRetryMs','liveHlsBufferBudget')+';liveTransientRetryMs');
  assert.deepEqual([fn(1),fn(2),fn(3),fn(4)], [950,1800,3600,3600]);
  assert.ok(fn(-4)>=950);
  const live=app.slice(app.indexOf('function playHls('),app.indexOf('\nfunction durationSeconds(',app.indexOf('function playHls(')));
@@ -34,7 +34,7 @@ test('desktop browsers remux in a worker; old TV engines retain main-thread comp
 });
 test('HLS+VOD use the same safe remux-worker policy, live starts closer without rate changing pitch',()=>{
  assert.equal((app.match(/enableWorker:hlsRemuxWorkerSupported\(\)/g)||[]).length,3);
- assert.match(app,/liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:35/);
+ assert.match(app,/liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:budget\.forward/);
  assert.match(app,/maxLiveSyncPlaybackRate:1/);
  const vod=app.slice(app.indexOf('function playFullVod('),app.indexOf('function playVodSegments('));
  assert.match(vod,/rec\.retryTimer=setTimeout/);
@@ -70,4 +70,15 @@ test('direct mode can be switched back to HLS without touching other live-viewer
  const start=app.slice(app.indexOf('function playHls('),app.indexOf('function durationSeconds('));
  assert.match(start,/S\.playerView\.mode='hls'/);
  assert.match(start,/directBtn\.textContent=/);
+});
+
+test('live HLS buffer budget preserves ordinary forward target and bounds legacy devices',()=>{
+ const budget=runInNewContext(extract('liveHlsBufferBudget','hlsRemuxWorkerSupported')+';liveHlsBufferBudget');
+ for(const ua of ['VIDAA','Tizen SmartTV','Android 9; TV','webOS']){
+  const b=budget(ua,undefined);assert.equal(b.forward,28);assert.equal(b.back,12);assert.equal(b.bytes,16*1024*1024);
+ }
+ assert.equal(budget('Desktop',2).forward,28);
+ assert.equal(budget('Desktop',undefined).forward,35);
+ assert.equal(budget('Android 14',8).bytes,32*1024*1024);
+ assert.match(app,/maxMaxBufferLength:budget\.forward,maxBufferSize:budget\.bytes,backBufferLength:budget\.back/);
 });
