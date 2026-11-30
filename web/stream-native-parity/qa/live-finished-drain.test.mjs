@@ -181,3 +181,265 @@ test('a delayed manifest after STOP cannot serve a retired viewer or stop anothe
  assert.equal(producer.stopped,false);
  assert.equal(map.get('producer'),producer);
 });
+
+
+test('cancelled native HLS request returns promptly without stopping shared producer',async()=>{
+ const producer={kind:'live',key:'producer',dir:'/synthetic',stopped:false,hadPlayableLiveManifest:true};
+ const viewer={kind:'live',key:'viewer',dir:'/synthetic',sharedProducer:producer,stopped:false};
+ const sessions=new Map([['viewer',viewer],['producer',producer]]);
+ const signal={aborted:false};let reads=0,stops=0,opens=0;
+ const ctx={SECRET:'f'.repeat(64),secureEquals:()=>true,hlsSessions:sessions,hlsKey:()=> 'viewer',
+  liveSidRetired:()=>false,touchHls(){},expiredLiveSegment:()=>false,
+  awaitHlsFile:async(owner,name,ms,abort)=>{assert.equal(owner,producer);assert.equal(abort,signal);abort.aborted=true;return false},
+  awaitPlayableLiveManifest:async()=>{throw Error('cancelled request cannot probe')},
+  stopHls(){stops++},startHls(){opens++},readFileSync(){reads++},
+  hlsError:(status,error,retry)=>({status,error,retry}),json:(status,value)=>({status,value})};
+ const run=vm.runInNewContext(source.slice(begin,end)+';hlsRequest',ctx);
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'f'.repeat(64)};
+ const url={pathname:'/hls/live/31/ts/0/sid-'+ 'a'.repeat(32)+'/index.m3u8'};
+ const result=await run({method:'GET',headers,signal},url);
+ assert.equal(result.status,410);assert.equal(result.error,'hls_request_cancelled');
+ assert.equal(reads,0);assert.equal(stops,0);assert.equal(opens,0);
+ assert.equal(sessions.get('producer'),producer);assert.equal(producer.stopped,false);
+ const prior=await run({method:'GET',headers,signal},url);
+ assert.equal(prior.status,410);assert.equal(opens,0);
+});
+test('file wait honors cancellation before reading and after one poll',async()=>{
+ const a=source.indexOf('async function awaitHlsFile('),b=source.indexOf('function hlsError(',a);
+ assert.ok(a>=0&&b>a);
+ let reads=0,polls=0,exists=false;const signal={aborted:true};
+ const wait=vm.runInNewContext(source.slice(a,b)+';awaitHlsFile',{
+  existsSync(){reads++;return exists},join:(...parts)=>parts.join('/'),
+  nap:async()=>{polls++;signal.aborted=true}
+ });
+ const session={dir:'/synthetic',stopped:false,finished:false};
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),false);
+ assert.equal(reads,0);
+ signal.aborted=false;
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),false);
+ assert.equal(polls,1);assert.equal(reads,1);
+ signal.aborted=false;exists=true;
+ assert.equal(await wait(session,'seg-000001.ts',1000,signal),true);
+});
+
+
+/* Synthetic subtitle feasibility: never use an upstream/customer stream.
+ * A missing optional subtitle map is NOT safe as an independent VTT output;
+ * discovery and timeline validation are required before enabling production. */
+test('single FFmpeg input can emit HLS and embedded Arabic WebVTT; absent tracks fail closed',async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-subtitle-'));
+ function ff(args){return spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000})}
+ function ok(args){const r=ff(args);assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:00,500 --> 00:00:02,500\nترجمة عربية تجريبية\n\n2\n00:00:03,000 --> 00:00:05,000\nاختبار التزامن\n');
+  ok(['-f','lavfi','-i','testsrc2=size=320x180:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-i','ar.srt','-map','0:v','-map','1:a','-map','2:s','-metadata:s:s:0','language=ara','-c:v','libx264','-preset','ultrafast','-c:a','aac','-c:s','srt','-t','6','sample.mkv']);
+  const video=['-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','ultrafast','-g','25','-c:a','aac','-f','hls','-hls_time','1','-hls_list_size','0'];
+  ok(['-i','sample.mkv',...video,'index.m3u8','-map','0:s:0','-c:s','webvtt','-f','webvtt','ar.vtt']);
+  const vtt=readFileSync(join(dir,'ar.vtt'),'utf8'),manifest=readFileSync(join(dir,'index.m3u8'),'utf8');
+  assert.match(vtt,/^WEBVTT/);assert.match(vtt,/ترجمة عربية تجريبية/);
+  assert.match(vtt,/اختبار التزامن/);assert.match(manifest,/#EXTINF:/);
+  assert.ok(existsSync(join(dir,'index0.ts')));
+  ok(['-i','sample.mkv','-map','0:v','-map','0:a','-c','copy','no-subs.mkv']);
+  const missing=ff(['-i','no-subs.mkv',...video,'no-subs.m3u8','-map','0:s:0?','-c:s','webvtt','-f','webvtt','absent.vtt']);
+  assert.notEqual(missing.status,0,'optional map is not a safe absent-track fallback for a separate output');
+  ok(['-i','no-subs.mkv',...video,'safe.m3u8']);
+  assert.match(readFileSync(join(dir,'safe.m3u8'),'utf8'),/#EXTINF:/);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
+
+test('VOD input metadata distinguishes audio, text and image subtitles without retaining private input',()=>{
+ const a=source.indexOf('function vodTrackDiscovery('),b=source.indexOf('async function startVod(',a);
+ const discover=vm.runInNewContext(source.slice(a,b)+';vodTrackDiscovery')();
+ discover.push("Input #0, matroska, from 'private-url':\n Stream #0:0: Video: h264\n Stream #0:1(ara): Audio: aac\n Stream #0:2(eng): Audio: aac\n Stream #0:3(ara): Sub");
+ discover.push("title: subrip\n Stream #0:4(eng): Subtitle: hdmv_pgs_subtitle\nStream mapping:\n Stream #0:5: Subtitle: webvtt\n");
+ const result=discover.result();
+ assert.equal(result.complete,true);
+ assert.equal(result.tracks.length,4);
+ assert.equal(result.tracks[0].language,'ara');
+ assert.equal(result.tracks[1].ordinal,1);
+ assert.equal(result.tracks[2].text,true);
+ assert.equal(result.tracks[3].text,false);
+ assert.equal(JSON.stringify(result).includes('private-url'),false);
+});
+test('VOD track metadata is read-only, authenticated and never allocates a new full-VOD job',async()=>{
+ const a=source.indexOf('async function fullVodRequest('),b=source.indexOf('function fullVodSeekSelfTest(',a);
+ const map=new Map();
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodRequest',{
+  SECRET:'secret',secureEquals:(a,b)=>a===b,hlsSessions:map,vodKey:()=> 'test',
+  vodTrackSummary:()=>({complete:true,tracks:[{language:'ara'}]}),
+  json:(status,value)=>({status,value}),
+  mkdirSync(){throw Error('metadata cannot create directories')},
+  fullVodChunk(){throw Error('metadata cannot allocate conversion')}
+ });
+ const url=new URL('http://worker/vodfull/movie/31/mkv/0/120/meta');
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'secret'};
+ assert.equal((await run({method:'GET',headers},url)).status,404);
+ map.set('test',{stopped:false});
+ const result=await run({method:'GET',headers},url);
+ assert.equal(result.status,200);assert.equal(result.value.tracks[0].language,'ara');
+ assert.equal((await run({method:'GET',headers:{get:()=>''}},url)).status,403);
+ assert.equal((await run({method:'POST',headers},url)).status,405);
+ assert.equal(map.size,1);
+});
+
+
+test('one input tee preserves HLS if subtitle sidecar fails, and copyts preserves absolute cue positions',async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,mkdirSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-tee-'));
+ function ff(args){const r=spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ function tee(input,folder,sidecar,seek){
+  mkdirSync(join(dir,folder));
+  ff([...(seek?['-ss','5']:[]),'-i',input,...(seek?['-t','6']:[]),'-map','0:v:0','-map','0:a:0?','-map','0:s?','-c:v','libx264','-preset','ultrafast','-g','25','-c:a','aac','-c:s','copy',...(seek?['-output_ts_offset','5']:[]),'-f','tee','[f=hls:hls_time=1:hls_list_size=0:hls_segment_filename='+folder+'/seg-%06d.ts:select=v,a]'+folder+'/index.m3u8|[f=matroska:onfail=ignore:select=a,s]'+sidecar]);
+  assert.match(readFileSync(join(dir,folder,'index.m3u8'),'utf8'),/#EXT-X-ENDLIST/);
+ }
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:01,000 --> 00:00:03,000\nترجمة عربية\n\n2\n00:00:06,000 --> 00:00:09,000\nالجملة الثانية\n');
+  writeFileSync(join(dir,'en.srt'),'1\n00:00:01,000 --> 00:00:03,000\nEnglish first\n\n2\n00:00:06,000 --> 00:00:09,000\nEnglish second\n');
+  ff(['-f','lavfi','-i','testsrc2=s=320x180:r=25:d=12','-f','lavfi','-i','sine=frequency=440:duration=12','-i','ar.srt','-i','en.srt','-map','0:v','-map','1:a','-map','2:s','-map','3:s','-c:v','libx264','-preset','ultrafast','-c:a','aac','-c:s','srt','-metadata:s:s:0','language=ara','-metadata:s:s:1','language=eng','sample.mkv']);
+  tee('sample.mkv','normal','normal/tracks.mks',false);
+  ff(['-copyts','-i','normal/tracks.mks','-map','0:s:0','-c:s','webvtt','normal/ar.vtt']);
+  ff(['-copyts','-i','normal/tracks.mks','-map','0:s:1','-c:s','webvtt','normal/en.vtt']);
+  assert.match(readFileSync(join(dir,'normal/ar.vtt'),'utf8'),/ترجمة عربية/);
+  assert.match(readFileSync(join(dir,'normal/en.vtt'),'utf8'),/English second/);
+  ff(['-i','sample.mkv','-map','0:v','-map','0:a','-c','copy','no-subs.mkv']);
+  tee('no-subs.mkv','nosubs','nosubs/tracks.mks',false);
+  tee('sample.mkv','failure','missing-dir/tracks.mks',false);
+  tee('sample.mkv','seek','seek/tracks.mks',true);
+  ff(['-copyts','-i','seek/tracks.mks','-map','0:s:0','-c:s','webvtt','seek/ar.vtt']);
+  const cues=readFileSync(join(dir,'seek/ar.vtt'),'utf8');
+  assert.match(cues,/00:06\.\d{3} --> 00:09\.\d{3}\nالجملة الثانية/);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
+
+test('subtitle sidecar command is opt-in, bounded to MKV and uses a single input',()=>{
+ const a=source.indexOf('function fullVodSubtitleArgs('),b=source.indexOf('function fullVodChunk(',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodSubtitleArgs',{join:(...parts)=>parts.join('/')});
+ const args=['-i','local','-map','0:v:0','-map','0:a:0?','-c:a','aac','-output_ts_offset','24','-f','hls','test'];
+ assert.equal(run(args,'/tmp/test',6,'mkv',false),args);
+ assert.equal(run(args,'/tmp/test',6,'mp4',true),args);
+ assert.equal(run(args,'/tmp/bad|path',6,'mkv',true),args);
+ assert.equal(run(args,'/tmp/test',-1,'mkv',true),args);
+ const out=run(args,'/tmp/test',6,'mkv',true);
+ assert.equal(out.filter(x=>x==='-i').length,1);
+ assert.ok(out.includes('0:s?'));assert.ok(out.includes('copy'));
+ assert.match(out.at(-1),/start_number=6/);assert.match(out.at(-1),/onfail=ignore/);
+ assert.match(out.at(-1),/tracks-6\.mks$/);
+ assert.equal(args.length,13);
+});
+
+
+test('absolute WebVTT cues are clipped to their chunk and unsafe markup is removed',()=>{
+ const a=source.indexOf('function vodCueSeconds('),b=source.indexOf('let subtitleReadBusy',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';clipVodCues');
+ const vtt='WEBVTT\n\n00:01.023 --> 00:03.023\nold\n\n00:23.023 --> 00:27.023\ncross\n\n00:28.023 --> 00:30.023\n<b>inside</b>\n\n00:47.023 --> 00:49.023\nend';
+ const cues=run(vtt,24,48);
+ assert.equal(cues.length,3);assert.equal(cues[0].start,24);assert.equal(cues[0].end,27.023);
+ assert.equal(cues[1].text,'inside');assert.equal(cues[2].end,48);
+ assert.equal(run(vtt,50,54).length,0);
+ assert.equal(run('x'.repeat(262145),24,48).length,0);
+});
+test('subtitle chunk access is authenticated, bounded, and never allocates a source',async()=>{
+ const a=source.indexOf('async function fullVodRequest('),b=source.indexOf('function fullVodSeekSelfTest(',a);
+ const map=new Map(),calls=[];
+ const run=vm.runInNewContext(source.slice(a,b)+';fullVodRequest',{
+  SECRET:'secret',secureEquals:(a,b)=>a===b,hlsSessions:map,vodKey:()=> 'test',
+  FULL_CHUNK_SEGMENTS:6,FULL_SEGMENT_SECONDS:4,
+  json:(status,value)=>({status,value}),
+  readFullVodCues:(session,first,ordinal)=>{calls.push({first,ordinal});return {status:session?200:404}},
+  mkdirSync(){throw Error('subtitle read cannot allocate a source')}
+ });
+ const headers={get:n=>n==='authorization'?'Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43):'secret'};
+ const url=file=>new URL('http://worker/vodfull/movie/31/mkv/0/120/'+file);
+ const req={method:'GET',headers};
+ assert.equal((await run(req,url('subs-6-0.json'))).status,404);
+ assert.equal(map.size,0);
+ for(const invalid of ['subs-7-0.json','subs-30-0.json','subs-6-32.json'])assert.equal((await run(req,url(invalid))).status,400);
+ assert.equal((await run({...req,method:'POST'},url('subs-6-0.json'))).status,405);
+ assert.equal((await run({...req,headers:{get:()=>''}},url('subs-6-0.json'))).status,403);
+ map.set('test',{stopped:false});
+ assert.equal((await run(req,url('subs-6-1.json'))).status,200);
+ assert.equal(calls.length,2);assert.equal(calls[1].ordinal,1);assert.equal(map.size,1)
+});
+
+
+test('real worker HTTP: synthetic seek, embedded Arabic and English cues, isolated session and STOP',{timeout:90000},async()=>{
+ const {mkdtempSync,writeFileSync,readFileSync,rmSync,copyFileSync,mkdirSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'blofy-worker-http-'));
+ const secret='f'.repeat(64),bearer='Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43);
+ const headers={'X-Compat-Secret':secret,'Authorization':bearer,'X-Blofy-Smart-Subtitles':'1'};
+ let origin,worker,originReads=0;
+ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ function ff(args){const r=spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr||String(r.error||''))}
+ try{
+  writeFileSync(join(dir,'ar.srt'),'1\n00:00:01,000 --> 00:00:03,000\nقديم\n\n2\n00:00:25,000 --> 00:00:28,000\nترجمة عربية بعد القفز\n');
+  writeFileSync(join(dir,'en.srt'),'1\n00:00:25,000 --> 00:00:28,000\nEnglish after seek\n');
+  ff(['-f','lavfi','-i','testsrc2=s=160x90:r=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-i','ar.srt','-i','en.srt','-map','0:v','-map','1:a','-map','2:s','-map','3:s','-c:v','libx264','-preset','ultrafast','-g','100','-c:a','aac','-c:s','srt','-metadata:s:s:0','language=ara','-metadata:s:s:1','language=eng','-t','122','sample.mkv']);
+  const bytes=readFileSync(join(dir,'sample.mkv'));
+  origin=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
+   if(new URL(req.url).pathname!=='/movie/31.mkv'||req.headers.get('authorization')!==bearer)return new Response(null,{status:403});
+   originReads++;
+   const range=req.headers.get('range'),h={'Content-Type':'video/x-matroska','Accept-Ranges':'bytes'};
+   if(range){
+    const m=/^bytes=(\d+)-(\d*)$/.exec(range);if(!m)return new Response(null,{status:416});
+    const start=Number(m[1]),end=m[2]?Math.min(Number(m[2]),bytes.length-1):bytes.length-1;
+    if(start>end||start>=bytes.length)return new Response(null,{status:416});
+    return new Response(req.method==='HEAD'?null:bytes.subarray(start,end+1),{status:206,headers:{...h,'Content-Range':'bytes '+start+'-'+end+'/'+bytes.length,'Content-Length':String(end-start+1)}})
+   }
+   return new Response(req.method==='HEAD'?null:bytes,{headers:{...h,'Content-Length':String(bytes.length)}})
+  }});
+  // Replace the fixed upstream only in a throwaway test copy; production stays unchanged.
+  const anchor="const BASE='https://blofyplayer.com/api/v1/stream/media/';";
+  assert.equal(source.split(anchor).length,2);
+  writeFileSync(join(dir,'worker.ts'),source.replace(anchor,"const BASE='http://127.0.0.1:"+origin.port+"/';"));
+  for(const name of ['live-source-continuity.mjs','stream-media-file.mjs','web-media-admission.mjs'])copyFileSync(new URL('../'+name,import.meta.url),join(dir,name));
+  const probe=Bun.serve({hostname:'127.0.0.1',port:0,fetch(){return new Response('reserved')}});
+  const port=probe.port;probe.stop(true);
+  mkdirSync(join(dir,'runtime'));
+  worker=Bun.spawn([process.execPath,'run',join(dir,'worker.ts')],{cwd:dir,env:{PATH:process.env.PATH||'/usr/bin:/bin',TMPDIR:join(dir,'runtime'),PORT:String(port),VIDAA_COMPAT_KEY:secret,BLOFY_QA_VOD_SUBTITLE_TEE:'1',VIDAA_VOD_VIDEO_PROFILE:'480'},stdout:'ignore',stderr:'ignore'});
+  const base='http://127.0.0.1:'+port+'/vodfull/movie/31/mkv/0/122/',sid='a'.repeat(32),other='b'.repeat(32);
+  function get(file,session=sid,auth=headers){return fetch(base+file+(file.includes('?')?'&':'?')+'sid='+session,{headers:auth,signal:AbortSignal.timeout(35000)})}
+  let ready=false;
+  for(let i=0;i<50;i++){try{const r=await get('meta');if(r.status===404){ready=true;break}}catch{}await wait(100)}
+  assert.ok(ready,'worker did not start');
+  assert.equal((await get('subs-6-0.json')).status,404);assert.equal(originReads,0);
+  const manifest=await get('index.m3u8?at=24');assert.equal(manifest.status,200);assert.match(await manifest.text(),/seg-000006\.ts/);
+  const seg=await get('seg-000006.ts');assert.equal(seg.status,200);assert.ok((await seg.arrayBuffer()).byteLength>188);
+  let ar=null;
+  for(let i=0;i<60;i++){const r=await get('subs-6-0.json');if(r.status===200){ar=await r.json();break}assert.ok([404,429].includes(r.status),'unexpected cue status '+r.status);await wait(250)}
+  assert.ok(ar,'Arabic cues did not arrive');
+  const count=originReads;
+  const meta=await (await get('meta')).json();
+  assert.ok(meta.tracks.some(t=>t.kind==='subtitle'&&t.language==='ara'));
+  assert.ok(meta.tracks.some(t=>t.kind==='subtitle'&&t.language==='eng'));
+  assert.ok(ar.cues.some(c=>c.text.includes('ترجمة عربية بعد القفز')&&c.start>=24&&c.start<26&&c.end>27&&c.end<29));
+  assert.ok(ar.cues.every(c=>!c.text.includes('قديم')));
+  const en=await get('subs-6-1.json');assert.equal(en.status,200);assert.ok((await en.json()).cues.some(c=>c.text.includes('English after seek')));
+  assert.equal((await get('subs-6-0.json',other)).status,404);
+  assert.equal((await get('subs-6-0.json',sid,{'X-Compat-Secret':secret})).status,401);
+  assert.equal(originReads,count,'local subtitle reads reopened upstream');
+  const stop=await fetch(base+'stop?sid='+sid,{method:'POST',headers});assert.equal(stop.status,200);
+  assert.equal((await get('subs-6-0.json')).status,404);
+ }finally{
+  if(worker){try{worker.kill(9)}catch{};try{await worker.exited}catch{}}
+  origin?.stop(true);rmSync(dir,{recursive:true,force:true});
+ }
+});
+
+test('subtitle transcoding requires both opt-in configuration and the private Smart TV marker',()=>{
+ const a=source.indexOf('function smartVodSubtitleSessionEnabled('),b=source.indexOf('function fullVodSubtitleArgs(',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';smartVodSubtitleSessionEnabled');
+ assert.equal(run('1','1','mkv'),true);
+ for(const args of [['0','1','mkv'],['1',null,'mkv'],['1','1','mp4'],[undefined,'1','mkv'],['1','true','mkv']])assert.equal(run(...args),false);
+});

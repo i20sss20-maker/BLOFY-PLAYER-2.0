@@ -4,6 +4,8 @@ on:
     paths:
       - 'web/stream-native-parity/media-ended-drain-fix.mjs'
       - 'web/stream-native-parity/qa/live-finished-drain.test.mjs'
+      - 'web/stream-native-parity/qa/source-subtitle-gateway.test.mjs'
+      - 'web/stream-native-parity/server.ts'
       - '.github/workflows/web-media-stop-regression.yml'
 permissions:
   contents: read
@@ -15,3 +17,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build exact worker image and run its embedded regressions
         run: docker build -f web/stream-native-parity/Dockerfile.media web/stream-native-parity
+      - name: Test source subtitle gateway separately
+        run: node --test web/stream-native-parity/qa/source-subtitle-gateway.test.mjs
