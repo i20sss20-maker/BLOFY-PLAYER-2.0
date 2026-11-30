@@ -70,4 +70,12 @@ class PlaybackRecoveryPolicyTest {
         assertFalse(intent.accepts(pending))
         assertTrue(intent.accepts(intent.snapshot()))
     }
+
+    @Test fun sourceSelectionNeverTreatsCodeAsExternal() {
+        val selection = tv.blofy.player.core.identity.StreamSourceSelection
+        assertNull(selection.externalId(null, "code"))
+        assertNull(selection.externalId("", "code"))
+        assertNull(selection.externalId("code", "code"))
+        assertEquals("external", selection.externalId("external", "code"))
+    }
 }
