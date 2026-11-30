@@ -858,7 +858,8 @@ function vodTrackDiscovery(){
 }
 function vodTrackSummary(session){
  const found=session.trackDiscovery?.result();
- return found||{complete:false,tracks:[]}
+ if(found?.complete&&found.tracks.length)session.lastTrackSummary=found;
+ return session.lastTrackSummary||found||{complete:false,tracks:[]}
 }
 
 async function startVod({bearer,kind,id,ext,track,start,key}){
@@ -1001,7 +1002,7 @@ function pruneFullVod(session,near){
    const match=/^seg-(\d{6})\.ts$/.exec(file)||/^tracks-(\d{1,6})\.mks$/.exec(file);
    if(!match)continue;
    const n=Number(match[1]);
-   if(n<min||n>max)try{rmSync(join(session.dir,file),{force:true})}catch{}
+   if(n<min||n>max){try{rmSync(join(session.dir,file),{force:true})}catch{};if(file.endsWith('.mks'))session.subtitleReady?.delete(n)}
   }
  }catch{}
 }
@@ -1052,6 +1053,61 @@ function fullVodSubtitleArgs(args,dir,first,ext,enabled){
  prefix.splice(audioMap+2,0,'-map','0:s?');
  return [...prefix,'-c:s','copy','-output_ts_offset',args[at+1],'-f','tee','['+options+']'+primary+'|[f=matroska:onfail=ignore:select=a,s]'+sidecar]
 }
+function vodCueSeconds(raw){
+ const m=/^(?:(\d{1,3}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/.exec(raw);
+ return m?Number(m[1]||0)*3600+Number(m[2])*60+Number(m[3])+Number(m[4])/1000:NaN
+}
+function clipVodCues(vtt,begin,end){
+ if(typeof vtt!=='string'||vtt.length>262144||!Number.isFinite(begin)||!Number.isFinite(end)||end<=begin)return [];
+ const cues=[];
+ for(const block of vtt.replace(/\r\n?/g,'\n').split(/\n{2,}/)){
+  const lines=block.split('\n'),i=lines.findIndex(l=>/^\S+\s+-->\s+\S+/.test(l));
+  if(i<0)continue;
+  const m=/^(\S+)\s+-->\s+(\S+)/.exec(lines[i]),start=vodCueSeconds(m[1]),stop=vodCueSeconds(m[2]);
+  if(!Number.isFinite(start)||!Number.isFinite(stop)||stop<=start||stop<=begin||start>=end)continue;
+  const text=lines.slice(i+1).join('\n').replace(/<[^>]*>/g,'').replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'').trim().slice(0,1500);
+  if(!text)continue;
+  cues.push({start:Math.max(start,begin),end:Math.min(stop,end),text});
+  if(cues.length>=100)break
+ }
+ return cues.sort((a,b)=>a.start-b.start||a.end-b.end)
+}
+let subtitleReadBusy=false;
+async function readFullVodCues(session,first,ordinal,signal){
+ if(!session||session.stopped||!session.subtitleReady?.has(first))return json(404,{error:'subtitle_chunk_unavailable'});
+ const track=vodTrackSummary(session).tracks.find(t=>t.kind==='subtitle'&&t.ordinal===ordinal&&t.text);
+ if(!track)return json(404,{error:'subtitle_track_unavailable'});
+ const path=join(session.dir,'tracks-'+first+'.mks');
+ try{if(!existsSync(path)||statSync(path).size>8*1024*1024)return json(404,{error:'subtitle_chunk_unavailable'})}catch{return json(404,{error:'subtitle_chunk_unavailable'})}
+ if(signal?.aborted)return json(410,{error:'subtitle_request_cancelled'});
+ if(subtitleReadBusy)return json(429,{error:'subtitle_read_busy'},{'Retry-After':'1'});
+ subtitleReadBusy=true;
+ let proc,timer,reader,bytes=0,output='',failed=false;
+ const abort=()=>{failed=true;try{proc?.kill(9)}catch{}};
+ try{
+  proc=Bun.spawn([FFMPEG,'-hide_banner','-loglevel','error','-nostdin','-protocol_whitelist','file,pipe','-copyts','-f','matroska','-i',path,'-map','0:s:'+ordinal,'-c:s','webvtt','-f','webvtt','pipe:1'],{stdin:'ignore',stdout:'pipe',stderr:'ignore'});
+  timer=setTimeout(abort,5000);signal?.addEventListener('abort',abort,{once:true});
+  if(signal?.aborted)abort();
+  reader=proc.stdout.getReader();
+  const decoder=new TextDecoder();
+  while(!failed){
+   const item=await reader.read();if(item.done)break;
+   bytes+=item.value.byteLength;if(bytes>262144){abort();break}
+   output+=decoder.decode(item.value,{stream:true})
+  }
+  output+=decoder.decode();
+  const code=await proc.exited;
+  if(failed||code!==0||session.stopped||!session.subtitleReady?.has(first))return json(404,{error:'subtitle_chunk_unavailable'});
+  const begin=first*FULL_SEGMENT_SECONDS,end=Math.min(session.duration,begin+FULL_CHUNK_SEGMENTS*FULL_SEGMENT_SECONDS);
+  return json(200,{ok:true,first,ordinal,cues:clipVodCues(output,begin,end)})
+ }catch{return json(502,{error:'subtitle_read_failed'})}
+ finally{
+  clearTimeout(timer);signal?.removeEventListener('abort',abort);
+  if(proc){try{proc.kill(9)}catch{};try{await proc.exited}catch{}}
+  try{reader?.releaseLock()}catch{}
+  subtitleReadBusy=false
+ }
+}
 function fullVodChunk(session,first){
  if(session.proc&&!session.finished&&session.chunkStart===first)return {ok:true};
  // Never "release" a slot on kill() before FFmpeg has actually exited.
@@ -1082,6 +1138,7 @@ function fullVodChunk(session,first){
  '-hls_flags','independent_segments+temp_file',
  '-hls_segment_filename',join(session.dir,'seg-%06d.ts'),join(session.dir,'chunk-'+first+'.m3u8')];
  const outputArgs=fullVodSubtitleArgs(args,session.dir,first,session.ext,Bun.env.BLOFY_QA_VOD_SUBTITLE_TEE==='1');
+ if(outputArgs!==args){session.subtitleReady??=new Set();session.subtitleReady.delete(first);try{rmSync(join(session.dir,'tracks-'+first+'.mks'),{force:true})}catch{}}
  try{
   const proc=Bun.spawn([FFMPEG,...outputArgs],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:session.abort.signal});
   session.proc=proc;const began=Date.now();
@@ -1121,6 +1178,8 @@ function fullVodChunk(session,first){
    const lastIndex=first+Math.ceil(seconds/FULL_SEGMENT_SECONDS)-1;
    const lastSegment=join(session.dir,'seg-'+String(lastIndex).padStart(6,'0')+'.ts');
    session.error=fullVodExitReason(code,stderrTail,session.error,existsSync(firstSegment),existsSync(lastSegment));
+   if(code===0&&!session.error&&!session.stopped&&outputArgs!==args&&existsSync(join(session.dir,'tracks-'+first+'.mks')))session.subtitleReady.add(first);
+   vodTrackSummary(session);
    releaseHls(session);
    if((code!==0||session.error)&&!session.stopped)console.warn('BLOFY_FULL_VOD_CHUNK_ERROR',{kind:session.kind,code,reason:session.error||'vod_chunk_interrupted'});
    else if(!session.stopped){
@@ -1143,7 +1202,7 @@ function fullVodChunk(session,first){
 }
 async function fullVodRequest(req,url){
  if(!SECRET||!secureEquals(req.headers.get('x-compat-secret'),SECRET))return json(403,{error:'forbidden'});
- const m=url.pathname.match(/^\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|meta|stop)$/);
+ const m=url.pathname.match(/^\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|subs-[0-9]{1,6}-[0-9]{1,2}\.json|meta|stop)$/);
  if(!m)return json(404,{error:'invalid_full_vod_path'});
  const [all,kind,id,ext,rawTrack,rawDuration,file]=m,track=Number(rawTrack),duration=Number(rawDuration);
  if(!Number.isInteger(duration)||duration<120||duration>21600)return json(400,{error:'invalid_vod_duration'});
@@ -1165,6 +1224,12 @@ async function fullVodRequest(req,url){
  let session=hlsSessions.get(key);
  // Metadata reads never start a new source or allocate an encoder.
  if(file==='meta')return session&&!session.stopped?json(200,{ok:true,...vodTrackSummary(session)}):json(404,{error:'vod_session_missing'});
+ const sub=/^subs-(\d{1,6})-(\d{1,2})\.json$/.exec(file);
+ if(sub){
+  const first=Number(sub[1]),ordinal=Number(sub[2]);
+  if(first%FULL_CHUNK_SEGMENTS!==0||first*FULL_SEGMENT_SECONDS>=duration||ordinal>=32)return json(400,{error:'invalid_subtitle_chunk'});
+  return readFullVodCues(session,first,ordinal,req.signal)
+ }
  if(!session){
   const dir=join(hlsRoot,key+'-'+randomBytes(6).toString('hex'));
   try{mkdirSync(dir,{recursive:true})}catch{return hlsError(503,'vod_storage_unavailable',2)}
