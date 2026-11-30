@@ -1,0 +1,59 @@
+name: Verify immutable STREAM 56.0.5 APK for secure distribution
+on:
+  push:
+    branches: [release/stream-5605-distribution-20261130]
+    paths: ['.github/workflows/verify-stream-5605-distribution.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: '46356572177'
+      SOURCE_HEAD: '11e22290643f3db43717fcef356606ea4fca0e3d'
+      ARTIFACT_ID: '15349301743'
+      ARTIFACT_NAME: 'BLOFY-STREAM-56.0.5-OWNER-SIGNED-50921e9ca81a01a4a132aa2659180dd6fba16742'
+      ARTIFACT_ZIP_SHA: '512d9ed4d452eb2a7cf253a0a3b086bf54886727cb1e04fae58660f7044fe00b'
+      APK: 'BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk'
+      EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+    steps:
+      - name: Verify provenance of signed artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_HEAD" '.head_sha==$sha and .status=="completed" and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?per_page=100" | jq -e '([.jobs[]|select(.name=="android" and .conclusion=="success")]|length)==1 and ([.jobs[]|select(.name=="owner-signed-stream-qa" and .conclusion=="success")]|length)==1'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg name "$ARTIFACT_NAME" --arg digest "sha256:$ARTIFACT_ZIP_SHA" '.name==$name and .digest==$digest and .expired==false'
+      - name: Verify exact APK certificate and derive immutable SHA256 and byte size
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir source
+          apk="$(find source -type f -name "$APK" -print -quit)"
+          test -s "$apk"
+          cd "$(dirname "$apk")"
+          grep -Fxq 'application_id=tv.blofy.player.v2.stream' IDENTITY.txt
+          grep -Fxq 'version_code=2000120' IDENTITY.txt
+          grep -Fxq 'source_sha=50921e9ca81a01a4a132aa2659180dd6fba16742' IDENTITY.txt
+          sha256sum -c SHA256SUMS
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$tools/aapt" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0' || test -x "$tools/aapt"
+          fi
+          "$tools/aapt" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000120' versionName='2.0.0-rc07.56.0.5-STREAM'" "$RUNNER_TEMP/badging.txt"
+          ! grep -Fq 'application-debuggable' "$RUNNER_TEMP/badging.txt"
+          "$tools/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/cert.txt"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt" | head -n1 | tr -d '[:space:]-:' | tr '[:lower:]' '[:upper:]')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 -v 4 "$APK" >/dev/null
+          unzip -Z1 "$APK" > "$RUNNER_TEMP/entries.txt"
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            grep -Fxq "lib/$abi/libffmpegJNI.so" "$RUNNER_TEMP/entries.txt"
+          done
+          sha="$(sha256sum "$APK" | awk '{print $1}')"
+          bytes="$(stat -c '%s' "$APK")"
+          printf 'APK_SHA256=%s\nAPK_BYTES=%s\n' "$sha" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
