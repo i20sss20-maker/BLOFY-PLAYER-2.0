@@ -533,7 +533,7 @@ if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
  if(match[6]==='index.m3u8')params.set('at',String(prefetch));
  const target='http://blofy-stream-web-media.railway.internal:8080/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
  try{
-  const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:req.signal});
+  const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret,...(SMART_SERVER_CAPTIONS?{'X-Blofy-Smart-Subtitles':'1'}:{})},redirect:'manual',signal:req.signal});
   if(response.status>=300&&response.status<400)return json(502,{error:'vod_worker_redirect_rejected'});
   if(!response.ok){if(response.status===401||response.status===403)console.warn('BLOFY_SMART_VOD_AUTH',{stage:'worker_authorization',status:response.status});let error='vod_unavailable';try{error=(await response.json()).error||error}catch{};return json(response.status,{error},verifiedWorkerRetryHeaders(response.headers))}
   return new Response(response.body,{status:200,headers:noCache({'Content-Type':match[6].endsWith('m3u8')?'application/vnd.apple.mpegurl':(match[6]==='stop'||match[6]==='meta'||match[6].startsWith('subs-'))?'application/json':'video/mp2t','Accept-Ranges':'none'})})
