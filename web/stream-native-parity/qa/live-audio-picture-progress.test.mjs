@@ -318,3 +318,36 @@ test('VOD upgrade ignores a stop response from a replaced account',()=>{
  });
  run({},'movie','7','mkv',0,300,state,()=>{});S.accountEpoch++;callbacks[0](200);assert.equal(starts.length,0);
 });
+
+
+test('preview stop retains its session key after timeout and runs only latest intent',()=>{
+ const start=app.indexOf('function pendingPreviewStop('),end=app.indexOf('\nfunction beginPreview(',start);
+ assert.ok(start>=0&&end>start);
+ const S={accountEpoch:1},calls=[],timers=[],results=[];
+ const wait=vm.runInNewContext(app.slice(start,end)+';waitForPreviewStop',{
+  S,api(method,path,body,cb){calls.push({path,cb})},
+  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){}
+ });
+ wait('live/7/ts/0/sid-abc',ok=>results.push(['first',ok]));
+ wait(null,ok=>results.push(['latest',ok]));
+ assert.equal(calls.length,1);
+ timers[0]();assert.deepEqual(results,[['latest',false]]);
+ assert.ok(S.previewStopRecord);
+ calls[0].cb(200);assert.ok(S.previewStopRecord);
+ wait(null,ok=>results.push(['retry',ok]));
+ assert.equal(calls[1].path,calls[0].path);
+ calls[1].cb(404);
+ assert.equal(S.previewStopRecord,null);
+ assert.deepEqual(results,[['latest',false],['retry',true]]);
+});
+test('preview stop from a previous account cannot start playback in a new account',()=>{
+ const start=app.indexOf('function pendingPreviewStop('),end=app.indexOf('\nfunction beginPreview(',start);
+ const S={accountEpoch:1},calls=[],results=[];
+ const wait=vm.runInNewContext(app.slice(start,end)+';waitForPreviewStop',{
+  S,api(m,p,b,cb){calls.push(cb)},setTimeout(){return 1},clearTimeout(){}
+ });
+ wait('old',ok=>results.push(ok));S.accountEpoch++;
+ wait('new',ok=>results.push(ok));calls[0](200);
+ assert.equal(S.previewStopRecord.key,'new');assert.equal(results.length,0);
+ calls[1](200);assert.deepEqual(results,[true]);
+});
