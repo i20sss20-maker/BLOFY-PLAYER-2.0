@@ -1,7 +1,7 @@
 name: STREAM Web 56.0.5 integrated release QA
 on:
   pull_request:
-    branches: [qa/stream-5605-verification-base-20261130]
+    branches: [qa/stream-5605-verification-base-20261130, qa/web-5605-integrated-20261130]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 permissions:
@@ -22,6 +22,6 @@ jobs:
       - run: bun install
       - run: node manual-preview-fix.mjs
       - run: bun test qa/direct-provider-entry.test.mjs qa/approved-m3u-loader.test.mjs qa/pwa-shell-assets.test.mjs
-      - run: node --test search-memory.test.mjs catalog-array-reader.test.mjs qa/live-cause-hints.test.mjs qa/live-audio-picture-progress.test.mjs qa/dual-engine-recovery.test.mjs qa/pwa-shell.test.mjs qa/live-edge-no-rewind.test.mjs live-manifest-retry.test.mjs
+      - run: node --test search-memory.test.mjs catalog-array-reader.test.mjs qa/live-cause-hints.test.mjs qa/live-audio-picture-progress.test.mjs qa/dual-engine-recovery.test.mjs qa/pwa-shell.test.mjs qa/live-edge-no-rewind.test.mjs live-manifest-retry.test.mjs qa/playback-acceptance.test.mjs
       - name: Build the actual Railway staging image with browser tests
         run: docker build -f Dockerfile.staging-browser -t blofy-stream-web:56.0.5-qa .
