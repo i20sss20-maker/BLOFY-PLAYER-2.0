@@ -1037,7 +1037,7 @@ class HomeActivity : AppCompatActivity() {
             setPadding(dp(layoutSpec.gutter), dp(14), dp(layoutSpec.gutter), dp(14))
         }
         root.addView(shell, FrameLayout.LayoutParams(-1, -1))
-        // The rail fits all eight rows at 540dp and keeps a scroll fallback for shorter TVs.
+        // Keep all eight PLAYER / nine STREAM rows visible at 540dp; shorter TVs can scroll.
         val rail = ScrollView(this).apply {
             tag = "blofy_home_rail"
             isVerticalScrollBarEnabled = false
@@ -1331,7 +1331,9 @@ class HomeActivity : AppCompatActivity() {
             setImageResource(if (BuildConfig.CODE_ONLY_LOGIN) R.drawable.stream_logo else R.drawable.blofy_logo)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = if(BuildConfig.CODE_ONLY_LOGIN) "BLOFY STREAM" else "BLOFY PLAYER"
-        }, LinearLayout.LayoutParams(dp(72), dp(44)).apply { bottomMargin = dp(18) })
+        }, LinearLayout.LayoutParams(dp(72), dp(44)).apply {
+            bottomMargin = dp(if (compactTv && BuildConfig.CODE_ONLY_LOGIN) 12 else 18)
+        })
         addView(sideSelected(R.drawable.cinema_home, getString(R.string.home_home)))
         addView(sideAction("side_live", R.drawable.cinema_live, getString(R.string.home_live), contentIntent("live")))
         addView(sideAction("side_movies", R.drawable.cinema_movies, getString(R.string.home_movies), contentIntent("movie")))
@@ -1365,7 +1367,13 @@ class HomeActivity : AppCompatActivity() {
             setTextColor(TEXT_PRIMARY); gravity = Gravity.START or Gravity.CENTER_VERTICAL
             isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -1, 1f))
-    }.also { it.layoutParams = LinearLayout.LayoutParams(-1, dp(railRowHeight)).apply { bottomMargin = dp(7) } }
+    }.also {
+        // STREAM adds AI as a ninth destination. Preserve 44dp focus targets on
+        // compact TVs by tightening only the gaps, not the clickable rows.
+        it.layoutParams = LinearLayout.LayoutParams(-1, dp(railRowHeight)).apply {
+            bottomMargin = dp(if (compactTv && BuildConfig.CODE_ONLY_LOGIN) 3 else 7)
+        }
+    }
 
     private fun sideSelected(icon: Int, label: String) = sideBase(icon, label).apply {
         id = View.generateViewId(); tag = "side_home"
