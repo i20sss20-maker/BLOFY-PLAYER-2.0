@@ -3008,19 +3008,29 @@ function playFullVod(video,kind,id,ext,track,duration,state,ready){
  // transcoder before opening the new one instead of racing two connections.
  var previous=S.play;
  if(previous&&previous.stopUrl&&previous.stopUrl.indexOf('/api/vod/')===0){
-  var oldStop=previous.stopUrl;
-  stopPlayback(false);
-  state.ready=false;
+  state.pendingVodStop=previous.stopUrl;
+  stopPlayback(false)
+ }
+ if(state.pendingVodStop){
+  if(state.vodStopInFlight)return;
+  var oldStop=state.pendingVodStop,account=S.accountEpoch;
+  state.vodStopInFlight=true;state.ready=false;
   playerStatus('جار إغلاق اتصال الفيلم المؤقت قبل تفعيل التقديم…');
   var completed=false;
-  function proceed(){
+  function proceed(status){
    if(completed)return;
    completed=true;clearTimeout(timeout);
-   if(S.route!=='player'||S.playerView!==state)return;
+   state.vodStopInFlight=false;
+   if(S.accountEpoch!==account||S.route!=='player'||S.playerView!==state||state.pendingVodStop!==oldStop)return;
+   if(status!==200&&status!==404){
+    playerStatus('لم يؤكد الخادم إغلاق اتصال الفيلم السابق. اضغط إعادة المحاولة.',true);
+    return
+   }
+   state.pendingVodStop=null;
    playFullVod(video,kind,id,ext,track,duration,state,ready)
   }
-  var timeout=setTimeout(proceed,4000);
-  api('POST',oldStop,{},function(){proceed()});
+  var timeout=setTimeout(function(){proceed(0)},6500);
+  api('POST',oldStop,{},proceed);
   return
  }
  var seconds=Math.round(duration),path='/api/vodfull/'+kind+'/'+id+'/'+ext+'/'+track+'/'+seconds;
