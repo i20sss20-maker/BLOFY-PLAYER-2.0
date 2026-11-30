@@ -5189,6 +5189,19 @@ function directional(e){
   // On a television leave the field with Up/Down, keeping left/right for text editing.
   if(document.documentElement.getAttribute('data-blofy-device')!=='tv'||(code!==38&&code!==40)||e.target.tagName==='SELECT')return;
  }
+ // Keep Up/Down inside the category rail in DOM order, including rows
+ // below the viewport. Geometric navigation can jump into another pane.
+ var focused=document.activeElement;
+ if((code===38||code===40)&&focused&&focused.matches&&focused.matches('.cat-item[data-cat]')&&focused.parentElement){
+  var cats=Array.prototype.slice.call(focused.parentElement.querySelectorAll('.cat-item[data-cat]:not([disabled])'));
+  var index=cats.indexOf(focused),next=index+(code===38?-1:1);
+  if(index>=0&&next>=0&&next<cats.length){
+   e.preventDefault();
+   try{cats[next].focus({preventScroll:true})}catch(err){cats[next].focus()}
+   try{cats[next].scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){cats[next].scrollIntoView(false)}
+   return
+  }
+ }
  var nodes=document.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex="-1"])'),arr=[];
  for(var i=0;i<nodes.length;i++){
   var node=nodes[i],r=node.getBoundingClientRect();
