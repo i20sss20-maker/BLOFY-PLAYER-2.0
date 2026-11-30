@@ -11,6 +11,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -61,6 +62,9 @@ class BlofyPlaybackSession(
     private var liveAttemptFirstFrame = false
     private var livePlayingSinceMs: Long? = null
     private var livePlayedMs = 0L
+    private val readyFreezeGuard = LiveReadyFreezeGuard()
+    private var readyFreezeCounters: DecoderCounters? = null
+    private var readyFreezeRecovered = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
     private val fallbackState = PlaybackFallbackState()
@@ -242,7 +246,13 @@ class BlofyPlaybackSession(
             })
         }
 
+    private fun resetReadyFreezeObservation() {
+        readyFreezeGuard.reset()
+        readyFreezeCounters = null
+    }
+
     private fun resetLiveAttempt() {
+        resetReadyFreezeObservation()
         liveAttemptFirstFrame = false
         livePlayingSinceMs = null
         livePlayedMs = 0L
@@ -278,6 +288,7 @@ class BlofyPlaybackSession(
         liveRecoveryGeneration++
         liveQuickEnds = 0
         liveEndRecoveryPending = false
+        readyFreezeRecovered = false
         compatibilityTrackParameters?.let {
             player.trackSelectionParameters = it
             compatibilityTrackParameters = null
@@ -345,10 +356,12 @@ class BlofyPlaybackSession(
     private fun checkLiveStall() {
         if (closing) return
         if (!contentKind.isLiveContent() || player.currentMediaItem == null || !player.playWhenReady) {
+            resetReadyFreezeObservation()
             resetLiveStallTimer(keepPosition = false)
             return
         }
         if (player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            resetReadyFreezeObservation()
             resetLiveStallTimer(keepPosition = false)
             return
         }
@@ -389,9 +402,33 @@ class BlofyPlaybackSession(
             return
         }
 
-        // Some healthy live TS/HLS streams expose a flat or non-monotonic
-        // currentPosition. READY is healthy playback and must never trigger
-        // a timed recycle of the fullscreen session.
+        // A flat position alone is not a freeze. For full-screen live video,
+        // require observed decoder progress followed by both stopped output
+        // and stopped position for 20 seconds. Never use this for previews,
+        // audio-only streams, unavailable counters or a paused player.
+        if (contentKind == "live" && player.playbackState == Player.STATE_READY &&
+            player.isPlaying && liveAttemptFirstFrame && !readyFreezeRecovered &&
+            player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+        ) {
+            val counters = player.videoDecoderCounters
+            if (readyFreezeCounters !== counters) {
+                readyFreezeGuard.reset()
+                readyFreezeCounters = counters
+            }
+            counters?.ensureUpdated()
+            val frozen = readyFreezeGuard.sample(now, true, counters?.renderedOutputBufferCount, position)
+            val cooldownPassed = lastLiveStallRecoveryAtMs == 0L ||
+                now - lastLiveStallRecoveryAtMs >= LIVE_STALL_RECOVERY_COOLDOWN_MS
+            if (frozen && cooldownPassed && liveStallRecoveries < MAX_LIVE_STALL_RECOVERIES_PER_ITEM) {
+                readyFreezeRecovered = true
+                liveStallRecoveries++
+                lastLiveStallRecoveryAtMs = now
+                retrySameUrl()
+                return
+            }
+        } else {
+            resetReadyFreezeObservation()
+        }
         if (player.playbackState != Player.STATE_BUFFERING) {
             resetLiveStallTimer(keepPosition = true)
             lastObservedLivePositionMs = position
