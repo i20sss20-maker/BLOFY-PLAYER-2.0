@@ -218,4 +218,40 @@ class ContentUrlResolverTest {
         assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().addQueryParameter("password", "external").build()))
         assertFalse(client.isCodeCatalogRequest(accepted.newBuilder().username("external").build()))
     }
+
+    @Test fun m3uCatalogKeepsOriginalMediaAndRejectsInventedFallbacks() {
+        val source = "https://provider.example.com/list.m3u"
+        val catalog = tv.blofy.player.data.ExternalM3uCatalog.parse("m3u-qa", source, """
+            #EXTM3U
+            #EXTINF:-1 group-title="News, world" tvg-id="news",News
+            https://cdn.example.com/live/index.m3u8?token=a%2Fb
+            #EXTINF:-1 group-title="Films",Film
+            /movie/film.mkv
+            #EXTINF:-1,Forbidden
+            http://127.0.0.1/media.ts
+            #EXTINF:-1,News duplicate
+            https://cdn.example.com/live/index.m3u8?token=a%2Fb
+        """.trimIndent())
+        assertEquals(2, catalog.streams.size)
+        val live = catalog.streams.first { it.kind == "live" }
+        val movie = catalog.streams.first { it.kind == "movie" }
+        val provider = ProviderEntity(id = "m3u-qa", name = "External M3U", baseUrl = "https://provider.example.com",
+            username = "", password = source, providerType = "m3u")
+        val route = ContentUrlResolver.liveRoute(provider, xtreamProfile, live)
+        assertEquals("https://cdn.example.com/live/index.m3u8?token=a%2Fb", route.primaryUrl)
+        assertNull(route.fallbackUrl)
+        assertEquals(listOf(route.primaryUrl), ContentUrlResolver.recoveryUrls(live))
+        assertEquals("https://provider.example.com/movie/film.mkv", ContentUrlResolver.movie(provider, movie))
+        assertNull(ContentUrlResolver.movieFallback(provider, movie))
+        assertEquals("News, world", catalog.categories.first().name)
+    }
+
+    @Test fun m3uCatalogRejectsHlsMediaManifestAndEmptyCatalog() {
+        val base = "https://provider.example.com/list.m3u"
+        for (body in listOf("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts", "#EXTM3U")) {
+            org.junit.Assert.assertTrue(runCatching {
+                tv.blofy.player.data.ExternalM3uCatalog.parse("qa", base, body)
+            }.isFailure)
+        }
+    }
 }
