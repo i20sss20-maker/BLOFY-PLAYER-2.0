@@ -378,7 +378,7 @@ test('real worker HTTP: synthetic seek, embedded Arabic and English cues, isolat
  const {spawnSync}=await import('node:child_process');
  const dir=mkdtempSync(join(tmpdir(),'blofy-worker-http-'));
  const secret='f'.repeat(64),bearer='Bearer v1.00000000-0000-0000-0000-000000000000.'+'A'.repeat(43);
- const headers={'X-Compat-Secret':secret,'Authorization':bearer};
+ const headers={'X-Compat-Secret':secret,'Authorization':bearer,'X-Blofy-Smart-Subtitles':'1'};
  let origin,worker,originReads=0;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  function ff(args){const r=spawnSync('ffmpeg',['-hide_banner','-loglevel','error','-y',...args],{cwd:dir,encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr||String(r.error||''))}
@@ -435,4 +435,11 @@ test('real worker HTTP: synthetic seek, embedded Arabic and English cues, isolat
   if(worker){try{worker.kill(9)}catch{};try{await worker.exited}catch{}}
   origin?.stop(true);rmSync(dir,{recursive:true,force:true});
  }
+});
+
+test('subtitle transcoding requires both opt-in configuration and the private Smart TV marker',()=>{
+ const a=source.indexOf('function smartVodSubtitleSessionEnabled('),b=source.indexOf('function fullVodSubtitleArgs(',a);
+ const run=vm.runInNewContext(source.slice(a,b)+';smartVodSubtitleSessionEnabled');
+ assert.equal(run('1','1','mkv'),true);
+ for(const args of [['0','1','mkv'],['1',null,'mkv'],['1','1','mp4'],[undefined,'1','mkv'],['1','true','mkv']])assert.equal(run(...args),false);
 });
