@@ -50,6 +50,7 @@ class BlofyPlaybackSession(
     private var lastLiveStallRecoveryAtMs = 0L
     private var liveStallRecoveries = 0
     private var liveStallTerminalReported = false
+    private var liveWindowRecoveryAttempted = false
     private var noFirstFrameRecoveries = 0
     // HTTP 200 live relays can close cleanly after ~1 minute; this reaches
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
@@ -156,6 +157,23 @@ class BlofyPlaybackSession(
                         metric = updated
                         PlaybackDiagnosticsUploader.enqueue(appContext, updated)
                     }
+                    if (contentKind.isLiveContent() &&
+                        error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                        !liveWindowRecoveryAttempted && playWhenReady) {
+                        liveWindowRecoveryAttempted = true
+                        val generation = liveRecoveryGeneration
+                        val item = currentMediaItem
+                        retryHandler.post {
+                            if (!closing && generation == liveRecoveryGeneration &&
+                                player.currentMediaItem == item && player.playWhenReady) {
+                                resetLiveStallTimer(keepPosition = false)
+                                playStartedAtMs = SystemClock.elapsedRealtime()
+                                player.seekToDefaultPosition()
+                                player.prepare()
+                            }
+                        }
+                        return
+                    }
                     if (!contentKind.isLiveContent() &&
                         !ultraHdCompatibilityFallbackAttempted &&
                         PlaybackFailureDetails.isUltraHdDecoderFailure(error, videoFormat)
@@ -241,6 +259,7 @@ class BlofyPlaybackSession(
         ultraHdCompatibilityFallbackAttempted = false
         liveStallRecoveries = 0
         liveStallTerminalReported = false
+        liveWindowRecoveryAttempted = false
         noFirstFrameRecoveries = 0
         lastLiveStallRecoveryAtMs = 0L
         resetLiveStallTimer(keepPosition = false)
@@ -411,6 +430,12 @@ class BlofyPlaybackSession(
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
         .setUri(url)
         .apply {
+            if (BuildConfig.CODE_ONLY_LOGIN && contentKind.isLiveContent()) {
+                // Do not speed up or slow down live audio to catch up. Keep the
+                // provider's default live offset and recover an expired window explicitly.
+                setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(1.0f).setMaxPlaybackSpeed(1.0f).build())
+            }
             if (PlaybackMediaTypePolicy.shouldHintHls(contentKind, profile.liveFormat, url)) {
                 setMimeType(MimeTypes.APPLICATION_M3U8)
             }
