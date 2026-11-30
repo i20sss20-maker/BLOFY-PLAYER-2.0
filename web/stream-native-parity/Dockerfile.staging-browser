@@ -3,7 +3,7 @@ FROM mcr.microsoft.com/playwright:v1.56.1-noble AS browserqa
 WORKDIR /qa
 COPY package.json ./
 RUN npm install --ignore-scripts --no-audit --no-fund && npx playwright install chrome
-COPY index.html app.js styles.css stream-icon.svg manifest.webmanifest profile-transfer.js playback-acceptance.js manual-preview-fix.mjs sw.js ./
+COPY index.html app.js styles.css stream-icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest profile-transfer.js playback-acceptance.js manual-preview-fix.mjs sw.js ./
 COPY playlist-preview.html playlist-preview.js playlist-preview.css approved-m3u-loader.mjs approved-m3u-catalog.mjs ./
 COPY qa/native-shell-browser.mjs qa/synthetic-browser-playback.mjs qa/external-playlist-browser.mjs ./qa/
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
