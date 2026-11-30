@@ -2,8 +2,8 @@
  * Network-first ensures freshly deployed app assets appear immediately.
  * Offline copies allow the interface to open; protected content still needs auth.
  */
-const CACHE_NAME='blofy-stream-shell-v22';
-const SHELL_VERSION='2026.11.30.qa2';
+const CACHE_NAME='blofy-stream-shell-v23';
+const SHELL_VERSION='56.0.5-rc1';
 const VERSIONED=['/app.js','/profile-transfer.js','/playback-acceptance.js','/styles.css'];
 function shellCacheKey(path){return path+(VERSIONED.indexOf(path)>=0?'?v='+SHELL_VERSION:'')}
 const SHELL=['/','/app.js','/profile-transfer.js','/playback-acceptance.js','/styles.css','/stream-icon.svg','/apple-touch-icon.png','/icon-192.png','/icon-512.png','/manifest.webmanifest'];
