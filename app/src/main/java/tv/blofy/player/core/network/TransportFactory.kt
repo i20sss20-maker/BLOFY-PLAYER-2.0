@@ -27,7 +27,7 @@ object TransportFactory {
     fun create(context: Context, profile: ProviderProfile): DataSource.Factory {
         val appContext = context.applicationContext
         val upstreamHttp: HttpDataSource.Factory =
-            if (BuildConfig.CODE_ONLY_LOGIN) secureStreamHttp(appContext)
+            if (BuildConfig.CODE_ONLY_LOGIN) secureStreamHttp(appContext, profile.providerKey)
             else when (profile.transport) {
             TransportPreference.CRONET_FIRST -> createCronet(appContext, profile)?.let { cronet ->
                 if (profile.allowHttpFallback) HttpOpenFallbackFactory(cronet, createHttp(profile)) else cronet
@@ -38,7 +38,7 @@ object TransportFactory {
         return PlaybackCache.readOnly(appContext, upstream)
     }
 
-    private fun secureStreamHttp(context: Context): HttpDataSource.Factory {
+    private fun secureStreamHttp(context: Context, providerId: String): HttpDataSource.Factory {
         val device = StreamDeviceCompatibility.current(context)
         val client=OkHttpClient.Builder()
             .followRedirects(true).followSslRedirects(false)
@@ -46,9 +46,8 @@ object TransportFactory {
             .readTimeout(device.readTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
             .addNetworkInterceptor { chain ->
                 val request=chain.request()
-                val url=request.url
-                val trusted=url.scheme=="https" && url.host=="blofyplayer.com" &&
-                    url.encodedPath.startsWith("/api/v1/stream/media/")
+                val trusted=providerId == StreamCodeSession.providerId &&
+                    isCodeMediaRequest(chain.call().request().url) && isCodeMediaRequest(request.url)
                 val next=request.newBuilder().removeHeader("Authorization")
                 if (trusted) {
                     StreamCodeSession.authorization(context)?.let {
@@ -59,6 +58,11 @@ object TransportFactory {
             }.build()
         return OkHttpDataSource.Factory(client).setUserAgent("BLOFY STREAM/${BuildConfig.VERSION_NAME}")
     }
+
+    internal fun isCodeMediaRequest(url: okhttp3.HttpUrl): Boolean =
+        url.scheme == "https" && url.host == "blofyplayer.com" && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty() &&
+            url.encodedPath.startsWith("/api/v1/stream/media/")
 
     private fun createCronet(context: Context, profile: ProviderProfile): HttpDataSource.Factory? {
         return runCatching {
