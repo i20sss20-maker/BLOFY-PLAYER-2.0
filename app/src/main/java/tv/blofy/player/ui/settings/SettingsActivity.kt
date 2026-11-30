@@ -757,6 +757,15 @@ class SettingsActivity : AppCompatActivity() {
             updateSyncStatus()
             return
         }
+        if (BuildConfig.CODE_ONLY_LOGIN && active.id != StreamCodeSession.providerId) {
+            // External catalogs have no BLOFY delta endpoint. Reuse the staged source
+            // importer; it retains the previous committed catalog on a failed refresh.
+            startActivity(Intent(this, tv.blofy.player.ui.login.CatalogLoadingActivity::class.java)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_PROVIDER_ID, active.id)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_FORCE_REFRESH, true))
+            finish()
+            return
+        }
         if (BuildConfig.CODE_ONLY_LOGIN) {
             // No navigation, re-login, full-library replacement or blank screen.
             // Delta pages update locally while the current library remains visible.
