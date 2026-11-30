@@ -1,9 +1,9 @@
 import {loadApprovedM3u,approvedXtreamPlaylistUrl,selectedExternalOrigin} from './approved-m3u-loader.mjs';
 const $=id=>document.getElementById(id);
 const form=$('playlist-form'),video=$('playlist-video'),status=$('playlist-status'),group=$('playlist-group'),query=$('playlist-query'),items=$('playlist-items'),more=$('playlist-more');
-let catalog=[],shown=0,engine=null,request=null,epoch=0,playEpoch=0,policy=[],activeOrigins=[],userOrigin=false,mode='m3u';
+let catalog=[],shown=0,engine=null,request=null,startTimer=null,epoch=0,playEpoch=0,policy=[],activeOrigins=[],userOrigin=false,mode='m3u';
 function notice(text){status.textContent=text}
-function stop(){playEpoch++;video.onerror=video.onplaying=null;if(engine){try{engine.destroy()}catch{}engine=null}video.pause();video.removeAttribute('src');video.load();video.hidden=true}
+function stop(){playEpoch++;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}video.onerror=video.onplaying=null;if(engine){try{engine.destroy()}catch{}engine=null}video.pause();video.removeAttribute('src');video.load();video.hidden=true}
 function clear(){epoch++;if(request)request.abort();request=null;stop();catalog=[];activeOrigins=[];shown=0;items.replaceChildren();group.replaceChildren();query.value='';$('playlist-url').value='';$('external-password').value='';$('external-username').value='';$('playlist-controls').hidden=true;more.hidden=true;$('playlist-load').disabled=false}
 function options(){group.replaceChildren();group.add(new Option('الكل',''));const names=Array.from(new Set(catalog.map(x=>x.group).filter(Boolean))).sort((a,b)=>a.localeCompare(b,'ar'));for(const name of names)group.add(new Option(name,name))}
 function render(reset){
@@ -19,8 +19,11 @@ function play(item){
  const generation=epoch,playGeneration=playEpoch;
  function current(){return generation===epoch&&playGeneration===playEpoch}
  function failed(){if(!current())return;stop();notice('تعذر تشغيل هذا المصدر في المتصفح. تحقق من دعم HTTPS وCORS والترميز.')}
+ function ready(){if(!current())return;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}notice(item.name)}
+ function gesture(){if(!current())return;if(startTimer!==null){clearTimeout(startTimer);startTimer=null}notice('اضغط تشغيل لبدء المشاهدة.')}
  video.onerror=failed;
- video.onplaying=()=>{if(current())notice(item.name)};
+ video.onplaying=ready;
+ startTimer=setTimeout(failed,25000);
  const url=new URL(item.url);
  if(!activeOrigins.includes(url.origin)){failed();return}
  // HLS.js requests are additionally restricted by CSP to approved origins.
@@ -29,9 +32,9 @@ function play(item){
   const allowed=new Set(activeOrigins);
   engine=new window.Hls({enableWorker:true,xhrSetup(xhr,target){try{if(!allowed.has(new URL(target).origin))throw Error('origin_denied');xhr.withCredentials=false}catch{ xhr.abort();throw Error('origin_denied') }}});
   engine.on(window.Hls.Events.ERROR,(_,event)=>{if(event.fatal)failed()});
-  engine.on(window.Hls.Events.MANIFEST_PARSED,()=>{if(current())video.play().catch(()=>{if(current())notice('اضغط تشغيل لبدء المشاهدة.')})});
+  engine.on(window.Hls.Events.MANIFEST_PARSED,()=>{if(current())video.play().catch(gesture)});
   engine.loadSource(item.url);engine.attachMedia(video);
- }else{video.src=item.url;video.play().catch(()=>{if(current())notice('اضغط تشغيل لبدء المشاهدة.')})}
+ }else{video.src=item.url;video.play().catch(gesture)}
 }
 function selectMode(next){
  if(next===mode)return;
