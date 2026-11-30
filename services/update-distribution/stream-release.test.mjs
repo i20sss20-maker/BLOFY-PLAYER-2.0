@@ -56,3 +56,19 @@ test('56.0.2 owner-signed update is public and retains separate 56.0.1 test alia
   assert.equal(streamReleaseMetadata({...approved, version:'56.0'}),null);
   assert.equal(streamReleaseMetadata(approved)?.release?.app?.versionCode,2000117);
 });
+
+test('56.0.5 exact immutable owner-signed app metadata is separate from PLAYER and old STREAM',()=>{
+  const next={...approved,version:'56.0.5',
+    downloadUrl:'https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk'};
+  const app=streamReleaseMetadata(next)?.release?.app;
+  assert.equal(app.versionCode,2000120);
+  assert.equal(app.versionName,'2.0.0-rc07.56.0.5-STREAM');
+  assert.equal(app.packageName,'tv.blofy.player.v2.stream');
+  assert.equal(app.sha256,'2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5');
+  assert.equal(app.apkSizeBytes,135802180);
+  assert.equal(app.downloadUrl,STREAM_PUBLIC_DOWNLOAD);
+  for (const partial of [{slug:'blofy'},{enabled:false},{downloadMode:'official'},
+    {downloadUrl:STREAM_RELEASE_URL},{version:'56.0.4'}])
+    assert.equal(streamReleaseMetadata({...next,...partial}),null);
+  assert.equal(streamReleaseMetadata(approved)?.release?.app?.versionCode,2000117);
+});
