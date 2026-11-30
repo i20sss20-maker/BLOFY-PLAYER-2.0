@@ -290,3 +290,31 @@ test('external HLS selection preserves native Apple support but avoids false Chr
  assert.equal(choose(supported,'VIDAA',0,false),true);
  assert.equal(choose({canPlayType:()=>''},'iPhone',1,true),false);
 });
+
+
+test('VOD upgrade cannot open a second source after stop failure or timeout',()=>{
+ const start=app.indexOf('function playFullVod('),end=app.indexOf(' var seconds=Math.round(duration)',start);
+ assert.ok(start>=0&&end>start);
+ const state={},S={route:'player',playerView:state,accountEpoch:1,play:{stopUrl:'/api/vod/movie/stop'}};
+ const callbacks=[],timers=[],starts=[],messages=[];
+ const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); } ;playFullVod',{
+  S,starts,stopPlayback(){S.play=null},playerStatus:(msg,error)=>messages.push({msg,error}),
+  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},
+  api(method,url,body,cb){callbacks.push(cb)}
+ });
+ const attempt=()=>run({},'movie','7','mkv',0,300,state,()=>{});
+ attempt();attempt();assert.equal(callbacks.length,1);
+ timers[0]();assert.equal(starts.length,0);assert.equal(messages.at(-1).error,true);
+ callbacks[0](200);assert.equal(starts.length,0);
+ attempt();callbacks[1](503);assert.equal(starts.length,0);assert.ok(state.pendingVodStop);
+ attempt();callbacks[2](200);assert.deepEqual(starts,['7']);assert.equal(state.pendingVodStop,null);
+});
+test('VOD upgrade ignores a stop response from a replaced account',()=>{
+ const start=app.indexOf('function playFullVod('),end=app.indexOf(' var seconds=Math.round(duration)',start);
+ const state={},S={route:'player',playerView:state,accountEpoch:1,play:{stopUrl:'/api/vod/movie/stop'}};
+ const starts=[],callbacks=[];
+ const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); };playFullVod',{
+  S,starts,stopPlayback(){S.play=null},playerStatus(){},setTimeout(){return 1},clearTimeout(){},api(m,u,b,cb){callbacks.push(cb)}
+ });
+ run({},'movie','7','mkv',0,300,state,()=>{});S.accountEpoch++;callbacks[0](200);assert.equal(starts.length,0);
+});
