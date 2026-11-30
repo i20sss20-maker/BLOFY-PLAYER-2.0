@@ -26,6 +26,7 @@ function externalPlaybackBudget(ua,memoryGb,workerAvailable){
 function play(item){
  if(!catalog.includes(item))return;
  stop();video.hidden=false;notice('جار التشغيل…');
+ video.playsInline=true;video.setAttribute('playsinline','');video.setAttribute('webkit-playsinline','');
  const generation=epoch,playGeneration=playEpoch;
  function current(){return generation===epoch&&playGeneration===playEpoch}
  function failed(){if(!current())return;stop();notice('تعذر تشغيل هذا المصدر في المتصفح. تحقق من دعم HTTPS وCORS والترميز.')}
@@ -35,6 +36,8 @@ function play(item){
  video.onplaying=ready;
  startTimer=setTimeout(failed,25000);
  const url=new URL(item.url);
+ const live=!/\/(movie|series)\//i.test(url.pathname)&&! /\.(mp4|mkv|avi|mov|webm|m4v)$/i.test(url.pathname);
+ if(live){try{video.defaultPlaybackRate=1;video.playbackRate=1}catch(e){}}
  const nav=window.navigator||{};const budget=externalPlaybackBudget(nav.userAgent,nav.deviceMemory,window.Worker&&window.Blob&&window.MediaSource);
  if(!activeOrigins.includes(url.origin)){failed();return}
  // HLS.js requests are additionally restricted by CSP to approved origins.
@@ -42,13 +45,23 @@ function play(item){
  if(/\.m3u8$/i.test(url.pathname)&&!preferNativeHls(video,window.navigator&&window.navigator.userAgent,window.navigator&&window.navigator.maxTouchPoints,!!window.MediaSource)&&window.Hls&&window.Hls.isSupported()){
   const allowed=new Set(activeOrigins);
   engine=new window.Hls({enableWorker:budget.worker,lowLatencyMode:false,maxBufferLength:budget.forward,maxMaxBufferLength:budget.forward,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxLiveSyncPlaybackRate:1,xhrSetup(xhr,target){try{if(!allowed.has(new URL(target).origin))throw Error('origin_denied');xhr.withCredentials=false}catch{ xhr.abort();throw Error('origin_denied') }}});
-  engine.on(window.Hls.Events.ERROR,(_,event)=>{if(event.fatal)failed()});
+  let mediaRecovery=false;
+  engine.on(window.Hls.Events.ERROR,(_,event)=>{
+   if(!current()||!event.fatal)return;
+   if(!mediaRecovery&&event.type===window.Hls.ErrorTypes.MEDIA_ERROR&&video.error&&typeof engine.recoverMediaError==='function'){
+    mediaRecovery=true;notice('جار استعادة المشغل…');
+    if(startTimer!==null)clearTimeout(startTimer);
+    startTimer=setTimeout(failed,12000);
+    try{engine.recoverMediaError();return}catch(e){}
+   }
+   failed()
+  });
   engine.on(window.Hls.Events.MANIFEST_PARSED,()=>{if(current())video.play().catch(gesture)});
   engine.loadSource(item.url);engine.attachMedia(video);
  }else if(/\.ts$/i.test(url.pathname)&&window.mpegts&&window.mpegts.isSupported()){
   // Reuse the bundled TS player; never forward external streams through BLOFY.
   try{
-   engine=window.mpegts.createPlayer({type:'mpegts',isLive:!/\/(movie|series)\//i.test(url.pathname),url:item.url,cors:true,withCredentials:false},{enableWorker:budget.worker,enableStashBuffer:true});
+   engine=window.mpegts.createPlayer({type:'mpegts',isLive:live,url:item.url,cors:true,withCredentials:false},{enableWorker:budget.worker,enableStashBuffer:true});
    engine.on(window.mpegts.Events.ERROR,failed);
    engine.attachMediaElement(video);engine.load();video.play().catch(gesture);
   }catch(e){failed()}
