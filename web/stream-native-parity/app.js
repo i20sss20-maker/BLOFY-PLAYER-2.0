@@ -4528,7 +4528,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
     var index=Number(button.getAttribute('data-choice-index')),option=options[index];
     if(!option)return;
     try{option.select()}catch(err){playerStatus('لم يتمكن المتصفح من تطبيق الخيار.')}
-    closePlayerChoices()
+    if(!option.keepOpen)closePlayerChoices()
    }
   });
   var chosen=choicePanel.querySelector('.native-player-choice-item.selected')||choicePanel.querySelector('.native-player-choice-item');
@@ -4681,7 +4681,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
     track.kind='subtitles';track.label='ترجمة من الجهاز';track.srclang='ar';track.src=url;
     localSubtitle={element:track,url:url};var chosen=localSubtitle,loadGeneration=subtitleGeneration;
     track.onload=function(){if(localSubtitle===chosen&&S.playerView===state&&S.route==='player'&&loadGeneration===subtitleGeneration)try{track.track.mode='showing'}catch(e){}};
-    track.onerror=function(){if(localSubtitle===chosen){clearLocalSubtitle();playerStatus('تعذر قراءة ملف الترجمة.')}};
+    track.onerror=function(){if(localSubtitle===chosen&&loadGeneration===subtitleGeneration&&S.playerView===state&&S.route==='player'){clearLocalSubtitle();playerStatus('تعذر قراءة ملف الترجمة.')}};
     video.appendChild(track);try{track.track.mode='showing'}catch(e){}
    };
    reader.onerror=function(){if(generation===subtitleGeneration&&S.playerView===state)playerStatus('تعذر قراءة ملف الترجمة.')};
@@ -4690,25 +4690,29 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   input.oncancel=function(){input.remove()};root.appendChild(input);
   try{input.click()}catch(e){input.remove();playerStatus('المتصفح لا يدعم اختيار ملف الترجمة.')}
  }
- if(subtitleButton)subtitleButton.onclick=function(){
-  var engine=S.play&&S.play.engine,native=video.textTracks,list=[],subs=engine&&engine.subtitleTracks||[];
+ function openSubtitleChoices(origin){
+  if(S.playerView!==state||S.route!=='player')return;
+  var playback=S.play,engine=playback&&playback.engine,native=video.textTracks,list=[],subs=engine&&engine.subtitleTracks||[];
   if(native)for(var i=0;i<native.length;i++)if(native[i].kind==='subtitles'||native[i].kind==='captions')list.push(native[i]);
-  var options=[{name:'إيقاف الترجمة',selected:(!subs.length||engine.subtitleTrack===-1)&&list.every(function(track){return track.mode!=='showing'}),select:function(){subtitleGeneration++;disableSubtitles()}}];
+  var options=[{name:'إيقاف الترجمة',selected:(!subs.length||engine.subtitleTrack===-1)&&list.every(function(track){return track.mode!=='showing'}),select:function(){if(S.playerView!==state||S.route!=='player')return;subtitleGeneration++;disableSubtitles()}}];
   // HLS.js manages its own subtitle tracks. Native textTracks may include
   // duplicate generated subtitle tracks; prefer the HLS API for those tracks.
   // Keep independent in-band native closed captions and local subtitle files.
   for(var k=0;k<subs.length;k++)(function(track,index){
    options.push({name:subtitleTrackLabel(track.name,track.lang,index),selected:engine.subtitleTrack===index&&engine.subtitleDisplay!==false,
-    select:function(){if(S.playerView!==state||!S.play||S.play.engine!==engine||!engine.subtitleTracks||engine.subtitleTracks[index]!==track)return;subtitleGeneration++;disableSubtitles();engine.subtitleTrack=index;engine.subtitleDisplay=true}})
+    select:function(){if(S.playerView!==state||S.route!=='player'||S.play!==playback||!S.play||S.play.engine!==engine||!engine.subtitleTracks||engine.subtitleTracks[index]!==track)return;subtitleGeneration++;disableSubtitles();engine.subtitleTrack=index;engine.subtitleDisplay=true}})
   })(subs[k],k);
   for(var j=0;j<list.length;j++)(function(track,index){
    if(subs.length&&track.kind!=='captions'&&(!localSubtitle||track!==localSubtitle.element.track))return;
    options.push({name:subtitleTrackLabel(track.label,track.language,index),selected:track.mode==='showing',
-    select:function(){if(S.playerView!==state||!video.textTracks||Array.prototype.indexOf.call(video.textTracks,track)<0)return;subtitleGeneration++;disableSubtitles();track.mode='showing'}})
+    select:function(){if(S.playerView!==state||S.route!=='player'||S.play!==playback||!video.textTracks||Array.prototype.indexOf.call(video.textTracks,track)<0)return;subtitleGeneration++;disableSubtitles();track.mode='showing'}})
   })(list[j],j);
   if(!isLive&&window.FileReader&&window.URL&&URL.createObjectURL)options.push({name:'اختيار ملف ترجمة SRT / VTT',selected:false,select:localSubtitlePicker});
-  showPlayerChoices(subs.length||list.some(function(t){return !localSubtitle||t!==localSubtitle.element.track})?'الترجمة':'لا توجد مسارات ترجمة في التشغيل الحالي',options,this)
- };
+  var hasSourceTracks=subs.length>0||list.some(function(t){return !localSubtitle||t!==localSubtitle.element.track});
+  if(!hasSourceTracks)options.push({name:'إعادة فحص المسارات المتاحة',selected:false,keepOpen:true,select:function(){openSubtitleChoices(origin)}});
+  showPlayerChoices(hasSourceTracks?'الترجمة':'لم تصل مسارات ترجمة من التشغيل الحالي',options,origin)
+ }
+ if(subtitleButton)subtitleButton.onclick=function(){openSubtitleChoices(this)};
  if(qualityButton)qualityButton.onclick=function(){
   // The native-like TV quality panel can explicitly switch H.264 source-copy
   // to the bounded compatible encoder when an older VIDAA decoder rejects it.
