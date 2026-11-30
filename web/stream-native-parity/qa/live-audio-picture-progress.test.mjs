@@ -140,3 +140,50 @@ test('preview starts only for the current focused channel after a short settling
  handlers.focusin({target:b});timers[1].fn();assert.deepEqual(selected,[['b',true]]);
  handlers.focusin({target:b});state.accountEpoch++;timers[2].fn();assert.equal(selected.length,1);
 });
+
+
+test('late commentary results cannot reopen a closed menu or overwrite another choice',()=>{
+ const start=app.indexOf(' function openCommentaryChoices('),end=app.indexOf('\n var commentaryButton=',start);
+ assert.ok(start>=0&&end>start);
+ const requests=[],shown=[],state={id:'one'},S={route:'player',playerView:state,accountEpoch:1};
+ const context={S,state,isLive:true,document:{hidden:false,getElementById:()=>null},commentary:null,commentaryEpoch:0,choiceIntent:0,
+  commentaryNotice(){},enc:encodeURIComponent,api(method,url,body,cb){requests.push(cb)},stopCommentary(){},showPlayerChoices(...args){shown.push(args)}};
+ const open=vm.runInNewContext(app.slice(start,end)+';openCommentaryChoices',context);
+ open({});context.choiceIntent++;requests[0](200,{tracks:[]});assert.equal(shown.length,0);
+ open({});open({});requests[1](200,{tracks:[]});assert.equal(shown.length,0);
+ requests[2](200,{tracks:[]});assert.equal(shown.length,1);
+ open({});S.accountEpoch++;requests[3](200,{tracks:[]});assert.equal(shown.length,1);
+ open({});state.id='two';requests[4](200,{tracks:[]});assert.equal(shown.length,1);
+});
+
+test('commentary pauses with picture and resumes only the same channel',()=>{
+ const start=app.indexOf(' function suspendCommentary('),end=app.indexOf('\n function startCommentary(',start);
+ assert.ok(start>=0&&end>start);
+ const handlers={},resumed=[],state={id:'one'},video={paused:true,seeking:false,readyState:4,addEventListener(type,fn){handlers[type]=fn}};
+ const context={state,video,S:{route:'player',playerView:state},document:{hidden:false,addEventListener(){},removeEventListener(){}},
+  commentary:{track:{id:'anis-test'}},commentaryResume:null,commentaryVideoWait:null,commentaryNoticeTimer:null,
+  stopCommentary(){context.commentary=null;context.commentaryResume=null},startCommentary(track){resumed.push(track.id)},clearTimeout(){}};
+ vm.runInNewContext(app.slice(start,end),context);
+ handlers.pause();assert.equal(context.commentaryResume.channel,'one');
+ handlers.playing();assert.equal(resumed.length,0);
+ video.paused=false;handlers.playing();assert.deepEqual(resumed,['anis-test']);
+ context.commentary={track:{id:'anis-old'}};handlers.pause();state.id='two';handlers.playing();assert.equal(resumed.length,1);
+});
+
+test('late local subtitle load respects a newer off or track choice',()=>{
+ const start=app.indexOf(' var subtitleButton='),end=app.indexOf('\n if(subtitleButton)subtitleButton.onclick=',start);
+ assert.ok(start>=0&&end>start);
+ const state={},S={playerView:state,route:'player'},video={textTracks:[],appendChild(el){video.textTracks.push(el.track)}};
+ let input,track,reader;
+ const document={getElementById:()=>null,createElement(tag){
+  if(tag==='input')return input={click(){},remove(){},files:[{name:'ar.vtt',size:12}]};
+  return track={track:{mode:'disabled',kind:'subtitles'},remove(){}};
+ }};
+ const URL={createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}};
+ const context={S,state,video,isLive:false,document,window:{FileReader:true,URL},URL,Blob:function(){},root:{appendChild(){}},playerStatus(){},localSubtitleVtt:()=> 'WEBVTT',
+  FileReader:function(){reader=this;this.readAsText=()=>{}},};
+ const picker=vm.runInNewContext(app.slice(start,end)+';localSubtitlePicker',context);
+ picker();input.onchange();reader.onload();assert.equal(track.track.mode,'showing');
+ context.subtitleGeneration++;video.textTracks[0].mode='disabled';track.onload();
+ assert.equal(track.track.mode,'disabled');
+});
