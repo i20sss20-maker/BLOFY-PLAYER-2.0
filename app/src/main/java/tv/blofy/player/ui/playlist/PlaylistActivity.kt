@@ -27,6 +27,7 @@ import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.core.identity.PortalPlaylistClient
 import tv.blofy.player.core.identity.BlofySubscriberClient
 import tv.blofy.player.core.url.PlaylistUrlPolicy
+import tv.blofy.player.data.ExternalM3uCatalog
 import tv.blofy.player.data.CatalogSyncState
 import tv.blofy.player.data.PlaylistManager
 import tv.blofy.player.data.PlaylistSyncPolicy
@@ -131,7 +132,7 @@ class PlaylistActivity : AppCompatActivity() {
                 val provider = withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao()
                     val type = if (m3u) "m3u" else "xtream"
-                    val normalizedBaseUrl = if (m3u) tv.blofy.player.data.ExternalM3uCatalog.origin(baseUrl) else baseUrl.trimEnd('/')
+                    val normalizedBaseUrl = if (m3u) ExternalM3uCatalog.origin(baseUrl) else baseUrl.trimEnd('/')
                     val identity = if (m3u) baseUrl else "$normalizedBaseUrl|$user"
                     val id = editingProviderId ?: UUID.nameUUIDFromBytes("$type|$identity".toByteArray()).toString()
                     val existing = dao.provider(id)

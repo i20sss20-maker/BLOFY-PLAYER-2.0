@@ -24,7 +24,10 @@ object TransportFactory {
     private val cronetExecutor: ExecutorService by lazy { Executors.newCachedThreadPool() }
     @Volatile private var cronetEngine: CronetEngine? = null
 
-    fun create(context: Context, profile: ProviderProfile): DataSource.Factory {
+    internal fun usePlaybackCache(contentKind: String): Boolean =
+        contentKind != "live" && contentKind != "live_preview"
+
+    fun create(context: Context, profile: ProviderProfile, contentKind: String = "unknown"): DataSource.Factory {
         val appContext = context.applicationContext
         val upstreamHttp: HttpDataSource.Factory =
             if (BuildConfig.CODE_ONLY_LOGIN) secureStreamHttp(appContext, profile.providerKey)
@@ -35,7 +38,10 @@ object TransportFactory {
             TransportPreference.HTTP_FIRST -> createHttp(profile)
         }
         val upstream = DefaultDataSource.Factory(appContext, upstreamHttp)
-        return PlaybackCache.readOnly(appContext, upstream)
+        // Live URLs may be reused across sessions; cached bytes at the same
+        // offset are not necessarily the current broadcast. Keep VOD cache
+        // semantics unchanged, and keep all upstream authorization rules.
+        return if (usePlaybackCache(contentKind)) PlaybackCache.readOnly(appContext, upstream) else upstream
     }
 
     private fun secureStreamHttp(context: Context, providerId: String): HttpDataSource.Factory {
