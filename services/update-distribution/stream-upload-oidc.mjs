@@ -35,7 +35,17 @@ export const STREAM_5604_FINAL_AUDIENCE = 'blofy-stream-56-0-4-final-owner-signe
 // Each authorized GitHub OIDC workflow can upload ONLY its immutable pinned
 // artifact. This registry neither widens the legacy admin bearer nor changes
 // the customer's current STREAM download or updater before promotion.
+export const STREAM_5605_APK = 'BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk';
+export const STREAM_5605_SHA256 = '2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5';
+export const STREAM_5605_BYTES = 135802180;
+export const STREAM_5605_AUDIENCE = 'blofy-stream-56-0-5-owner-signed-upload';
+
 const APPROVED = Object.freeze({
+  [STREAM_5605_APK]: Object.freeze({
+    sha256: STREAM_5605_SHA256, bytes: STREAM_5605_BYTES,
+    audience: STREAM_5605_AUDIENCE,
+    workflowRef: 'i20sss20-maker/BLOFY-PLAYER-2.0/.github/workflows/publish-blofy-stream-56-0-5-site.yml@refs/heads/main'
+  }),
   [STREAM_55836_APK]: Object.freeze({
     sha256: STREAM_55836_SHA256, bytes: STREAM_55836_BYTES,
     audience: STREAM_55836_AUDIENCE,
