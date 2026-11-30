@@ -32,3 +32,9 @@ test('lock failure propagates for caller rollback; no success or retry in aborte
  await assert.rejects(ensureXtreamItemPublisherColumns(f.db),e=>e===error);
  assert.equal(f.calls.length,4);
 });
+
+test('fresh schema has every publisher field with original type and defaults',async()=>{
+ const f=fixture([]);
+ assert.equal(await ensureXtreamItemPublisherColumns(f.db),true);
+ assert.equal(f.calls[3].sql,'ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS custom_name TEXT, ADD COLUMN IF NOT EXISTS custom_category_id TEXT, ADD COLUMN IF NOT EXISTS source_sort_order INTEGER, ADD COLUMN IF NOT EXISTS custom_icon_url TEXT, ADD COLUMN IF NOT EXISTS featured BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS channel_number INTEGER');
+});
