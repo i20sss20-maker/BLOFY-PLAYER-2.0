@@ -71,6 +71,7 @@ import {permittedLicensedLiveFanout} from './xtream-licensed-live-fanout-policy.
 import {xtreamPlaybackSnapshot} from './xtream-playback-metrics.mjs';
 import {summarizeStreamMediaQuality} from './stream-media-quality.mjs';
 import {ensureXtreamCatalogRevisionSchema,bumpXtreamCatalogRevision} from './xtream-catalog-revision.mjs';
+import {ensureXtreamItemPublisherColumns} from './xtream-item-schema.mjs';
 import { assessXtreamSync } from './xtream-sync-guard.mjs';
 import { CONTROL_PATH, controlPage, deleteConfirmationPage, readControlForm } from './xtream-native-controls.mjs';
 import { xtreamEpisodeSamples, xtreamEpisodePlaybackCandidates, xtreamProbeMessage } from './xtream-series-probe.mjs';
@@ -313,16 +314,13 @@ async function ensureReady() {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY(server_id,media_type,source_id)
       )`);
-      // Publisher controls survive every Xtream re-import.
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS custom_name TEXT');
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS custom_category_id TEXT');
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS source_sort_order INTEGER');
+      // Existing columns must not request ACCESS EXCLUSIVE on every process startup.
+      // The advisory migration lock above serializes cooperating initializers.
+      await ensureXtreamItemPublisherColumns(client);
       await ensureAiJournalSchema(client);
       await ensureAiScanSchema(client);
       await ensureXtreamCatalogRevisionSchema(client);
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS custom_icon_url TEXT');
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS featured BOOLEAN NOT NULL DEFAULT FALSE');
-      await client.query('ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS channel_number INTEGER');
+
       await client.query(`CREATE TABLE IF NOT EXISTS blofy_xtream_studio_branding (
         id SMALLINT PRIMARY KEY CHECK(id=1),
         display_name TEXT NOT NULL DEFAULT 'BLOFY STREAM',
