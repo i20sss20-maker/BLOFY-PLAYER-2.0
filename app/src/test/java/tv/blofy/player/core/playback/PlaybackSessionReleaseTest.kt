@@ -92,7 +92,7 @@ class PlaybackSessionReleaseTest {
     }
 
     @Test fun activePlaybackErrorStillRetries() {
-        val fake = FakePlayer()
+        val fake = FakePlayer().apply { playReady = true }
         val session = session(fake)
         try {
             fake.timeout(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
@@ -102,6 +102,29 @@ class PlaybackSessionReleaseTest {
         } finally { session.release() }
     }
 
+
+    @Test fun pendingNetworkRetryCannotOverridePause() {
+        val fake = FakePlayer().apply { playReady = true }
+        val session = session(fake)
+        try {
+            fake.timeout(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
+            fake.playReady = false
+            shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+            assertEquals(0, fake.prepares)
+            assertFalse(fake.playReady)
+        } finally { session.release() }
+    }
+
+    @Test fun startingLiveIgnoresSavedVodStyleOffset() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            // FakePlayer deliberately rejects seekTo: live must never call it here.
+            session.play("https://example.test/live/u/p/1.ts", resumeMs = 45_000L)
+            assertEquals(1, fake.prepares)
+            assertTrue(fake.playReady)
+        } finally { session.release() }
+    }
 
     @Test fun cleanLiveEndReopensSameStreamWithoutReturningToHome() {
         val fake = FakePlayer()
