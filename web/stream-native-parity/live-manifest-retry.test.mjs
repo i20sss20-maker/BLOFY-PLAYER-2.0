@@ -312,3 +312,20 @@ test('expired live segment does not jump a healthy playhead or seek during recov
  video.paused=false;video.seeking=true;assert.equal(recover({},engine,video,10000),'waiting');
  assert.equal(video.currentTime,100);
 });
+
+
+test('direct live clean EOF reuses the existing paced retry only for the current viewer',()=>{
+ const a=app.indexOf('   record.cleanEndListener=function(){',app.indexOf('function playDirectMpegts('));
+ const b=app.indexOf("   video.onwaiting=video.onstalled=",a);
+ assert.ok(a>=0&&b>a);
+ let current=true,attempts=0,listener;
+ const record={reconnecting:false,fallback:false},video={ended:false,addEventListener(type,fn){assert.equal(type,'ended');listener=fn}};
+ new Function('record','video','alive','retryDirect',app.slice(a,b))(record,video,()=>current,capacity=>{assert.equal(capacity,false);attempts++});
+ listener();assert.equal(attempts,0,'ignore a spurious ended notification while buffered picture remains');
+ video.ended=true;listener();assert.equal(attempts,1);
+ record.reconnecting=true;listener();assert.equal(attempts,1);
+ record.reconnecting=false;record.fallback=true;listener();assert.equal(attempts,1);
+ record.fallback=false;current=false;listener();assert.equal(attempts,1,'retired channel must never reopen');
+ const stop=app.slice(app.indexOf('function stopPlayback('),app.indexOf('function cleanupPlayer('));
+ assert.match(stop,/old\.video\.removeEventListener\('ended',old\.cleanEndListener\)/);
+});
