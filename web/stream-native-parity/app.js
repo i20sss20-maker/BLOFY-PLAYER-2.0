@@ -686,12 +686,17 @@ function buildCatalog(kind,listing){
     var row=e.target&&e.target.closest&&e.target.closest('[data-channel]');
     if(!row||S.route!=='live')return;
     var id=row.getAttribute('data-channel');
-    if(S.previewFocusTimer)clearTimeout(S.previewFocusTimer);
+    if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
     if(id===S.selected)return;
+    var epoch=S.accountEpoch;
     S.previewFocusTimer=setTimeout(function(){
      S.previewFocusTimer=null;
-     if(S.route==='live'&&channelList.isConnected&&channelList.contains(document.activeElement))selectChannel(id,true)
-    },380)
+     // Only the currently focused channel may start a preview, never an
+     // obsolete focus callback from a previous list or account.
+     var active=document.activeElement,activeRow=active&&active.closest&&active.closest('[data-channel]');
+     if(S.accountEpoch===epoch&&S.route==='live'&&channelList.isConnected&&
+        activeRow===row&&channelList.contains(row)&&S.selected!==id)selectChannel(id,true)
+    },250)
    });
    channelList.addEventListener('focusout',function(){
     if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
