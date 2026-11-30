@@ -3338,10 +3338,11 @@ function playerControl(id,icon,label,primary){
 function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  var item=findItem(kind,id)||S.item&&S.item.data,ext=String(extension||item&&item.container_extension||(kind==='live'?'ts':'mp4')).toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
  if(['ts','mp4','mkv','avi','mov'].indexOf(ext)<0)ext=kind==='live'?'ts':'mp4';
- var explicitStart=from!==undefined&&from!==null&&from!=='';var initial=Math.max(0,Number(from)||0),isLive=kind==='live',prior=getResume(kind,id),resume=explicitStart?initial:(prior&&prior.position||0);
+ var explicitStart=from!==undefined&&from!==null&&from!=='';var initial=Math.max(0,Number(from)||0),isLive=kind==='live',prior=getResume(kind,id),resume=isLive?0:(explicitStart?initial:(prior&&prior.position||0));
  // The preview and fullscreen player share one upstream media-worker HLS key.
  // Never send asynchronous /stop for that key after starting fullscreen:
  // late /stop responses would kill the newly opened FFmpeg session.
+ if(isLive&&(S.previewStopPending||S.previewToFullPending))return;
  var oldPreview=S.play,fullKey='live/'+id+'/ts/0';
  if(isLive&&oldPreview&&oldPreview.preview&&(
   oldPreview.hlsKey===fullKey||oldPreview.hlsKey===fullKey+'/compat'||
