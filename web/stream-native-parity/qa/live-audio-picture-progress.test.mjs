@@ -224,3 +224,19 @@ test('explicit channel choice cancels an outstanding remote preview timer',()=>{
  assert.deepEqual(cleared,[42]);assert.equal(state.previewFocusTimer,null);
  assert.equal(state.selected,'chosen');assert.equal(started[0],item);
 });
+
+
+test('source subtitle menu excludes local or invented translation options',()=>{
+ const start=app.indexOf(' function openSubtitleChoices('),end=app.indexOf('\n if(subtitleButton)subtitleButton.onclick=',start);
+ assert.ok(start>=0&&end>start);
+ const state={},playback={engine:{subtitleTracks:[],subtitleTrack:-1}},S={route:'player',playerView:state,play:playback};
+ const local={kind:'subtitles',label:'local',mode:'showing'},original={kind:'subtitles',label:'Original',language:'ar',mode:'disabled'};
+ const video={textTracks:[local,original]},shown=[];
+ const open=vm.runInNewContext(app.slice(start,end)+';openSubtitleChoices',{
+  S,state,video,window:{FileReader:true,URL:{createObjectURL(){}}},localSubtitle:{element:{track:local}},isLive:false,subtitleGeneration:0,
+  subtitleTrackLabel:label=>label,disableSubtitles(){},showPlayerChoices(heading,options){shown.push({heading,options})}
+ });
+ open({});
+ assert.ok(shown[0].options.some(o=>o.name==='Original'));
+ assert.ok(!shown[0].options.some(o=>o.name==='local'||/SRT|VTT/.test(o.name)));
+});
