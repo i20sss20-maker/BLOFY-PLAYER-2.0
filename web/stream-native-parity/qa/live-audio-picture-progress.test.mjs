@@ -266,7 +266,7 @@ test('external player cancels stale startup timeout when switching and clears lo
  const playStart=source.indexOf('function preferNativeHls('),playEnd=source.indexOf('\nfunction selectMode(',playStart);
  assert.ok(stopStart>=0&&stopEnd>stopStart&&playStart>=0&&playEnd>playStart);
  const first={url:'https://example.com/first.mp4',name:'first'},second={url:'https://example.com/second.mp4',name:'second'};
- const timers=[],cleared=[],messages=[],video={pause(){},removeAttribute(){},load(){},play(){return Promise.resolve()},canPlayType(){return ''}};
+ const timers=[],cleared=[],messages=[],video={pause(){},removeAttribute(){},setAttribute(){},load(){},play(){return Promise.resolve()},canPlayType(){return ''}};
  const run=vm.runInNewContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(playStart,playEnd)+';play',{
   epoch:0,playEpoch:0,startTimer:null,engine:null,video,catalog:[first,second],activeOrigins:['https://example.com'],URL,
   setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(id){cleared.push(id)},notice:t=>messages.push(t),window:{}
@@ -405,4 +405,32 @@ test('track menu rejects choices after playback or account changes',()=>{
  show('Audio',options,button);S.accountEpoch++;button.onclick();
  assert.equal(applied,0);assert.equal(closed,2);
  show('Audio',options,button);button.onclick();assert.equal(applied,1);
+});
+
+test('external HLS decoder recovery is bounded and stays in the same media session',()=>{
+ const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
+ const stopStart=source.indexOf('function stop(){'),stopEnd=source.indexOf('\nfunction clear(',stopStart);
+ const playStart=source.indexOf('function preferNativeHls('),playEnd=source.indexOf('\nfunction selectMode(',playStart);
+ const item={url:'https://example.com/live.m3u8',name:'Live'};
+ let created=0,recovered=0,destroyed=0;
+ const handlers={},timers=[],messages=[],video={error:{code:3},pause(){},removeAttribute(){},setAttribute(){},load(){},play(){return Promise.resolve()},canPlayType(){return ''}};
+ class Hls{
+  constructor(){created++}
+  static isSupported(){return true}
+  static Events={ERROR:'error',MANIFEST_PARSED:'manifest'}
+  static ErrorTypes={MEDIA_ERROR:'media'}
+  on(type,cb){handlers[type]=cb}
+  loadSource(){} attachMedia(){} recoverMediaError(){recovered++} destroy(){destroyed++}
+ }
+ const run=vm.runInNewContext(source.slice(stopStart,stopEnd)+'\n'+source.slice(playStart,playEnd)+';play',{
+  epoch:0,playEpoch:0,startTimer:null,engine:null,video,catalog:[item],activeOrigins:['https://example.com'],URL,
+  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},notice:t=>messages.push(t),window:{Hls}
+ });
+ run(item);
+ assert.equal(video.playbackRate,1);assert.equal(created,1);
+ handlers.error(null,{type:'media',fatal:true});
+ assert.equal(recovered,1);assert.equal(created,1);
+ handlers.error(null,{type:'media',fatal:true});
+ assert.equal(recovered,1);assert.equal(destroyed,1);
+ assert.equal(video.hidden,true);
 });
