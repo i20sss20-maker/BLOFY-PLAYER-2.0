@@ -9,7 +9,10 @@ test('external playlist policy fails closed on non-public HTTPS origin configura
 test('separate playlist routes require explicit flag and leave native account CSP untouched',()=>{
  const server=readFileSync('server.ts','utf8'),app=readFileSync('app.js','utf8'),client=readFileSync('playlist-preview.js','utf8'),html=readFileSync('playlist-preview.html','utf8');
  assert.match(server,/BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'\?externalPlaylistOrigins/);
- assert.match(server,/!PLAYLIST_ORIGINS.length\|\|Bun.env.BLOFY_WEB_SYNTHETIC_ONLY==='1'/);
+ assert.match(server,/const USER_PLAYLIST_ORIGIN=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'&&Bun.env.BLOFY_WEB_USER_ORIGIN_QA==='1';/);
+ assert.match(server,/if\(method!=='GET'\|\|\(!PLAYLIST_ORIGINS.length&&!USER_PLAYLIST_ORIGIN\)\|\|Bun.env.BLOFY_WEB_SYNTHETIC_ONLY==='1'\|\|SYNTHETIC_PROJECT\|\|Bun.env.RAILWAY_ENVIRONMENT_NAME==='staging'\)return json\(404/);
+ assert.match(server,/const allowed=USER_PLAYLIST_ORIGIN\?'https:':PLAYLIST_ORIGINS.join\(' '\);/);
+ assert.match(server,/if\(p==='\/'&&method==='GET'\)[^\n]+media-src 'self' blob:; connect-src 'self';/);
  assert.match(server,/connect-src 'self' "\+allowed/);
  assert.match(server,/media-src 'self' blob: "\+allowed/);
  assert.match(app,/if\(st===200&&v.external===true\)/);
