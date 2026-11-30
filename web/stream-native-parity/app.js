@@ -1950,7 +1950,9 @@ function shouldUseNativeHls(video){
  // Chrome and Edge sometimes report "maybe" here yet fail to decode MPEG-TS
  // with MEDIA_ERR_SRC_NOT_SUPPORTED (4). Use Hls.js/MSE on these browsers.
  var ua=(navigator.userAgent||'');
- var apple=/Safari/i.test(ua)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(ua);
+ // Standalone iPadOS may expose a desktop Macintosh UA without Safari.
+ // iOS browser wrappers also use the system media stack; honor native capability.
+ var apple=appleTouchBrowser(ua,navigator.maxTouchPoints)||/Safari/i.test(ua)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(ua);
  var tv=/VIDAA|Hisense|Toshiba|SRAF\//i.test(ua);
  var mse=!!(window.MediaSource&&window.MediaSource.isTypeSupported);
  return apple||tv||!mse
@@ -5343,7 +5345,7 @@ window.addEventListener('appinstalled',function(){
 var freshShellAvailable=false,previousShellController=null,lastShellCheckAt=0;
 function showWebShellUpdateHint(){
  var note=document.getElementById('blofy-shell-update');
- if(!freshShellAvailable||S.route==='player'){
+ if(!freshShellAvailable||S.route==='player'||S.play&&S.play.preview){
   if(note)note.hidden=true;return
  }
  if(!note){
@@ -5354,7 +5356,7 @@ function showWebShellUpdateHint(){
   document.body.appendChild(note);
   var apply=document.getElementById('blofy-reload-shell');
   apply.onclick=function(){
-   if(S.route==='player')return; // A click cannot interrupt a video.
+   if(S.route==='player'||S.play&&S.play.preview)return; // A click cannot interrupt video or preview.
    try{window.location.reload()}catch(e){}
   }
  }
@@ -5378,7 +5380,7 @@ if('serviceWorker' in navigator&&window.isSecureContext){
    // active playback or while the device reports offline.
    function checkShellUpdate(){
     var now=Date.now();
-    if(S.route==='player'||navigator.onLine===false||
+    if(S.route==='player'||S.play&&S.play.preview||navigator.onLine===false||
       now-lastShellCheckAt<30*60*1000)return;
     lastShellCheckAt=now;
     try{var pending=reg.update();if(pending&&pending.catch)pending.catch(function(){})}catch(e){}
