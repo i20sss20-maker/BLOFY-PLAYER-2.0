@@ -65,6 +65,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var livePageJob: Job? = null
     private var catalogRefreshJob: Job? = null
     private var previewJob: Job? = null
+    private val previewIntent = PreviewIntent()
     private var previewSession: BlofyPlaybackSession? = null
     private var previewView: PlayerView? = null
     private var previewTitle: TextView? = null
@@ -117,7 +118,7 @@ class ContentBrowserActivity : AppCompatActivity() {
                 } else if (index >= catalogItems.size - CATALOG_PREFETCH_THRESHOLD) {
                     loadNextCatalogPage()
                 }
-                if (previewEnabled && !stream.locked) schedulePreview(stream)
+                if (previewEnabled) schedulePreview(stream)
             },
             onLongClick = { if (kind == KIND_LIVE && it.archiveEnabled) openCatchup(it) },
             itemKey = { it.key }
@@ -492,6 +493,7 @@ class ContentBrowserActivity : AppCompatActivity() {
         refreshExactCount(categoryId)
         rememberCategory(categoryId)
         lastPreviewKey = null
+        previewIntent.invalidate()
         previewJob?.cancel()
         liveGeneration += 1
         livePageJob?.cancel()
@@ -547,7 +549,10 @@ class ContentBrowserActivity : AppCompatActivity() {
             if (result.first.isNotEmpty()) {
                 ArtworkLoader.prefetch(this@ContentBrowserActivity, result.first.take(6).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
             }
-            if (reset && previewEnabled) startInitialPreview(result.first)
+            if (reset && previewEnabled) {
+                if (result.first.isEmpty()) stopPreview()
+                else startInitialPreview(result.first)
+            }
         }.also { job ->
             job.invokeOnCompletion { if (generation == liveGeneration) runOnUiThread { liveLoading = false } }
         }
@@ -568,11 +573,12 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun startInitialPreview(page: List<StreamEntity>) {
         if (page.isEmpty()) return
+        val token = previewIntent.snapshot()
         lifecycleScope.launch {
             val saved = savedStreamKey()?.let { BlofyDatabase.get(applicationContext).dao().stream(it) }
                 ?.takeIf(::canRestorePreview)
             val target = saved ?: page.firstOrNull { !it.locked }
-            if (target != null) schedulePreview(target, immediate = previewSession == null)
+            if (target != null && previewIntent.accepts(token)) schedulePreview(target, immediate = previewSession == null)
         }
     }
 
@@ -634,11 +640,13 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun catalogLabel(): String = getString(if (kind == KIND_MOVIE) R.string.browser_movies_label else R.string.browser_series_label)
 
     private fun schedulePreview(stream: StreamEntity, immediate: Boolean = false) {
-        if (!previewEnabled || !::provider.isInitialized || stream.locked || stream.key == lastPreviewKey) return
+        val token = previewIntent.invalidate()
         previewJob?.cancel()
+        if (!previewEnabled || !::provider.isInitialized || !previewIntent.accepts(token) ||
+            !canRestorePreview(stream) || stream.key == lastPreviewKey) return
         previewJob = lifecycleScope.launch {
             if (!immediate) delay(220)
-            startPreview(stream)
+            if (previewIntent.accepts(token) && canRestorePreview(stream)) startPreview(stream)
         }
     }
 
@@ -669,7 +677,9 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     private fun stopPreview() {
+        previewIntent.invalidate()
         previewJob?.cancel()
+        lastPreviewKey = null
         val active = previewSession ?: return
         previewSession = null
         try {
@@ -741,9 +751,10 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        previewIntent.resume()
         if (::provider.isInitialized) refreshExactCount(currentCategoryId)
         restoreFocusedLiveRowIfNeeded()
-        if (resumedOnce && previewEnabled && ::provider.isInitialized) {
+        if ((resumedOnce || previewSession == null) && previewEnabled && ::provider.isInitialized) {
             lastPreviewKey = null
             restartSavedPreview()
         }
@@ -784,6 +795,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        previewIntent.pause()
         saveLiveMemorySnapshot()
         saveCatalogMemorySnapshot()
         // Search and other screens can launch playback too. Release the preview before they
@@ -794,18 +806,20 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun restartSavedPreview() {
         if (!previewEnabled) return
+        val token = previewIntent.snapshot()
+        val category = currentCategoryId
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
             val saved = savedStreamKey()?.let { dao.stream(it) }
                 ?.takeIf(::canRestorePreview)
             val fallback = if (saved == null) {
                 withContext(Dispatchers.IO) {
-                    if (currentCategoryId == null) dao.catalogPageAfterAll(provider.id, KIND_LIVE, 0L, 1).firstOrNull()
-                    else dao.catalogPageAfterInCategory(provider.id, KIND_LIVE, currentCategoryId.orEmpty(), 0L, 1).firstOrNull()
+                    if (category == null) dao.catalogPageAfterAll(provider.id, KIND_LIVE, 0L, 1).firstOrNull()
+                    else dao.catalogPageAfterInCategory(provider.id, KIND_LIVE, category, 0L, 1).firstOrNull()
                 }
             } else null
             val target = saved ?: fallback
-            if (target != null && !target.locked) schedulePreview(target, true)
+            if (target != null && previewIntent.accepts(token) && canRestorePreview(target)) schedulePreview(target, true)
         }
     }
 
