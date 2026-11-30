@@ -1042,7 +1042,7 @@ function waitForPreviewStop(key,done){
 }
 // A failed preview STOP is not permission to open another source session.
 function markPreviewRetiring(key){
- if(key)S.retiredPreview={key:key,epoch:S.accountEpoch,inflight:false,next:null}
+ if(key&&(!S.retiredPreview||S.retiredPreview.key!==key||S.retiredPreview.epoch!==S.accountEpoch))S.retiredPreview={key:key,epoch:S.accountEpoch,inflight:false,next:null}
 }
 function confirmPreviewRetired(key,epoch){
  var p=S.retiredPreview;
@@ -2179,7 +2179,10 @@ function stopPlayback(sendStop){
  }catch(e){}
  if(old.engine){try{old.engine.destroy()}catch(e){}}
  try{if(old.video){old.video.pause();old.video.removeAttribute('src');old.video.load()}}catch(e){}
- if(sendStop!==false&&(old.hlsKey||old.stopUrl))api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
+ if(sendStop!==false&&(old.hlsKey||old.stopUrl)){
+  if(old.preview&&old.hlsKey){markPreviewRetiring(old.hlsKey);retryRetiredPreview(function(){})}
+  else api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
+ }
 }
 function cleanupPlayer(){
  if(S.playerView){
@@ -2865,7 +2868,7 @@ function adaptLiveBuffer(record,engine,now,waiting,preview){
  var profile=[{buffer:25,sync:3,maxLatency:10},{buffer:35,sync:4,maxLatency:12},{buffer:45,sync:5,maxLatency:14}][next];
  // Update the existing engine's buffer and latency policy; do not seek or
  // mutate the source. HLS.js may apply some settings on later reloads.
- engine.config.maxBufferLength=profile.buffer;
+ engine.config.maxBufferLength=Math.min(profile.buffer,Number(engine.config.maxMaxBufferLength)||profile.buffer);
  // Adapt buffering without forcing a seek on an otherwise healthy stream.
  record.normalLiveMaxLatency=Infinity;
  engine.config.liveMaxLatencyDurationCount=Infinity;
@@ -2884,6 +2887,10 @@ function resumeLiveHlsNetwork(engine,manifest,record){
  else engine.startLoad()
 }
 function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAttempt){
+ if(preview&&S.retiredPreview&&!S.previewRecoveryStop){
+  var epoch=S.accountEpoch;
+  if(retryRetiredPreview(function(){if(S.accountEpoch===epoch&&S.route==='live'&&S.userVerified&&video.isConnected&&!document.hidden&&navigator.onLine!==false&&String(S.selected)===String(id)){S.livePreview=String(id);playHls(video,kind,id,extension,track,statusElement,true,recoveryAttempt)}}))return
+ }
  var player=S.playerView;
  if(!preview&&kind==='live'&&S.route==='player'&&player&&player.video===video){
   if(player.directStopPending||player.externalMode)return;
