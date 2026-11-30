@@ -383,3 +383,26 @@ test('preview automatic recovery waits for acknowledged teardown and ignores obs
  S.play={preview:true,hlsKey:'second'};
  run(video,'live','8','ts',0,box,true,1);pending=null;calls[2].cb(true);assert.deepEqual(starts,['8']);
 });
+
+
+test('track menu rejects choices after playback or account changes',()=>{
+ const start=app.indexOf(' function showPlayerChoices('),end=app.indexOf('\n var commentary=',start);
+ const boundary=app.indexOf('\n  if(chosen)chosen.focus()\n }',start);
+ assert.ok(start>=0&&boundary>start);
+ const code=app.slice(start,boundary+'\n  if(chosen)chosen.focus()\n }'.length);
+ const state={id:'7'},S={route:'player',playerView:state,accountEpoch:1,play:{}};
+ let applied=0,closed=0;
+ const button={getAttribute:()=> '0',focus(){}};
+ const close={};
+ const choicePanel={querySelector:s=>s==='#player-choice-close'?close:button,querySelectorAll:()=>[button]};
+ const show=vm.runInNewContext(code+';showPlayerChoices',{
+  S,state,choiceIntent:0,choiceOrigin:null,choicePanel,esc:String,playerStatus(){},
+  root:{classList:{remove(){}}},closePlayerChoices(){closed++}
+ });
+ const options=[{name:'Arabic',select(){applied++}}];
+ show('Audio',options,button);S.play={};button.onclick();
+ assert.equal(applied,0);assert.equal(closed,1);
+ show('Audio',options,button);S.accountEpoch++;button.onclick();
+ assert.equal(applied,0);assert.equal(closed,2);
+ show('Audio',options,button);button.onclick();assert.equal(applied,1);
+});
