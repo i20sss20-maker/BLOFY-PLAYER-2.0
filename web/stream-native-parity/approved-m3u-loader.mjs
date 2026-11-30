@@ -45,3 +45,15 @@ export function approvedXtreamPlaylistUrl({host,username,password},approvedOrigi
  target.searchParams.set('type','m3u_plus');target.searchParams.set('output','m3u8');
  return target.href;
 }
+
+// User-selected external sources are browser-only; no server fetch or BLOFY credential exchange.
+// Restrict to a public-looking HTTPS DNS name; browser CORS/private-network policy still applies.
+export function selectedExternalOrigin(raw){
+ if(typeof raw!=='string'||raw.length>4096||raw!==raw.trim()||/[\u0000-\u001f\u007f]/.test(raw))throw Error('invalid_provider_host');
+ let u;try{u=new URL(raw)}catch{throw Error('invalid_provider_host')}
+ const host=u.hostname;
+ if(u.protocol!=='https:'||u.username||u.password||u.hash||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/i.test(host)||
+    /(?:^|\.)(localhost|local|internal|test|invalid|onion)$/i.test(host))throw Error('provider_not_approved');
+ return u.origin;
+}
