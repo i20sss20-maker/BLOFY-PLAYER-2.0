@@ -364,3 +364,29 @@ test('shared live records terminal events even when pipeline already destroyed t
   assert.ok(Number.isFinite(final.durationMs)&&final.durationMs>=0);
  }
 });
+
+
+test('disconnected viewer never opens a new source after asynchronous ingress acquisition',async()=>{
+ const gateway=await readFile(new URL('../src/xtream-gateway-hook.mjs',import.meta.url),'utf8');
+ const start=gateway.indexOf('async function proxyMedia(');
+ const end=gateway.indexOf('// Per-request ACL on every HLS',start);
+ const fn=gateway.slice(start,end);
+ for(const scenario of ['before_auth','during_auth','during_ingress']){
+  let auth=0,holds=0,releases=0;
+  const req={method:'GET',aborted:scenario==='before_auth'};
+  const res={destroyed:false,writableEnded:false};
+  const dependencies={
+   requirePublicBudget:()=>true,
+   authenticate:async()=>{auth++;if(scenario==='during_auth')res.destroyed=true;return {id:'fixture',source_id:'fixture'}},
+   gatewayItemById:async()=>({server_enabled:true,server_id:'fixture',source_id:'1',container_extension:'ts'}),
+   distributorCatalog:{forAccount:async()=>({}),isHidden:async()=>false},
+   enterLegacyIngress:async()=>{holds++;res.destroyed=true;return {ok:true,close:async()=>{releases++;return true}}},
+   process:{env:{}}
+  };
+  const run=new Function(...Object.keys(dependencies),fn+'\nreturn proxyMedia;')(...Object.values(dependencies));
+  await run(req,res,'live','fixture','fixture','1','ts');
+  assert.equal(auth,scenario==='before_auth'?0:1);
+  assert.equal(holds,scenario==='during_ingress'?1:0);
+  assert.equal(releases,holds,'a granted ingress hold must be released exactly once');
+ }
+});
