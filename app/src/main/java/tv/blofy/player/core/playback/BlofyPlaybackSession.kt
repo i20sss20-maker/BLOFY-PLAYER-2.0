@@ -165,7 +165,10 @@ class BlofyPlaybackSession(
                             .setMaxVideoSize(1920, 1080)
                             .build()
                         automaticRetries = MAX_AUTOMATIC_RETRIES
-                        retryHandler.post { retrySameUrl() }
+                        val generation = liveRecoveryGeneration
+                        retryHandler.post {
+                            if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl()
+                        }
                         return
                     }
                     val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
@@ -184,10 +187,14 @@ class BlofyPlaybackSession(
                     )
                     if (automaticRetries < MAX_AUTOMATIC_RETRIES && delay != null) {
                         automaticRetries++
-                        retryHandler.postDelayed({ if (!closing) retrySameUrl() }, delay)
+                        val generation = liveRecoveryGeneration
+                        retryHandler.postDelayed({
+                            if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl()
+                        }, delay)
                     } else if (failedUrl.isNotBlank()) {
+                        val generation = liveRecoveryGeneration
                         retryHandler.post {
-                            if (closing) return@post
+                            if (closing || generation != liveRecoveryGeneration || !player.playWhenReady) return@post
                             // A configured provider-origin fallback exists specifically to escape an
                             // unreachable direct/hidden host. Try that route before changing .ts/.m3u8
                             // on the same failed origin; otherwise a dead hidden hostname costs another
@@ -244,7 +251,7 @@ class BlofyPlaybackSession(
         val item = mediaItem(preferredUrl)
         player.setMediaItem(item)
         player.prepare()
-        if (resumeMs > 0L) player.seekTo(resumeMs)
+        if (!contentKind.isLiveContent() && resumeMs > 0L) player.seekTo(resumeMs)
         player.playWhenReady = true
         if (contentKind.isLiveContent()) retryHandler.postDelayed(liveStallWatchdog, LIVE_STALL_WATCHDOG_INTERVAL_MS)
     }
