@@ -4,8 +4,8 @@ import {chromium,webkit,devices} from '@playwright/test';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
-const files={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css','/profile-transfer.js':'profile-transfer.js','/playback-acceptance.js':'playback-acceptance.js','/stream-icon.svg':'stream-icon.svg','/manifest.webmanifest':'manifest.webmanifest','/sw.js':'sw.js'};
-const types={'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
+const files={'/':'index.html','/app.js':'app.js','/styles.css':'styles.css','/profile-transfer.js':'profile-transfer.js','/playback-acceptance.js':'playback-acceptance.js','/stream-icon.svg':'stream-icon.svg','/manifest.webmanifest':'manifest.webmanifest','/sw.js':'sw.js','/apple-touch-icon.png':'apple-touch-icon.png','/icon-192.png':'icon-192.png','/icon-512.png':'icon-512.png'};
+const types={'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'};
 const server=createServer((req,res)=>{
  const path=new URL(req.url,'http://localhost').pathname,file=files[path];
  if(!file){res.writeHead(404).end();return}
@@ -271,7 +271,7 @@ try{
  await offPage.locator('#detail-translate').click();
  assert.equal(await offPage.locator('#detail-plot-text').textContent(),'وصف تجريبي للفيلم');
  assert.equal(translationCalls,1);
- await offPage.evaluate(async()=>{await navigator.serviceWorker.ready});
+ await offPage.waitForFunction(async()=>{const registration=await navigator.serviceWorker.getRegistration();return !!registration?.active},null,{timeout:15000});
  await offPage.locator('[data-download="movie:123"]').click();
  await offPage.getByText('اكتمل التنزيل. افتح التنزيلات للمشاهدة دون إنترنت.',{exact:true}).waitFor();
  await offPage.locator('.rail-link[data-go="downloads"]').click();

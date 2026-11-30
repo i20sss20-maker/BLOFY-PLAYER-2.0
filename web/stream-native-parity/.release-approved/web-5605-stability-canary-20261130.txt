@@ -1,0 +1,3 @@
+Scope: isolated Canary build and QA only.
+Candidate: Web 56.0.5-rc1-r2, terminal preview retirement and direct live EOF recovery.
+Production promotion requires successful tests and explicit verification of live playback; no production authorization implied by this marker.
