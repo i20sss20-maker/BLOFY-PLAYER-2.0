@@ -158,7 +158,8 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.CODE_ONLY_LOGIN && !StreamCodeSession.isClaimed(this)) {
+        val externalSelection = if (BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(this) else null
+        if (BuildConfig.CODE_ONLY_LOGIN && externalSelection == null && !StreamCodeSession.isClaimed(this)) {
             startActivity(Intent(this, CodeOnlyLoginActivity::class.java))
             finish()
             return
@@ -168,7 +169,7 @@ class HomeActivity : AppCompatActivity() {
         // paint the remote-focusable Home. An in-flight manual refresh may hold a
         // large SQLite transaction: show the sidebar immediately, then load its
         // durable source rows asynchronously. Auth is verified in onResume().
-        if (BuildConfig.CODE_ONLY_LOGIN &&
+        if (BuildConfig.CODE_ONLY_LOGIN && externalSelection == null &&
             CatalogSyncState.isReady(applicationContext, StreamCodeSession.providerId)) {
             scheduledProviderId = StreamCodeSession.providerId
             CatalogRefreshWorker.scheduleAutomatic(applicationContext, StreamCodeSession.providerId)
@@ -206,7 +207,8 @@ class HomeActivity : AppCompatActivity() {
             }
             try {
                 val provider = withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().providersStored().first().firstOrNull() }
-                if (provider == null) {
+                if (provider == null || (externalSelection != null && provider.id != externalSelection) ||
+                    (BuildConfig.CODE_ONLY_LOGIN && externalSelection == null && provider.id != StreamCodeSession.providerId)) {
                     returnToLogin()
                     return@launch
                 }
@@ -296,7 +298,7 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (BuildConfig.CODE_ONLY_LOGIN && StreamCodeSession.isClaimed(this) && !codeSessionChecking) {
+        if (BuildConfig.CODE_ONLY_LOGIN && tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(this) == null && StreamCodeSession.isClaimed(this) && !codeSessionChecking) {
             val now=SystemClock.elapsedRealtime()
             if (codeSessionCheckMs==0L||now-codeSessionCheckMs>=120_000L) {
                 codeSessionCheckMs=now
@@ -305,7 +307,7 @@ class HomeActivity : AppCompatActivity() {
                     try {
                         val token=StreamCodeSession.token(applicationContext)
                         val allowed=token?.let { StreamCodeClient.verifySession(it) }
-                        if (token==null||allowed==false) {
+                        if ((token==null||allowed==false) && tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(applicationContext) == null && StreamCodeSession.token(applicationContext) == token) {
                             StreamCodeSession.clearClaim(applicationContext)
                             startActivity(Intent(this@HomeActivity,CodeOnlyLoginActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
