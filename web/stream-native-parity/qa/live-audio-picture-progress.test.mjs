@@ -276,3 +276,17 @@ test('external player cancels stale startup timeout when switching and clears lo
  assert.equal(video.src,second.url);video.onplaying();assert.ok(cleared.includes(2));
  assert.equal(messages.at(-1),'second');
 });
+
+
+test('external HLS selection preserves native Apple support but avoids false Chrome capability',()=>{
+ const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
+ const start=source.indexOf('function preferNativeHls('),end=source.indexOf('\nfunction play(',start);
+ assert.ok(start>=0&&end>start);
+ const choose=vm.runInNewContext(source.slice(start,end)+';preferNativeHls');
+ const supported={canPlayType:()=> 'maybe'};
+ assert.equal(choose(supported,'Macintosh AppleWebKit',5,true),true);
+ assert.equal(choose(supported,'iPhone CriOS',1,true),true);
+ assert.equal(choose(supported,'Chrome Safari',0,true),false);
+ assert.equal(choose(supported,'VIDAA',0,false),true);
+ assert.equal(choose({canPlayType:()=>''},'iPhone',1,true),false);
+});
