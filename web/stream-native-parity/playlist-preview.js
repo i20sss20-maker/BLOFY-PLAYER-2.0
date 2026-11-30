@@ -18,6 +18,11 @@ function preferNativeHls(video,ua,touchPoints,mse){
  const agent=String(ua||'');
  return /iPhone|iPad|iPod|VIDAA|Hisense|Toshiba|SRAF\//i.test(agent)||(/Macintosh/i.test(agent)&&Number(touchPoints)>1)||(/Safari/i.test(agent)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(agent))||!mse;
 }
+function externalPlaybackBudget(ua,memoryGb,workerAvailable){
+ const agent=String(ua||'');
+ const constrained=(Number(memoryGb)>0&&Number(memoryGb)<=2)||/VIDAA|Hisense|Toshiba|SRAF\/|SmartTV|Tizen|WebOS|Web0S|Android 9(?:[;.) ]|$)/i.test(agent);
+ return {worker:!!workerAvailable&&!constrained&&!/iPad|iPhone|iPod/i.test(agent),forward:constrained?28:35,back:constrained?12:20,bytes:constrained?16*1024*1024:32*1024*1024}
+}
 function play(item){
  if(!catalog.includes(item))return;
  stop();video.hidden=false;notice('جار التشغيل…');
@@ -30,19 +35,20 @@ function play(item){
  video.onplaying=ready;
  startTimer=setTimeout(failed,25000);
  const url=new URL(item.url);
+ const nav=window.navigator||{};const budget=externalPlaybackBudget(nav.userAgent,nav.deviceMemory,window.Worker&&window.Blob&&window.MediaSource);
  if(!activeOrigins.includes(url.origin)){failed();return}
  // HLS.js requests are additionally restricted by CSP to approved origins.
  // No custom provider cookies, headers, credentials or server proxy.
  if(/\.m3u8$/i.test(url.pathname)&&!preferNativeHls(video,window.navigator&&window.navigator.userAgent,window.navigator&&window.navigator.maxTouchPoints,!!window.MediaSource)&&window.Hls&&window.Hls.isSupported()){
   const allowed=new Set(activeOrigins);
-  engine=new window.Hls({enableWorker:true,xhrSetup(xhr,target){try{if(!allowed.has(new URL(target).origin))throw Error('origin_denied');xhr.withCredentials=false}catch{ xhr.abort();throw Error('origin_denied') }}});
+  engine=new window.Hls({enableWorker:budget.worker,lowLatencyMode:false,maxBufferLength:budget.forward,maxMaxBufferLength:budget.forward,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxLiveSyncPlaybackRate:1,xhrSetup(xhr,target){try{if(!allowed.has(new URL(target).origin))throw Error('origin_denied');xhr.withCredentials=false}catch{ xhr.abort();throw Error('origin_denied') }}});
   engine.on(window.Hls.Events.ERROR,(_,event)=>{if(event.fatal)failed()});
   engine.on(window.Hls.Events.MANIFEST_PARSED,()=>{if(current())video.play().catch(gesture)});
   engine.loadSource(item.url);engine.attachMedia(video);
  }else if(/\.ts$/i.test(url.pathname)&&window.mpegts&&window.mpegts.isSupported()){
   // Reuse the bundled TS player; never forward external streams through BLOFY.
   try{
-   engine=window.mpegts.createPlayer({type:'mpegts',isLive:!/\/(movie|series)\//i.test(url.pathname),url:item.url,cors:true,withCredentials:false},{enableWorker:true,enableStashBuffer:true});
+   engine=window.mpegts.createPlayer({type:'mpegts',isLive:!/\/(movie|series)\//i.test(url.pathname),url:item.url,cors:true,withCredentials:false},{enableWorker:budget.worker,enableStashBuffer:true});
    engine.on(window.mpegts.Events.ERROR,failed);
    engine.attachMediaElement(video);engine.load();video.play().catch(gesture);
   }catch(e){failed()}
