@@ -5,6 +5,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackRecoveryPolicyTest {
+    @Test fun readyFreezeRequiresPriorFrameProgressAndTwoStalledSignals() {
+        val guard = LiveReadyFreezeGuard()
+        assertFalse(guard.sample(0, true, 100, 1000))
+        assertFalse(guard.sample(4000, true, 200, 5000))
+        for (t in 8000L..24000L step 4000L) {
+            assertFalse(guard.sample(t, true, 200, 5000))
+        }
+        assertTrue(guard.sample(28000, true, 200, 5000))
+        assertFalse(guard.sample(32000, true, 201, 5000))
+    }
+
+    @Test fun readyFreezeDoesNotRecycleHealthyVideoWithFlatTransportClock() {
+        val guard = LiveReadyFreezeGuard()
+        for (t in 0L..60000L step 4000L) {
+            assertFalse(guard.sample(t, true, (t / 40).toInt(), 0))
+        }
+        for (t in 64000L..120000L step 4000L) {
+            assertFalse(guard.sample(t, true, 1500, t))
+        }
+    }
+
+    @Test fun readyFreezeDisarmsForPauseMissingCountersOrLongSamplingGap() {
+        val guard = LiveReadyFreezeGuard()
+        guard.sample(0, true, 10, 0)
+        guard.sample(4000, true, 20, 4000)
+        guard.sample(8000, true, 20, 4000)
+        assertFalse(guard.sample(30000, true, 20, 4000))
+        assertFalse(guard.sample(34000, false, 20, 4000))
+        for (t in 38000L..66000L step 4000L) assertFalse(guard.sample(t, true, 20, 4000))
+        assertFalse(guard.sample(70000, true, null, 4000))
+    }
+
     @Test fun livePlaybackNeverReadsStaleCachedMediaButVodPolicyStaysUnchanged() {
         val kinds = listOf("live", "live_preview")
         kinds.forEach { assertFalse(tv.blofy.player.core.network.TransportFactory.usePlaybackCache(it)) }
