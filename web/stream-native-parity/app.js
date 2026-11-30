@@ -179,13 +179,13 @@ function api(method,endpoint,payload,cb){
  if(mediaStop)pendingMediaStops++;
  function finishMediaStop(){if(mediaStop){mediaStop=false;pendingMediaStops=Math.max(0,pendingMediaStops-1)}}
  var xhr=new XMLHttpRequest(),done=false,epoch=S.accountEpoch;
- try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=40000;
+ try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=mediaStop?6500:40000;
  xhr.setRequestHeader('Accept','application/json');if(method==='POST')xhr.setRequestHeader('Content-Type','application/json');
  xhr.onreadystatechange=function(){if(xhr.readyState===4&&!done){done=true;finishMediaStop();
    if(epoch!==S.accountEpoch)return;
    var json={};try{json=JSON.parse(xhr.responseText)}catch(e){}cb(xhr.status,json)
   }};
- xhr.onerror=xhr.ontimeout=function(){if(!done){done=true;finishMediaStop();
+ xhr.onerror=xhr.ontimeout=xhr.onabort=function(){if(!done){done=true;finishMediaStop();
    if(epoch===S.accountEpoch)cb(0,{error:'network_unavailable'})
   }};
  xhr.send(payload?JSON.stringify(payload):null);
@@ -193,13 +193,17 @@ function api(method,endpoint,payload,cb){
  }catch(e){finishMediaStop();cb(0,{error:'request_failed'});return null}
 }
 function setStatus(text,error){var box=document.getElementById('page-status')||document.getElementById('login-status');if(box){box.textContent=text;box.className=error?'info error':'info'}}
+var webDeviceKeyInMemory='';
 function deviceKey(){
+ if(/^[0-9a-f]{64}$/.test(webDeviceKeyInMemory))return webDeviceKeyInMemory;
  var key='';try{key=localStorage.getItem('blofy_stream_web_device_v1')||''}catch(e){}
- if(/^[0-9a-f]{64}$/.test(key))return key;
+ if(/^[0-9a-f]{64}$/.test(key)){webDeviceKeyInMemory=key;return key}
+ key='';
  var bytes=new Uint8Array(32),hex='0123456789abcdef';
  if(window.crypto&&window.crypto.getRandomValues)window.crypto.getRandomValues(bytes);
  else for(var i=0;i<bytes.length;i++)bytes[i]=Math.floor(Math.random()*256);
  for(var j=0;j<bytes.length;j++)key+=hex[(bytes[j]>>4)&15]+hex[bytes[j]&15];
+ webDeviceKeyInMemory=key;
  try{localStorage.setItem('blofy_stream_web_device_v1',key)}catch(e){}
  return key
 }
@@ -299,7 +303,7 @@ function redeem(){
   if(st===200&&r.ok&&savedLoginEnabled){reloadSavedLogin();return}
   if(st===200&&r.ok&&useProfile(r.profileKey,r.legacyProfileKey)){S.userVerified=true;rememberOfflineGrant(r.profileKey,r.expiresAt);navigate('home',{},true);warmDesktopHlsAfterAuth()}
    else if(st===200&&r.ok){setStatus('تم التفعيل ولكن تعذر تهيئة البيانات المحلية للحساب. حاول تحديث الصفحة.',true)}
-  else setStatus(st===409?'الكود مرتبط بجهاز مختلف':st===429?'محاولات كثيرة. جرّب لاحقًا.':'تعذّر تفعيل الاشتراك. تحقق من الكود والاتصال.',true)
+  else setStatus(st===409?'الكود مرتبط بجهاز مختلف':st===429?'محاولات كثيرة. جرّب لاحقًا.':st===401||st===403?'لم يسمح خادم الاشتراك بالتفعيل. تحقق من حالة الاشتراك.':st>=500||st===0?'تعذر الاتصال بخادم التفعيل مؤقتًا. أعد المحاولة دون تغيير الكود.':'تعذّر تفعيل الاشتراك. تحقق من الكود والاتصال.',true)
  })
 }
 // Remember the exact scroll/focus position so returning from a title never jumps to the top.
@@ -611,7 +615,7 @@ function home(){
   if(target){
    // Returning a slow series listing must not steal TV remote focus, reset
    // scroll, or blank movie cards already visible.
-   var hadScreen=!!target.querySelector('.story-row');
+   var hadScreen=!!target.querySelector('.home-hero');
    var focus=hadScreen&&S.keyboardMode&&target.contains(document.activeElement)?
     (document.activeElement.id?['id',document.activeElement.id]:focusIdentity(document.activeElement)):null;
    if(hadScreen)rememberView();
@@ -665,20 +669,20 @@ function buildCatalog(kind,listing){
  var host=document.getElementById('catalog-root');if(!host)return;var source=listing.items||[];
  if(host.querySelector('.catalog'))rememberView();
  if(kind==='live'){
-  host.innerHTML='<div class="catalog">'+categoryRail(kind)+
+  host.innerHTML='<div class="catalog live-catalog">'+categoryRail(kind)+
   '<section class="channels"><div class="pane-head"><strong>القنوات</strong><small>'+source.length+' قناة محمّلة</small></div>'+
   '<div class="pane-scroll" id="channel-list">'+source.map(function(x){var id=itemId(x,kind),pic=art(x);return '<button class="channel-item '+(S.selected===id?'selected':'')+'" data-channel="'+esc(id)+'">'+
   (pic?safeImg(x,'channel-image'):'<span class="channel-image"></span>')+
   '<span class="channel-name"><strong>'+esc(title(x))+'</strong><small>شاهد الآن</small></span><span class="accent">▶</span></button>'}).join('')+
   '</div><div class="pane-bottom"><button class="btn secondary" data-more="live" '+(!listing.hasMore?'disabled':'')+'>عرض المزيد</button></div></section>'+
-  '<section class="preview"><div class="preview-video-wrap"><div class="preview-empty" id="preview-empty"><span>◉</span>جار تشغيل معاينة القناة…</div><video id="live-video" playsinline webkit-playsinline autoplay muted preload="auto" aria-label="معاينة البث المباشر"></video></div>'+
+  '<section class="preview"><div class="preview-video-wrap"><div class="preview-empty" id="preview-empty"><span>◉</span></div><video id="live-video" playsinline webkit-playsinline autoplay muted preload="auto" aria-label="معاينة البث المباشر"></video></div>'+
   '<div class="preview-controls"><div class="chip primary">LIVE</div><h3 id="live-title">المعاينة المباشرة</h3><p id="live-desc">المعاينة تبدأ تلقائيًا عند تحديد القناة.</p>'+
   '<p class="live-preview-quality" id="live-preview-quality" aria-live="polite">الدقة المعروضة: جار قراءة معلومات الفيديو…</p>'+
   '<div class="row preview-action-row"><button class="btn" data-preview-play>▶ المعاينة</button><button class="btn secondary" id="preview-audio-toggle" data-preview-audio aria-pressed="false">🔊 تفعيل الصوت</button><button class="btn secondary" data-preview-full>⛶ ملء الشاشة</button><button class="btn secondary" id="live-favorite" data-favorite="">♡ المفضلة</button></div><div class="preview-status" id="live-status"></div>'+
    '<section class="epg-panel" aria-label="دليل برامج القناة"><strong class="epg-heading">دليل البرامج</strong><div id="live-epg" class="epg-content" role="status" aria-live="polite">اختر قناة لعرض البرامج المتوفرة</div></section></div></section>'+
   '</div>';
   var selected=findItem('live',S.selected)||source[0];
-  if(selected)selectChannel(itemId(selected,'live'),true);
+  if(selected)selectChannel(itemId(selected,'live'),true,true);
   // Arrow navigation on a TV changes the highlighted channel as it settles.
   // A short delay avoids opening one transcoder for every rapid D-pad press.
   var channelList=document.getElementById('channel-list');
@@ -742,7 +746,7 @@ function renderCategoryItems(kind,listing){
   var next=source.find(function(x){return itemId(x,'live')===String(S.selected)})||source[0];
   if(next){
    S.selected=itemId(next,'live');
-   selectChannel(S.selected,true)
+   selectChannel(S.selected,true,true)
   }else{
    S.selected=null;S.livePreview=null;
    if(S.play&&S.play.preview)stopPlayback(true);
@@ -887,20 +891,41 @@ function enrichPosters(kind,source,force){
  }
  pump()
 }
-function selectChannel(id,activate){
+function phoneLiveLayout(){
+ return document.documentElement.getAttribute('data-blofy-device')==='touch'&&
+  !!(window.matchMedia&&window.matchMedia('(max-width: 730px), (max-height: 540px) and (orientation: landscape)').matches)
+}
+function selectChannel(id,activate,explicit){
  var item=findItem('live',id);if(!item)return;
- // An explicit channel selection supersedes any pending remote focus preview.
  if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
+ if(String(S.selected)!==String(id)){var oldNotice=document.getElementById('live-status');if(oldNotice)renderPlaybackNotice(oldNotice,'','transport')}
  S.selected=id;
  var rows=document.querySelectorAll('[data-channel]');for(var i=0;i<rows.length;i++)rows[i].className='channel-item'+(rows[i].getAttribute('data-channel')===id?' selected':'');
  var name=document.getElementById('live-title'),desc=document.getElementById('live-desc');
- if(name)name.textContent=title(item);if(desc)desc.textContent='معاينة '+title(item)+' • التشغيل تلقائي عند التحديد';
+ if(name)name.textContent=title(item);if(desc)desc.textContent='معاينة '+title(item)+' • تبدأ تلقائيًا عند استقرار التحديد';
  var favorite=document.getElementById('live-favorite');if(favorite){
   favorite.setAttribute('data-favorite','live:'+id);
   favorite.textContent=S.library['live:'+id]?'♥ إزالة من المفضلة':'♡ المفضلة'
  }
  loadShortEpg(id);
- if(activate)beginPreview(item)
+ if(S.autoPreviewTimer){clearTimeout(S.autoPreviewTimer);S.autoPreviewTimer=null}
+ // Installed WebKit must not occupy the provider's limited channel slot
+ // merely by focusing a row. Explicit preview and full playback still work.
+ if(phoneLiveLayout())return;
+ if(installedWebApp()&&!explicit){
+  if(desc)desc.textContent='اختر القناة لتشغيلها مباشرة';
+  return
+ }
+ if(activate&&explicit&&!S.previewToFullPending){
+  beginPreview(item);return
+ }
+ if(activate&&!S.previewToFullPending){
+  var selectedVideo=document.getElementById('live-video');
+  S.autoPreviewTimer=setTimeout(function(){
+   S.autoPreviewTimer=null;
+   if(S.route==='live'&&String(S.selected)===String(id)&&!S.previewToFullPending&&selectedVideo&&selectedVideo.isConnected&&document.getElementById('live-video')===selectedVideo)beginPreview(item)
+  },350)
+ }
 }
 function decodeEpgField(raw){
  var source=String(raw==null?'':raw).trim().slice(0,500);
@@ -1015,32 +1040,102 @@ function waitForPreviewStop(key,done){
  timer=setTimeout(function(){finish(0)},6500);
  api('POST','/api/hls/'+pending.key+'/stop',{},finish)
 }
+// A failed preview STOP is not permission to open another source session.
+function markPreviewRetiring(key){
+ if(key)S.retiredPreview={key:key,epoch:S.accountEpoch,inflight:false,next:null}
+}
+function confirmPreviewRetired(key,epoch){
+ var p=S.retiredPreview;
+ if(p&&p.key===key&&p.epoch===epoch)S.retiredPreview=null
+}
+function retryRetiredPreview(next){
+ var p=S.retiredPreview;
+ if(!p)return false;
+ if(p.epoch!==S.accountEpoch){S.retiredPreview=null;return false}
+ p.next=next;
+ if(p.inflight)return true;
+ p.inflight=true;
+ api('POST','/api/hls/'+p.key+'/stop',{},function(st){
+  if(S.retiredPreview!==p||S.accountEpoch!==p.epoch)return;
+  p.inflight=false;
+  if(st===200||st===404){
+   var resume=p.next;S.retiredPreview=null;
+   if(resume)resume()
+  }else{
+   var box=document.getElementById('live-status');
+   if(box)box.textContent='تعذر إغلاق الاتصال السابق. أعد المحاولة.'
+  }
+ });
+ return true
+}
 function beginPreview(item){
+ if(phoneLiveLayout())return;
+ if(S.autoPreviewTimer){clearTimeout(S.autoPreviewTimer);S.autoPreviewTimer=null}
+ if(S.previewToFullPending)return;
+ if(installedWebApp()&&pendingMediaStops>0){
+  var waitBox=document.getElementById('live-status');
+  if(waitBox)waitBox.textContent='';
+  var selectedId=itemId(item,'live'),attempt=0;
+  function resumePreview(){
+   S.autoPreviewTimer=null;
+   if(S.route!=='live'||String(S.selected)!==String(selectedId)||document.hidden)return;
+   if(pendingMediaStops>0){
+    if(++attempt<40)S.autoPreviewTimer=setTimeout(resumePreview,150);
+    else if(waitBox)waitBox.textContent='تعذر إنهاء الاتصال السابق؛ أعد اختيار القناة.';
+    return
+   }
+   beginPreview(item)
+  }
+  S.autoPreviewTimer=setTimeout(resumePreview,150);return
+ }
+ if(S.previewRecoveryStop){S.previewRecoveryItem=item;return}
  var video=document.getElementById('live-video'),box=document.getElementById('live-status'),empty=document.getElementById('preview-empty');
  if(!video||!item||S.route!=='live')return;
  var id=itemId(item,'live'),key='live/'+id+'/ts/0';
  if(String(S.selected)!==String(id))return;
  if(S.livePreview===id&&S.play&&S.play.preview&&S.play.video===video){
-  if(video.paused&&S.play.ready){try{var p=video.play();if(p&&p.catch)p.catch(function(){})}catch(e){}}
+  if(video.paused&&(S.play.ready||S.play.autoplayBlocked)){try{var p=video.play();if(p&&p.catch)p.catch(function(){})}catch(e){}}
   return
  }
  if(empty)empty.style.display='none';
- // A failed or timed-out stop retains its key until the server confirms closure.
+ // Never start the next live FFmpeg session until the server confirms
+ // shutdown of the previous preview. We retain only the latest remote choice.
+ if(S.previewStopPending){
+  S.previewPendingItem=item;
+  if(box)box.textContent='';
+  return
+ }
+ var chosenEpoch=S.accountEpoch;
+ if(retryRetiredPreview(function(){if(S.accountEpoch===chosenEpoch&&S.route==='live'&&!document.hidden&&String(S.selected)===String(id))beginPreview(item)}))return;
  var previous=S.play;
- var previousKey=previous&&previous.preview&&previous.hlsKey;
- if(previousKey||pendingPreviewStop()){
-  if(previousKey)stopPlayback(false);
-  var account=S.accountEpoch;
-  if(box)box.textContent='جار تبديل القناة…';
-  waitForPreviewStop(previousKey,function(ok){
-   if(S.accountEpoch!==account||S.route!=='live'||!video.isConnected||String(S.selected)!==String(id))return;
-   if(ok)beginPreview(item);
-   else if(box)box.textContent='تعذر إنهاء اتصال المعاينة السابقة؛ اضغط المعاينة لإعادة المحاولة.'
-  });
+ if(previous&&previous.preview&&previous.hlsKey){
+  S.previewStopPending=true;S.previewPendingItem=item;
+  var previousKey=previous.hlsKey,settled=false,guard=null,stopAttempts=0,retireEpoch=S.accountEpoch;
+  markPreviewRetiring(previousKey);stopPlayback(false);
+  if(box)box.textContent='';
+  function finished(st){
+   if(settled)return;
+   if(guard)clearTimeout(guard);
+   if(st!==200&&st!==404&&++stopAttempts<=2&&S.route==='live'&&video.isConnected){setTimeout(sendPreviewStop,stopAttempts*700);return}
+   settled=true;S.previewStopPending=false;
+   if(st===200||st===404)confirmPreviewRetired(previousKey,retireEpoch);
+   var next=S.previewPendingItem;S.previewPendingItem=null;
+   if(S.route!=='live'||!video.isConnected)return;
+   if(st!==200&&st!==404){
+    if(box)box.textContent='تعذر إنهاء اتصال المعاينة السابقة؛ اضغط المعاينة لإعادة المحاولة.';
+    return
+   }
+   if(next&&String(itemId(next,'live'))===String(S.selected))beginPreview(next)
+  }
+  function sendPreviewStop(){
+   if(settled)return;
+   api('POST','/api/hls/'+previousKey+'/stop',{},function(st){finished(st)})
+  }
+  sendPreviewStop();
   return
  }
  S.livePreview=id;
- if(box)box.textContent='جار تشغيل معاينة '+title(item)+' تلقائيًا…';
+ if(box)box.textContent='';
  applyPreviewAudio(video,!!S.previewAudioEnabled);
  video.autoplay=true;video.setAttribute('autoplay','');
  video.playsInline=true;video.controls=false;
@@ -1101,7 +1196,7 @@ function loadMore(kind){
  })
 }
 function bindMoreOnScroll(kind){
- var panel=document.querySelector(kind==='live'?'#channel-list':'.poster-panel');
+ var panel=phoneLiveLayout()?document.getElementById('workspace'):document.querySelector(kind==='live'?'#channel-list':'.poster-panel');
  if(!panel)return;
  var queued=false;
  panel.addEventListener('scroll',function(){
@@ -1847,7 +1942,7 @@ function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
- '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
+ '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
@@ -1866,6 +1961,19 @@ function settingsScreen(){
    accountSwitching=false;login('اختر اشتراكًا محفوظًا أو أضف اشتراكًا جديدًا. اشتراكك السابق يبقى محفوظًا.');
   }
   openSwitch()
+ };
+ document.getElementById('refresh-web-shell').onclick=function(){
+  if(S.route!=='settings'||navigator.onLine===false){
+   setStatus('اتصل بالإنترنت ثم أعد محاولة تحديث نسخة الويب.',true);return
+  }
+  this.disabled=true;
+  setStatus('جار تحديث واجهة BLOFY دون حذف الاشتراك أو المفضلة…');
+  // Bypass a restored WebKit document with a fresh navigation. Never clear
+  // localStorage, cookies, account data, or caches belonging to other apps.
+  var target=new URL('/',window.location.origin);
+  target.searchParams.set('shell','56.0.5-rc1');
+  target.searchParams.set('refresh',String(Date.now()));
+  try{window.location.replace(target.href)}catch(e){window.location.reload()}
  };
  document.getElementById('refresh-content').onclick=function(){refreshCatalog(true)};
  var fitButton=document.getElementById('picture-fit'),fitLabel=document.getElementById('picture-fit-label'),fitOptions=['fit','zoom','fill'],fitLabels=['ملاءمة','تكبير','ملء'];
@@ -1944,6 +2052,10 @@ function settingsScreen(){
 function fmt(n){return n<10?'0'+n:String(n)}
 function formatTime(seconds){seconds=Math.max(0,Math.floor(Number(seconds)||0));return fmt(Math.floor(seconds/3600))+':'+fmt(Math.floor(seconds/60)%60)+':'+fmt(seconds%60)}
 
+// Low-cardinality runtime evidence: never log an account or raw user agent.
+function webRuntimeMode(standalone,preview){
+ return preview?'preview':standalone?'installed':'browser'
+}
 function diagnose(kind,phase,mode,code){
  if(!S.userVerified)return;
  var p=S.playerView;
@@ -1953,21 +2065,31 @@ function diagnose(kind,phase,mode,code){
  var video=p&&p.kind===kind?p.video:null;
  var position=p&&p.kind===kind?(p.mode==='vodhls'?p.offset:0)+Number(video&&video.currentTime||0):0;
  var payload={kind:kind==='live'?'live':kind==='series'?'series':'movie',
+  runtime:webRuntimeMode(installedWebApp(),kind==='live'&&S.route!=='player'),
   mode:actualMode,phase:phase,errorCode:Math.max(0,Math.min(9,Number(code)||0)),
   itemId:String(itemId||''),position:Math.max(0,Math.round(position)),
   duration:Math.max(0,Math.round(Number(p&&p.duration)||0))};
  api('POST','/api/player-diagnostic',payload,function(){})
 }
 
+// Installed Apple WebKit can omit the Safari token. Prefer its own HLS
+// decoder if supported; leave the ordinary browser route unchanged.
+function installedNativeHlsPreferred(installed,ua,video){
+ var agent=String(ua||'');
+ return !!(installed&&/AppleWebKit/i.test(agent)&&
+  /iPhone|iPad|iPod|Macintosh/i.test(agent)&&
+  !/Chrome|Chromium|CriOS|Edg|FxiOS|OPR/i.test(agent)&&
+  video&&video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl'))
+}
+function appleMobileNativeHls(ua,touchPoints,video){return !!(appleTouchBrowser(ua,touchPoints)&&video&&video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl'))}
 function shouldUseNativeHls(video){
+ if(appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video))return true;
  if(S.preferMseHls&&window.MediaSource&&window.MediaSource.isTypeSupported)return false;
  if(!video||!video.canPlayType||!video.canPlayType('application/vnd.apple.mpegurl'))return false;
  // Chrome and Edge sometimes report "maybe" here yet fail to decode MPEG-TS
  // with MEDIA_ERR_SRC_NOT_SUPPORTED (4). Use Hls.js/MSE on these browsers.
  var ua=(navigator.userAgent||'');
- // Standalone iPadOS may expose a desktop Macintosh UA without Safari.
- // iOS browser wrappers also use the system media stack; honor native capability.
- var apple=appleTouchBrowser(ua,navigator.maxTouchPoints)||/Safari/i.test(ua)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(ua);
+ var apple=appleTouchBrowser(ua,navigator.maxTouchPoints)||/Safari/i.test(ua)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(ua)||installedNativeHlsPreferred(installedWebApp(),ua,video);
  var tv=/VIDAA|Hisense|Toshiba|SRAF\//i.test(ua);
  var mse=!!(window.MediaSource&&window.MediaSource.isTypeSupported);
  return apple||tv||!mse
@@ -1980,7 +2102,7 @@ function loadHls(done){
  // Wi-Fi recovers. Keep retries bounded: one script request per user attempt.
  S.hlsState='loading';S.hlsCallbacks=[done];
  var script=document.createElement('script'),settled=false;
- script.src='/vendor/hls.min.js';
+ script.src='/vendor/hls.min.js?v=1.5.20';
  function finish(ok){
   if(settled)return;settled=true;clearTimeout(timer);
   S.hlsState=ok?'ready':'error';
@@ -2019,7 +2141,7 @@ function loadMpegts(done){
  if(S.mpegtsState==='loading'){S.mpegtsCallbacks.push(done);return}
  S.mpegtsState='loading';S.mpegtsCallbacks=[done];
  var script=document.createElement('script'),settled=false;
- script.src='/vendor/mpegts.js';script.async=true;
+ script.src='/vendor/mpegts.js?v=1.8.2';script.async=true;
  function finish(ok){
   if(settled)return;
   settled=true;clearTimeout(timer);S.mpegtsState=ok?'ready':'error';
@@ -2050,18 +2172,18 @@ function stopPlayback(sendStop){
   if(old.retryTimer)clearTimeout(old.retryTimer);
   if(old.capacityTimer)clearTimeout(old.capacityTimer);
   if(old.originTimer)clearTimeout(old.originTimer);
+  if(old.admissionAbort)old.admissionAbort.abort();
   if(old.stableTimer)clearTimeout(old.stableTimer);
+  if(old.cleanEndListener&&old.video)old.video.removeEventListener('ended',old.cleanEndListener);
   if(old.qualityListener&&old.video){old.video.removeEventListener('loadedmetadata',old.qualityListener);old.video.removeEventListener('resize',old.qualityListener)}
  }catch(e){}
  if(old.engine){try{old.engine.destroy()}catch(e){}}
  try{if(old.video){old.video.pause();old.video.removeAttribute('src');old.video.load()}}catch(e){}
- if(sendStop!==false&&(old.hlsKey||old.stopUrl)){
-  if(old.preview&&old.hlsKey&&!pendingPreviewStop())waitForPreviewStop(old.hlsKey,function(){});
-  else api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
- }
+ if(sendStop!==false&&(old.hlsKey||old.stopUrl))api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
 }
 function cleanupPlayer(){
  if(S.playerView){
+  if(S.playerView.liveHlsHandoff&&S.playerView.liveHlsHandoff.resumeTimer!=null)clearTimeout(S.playerView.liveHlsHandoff.resumeTimer);
   S.playerView.liveHlsHandoff=null;
   clearVodBufferNotice(S.playerView);
   if(S.playerView.disposeCommentary)S.playerView.disposeCommentary();
@@ -2139,7 +2261,7 @@ function localSubtitleVtt(raw){
 function simpleLiveStatus(message,error){
  if(error||!message)return message;
  // Collapse internal progress phases, never actionable errors or play prompts.
- if(/^جار |^انتهت جلسة المصدر؛ جار |^تغيّر تسلسل البث؛ جار |^مصدر البث مشغول أو غير متاح مؤقتًا؛ جار |^توقف مشغّل الفيديو دون طلب؛ جار |^تعليق في صورة البث؛ جار |^وصل الصوت أو توقيت البث لكن الصورة لم تظهر؛ جار /.test(message))return 'جار تشغيل القناة…';
+ if(/^جار |^انتهت جلسة المصدر؛ جار |^تغيّر تسلسل البث؛ جار |^مصدر البث مشغول أو غير متاح مؤقتًا؛ جار |^توقف مشغّل الفيديو دون طلب؛ جار |^تعليق في صورة البث؛ جار |^وصل الصوت أو توقيت البث لكن الصورة لم تظهر؛ جار /.test(message))return '';
  return message
 }
 // Keep normal rebuffering quiet; show a notice only for sustained waits.
@@ -2163,10 +2285,30 @@ function clearVodBufferNotice(state){
  if(el&&el.classList.contains('player-loading')&&el.textContent==='جار التحميل…')
   el.style.display='none'
 }
+function renderPlaybackNotice(el,message,mode){
+ if(!el)return;
+ var text=String(message||'');
+ if(mode==='transport'&&text.charAt(0)==='●')text='';
+ if(el.blofyNoticeTimer&&el.textContent===text&&el.blofyNoticeMode===mode)return;
+ if(el.blofyNoticeTimer){clearTimeout(el.blofyNoticeTimer);el.blofyNoticeTimer=null}
+ el.blofyNoticeMode=mode;el.textContent=text;el.style.display=text?'block':'none';
+ if(text&&mode==='brief'){
+  el.blofyNoticeTimer=setTimeout(function(){
+   el.blofyNoticeTimer=null;
+   if(el.blofyNoticeMode==='brief'&&el.textContent===text){el.textContent='';el.style.display='none'}
+  },3500)
+ }
+}
 function playerStatus(message,error){
  if(S.playerView&&S.playerView.kind==='live')message=simpleLiveStatus(message,error);
  var el=document.getElementById('player-status');
- if(el){el.style.display=message?'block':'none';el.textContent=message||'';el.className=error?'player-error':'player-loading'}
+ if(el){
+  var state=S.playerView,video=state&&state.video;
+  var brief=!error&&message&&video&&!video.paused&&video.readyState>=2&&
+   !/^جار |^انتظر|^اضغط/.test(message);
+  el.className=error?'player-error':'player-loading';
+  renderPlaybackNotice(el,message,error?'error':brief?'brief':'transport')
+ }
  var retry=document.getElementById('player-retry');
  if(retry)retry.style.display=error?'inline-flex':'none';
  if(error){
@@ -2255,29 +2397,15 @@ function countVisualOutage(record,video,now){
  * browser tab. On a TV the player can become paused after a fatal decoder error.
  */
 function liveExpiredSegmentRecovery(record,engine,video,now){
- // HLS occasionally requests a sequence that has fallen off the live
- // playlist while the viewer catches up. Prefer an in-place live-edge
- // jump before tearing down a healthy source and FFmpeg decoder.
- if(now-(record.expiredSegmentWindowAt||0)>30000){
-  record.expiredSegmentWindowAt=now;record.expiredSegmentRecoveries=0
- }
+ // A missing segment does not prove the picture stopped. Never jump or rewind
+ // the playhead while the decoder still has healthy buffered frames.
+ if(record.reconnecting||video.paused||video.seeking)return 'waiting';
+ var last=Number(record.lastProgressAt||record.started||now);
+ if(record.ready&&now-last<6500)return 'waiting';
  if(now-(record.lastExpiredSegmentAt||0)<3500)return 'cooling';
  record.lastExpiredSegmentAt=now;
- record.expiredSegmentRecoveries=(record.expiredSegmentRecoveries||0)+1;
- if(record.expiredSegmentRecoveries>2)return 'restart';
- try{
-  if(!engine||typeof engine.startLoad!=='function'||typeof engine.stopLoad!=='function')
-   return 'restart';
-  engine.stopLoad();
-  var edge=Number(engine.liveSyncPosition);
-  var current=Number(video.currentTime);
-  if(video.readyState>=1&&Number.isFinite(edge)&&edge>0&&
-     (!Number.isFinite(current)||edge-current>2)){
-   video.currentTime=edge
-  }
-  engine.startLoad(-1);
-  return 'resync'
- }catch(e){return 'restart'}
+ // Standard authenticated handoff releases this viewer's previous SID.
+ return 'restart'
 }
 function liveTransientRetryMs(attempt){
  // Fatal HLS network errors must not spin at 0 ms. A bounded pause allows
@@ -2381,6 +2509,10 @@ function liveCauseHint(rec,video,stats,now,userPaused,hidden){
   return hint('picture_absent','الصورة غير ظاهرة','لم يعرض المتصفح أبعاد صورة صالحة؛ قد تكون المشكلة في ترميز الفيديو أو تهيئة المشغل.');
  return hint('unknown_stall','توقف تقدم الصورة','الانقطاع مرصود، لكن الأدلة لا تكفي لتحديد الشبكة أو المصدر أو الجهاز.')
 }
+function liveCleanEndAllowed(record,video,active,paused,hidden,offline,external){
+ return !!(active&&record.kind==='live'&&!record.reconnecting&&video.isConnected&&video.ended&&
+  !video.seeking&&liveRecoveryAllowed(paused,hidden,offline,external))
+}
 function liveUnexpectedPause(record,video,userPaused,hidden,now){
  if(userPaused||hidden||video.seeking||(!video.paused&&!video.ended)){
   record.unexpectedPauseAt=0;return false
@@ -2394,31 +2526,75 @@ function liveUnexpectedPause(record,video,userPaused,hidden,now){
  * the old stream must acknowledge STOP first, preventing double sessions.
  * On unsupported codec/network errors, returns to the normal HLS path.
  */
-function playDirectMpegts(video,id,statusElement){
+// Desktop full-screen can use the same authenticated TS gateway as native
+// clients, avoiding an unnecessary per-viewer HLS encoding pipeline.
+// Keep the proven HLS path for TV, touch devices, and unsupported MSE.
+function preferDesktopDirectLive(family,mediaSource){
+ if(family!=='desktop'||!mediaSource||typeof mediaSource.isTypeSupported!=='function')return false;
+ try{return mediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')===true}catch(e){return false}
+}
+// Safari iPad desktop UA can still be classified as touch. Check the
+// actual media API rather than excluding it from the direct TS path.
+function directLiveMediaSource(win){
+ var candidates=[win.ManagedMediaSource,win.MediaSource];
+ for(var i=0;i<candidates.length;i++){
+  var m=candidates[i];
+  if(preferDesktopDirectLive('desktop',m))return m
+ }
+ return null
+}
+function preferDirectLiveForDevice(family,ua,win,standalone){
+ var media=directLiveMediaSource(win);
+ if(!media||family==='tv')return false;
+ if(family==='desktop')return true;
+ return family==='touch'&&(/Safari/i.test(String(ua||''))||standalone===true&&/AppleWebKit/i.test(String(ua||'')))&&
+  /iPhone|iPad|iPod|Macintosh/i.test(String(ua||''))&&
+  !/CriOS|FxiOS|EdgiOS/i.test(String(ua||''))
+}
+function resumeSelectedLiveTransport(state,video,statusElement){
+ if(!state||state.directStopPending)return;
+ if(installedLiveResume&&installedLiveResume.state===state&&installedLiveResume.stopKey){
+  installedLiveResume.id=String(state.id);
+  confirmInstalledStop(installedLiveResume);return
+ }
+ if(state.mode==='mpegts'&&!state.liveHlsHandoff)playDirectMpegts(video,String(state.id),statusElement);
+ else playHls(video,'live',String(state.id),'ts',0,statusElement,false,0)
+}
+function directLiveRetryDelay(attempt,capacity){
+ var n=Math.max(0,Math.min(4,Number(attempt)||0));
+ return capacity?Math.min(30000,5000*Math.pow(2,n)):Math.min(20000,2000*Math.pow(2,n))
+}
+function playDirectMpegts(video,id,statusElement,recoveryAttempt){
  if(!S.userVerified||S.route!=='player'||!S.playerView||
     S.playerView.video!==video||S.playerView.kind!=='live'||String(S.playerView.id)!==String(id))return;
- var old=S.play,oldKey=old&&old.hlsKey;
+ var requestedState=S.playerView;
+ if(requestedState.directStopPending||requestedState.liveHlsHandoff||requestedState.externalMode)return;
+ var old=S.play,oldKey=requestedState.directStopKey||(old&&old.hlsKey);
  if(oldKey){
+  requestedState.directStopPending=true;requestedState.directStopKey=oldKey;
   stopPlayback(false);
   if(statusElement){statusElement.textContent='جار إغلاق محرك HLS قبل فتح MPEG-TS المباشر…';statusElement.style.display='block'}
   var epoch=S.accountEpoch,settled=false,timer=setTimeout(function(){finish(0)},6500);
   function finish(st){
    if(settled)return;settled=true;clearTimeout(timer);
-   if(epoch!==S.accountEpoch||S.route!=='player'||!S.playerView||
-      S.playerView.video!==video||String(S.playerView.id)!==String(id))return;
+   requestedState.directStopPending=false;
+   if(epoch!==S.accountEpoch||S.route!=='player'||S.playerView!==requestedState||
+      requestedState.video!==video||!video.isConnected)return;
    if(st!==200&&st!==404){
     playerStatus('لم يتأكد إغلاق اتصال HLS السابق؛ لن أفتح اتصالًا آخر. اضغط إعادة المحاولة.',true);
     return
    }
-   playDirectMpegts(video,id,statusElement)
+   requestedState.directStopKey=null;
+   if(!document.hidden&&navigator.onLine!==false&&!requestedState.userPaused)playDirectMpegts(video,String(requestedState.id),statusElement)
   }
   api('POST','/api/hls/'+oldKey+'/stop',{},function(st){finish(st)});
   return
  }
  stopPlayback(true);
  var state=S.playerView,record={video:video,kind:'live',id:id,preview:false,
-  mode:'mpegts',engine:null,ready:false,started:Date.now(),fallback:false};
+  mode:'mpegts',engine:null,ready:false,started:Date.now(),fallback:false,recoveryAttempt:Math.max(0,Number(recoveryAttempt)||0),reconnecting:false};
  S.play=record;state.mode='mpegts';state.ready=false;
+ diagnose('live','live_start','mpegts',0);
  var button=document.getElementById('player-direct-ts');
  if(button)button.textContent='↩ العودة إلى HLS المتوافق';
  var badge=document.getElementById('player-source-mode');
@@ -2427,10 +2603,38 @@ function playDirectMpegts(video,id,statusElement){
   String(state.id)===String(id)&&video.isConnected}
  function status(msg){
   if(!alive())return;
-  if(statusElement){statusElement.textContent=msg;statusElement.style.display='block'}
+  if(statusElement){msg=simpleLiveStatus(msg,false);statusElement.textContent=msg;statusElement.style.display=msg?'block':'none'}
+ }
+ function retryDirect(capacity){
+  if(!alive()||record.reconnecting||record.fallback)return;
+  if(!capacity&&record.recoveryAttempt>=2){fallback('تعذر استعادة النقل المباشر؛ جار تجربة HLS.');return}
+  record.reconnecting=true;
+  countVisualOutage(record,video,Date.now());
+  if(record.startupTimer)clearTimeout(record.startupTimer);
+  if(record.stallTimer)clearTimeout(record.stallTimer);
+  if(record.progressWatchdog)clearInterval(record.progressWatchdog);
+  if(record.stableTimer)clearTimeout(record.stableTimer);
+  // Stop the direct fetch before waiting. Keep the record as a cancellation
+  // token so route changes and manual retry invalidate the scheduled attempt.
+  var previousEngine=record.engine;record.engine=null;
+  try{if(previousEngine)previousEngine.destroy()}catch(e){}
+  try{video.pause();video.removeAttribute('src');video.load()}catch(e){}
+  var delay=directLiveRetryDelay(record.recoveryAttempt,capacity);
+  playerStatus(capacity?'مصدر القناة مشغول مؤقتًا؛ إعادة اتصال تلقائية…':'انقطع النقل المباشر؛ جار استعادة الاتصال…',true);
+  function resume(){
+   record.retryTimer=null;
+   if(!alive())return;
+   if(document.hidden||navigator.onLine===false||state.userPaused){
+    record.retryTimer=setTimeout(resume,3000);return
+   }
+   if(state.stats){state.stats.recoveries=(state.stats.recoveries||0)+1;state.stats.lastRecoveryAt=Date.now()}
+   recordLiveIncident('reconnect');
+   playDirectMpegts(video,id,statusElement,Math.min(4,record.recoveryAttempt+1))
+  }
+  record.retryTimer=setTimeout(resume,delay)
  }
  function fallback(msg){
-  if(!alive()||record.fallback)return;
+  if(!alive()||record.fallback||record.reconnecting)return;
   // Record a sustained picture loss even when the engine must be replaced
   // before it can present another frame.
   countVisualOutage(record,video,Date.now());
@@ -2442,12 +2646,19 @@ function playDirectMpegts(video,id,statusElement){
   // producer and no STOP call or duplicate HLS source on this path.
   playHls(video,'live',id,'ts',0,statusElement,false,0)
  }
- if(!window.MediaSource||!window.MediaSource.isTypeSupported){
-  fallback('هذا التلفزيون لا يدعم محرك MPEG-TS المباشر؛ جار تشغيل HLS.');return
+ if(!directLiveMediaSource(window)){
+  fallback('هذا الجهاز لا يدعم محرك MPEG-TS المباشر؛ جار تشغيل HLS.');return
  }
- record.startupTimer=setTimeout(function(){
-  if(alive()&&!record.ready)fallback('تأخر بدء الصورة المباشرة؛ جار التحويل إلى مشغّل HLS.')
- },28000);
+ function directStartupCheck(){
+  record.startupTimer=null;
+  var decision=liveStartupDecision(record,{
+   active:alive(),userPaused:state.userPaused,hidden:document.hidden,offline:navigator.onLine===false
+  });
+  if(decision==='defer'){record.startupTimer=setTimeout(directStartupCheck,5000);return}
+  if(decision==='recover')retryDirect(false)
+ }
+ record.startupCheck=directStartupCheck;
+ record.startupTimer=setTimeout(directStartupCheck,28000);
  loadMpegts(function(ok){
   if(!alive())return;
   if(!ok||!window.mpegts||!window.mpegts.isSupported||!window.mpegts.isSupported()){
@@ -2457,22 +2668,32 @@ function playDirectMpegts(video,id,statusElement){
    var transport=window.mpegts.createPlayer({
     type:'mpegts',isLive:true,url:'/api/media/live/'+enc(id)+'.ts'
    },{
-    enableWorker:false,enableStashBuffer:true,stashInitialSize:131072,
-    lazyLoad:false,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:30
+    enableWorker:false,enableStashBuffer:true,stashInitialSize:393216,
+    liveBufferLatencyChasing:false,liveSync:false,
+    lazyLoad:false,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:45,
+    autoCleanupMinBackwardDuration:15
    });
    record.engine=transport;
    // A failed direct format must not leave the picture black indefinitely.
    if(window.mpegts.Events&&window.mpegts.Events.ERROR)
-    transport.on(window.mpegts.Events.ERROR,function(){
-     if(alive())fallback('تعذر فك ترميز MPEG-TS من المصدر؛ جار تجربة مشغّل HLS.')
+    transport.on(window.mpegts.Events.ERROR,function(type,detail,info){
+     if(!alive()||record.reconnecting)return;
+     var statusCode=Number(info&&(info.code||info.status)||0);
+     // Admission failures are not decoder failures. Do not create another
+     // source request via HLS immediately when the provider is busy.
+     if(statusCode===429||statusCode===503){retryDirect(true);return}
+     if((window.mpegts.ErrorTypes&&type===window.mpegts.ErrorTypes.NETWORK_ERROR)||/network/i.test(String(type))||statusCode===502||statusCode===504){retryDirect(false);return}
+     fallback('تعذر فك ترميز MPEG-TS من المصدر؛ جار تجربة مشغّل HLS.')
     });
    video.onplaying=function(){
-    if(!alive())return;
-    record.ready=true;
+    if(!alive()||record.reconnecting)return;
+    record.ready=true;record.autoplayBlocked=false;
+    if(record.stableTimer)clearTimeout(record.stableTimer);
+    record.stableTimer=setTimeout(function(){if(alive()&&!record.reconnecting&&record.visualProgressSeen)record.recoveryAttempt=0},120000);
     record.lastProgressAt=Date.now();
     record.lastMediaTime=Number(video.currentTime)||0;
     if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
-    status('● تشغيل MPEG-TS المباشر');
+    playerStatus('');
     if(statusElement)statusElement.style.display='none';
     state.ready=true;
     // Actual first-picture evidence is recorded by the frame observer below.
@@ -2481,12 +2702,12 @@ function playDirectMpegts(video,id,statusElement){
    };
    video.onerror=function(){fallback('رفض المتصفح ترميز البث المباشر؛ جار تجربة HLS.')};
    video.onwaiting=video.onstalled=function(){
-    if(!alive()||video.paused||record.fallback)return;
+    if(!alive()||video.paused||record.fallback||document.hidden||navigator.onLine===false||state.userPaused||record.autoplayBlocked)return;
     var last=Number(video.currentTime)||0;
     if(record.stallTimer)clearTimeout(record.stallTimer);
     record.stallTimer=setTimeout(function(){
-     if(!alive()||video.paused)return;
-     if(Math.abs((Number(video.currentTime)||0)-last)<0.3)fallback('توقفت الصورة المباشرة؛ جار التحويل إلى HLS.')
+     if(!alive()||video.paused||document.hidden||navigator.onLine===false||state.userPaused||record.autoplayBlocked)return;
+     if(Math.abs((Number(video.currentTime)||0)-last)<0.3)retryDirect(false)
     },18000)
    };
    // On old decoders the audio time can advance while the picture stays
@@ -2509,14 +2730,26 @@ function playDirectMpegts(video,id,statusElement){
     if(!record.ready)return;
     var progress=livePlaybackProgress(record,video,now);
     if(!progress.advanced&&progress.idleMs>18000)
-     fallback('تجمّدت صورة MPEG-TS؛ جار العودة إلى HLS.')
+     retryDirect(false)
    },2000);
    video.defaultPlaybackRate=1;video.playbackRate=1;video.muted=false;
    video.playsInline=true;video.autoplay=true;
+   // ManagedMediaSource on Safari requires remote playback disabled
+   // unless an alternative AirPlay source is supplied.
+   if(window.ManagedMediaSource&&directLiveMediaSource(window)===window.ManagedMediaSource)
+    video.disableRemotePlayback=true;
    transport.attachMediaElement(video);
    transport.load();
    var promise=transport.play();
-   if(promise&&promise.catch)promise.catch(function(){if(alive())status('اضغط ▶ لبدء MPEG-TS')})
+   if(promise&&promise.catch)promise.catch(function(error){
+    if(!alive()||record.reconnecting)return;
+    if(error&&error.name==='NotAllowedError'){
+     record.autoplayBlocked=true;
+     if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
+     status('اضغط ▶ لبدء MPEG-TS')
+    }else if(error&&error.name==='NotSupportedError')fallback('ترميز غير مدعوم؛ جار تجربة HLS.')
+    // AbortError may be a normal pause or background suspension, not a codec failure.
+   })
    status('جار فتح النقل المباشر MPEG-TS…')
   }catch(e){fallback('تعذر تهيئة المشغّل المباشر؛ جار الرجوع إلى HLS.')}
  })
@@ -2533,9 +2766,13 @@ function queueLiveHlsHandoff(state,request,oldKey,ops){
  }else pending.request=request;
  function complete(){
   if(state.liveHlsHandoff!==pending||!ops.current())return;
-  if(!ops.visible()){ops.error();return}
+  if(!ops.visible()){
+   if(pending.resumeTimer==null)pending.resumeTimer=ops.timer(function(){pending.resumeTimer=null;complete()},3000);
+   return
+  }
   var latest=pending.request;
   if(!ops.matches(latest))return;
+  if(pending.resumeTimer!=null){ops.clear(pending.resumeTimer);pending.resumeTimer=null}
   state.liveHlsHandoff=null;ops.start(latest)
  }
  if(pending.ack){complete();return true}
@@ -2545,40 +2782,122 @@ function queueLiveHlsHandoff(state,request,oldKey,ops){
  ops.stop(pending.key,function(status){
   ops.clear(slow);pending.inflight=false;
   if(state.liveHlsHandoff!==pending||!ops.current())return;
-  if(status!==200&&status!==404){ops.error();return}
+  if(status!==200&&status!==404){
+   pending.failures=(pending.failures||0)+1;
+   if(ops.retry&&pending.failures<=2){ops.retry(function(){if(state.liveHlsHandoff===pending&&ops.current()&&ops.visible()&&!pending.inflight&&!pending.ack)queueLiveHlsHandoff(state,pending.request,null,ops)},pending.failures*700);return}
+   ops.error();return
+  }
   pending.ack=true;complete()
  });
  return true
 }
-function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAttempt){
- if(preview){
-  var previousKey=S.play&&S.play.preview&&S.play.hlsKey;
-  if(previousKey||pendingPreviewStop()){
-   if(previousKey)stopPlayback(false);
-   var account=S.accountEpoch;
-   waitForPreviewStop(previousKey,function(ok){
-    if(S.accountEpoch!==account||S.route!=='live'||!S.userVerified||!video.isConnected||String(S.selected)!==String(id))return;
-    if(!ok){if(statusElement)statusElement.textContent='تعذر إنهاء الاتصال السابق؛ أعد المحاولة.';return}
-    if(document.hidden||navigator.onLine===false)return;
-    S.livePreview=String(id);
-    playHls(video,kind,id,extension,track,statusElement,true,recoveryAttempt)
-   });
-   return
-  }
+function liveHlsFailureReason(detail){
+ try{
+  var n=detail&&detail.networkDetails;
+  return n&&typeof n.getResponseHeader==='function'?n.getResponseHeader('X-Blofy-Hls-Reason'):
+   n&&n.headers&&n.headers.get?n.headers.get('X-Blofy-Hls-Reason'):null
+ }catch(e){return null}
+}
+function liveSessionTerminalReason(reason){
+ return ['hls_source_finished','hls_session_closed','hls_source_stalled','hls_session_retired'].indexOf(reason)>=0
+}
+function liveSessionLost(record,detail,code){
+ if(!detail)return false;
+ if(code===503&&liveSessionTerminalReason(liveHlsFailureReason(detail)))return true;
+ if(!record.manifestParsed||!detail.fatal)return false;
+ if(code===404)return !!detail.frag||/fragLoad/i.test(String(detail.details||''));
+ if(code===503&&liveHlsFailureReason(detail)==='hls_origin_backoff')return false;
+ return code===503&&/manifestLoad|levelLoad/i.test(String(detail.details||''))
+}
+function liveStartupDecision(record,context){
+ if(!context.active||record.ready||record.reconnecting||context.userPaused||record.autoplayBlocked)return 'stop';
+ if(context.hidden||context.offline||record.retryTimer||record.capacityTimer||record.originTimer)return 'defer';
+ // A decoder may remain paused while waiting for media, even without a
+ // user pause or autoplay restriction. That is not a reason to give up.
+ return 'recover'
+}
+function liveSourceQuotaRejected(detail){
+ try{
+  var n=detail&&detail.networkDetails;
+  return (n&&typeof n.getResponseHeader==='function'?n.getResponseHeader('X-Blofy-Live-Status'):n&&n.headers&&n.headers.get?n.headers.get('X-Blofy-Live-Status'):null)==='source_channel_limit'
+ }catch(e){return false}
+}
+function liveRetryHint(detail){
+ try{
+  var n=detail&&detail.networkDetails;
+  var raw=n&&typeof n.getResponseHeader==='function'?n.getResponseHeader('Retry-After'):
+   n&&n.headers&&typeof n.headers.get==='function'?n.headers.get('Retry-After'):null;
+  var seconds=Number(raw);
+  return Number.isInteger(seconds)&&seconds>=1&&seconds<=30?seconds*1000:0
+ }catch(e){return 0}
+}
+function liveSessionRetryDelay(attempt,retryAfter){
+ var seconds=Number(retryAfter);
+ return Math.max(attempt>=4?25000:Math.min(15000,5000+attempt*2500),
+  Number.isFinite(seconds)&&seconds>=1&&seconds<=30?seconds*1000:0)
+}
+function liveSequenceRegressed(record,details){
+ if(!details||details.live===false||details.startSN===null||details.startSN===undefined||details.endSN===null||details.endSN===undefined)return false;
+ var first=Number(details.startSN),last=Number(details.endSN);
+ if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<0||last<first)return false;
+ if(Number.isSafeInteger(record.highestLiveEndSN)&&last<record.highestLiveEndSN)return true;
+ record.highestLiveEndSN=last;
+ return false
+}
+function liveBufferProfile(preview){
+ return preview?{sync:3,maxLatency:8,buffer:18}:{sync:3,maxLatency:10,buffer:25}
+}
+// Adapt only existing HLS.js sessions. Native HLS owns its buffer; a
+// preview uses a fixed small profile. No new connections or quality changes.
+function adaptLiveBuffer(record,engine,now,waiting,preview){
+ if(preview||!engine||!engine.config||!record.ready||record.reconnecting)return null;
+ var a=record.adaptiveBuffer||(record.adaptiveBuffer={level:0,waits:[],lastWait:0,lastChange:now,lastPressure:now});
+ if(waiting){
+  if(a.lastWait&&now-a.lastWait<3000)return null;
+  a.lastWait=now;a.lastPressure=now;a.waits.push(now);
  }
+ a.waits=a.waits.filter(function(t){return now-t<=60000});
+ var next=a.level;
+ if(waiting&&a.waits.length>=3&&now-a.lastChange>=15000)next=Math.min(2,a.level+1);
+ else if(!waiting&&a.level>0&&now-a.lastPressure>=180000&&now-a.lastChange>=180000)next=a.level-1;
+ if(next===a.level)return null;
+ a.level=next;a.lastChange=now;a.waits=[];
+ var profile=[{buffer:25,sync:3,maxLatency:10},{buffer:35,sync:4,maxLatency:12},{buffer:45,sync:5,maxLatency:14}][next];
+ // Update the existing engine's buffer and latency policy; do not seek or
+ // mutate the source. HLS.js may apply some settings on later reloads.
+ engine.config.maxBufferLength=profile.buffer;
+ // Adapt buffering without forcing a seek on an otherwise healthy stream.
+ record.normalLiveMaxLatency=Infinity;
+ engine.config.liveMaxLatencyDurationCount=Infinity;
+ engine.config.liveSyncDurationCount=profile.sync;
+ return next
+}
+function liveRecoveryAllowed(paused,hidden,offline,external){
+ return !paused&&!hidden&&!offline&&!external
+}
+function hlsDelayedRetryDecision(active,connected,paused,hidden,offline,external){
+ if(!active||!connected)return 'discard';
+ return liveRecoveryAllowed(paused,hidden,offline,external)?'resume':'defer'
+}
+function resumeLiveHlsNetwork(engine,manifest,record){
+ if(!record.manifestParsed)engine.loadSource(manifest);
+ else engine.startLoad()
+}
+function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAttempt){
  var player=S.playerView;
  if(!preview&&kind==='live'&&S.route==='player'&&player&&player.video===video){
-  var oldKey=S.play&&S.play.video===video&&S.play.hlsKey;
+  if(player.directStopPending||player.externalMode)return;
+  var oldKey=player.directStopKey||(S.play&&S.play.video===video&&S.play.hlsKey);
   if(queueLiveHlsHandoff(player,{id:id,ext:extension,track:track,attempt:recoveryAttempt},oldKey,{
    detach:function(){stopPlayback(false)},
    current:function(){return S.route==='player'&&S.playerView===player&&video.isConnected&&S.userVerified},
-   visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused},
+   visible:function(){return !document.hidden&&navigator.onLine!==false&&!player.userPaused&&!player.externalMode},
    matches:function(next){return String(player.id)===String(next.id)},
    wait:function(){playerStatus('جار تشغيل القناة…')},
    error:function(){playerStatus('تعذر إنهاء الاتصال السابق. أعد المحاولة.',true)},
-   timer:setTimeout,clear:clearTimeout,
+   timer:function(fn,ms){return setTimeout(fn,ms)},clear:function(id){clearTimeout(id)},retry:function(fn,ms){return setTimeout(fn,ms)},
    stop:function(key,done){api('POST','/api/hls/'+key+'/stop',{},done)},
-   start:function(next){playerStatus('جار تشغيل القناة…');playHls(video,'live',next.id,next.ext,next.track,statusElement,false,next.attempt)}
+   start:function(next){player.directStopKey=null;playerStatus('جار تشغيل القناة…');playHls(video,'live',next.id,next.ext,next.track,statusElement,false,next.attempt)}
   }))return
  }
  var modeKey=kind+':'+id+':'+extension+':'+track;
@@ -2596,11 +2915,23 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  if(S.play&&S.play.hlsKey&&(S.play.hlsKey===key||S.play.video===video)){
   var oldHlsKey=S.play.hlsKey;
   var token=(S.hlsStopEpoch||0)+1;S.hlsStopEpoch=token;
+  var retireEpoch=S.accountEpoch;
+  if(preview){S.previewRecoveryStop=token;markPreviewRetiring(oldHlsKey)}
   stopPlayback(false);
   if(statusElement)statusElement.textContent=preview?'جار تحميل المعاينة…':'جار تشغيل القناة…';
   var settled=false,timer=setTimeout(function(){finish(0)},5500);
   function finish(status){
    if(settled)return;settled=true;clearTimeout(timer);
+   if(S.accountEpoch!==retireEpoch)return;
+   if(preview&&(status===200||status===404))confirmPreviewRetired(oldHlsKey,retireEpoch);
+   if(preview&&S.previewRecoveryStop===token){
+    S.previewRecoveryStop=null;
+    var queued=S.previewRecoveryItem;S.previewRecoveryItem=null;
+    if(queued&&S.route==='live'&&video.isConnected&&S.userVerified&&String(itemId(queued,'live'))===String(S.selected)){
+     if(status===200||status===404){beginPreview(queued)}else if(statusElement)statusElement.textContent='تعذر إنهاء الاتصال السابق؛ أعد المحاولة.';
+     return
+    }
+   }
    if(S.hlsStopEpoch!==token||!video.isConnected||!S.userVerified)return;
    if(preview&&(S.route!=='live'||String(S.selected)!==String(id)))return;
    if(!preview&&(S.route!=='player'||!S.playerView||S.playerView.video!==video||String(S.playerView.id)!==String(id)))return;
@@ -2688,6 +3019,15 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  }
  function recoverConnection(){
   if(!alive()||record.reconnecting)return;
+  var owner=!preview&&S.playerView;
+  if(!liveRecoveryAllowed(owner&&owner.userPaused,document.hidden,navigator.onLine===false,owner&&owner.externalMode)){
+   // Keep the current SID. A hidden/offline/paused viewer must not
+   // allocate a fresh encoder or trigger codec fallback.
+   if(!record.retryTimer&&!(owner&&(owner.userPaused||owner.externalMode))){
+    record.retryTimer=setTimeout(function(){record.retryTimer=null;if(alive())recoverConnection()},3000)
+   }
+   return
+  }
   if(preview){
    if(S.route!=='live'||String(S.selected)!==String(id)||!video.isConnected)return;
    if(record.recoveryAttempt>=2){
@@ -2730,33 +3070,55 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
   if(record.recoveryAttempt>=4){
    // Allow a struggling source to recover without forcing an app exit.
    playerStatus('انقطع مصدر البث. إعادة محاولة تلقائية بعد 25 ثانية أو اضغط إعادة المحاولة.',true);
-   record.retryTimer=setTimeout(function(){
+   function resumeHlsRecovery(){
     record.retryTimer=null;
-    if(!alive()||S.route!=='player'||!video.isConnected||state.userPaused||document.hidden||navigator.onLine===false)return;
-    // A decoder may set video.paused=true on a fatal error without user input.
+    if(!alive()||S.route!=='player'||!video.isConnected)return;
+    if(state.userPaused||document.hidden||navigator.onLine===false){
+     record.retryTimer=setTimeout(resumeHlsRecovery,3000);return
+    }
     playHls(video,kind,id,extension,track,statusElement,false,0)
-   },25000);
+   }
+   record.retryTimer=setTimeout(resumeHlsRecovery,25000);
    return
   }
   playerStatus('جار استعادة القناة تلقائيًا… ('+(record.recoveryAttempt+1)+'/4)');
   playHls(video,kind,id,extension,track,statusElement,false,record.recoveryAttempt+1)
  }
- record.startupTimer=setTimeout(function(){
+ function startupCheck(){
   record.startupTimer=null;
-  if(!alive()||record.ready||video.paused)return;
-  recoverConnection()
- },50000);
+  var decision=liveStartupDecision(record,{active:alive()&&video.isConnected&&
+   (preview?S.route==='live'&&String(S.selected)===String(id):
+    S.route==='player'&&S.playerView&&S.playerView.video===video&&String(S.playerView.id)===String(id)),
+   userPaused:!preview&&S.playerView&&S.playerView.userPaused,
+   hidden:document.hidden,offline:navigator.onLine===false});
+  if(decision==='defer'){record.startupTimer=setTimeout(startupCheck,10000);return}
+  if(decision==='recover')recoverConnection()
+ }
+ record.startupCheck=startupCheck;
+ record.startupTimer=setTimeout(startupCheck,50000);
+ function handleLivePlayRejection(error){
+  if(!alive())return;
+  if(error&&error.name==='NotAllowedError'){
+   if(preview&&!video.muted&&!record.mutedAutoplayRetried){
+    record.mutedAutoplayRetried=true;S.previewAudioEnabled=false;applyPreviewAudio(video,false);
+    try{var mutedPlay=video.play();if(mutedPlay&&mutedPlay.catch)mutedPlay.catch(handleLivePlayRejection);return}catch(e){}
+   }
+   record.autoplayBlocked=true;
+   status('اضغط تشغيل ▶');
+  }
+ }
 
  function probeSourceVideoMode(){
   if(record.videoModeProbed||!alive()||typeof fetch!=='function')return;
   record.videoModeProbed=true;
-  fetch(manifest,{method:'GET',credentials:'same-origin',cache:'no-store'}).then(function(response){
+  var cachedInfo=record.admissionVideoInfo;
+  (cachedInfo?Promise.resolve(cachedInfo):fetch(manifest,{method:'GET',credentials:'same-origin',cache:'no-store'}).then(function(response){
    if(!response.ok)return null;
    return {
     mode:response.headers.get('x-blofy-video-mode')||'',
     source:response.headers.get('x-blofy-source-resolution')||''
    }
-  }).then(function(info){
+  })).then(function(info){
    if(!info||!alive())return;
    record.videoMode=info.mode;
    record.sourceDimensions=/^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$/.test(info.source)?info.source:'';
@@ -2778,21 +3140,67 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
   }).catch(function(){})
  }
  function status(text){if(!alive())return;
-  if(!preview&&kind==='live')text=simpleLiveStatus(text,false);
-  if(statusElement){if(statusElement.textContent!==text)statusElement.textContent=text;if(!preview&&text.slice(0,1)!=='●')statusElement.style.display='block'}
+  if(kind==='live')text=simpleLiveStatus(text,false);
+  if(statusElement){
+   if(preview&&String(S.selected)!==String(id))return;
+   renderPlaybackNotice(statusElement,text,'transport')
+  }
   else playerStatus(text)
  }
  // WebKit can resume presenting frames without a new playing event.
  function clearRecoveredLiveLoading(){
-  if(!alive()||preview||kind!=='live'||!record.ready||record.reconnecting||
+  if(!alive()||kind!=='live'||!record.ready||record.reconnecting||
      video.paused||video.seeking||document.hidden)return;
   if(record.quietWaitTimer){clearTimeout(record.quietWaitTimer);record.quietWaitTimer=null}
   if(record.stallTimer){clearTimeout(record.stallTimer);record.stallTimer=null}
-  if(statusElement&&statusElement.classList.contains('player-loading')&&
-     statusElement.textContent==='جار تشغيل القناة…')statusElement.style.display='none'
+  if(preview&&String(S.selected)!==String(id))return;
+  if(statusElement&&statusElement.blofyNoticeMode!=='brief'){
+   if(preview)renderPlaybackNotice(statusElement,'','transport');
+   else playerStatus('')
+  }
+ }
+ if(kind==='live'){
+  record.cleanEndListener=function(){
+   var owner=!preview&&S.playerView;
+   var current=alive()&&(preview?S.route==='live'&&String(S.selected)===String(id):
+    S.route==='player'&&owner&&owner.video===video&&String(owner.id)===String(id));
+   if(liveCleanEndAllowed(record,video,current,owner&&owner.userPaused,document.hidden,navigator.onLine===false,owner&&owner.externalMode)){
+    recoverConnection()
+   }
+  };
+  video.addEventListener('ended',record.cleanEndListener)
  }
  video.onerror=function(){if(alive()){
-  var unsupported=video.error&&(video.error.code===4||video.error.code===3);
+  var mediaError=video.error&&video.error.code;
+  // Native network errors are not codec errors. Wait before reopening the
+  // same channel and avoid consuming a second provider connection.
+  if(record.nativeHls&&(appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)||installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video))&&
+      mediaError===2){
+   if(record.reconnecting)return;
+   record.reconnecting=true;
+   if(record.startupTimer)clearTimeout(record.startupTimer);
+   if(record.stallTimer)clearTimeout(record.stallTimer);
+   if(record.progressWatchdog)clearInterval(record.progressWatchdog);
+   if(record.stableTimer)clearTimeout(record.stableTimer);
+   var attempt=record.recoveryAttempt||0;
+   if(attempt>=4){
+    if(preview)status('تعذر تشغيل المعاينة؛ اختر القناة مجددًا.');
+    else playerStatus('تعذر الاتصال بالقناة. أعد المحاولة.',true);
+    return
+   }
+   status('جار استعادة اتصال البث في تطبيق الشاشة الرئيسية…');
+   function recoverInstalledNative(){
+    record.retryTimer=null;
+    if(!alive()||!video.isConnected)return;
+    if(document.hidden||navigator.onLine===false||!preview&&S.playerView&&S.playerView.userPaused){
+     record.retryTimer=setTimeout(recoverInstalledNative,3000);return
+    }
+    playHls(video,kind,id,extension,track,statusElement,preview,Math.min(attempt+1,4))
+   }
+   record.retryTimer=setTimeout(recoverInstalledNative,liveSessionRetryDelay(attempt,0));
+   return
+  }
+  var unsupported=mediaError===4||mediaError===3;
   // Some VIDAA browsers advertise native HLS but cannot actually decode it.
   // Prefer the verified MSE engine on the codec fallback where available.
   if(unsupported&&window.MediaSource&&window.MediaSource.isTypeSupported)S.preferMseHls=true;
@@ -2805,7 +3213,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  }};
  video.onplaying=function(){
   if(!alive())return;
-  record.ready=true;record.retries=0;record.stallChecks=0;record.bufferSince=0;
+  record.autoplayBlocked=false;record.ready=true;record.retries=0;record.stallChecks=0;record.bufferSince=0;
   record.lastProgressAt=Date.now();
   record.unexpectedPauseAt=0;
   record.lastMediaTime=Number(video.currentTime)||0;
@@ -2818,7 +3226,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    if(alive()&&record.ready&&video.readyState>=2)record.recoveryAttempt=0
   },120000);
   if(record.quietWaitTimer){clearTimeout(record.quietWaitTimer);record.quietWaitTimer=null}
-  status(preview?'● المعاينة تعمل':'● تشغيل البث');
+  if(preview)status('');else playerStatus('');
   probeSourceVideoMode();
   if(!preview&&S.route==='player'&&S.playerView&&S.playerView.video===video){
    var state=S.playerView,firstPlay=!state.ready;state.ready=true;
@@ -2831,6 +3239,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  video.onwaiting=video.onstalled=function(){
   if(!alive()||video.paused)return;
   if(!preview)recordLiveIncident('buffering');
+  if(!document.hidden&&navigator.onLine!==false)adaptLiveBuffer(record,record.engine,Date.now(),true,preview);
   if(!record.bufferSince)record.bufferSince=Date.now();
   if(Date.now()-record.bufferSince>36000){recoverConnection();return}
   // Short decoder waits do not flash a loading message over moving video.
@@ -2857,7 +3266,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  // Independent timer covers silent stalls in preview and fullscreen.
  // Preview restarts are capped to two to protect the upstream connection.
  record.progressWatchdog=setInterval(function(){
-   if(!alive()||!record.ready||!video.isConnected)return;
+   if(!alive()||!record.ready||record.reconnecting||!video.isConnected)return;
+   if(navigator.onLine===false){record.lastProgressAt=Date.now();record.lastVisualSampleAt=record.lastProgressAt;record.visualProgressSeen=false;return}
    if(preview&&(S.route!=='live'||String(S.selected)!==String(id)))return;
    if(!preview&&S.route!=='player')return;
    var now=Date.now();
@@ -2872,7 +3282,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
     record.visualProgressSeen=false;return
    }
    var progress=livePlaybackProgress(record,video,now);
-   if(progress.advanced){clearRecoveredLiveLoading();return}
+   if(progress.advanced){adaptLiveBuffer(record,record.engine,now,false,preview);clearRecoveredLiveLoading();return}
    if(progress.idleMs>=16000){
     diagnose('live','startup_timeout','hls',0);
     if(!preview)recordLiveIncident(Number(video.videoWidth)>0&&Number(video.videoHeight)>0?
@@ -2885,8 +3295,78 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      'تعليق في صورة البث؛ جار استعادة التشغيل تلقائيًا…')
    }
   },2200);
+ function showSourceQuota(){
+  if(!alive())return;
+  record.reconnecting=true;
+  for(var i=0,timers=['startupTimer','stallTimer','stableTimer','retryTimer','capacityTimer','originTimer','progressWatchdog'];i<timers.length;i++){
+   if(record[timers[i]]){clearTimeout(record[timers[i]]);clearInterval(record[timers[i]]);record[timers[i]]=null}
+  }
+  try{if(record.engine)record.engine.stopLoad()}catch(e){}
+  var message='مصدر البث ممتلئ حاليًا. اختر قناة متاحة أو أعد المحاولة لاحقًا.';
+  if(preview)status(message);else playerStatus(message,true)
+ }
  if(shouldUseNativeHls(video)){
-  video.src=manifest;try{var p=video.play();if(p&&p.catch)p.catch(function(){status('اضغط ▶ في المشغّل')})}catch(e){}return
+  record.nativeHls=true;
+  if((appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)||installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video))&&typeof fetch==='function'){
+   // Native HLS hides response status and can hammer failed playlists.
+   // Check the SAME authorized SID before attaching it to the decoder.
+   var admissionAttempt=0;
+   function openInstalledManifest(){
+    record.originTimer=null;
+    if(!alive()||!video.isConnected)return;
+    if(document.hidden||navigator.onLine===false||(!preview&&S.playerView&&S.playerView.userPaused)){
+     record.originTimer=setTimeout(openInstalledManifest,3000);return
+    }
+    var controller=typeof AbortController==='function'?new AbortController():null;
+    record.admissionAbort=controller;
+    var timeout=setTimeout(function(){if(controller)controller.abort()},30000);
+    fetch(manifest,{credentials:'same-origin',cache:'no-store',signal:controller?controller.signal:undefined}).then(function(response){
+     if(!alive())return;
+     if(response.ok){
+      record.admissionVideoInfo={mode:response.headers.get('x-blofy-video-mode')||'',source:response.headers.get('x-blofy-source-resolution')||''};
+      if(response.body&&response.body.cancel)response.body.cancel().catch(function(){});
+      record.admissionAbort=null;
+      if(record.startupTimer)clearTimeout(record.startupTimer);
+      record.startupTimer=setTimeout(startupCheck,50000);
+      video.src=manifest;
+      try{var p=video.play();if(p&&p.catch)p.catch(handleLivePlayRejection)}catch(e){}
+      return
+     }
+     var hint=Number(response.headers.get('Retry-After'))||0;
+     return response.json().catch(function(){return {}}).then(function(failure){
+     if(!alive())return;
+     if(response.status===503&&failure&&failure.error==='live_source_channel_limit'){showSourceQuota();return}
+     if(response.status===401||response.status===403||response.status===400){
+      if(record.startupTimer)clearTimeout(record.startupTimer);
+      if(preview)status('تعذر التحقق من صلاحية تشغيل القناة.');else playerStatus('تعذر التحقق من صلاحية تشغيل القناة.',true);return
+     }
+     if(response.status===404||response.status===503&&failure&&liveSessionTerminalReason(failure.error)){
+      if((record.recoveryAttempt||0)>=4){if(preview)status('انتهت جلسة المعاينة.');else playerStatus('انتهت جلسة البث. أعد المحاولة.',true);return}
+      // A retired session cannot be revived. Start a new SID using the
+      // existing serialized STOP path after the server's cooldown.
+      record.originTimer=setTimeout(function(){
+       if(!alive())return;
+       if(document.hidden||navigator.onLine===false||!preview&&S.playerView&&S.playerView.userPaused){deferAdmission(hint);return}
+       playHls(video,kind,id,extension,track,statusElement,preview,Math.min((record.recoveryAttempt||0)+1,4))
+      },liveSessionRetryDelay(record.recoveryAttempt||0,hint));return
+     }
+     deferAdmission(hint)
+     })
+    }).catch(function(){if(alive())deferAdmission(0)}).finally(function(){clearTimeout(timeout)});
+    function deferAdmission(hint){
+     record.admissionAbort=null;
+     if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
+     if(admissionAttempt>=5){
+      if(preview)status('القناة غير متاحة حاليًا.');else playerStatus('القناة غير متاحة حاليًا. أعد المحاولة.',true);return
+     }
+     status('مصدر البث مشغول أو غير متاح مؤقتًا؛ جار انتظار اتصال متاح…');
+     record.originTimer=setTimeout(openInstalledManifest,liveSessionRetryDelay(admissionAttempt++,hint))
+    }
+   }
+   if(record.startupTimer){clearTimeout(record.startupTimer);record.startupTimer=null}
+   openInstalledManifest();return
+  }
+  video.src=manifest;try{var p=video.play();if(p&&p.catch)p.catch(handleLivePlayRejection)}catch(e){}return
  }
  loadHls(function(ok){
   if(!alive())return;
@@ -2898,73 +3378,136 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    status('تعذر تحميل مشغّل HLS أو المتصفح لا يدعم MSE.');return
   }
   try{
-   var budget=liveHlsBufferBudget(navigator.userAgent,navigator.deviceMemory);
-   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:budget.forward,maxMaxBufferLength:budget.forward,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxBufferHole:1.5,maxLiveSyncPlaybackRate:1,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});record.engine=engine;
-   engine.on(window.Hls.Events.MANIFEST_PARSED,function(){if(!alive())return;try{var p=video.play();if(p&&p.catch)p.catch(function(){status('اضغط تشغيل ▶')})}catch(e){}});
+   var bufferProfile=liveBufferProfile(preview),budget=liveHlsBufferBudget(navigator.userAgent,navigator.deviceMemory);
+   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,liveSyncDurationCount:bufferProfile.sync,liveMaxLatencyDurationCount:Infinity,maxBufferLength:Math.min(bufferProfile.buffer,budget.forward),maxMaxBufferLength:Math.min(preview?25:45,budget.forward),maxBufferSize:budget.bytes,backBufferLength:Math.min(preview?8:15,budget.back),maxBufferHole:1.5,maxLiveSyncPlaybackRate:1,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});record.engine=engine;
+   engine.on(window.Hls.Events.LEVEL_LOADED,function(event,data){
+    if(!alive()||record.reconnecting||!liveSequenceRegressed(record,data&&data.details))return;
+    // Stop stale segment loading before asking for a new authenticated SID.
+    record.reconnecting=true;
+    if(record.startupTimer)clearTimeout(record.startupTimer);
+    if(record.stallTimer)clearTimeout(record.stallTimer);
+    if(record.progressWatchdog)clearInterval(record.progressWatchdog);
+    if(record.stableTimer)clearTimeout(record.stableTimer);
+    if(record.retryTimer)clearTimeout(record.retryTimer);
+    if(record.capacityTimer)clearTimeout(record.capacityTimer);
+    if(record.originTimer)clearTimeout(record.originTimer);
+    try{engine.stopLoad()}catch(e){}
+    status('تغيّر تسلسل البث؛ جار العودة إلى البث المباشر…');
+    var attempt=record.recoveryAttempt||0;
+    // Sequence resets must follow the same owner/visibility/online guard
+    // as terminal-source recovery, including the preview retry budget.
+    if(preview&&attempt>=2){
+     status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+     return
+    }
+    deferHlsRetry('originTimer',liveSessionRetryDelay(attempt,0),function(){
+     playHls(video,kind,id,extension,track,statusElement,preview,attempt>=4?0:attempt+1)
+    })
+   });
+   engine.on(window.Hls.Events.MANIFEST_PARSED,function(){if(!alive())return;record.manifestParsed=true;try{var p=video.play();if(p&&p.catch)p.catch(handleLivePlayRejection)}catch(e){}});
    // Network and decoder are separate signals. If HLS fragments arrive while
    // actual decoded frames remain frozen, the report can flag a TV decoder
    // problem instead of blaming Railway or the subscriber's source.
    engine.on(window.Hls.Events.FRAG_LOADED,function(){
-    if(alive()){
+    if(alive()&&!record.reconnecting){
      record.lastFragmentAt=Date.now();
      record.capacityRetries=0;record.originRetries=0;record.transientRetries=0;
      if(record.retryTimer){clearTimeout(record.retryTimer);record.retryTimer=null}
      if(record.originTimer){clearTimeout(record.originTimer);record.originTimer=null}
+     if(record.capacityTimer){clearTimeout(record.capacityTimer);record.capacityTimer=null}
     }
    });
+   function deferHlsRetry(timerName,delay,callback){
+    function run(){
+     record[timerName]=null;
+     var owner=!preview&&S.playerView;
+     var current=alive()&&(preview?S.route==='live'&&String(S.selected)===String(id):
+      S.route==='player'&&owner&&owner.video===video&&String(owner.id)===String(id));
+     var decision=hlsDelayedRetryDecision(current,video.isConnected,owner&&owner.userPaused,
+      document.hidden,navigator.onLine===false,owner&&owner.externalMode);
+     if(decision==='discard')return;
+     if(decision==='defer'){record[timerName]=setTimeout(run,3000);return}
+     callback()
+    }
+    record[timerName]=setTimeout(run,delay)
+   }
    engine.on(window.Hls.Events.ERROR,function(event,detail){
     if(!alive()||!detail)return;
-    var code=Number(detail.response&&detail.response.code)||0;
+    var code=Number(detail.response&&detail.response.code||detail.networkDetails&&detail.networkDetails.status)||0;
     if(code===410&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
-     if(!preview)recordLiveIncident('live_edge_resync');
      var edgeAction=liveExpiredSegmentRecovery(record,engine,video,Date.now());
-     if(edgeAction==='restart')recoverConnection();
-     else if(edgeAction==='resync')status('تأخرت بعض مقاطع البث؛ جار الانتقال إلى البث المباشر…');
+     if(edgeAction==='restart'){if(!preview)recordLiveIncident('source_error');recoverConnection()}
      return
     }
-    if(!detail.fatal)return;
+    if(code===503&&liveSourceQuotaRejected(detail)){showSourceQuota();return}
+    if(record.reconnecting)return;
+    if(!detail.fatal&&!liveSessionLost(record,detail,code))return;
     diagnose('live','hls_error','video',0);
-    if(record.ultra&&(code===429||code===503)&&setCompatibility(true,true))return;
+    if(detail.type===window.Hls.ErrorTypes.NETWORK_ERROR&&liveSessionLost(record,detail,code)){
+     record.reconnecting=true;
+     var attempt=record.recoveryAttempt||0,retryAfter=0;
+     try{
+      var network=detail.networkDetails;
+      if(network&&typeof network.getResponseHeader==='function')retryAfter=network.getResponseHeader('Retry-After');
+      else if(network&&network.headers&&network.headers.get)retryAfter=network.headers.get('Retry-After')
+     }catch(e){}
+     var delay=liveSessionRetryDelay(attempt,retryAfter);
+     if(record.startupTimer)clearTimeout(record.startupTimer);
+     if(record.stallTimer)clearTimeout(record.stallTimer);
+     if(record.progressWatchdog)clearInterval(record.progressWatchdog);
+     if(record.stableTimer)clearTimeout(record.stableTimer);
+     if(record.retryTimer)clearTimeout(record.retryTimer);
+     if(record.capacityTimer)clearTimeout(record.capacityTimer);
+     if(record.originTimer)clearTimeout(record.originTimer);
+     try{engine.stopLoad()}catch(e){}
+     if(preview&&attempt>=2){
+      status('توقفت المعاينة مؤقتًا؛ افتح القناة أو اخترها مجددًا.');
+      return
+     }
+     status('انتهت جلسة المصدر؛ جار استعادة البث خلال '+Math.ceil(delay/1000)+' ثوانٍ…');
+     deferHlsRetry('originTimer',delay,function(){
+      playHls(video,kind,id,extension,track,statusElement,preview,attempt>=4?0:attempt+1)
+     });
+     return
+    }
+    // Capacity/source errors are not codec errors. Keep the original quality.
     if(code===429){
+     if(record.capacityTimer||record.originTimer||record.retryTimer)return;
      if(!preview)recordLiveIncident('encoder_capacity');
      // Only two worker slots exist on the pilot. Back off instead of
      // burning connection attempts, which could cut off healthy viewers.
      record.capacityRetries=(record.capacityRetries||0)+1;
      if(record.capacityRetries>5){recoverConnection();return}
-     var delay=liveCapacityRetryMs(record.capacityRetries);
+     var delay=Math.max(liveCapacityRetryMs(record.capacityRetries),liveRetryHint(detail));
      status('المحرك مشغول مؤقتًا؛ إعادة المحاولة خلال '+Math.ceil(delay/1000)+' ثوانٍ…');
      if(record.capacityTimer)clearTimeout(record.capacityTimer);
-     record.capacityTimer=setTimeout(function(){
-      record.capacityTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
-     },delay);
+     deferHlsRetry('capacityTimer',delay,function(){
+      try{resumeLiveHlsNetwork(engine,manifest,record)}catch(e){recoverConnection()}
+     });
      return
     }
     if((code===502||code===503||code===504)&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
+     if(record.capacityTimer||record.originTimer||record.retryTimer)return;
      if(!preview)recordLiveIncident('source_error');
      record.originRetries=(record.originRetries||0)+1;
      if(record.originRetries>5){recoverConnection();return}
-     var delay=liveOriginRetryMs(record.originRetries);
+     var delay=Math.max(liveOriginRetryMs(record.originRetries),liveRetryHint(detail));
      status('تعثر اتصال مصدر القناة؛ محاولة تدريجية بعد '+Math.ceil(delay/1000)+' ثوانٍ…');
      if(record.originTimer)clearTimeout(record.originTimer);
-     record.originTimer=setTimeout(function(){
-      record.originTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
-     },delay);
+     deferHlsRetry('originTimer',delay,function(){
+      try{resumeLiveHlsNetwork(engine,manifest,record)}catch(e){recoverConnection()}
+     });
      return
     }
     if((record.transientRetries||0)<3&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
+     if(record.capacityTimer||record.originTimer||record.retryTimer)return;
      record.transientRetries=(record.transientRetries||0)+1;
-     var pause=liveTransientRetryMs(record.transientRetries);
+     var pause=Math.max(liveTransientRetryMs(record.transientRetries),liveRetryHint(detail));
      status('انقطاع شبكة مؤقت؛ إعادة الاتصال خلال '+Math.ceil(pause/1000)+' ثانية…');
      if(record.retryTimer)clearTimeout(record.retryTimer);
-     record.retryTimer=setTimeout(function(){
-      record.retryTimer=null;
-      if(!alive())return;
-      try{engine.startLoad()}catch(e){recoverConnection()}
-     },pause);
+     deferHlsRetry('retryTimer',pause,function(){
+      try{resumeLiveHlsNetwork(engine,manifest,record)}catch(e){recoverConnection()}
+     });
      return
     }
     if(record.retries<2&&detail.type===window.Hls.ErrorTypes.MEDIA_ERROR){
@@ -3034,37 +3577,38 @@ function freshPlaybackId(){
  for(var i=0;i<bytes.length;i++)result+=hex[(bytes[i]>>4)&15]+hex[bytes[i]&15];
  return result
 }
+function retireVodBeforeUpgrade(state,stopUrl,ops){
+ var pending=state.vodUpgradeStop;
+ if(!pending){
+  if(!stopUrl)return false;
+  pending=state.vodUpgradeStop={url:stopUrl,inflight:false,next:null};
+  ops.detach()
+ }
+ pending.next=ops;
+ if(pending.inflight)return true;
+ pending.inflight=true;
+ ops.stop(pending.url,function(st){
+  if(state.vodUpgradeStop!==pending)return;
+  pending.inflight=false;
+  var latest=pending.next;
+  if(!latest.current())return;
+  if(st!==200&&st!==404){latest.error();return}
+  state.vodUpgradeStop=null;latest.start()
+ });
+ return true
+}
 function playFullVod(video,kind,id,ext,track,duration,state,ready){
  // Xtream providers sometimes permit one source connection per account.
  // When upgrading a temporary EVENT playlist to full VOD, close that live
  // transcoder before opening the new one instead of racing two connections.
- var previous=S.play;
- if(previous&&previous.stopUrl&&previous.stopUrl.indexOf('/api/vod/')===0){
-  state.pendingVodStop=previous.stopUrl;
-  stopPlayback(false)
- }
- if(state.pendingVodStop){
-  if(state.vodStopInFlight)return;
-  var oldStop=state.pendingVodStop,account=S.accountEpoch;
-  state.vodStopInFlight=true;state.ready=false;
-  playerStatus('جار إغلاق اتصال الفيلم المؤقت قبل تفعيل التقديم…');
-  var completed=false;
-  function proceed(status){
-   if(completed)return;
-   completed=true;clearTimeout(timeout);
-   state.vodStopInFlight=false;
-   if(S.accountEpoch!==account||S.route!=='player'||S.playerView!==state||state.pendingVodStop!==oldStop)return;
-   if(status!==200&&status!==404){
-    playerStatus('لم يؤكد الخادم إغلاق اتصال الفيلم السابق. اضغط إعادة المحاولة.',true);
-    return
-   }
-   state.pendingVodStop=null;
-   playFullVod(video,kind,id,ext,track,duration,state,ready)
-  }
-  var timeout=setTimeout(function(){proceed(0)},6500);
-  api('POST',oldStop,{},proceed);
-  return
- }
+ var previous=S.play,accountEpoch=S.accountEpoch;
+ if(retireVodBeforeUpgrade(state,previous&&previous.stopUrl&&previous.stopUrl.indexOf('/api/vod/')===0?previous.stopUrl:null,{
+  detach:function(){stopPlayback(false);state.ready=false},
+  current:function(){return S.accountEpoch===accountEpoch&&S.route==='player'&&S.playerView===state&&video.isConnected&&S.userVerified},
+  stop:function(url,done){playerStatus('');var settled=false,timer=setTimeout(function(){finish(0)},6500);function finish(st){if(settled)return;settled=true;clearTimeout(timer);done(st)}api('POST',url,{},finish)},
+  error:function(){playerStatus('تعذر إغلاق اتصال الفيلم السابق. أعد المحاولة.',true)},
+  start:function(){playFullVod(video,kind,id,ext,track,duration,state,ready)}
+ }))return
  var seconds=Math.round(duration),path='/api/vodfull/'+kind+'/'+id+'/'+ext+'/'+track+'/'+seconds;
  var sid='sid='+state.playbackId;
  var firstAt=Math.max(0,Math.min(seconds-2,Math.round(Number(state.resume)||0)));
@@ -3404,22 +3948,53 @@ function playerControl(id,icon,label,primary){
 
 function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
+ if(S.autoPreviewTimer){clearTimeout(S.autoPreviewTimer);S.autoPreviewTimer=null}
  var item=findItem(kind,id)||S.item&&S.item.data,ext=String(extension||item&&item.container_extension||(kind==='live'?'ts':'mp4')).toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
  if(['ts','mp4','mkv','avi','mov'].indexOf(ext)<0)ext=kind==='live'?'ts':'mp4';
  var explicitStart=from!==undefined&&from!==null&&from!=='';var initial=Math.max(0,Number(from)||0),isLive=kind==='live',prior=getResume(kind,id),resume=isLive?0:(explicitStart?initial:(prior&&prior.position||0));
- // Confirm closure of any prior preview, even when opening a different channel.
- var oldPreview=S.play,previewStopKey=oldPreview&&oldPreview.preview&&oldPreview.hlsKey;
- if(previewStopKey||pendingPreviewStop()){
-  var expectedRoute=S.route,expectedId=String(S.selected),account=S.accountEpoch;
+ // The preview and fullscreen player share one upstream media-worker HLS key.
+ // Never send asynchronous /stop for that key after starting fullscreen:
+ // late /stop responses would kill the newly opened FFmpeg session.
+ var oldPreview=S.play,fullKey='live/'+id+'/ts/0';
+ if(isLive&&((installedWebApp()&&pendingMediaStops>0)||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending)){
+  var intent={id:String(id),route:S.route,epoch:S.accountEpoch,attempt:0};S.queuedLiveOpen=intent;
+  function resumeOpen(){
+   if(S.queuedLiveOpen!==intent||S.route!==intent.route||S.accountEpoch!==intent.epoch||String(S.selected)!==intent.id||!S.userVerified)return;
+   if((installedWebApp()&&pendingMediaStops>0)||S.previewStopPending||S.previewRecoveryStop||S.previewToFullPending){
+    if(++intent.attempt<100)setTimeout(resumeOpen,150);
+    else{S.queuedLiveOpen=null;var box=document.getElementById('live-status');if(box)box.textContent='تعذر إنهاء الاتصال السابق. أعد المحاولة.'}
+    return
+   }
+   S.queuedLiveOpen=null;openPlayer(kind,id,extension,name,from,replacePlayerHistory)
+  }
+  setTimeout(resumeOpen,150);return
+ }
+ var openEpoch=S.accountEpoch,openRoute=S.route;
+ if(isLive&&retryRetiredPreview(function(){if(S.accountEpoch===openEpoch&&S.route===openRoute&&S.userVerified&&String(S.selected)===String(id))openPlayer(kind,id,extension,name,from,replacePlayerHistory)}))return;
+ if(isLive&&oldPreview&&oldPreview.preview&&oldPreview.hlsKey){
+  if(S.previewToFullPending)return;
+  S.previewToFullPending=true;
+  var expectedRoute=S.route,expectedId=String(id);
+  var previewStopKey=oldPreview.hlsKey,retireEpoch=S.accountEpoch;
+  markPreviewRetiring(previewStopKey);
   var previewStatus=document.getElementById('live-status');
-  if(previewStatus)previewStatus.textContent='جار نقل القناة إلى المشغّل الكامل…';
-  if(previewStopKey)stopPlayback(false);
-  waitForPreviewStop(previewStopKey,function(ok){
-   if(S.accountEpoch!==account||S.route!==expectedRoute||!S.userVerified||
-      (expectedRoute==='live'&&String(S.selected)!==expectedId))return;
-   if(ok)openPlayer(kind,id,extension,name,from,replacePlayerHistory);
-   else if(previewStatus)previewStatus.textContent='تعذر إغلاق المعاينة السابقة بأمان؛ أعد محاولة فتح القناة.'
-  });
+  if(previewStatus)previewStatus.textContent='';
+  stopPlayback(false);
+  var promotionSettled=false,promotionTimer=null;
+  function promotionComplete(status){
+   if(promotionSettled)return;
+   promotionSettled=true;
+   if(promotionTimer)clearTimeout(promotionTimer);
+   S.previewToFullPending=false;
+   if(status===200||status===404)confirmPreviewRetired(previewStopKey,retireEpoch);
+   if(S.accountEpoch!==retireEpoch||S.route!==expectedRoute||!S.userVerified||String(S.selected)!==expectedId)return;
+   if(status===200||status===404){
+    openPlayer(kind,id,extension,name,from,replacePlayerHistory)
+   }else{
+    if(previewStatus)previewStatus.textContent='تعذر إغلاق المعاينة السابقة بأمان؛ أعد محاولة فتح القناة.'
+   }
+  }
+  api('POST','/api/hls/'+previewStopKey+'/stop',{},function(status){promotionComplete(status)});
   return
  }
  var detail=S.detailInfo&&S.detailInfo.kind===kind&&S.detailInfo.id===id?S.detailInfo.info:
@@ -3444,7 +4019,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  showWebShellUpdateHint();
  app.innerHTML='<section class="player-overlay" id="player-root"><video id="player-media" autoplay playsinline webkit-playsinline tabindex="0" aria-label="مشغّل الفيديو"></video>'+
  '<div class="player-audio-notice" id="player-audio-notice" role="status" aria-live="polite" hidden></div>'+
- '<div class="player-loading" id="player-status" role="status">'+(isLive?'جار تشغيل القناة…':'جار تجهيز المشغّل…')+'</div>'+
+ '<div class="player-loading" id="player-status" role="status"'+(isLive?' style="display:none"':'')+'>'+(isLive?'':'جار تجهيز المشغّل…')+'</div>'+
  '<div class="mobile-seek-feedback" id="mobile-seek-feedback" hidden role="status" aria-live="polite"></div>'+
  '<button class="btn secondary player-retry" id="player-retry" style="display:none">⟳ إعادة المحاولة</button>'+
  '<div class="player-hud native-stream-hud">'+
@@ -3602,9 +4177,27 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   if(!panel)return;
   panel.hidden=!panel.hidden;this.setAttribute('aria-expanded',String(!panel.hidden))
  };
+ function returnFromExternal(next){
+  if(state.externalPending)return;
+  state.externalPending=true;
+  function finish(st){
+   state.externalPending=false;
+   if(S.playerView!==state||S.route!=='player')return;
+   if(st!==200){playerStatus('تعذر إغلاق المشغل الخارجي. أعد المحاولة.',true);return}
+   state.externalMode=false;state.userPaused=false;playerStatus('');
+   if(next)next();else resumeSelectedLiveTransport(state,video,document.getElementById('player-status'))
+  }
+  function stopExternal(){api('POST','/api/external/stop',{},finish)}
+  if(state.externalRetiringStop)api('POST',state.externalRetiringStop,{},function(st){
+   if(st!==200&&st!==404){finish(st);return}
+   state.externalRetiringStop=null;state.directStopKey=null;stopExternal()
+  });else stopExternal()
+ }
+ state.returnFromExternal=returnFromExternal;
  var externalButton=document.getElementById('player-external');
  if(externalButton)externalButton.onclick=function(){
-  if(S.route!=='player'||S.playerView!==state||state.externalPending||state.liveHlsHandoff)return;
+  if(S.route!=='player'||S.playerView!==state||state.externalPending||state.liveHlsHandoff||state.directStopPending)return;
+  if(state.externalMode){showPlayerChoices('التشغيل الخارجي',[{name:'العودة للتشغيل الداخلي',select:function(){returnFromExternal()}}],externalButton);return}
   var opts=[];
   if(typeof video.webkitShowPlaybackTargetPicker==='function')opts.push({name:'AirPlay',select:function(){video.webkitShowPlaybackTargetPicker()}});
   if(document.pictureInPictureEnabled&&video.requestPictureInPicture)opts.push({name:'صورة داخل صورة',select:function(){var p=video.requestPictureInPicture();if(p&&p.catch)p.catch(function(){playerStatus('الصورة داخل صورة غير متاحة الآن.')})}});
@@ -3613,9 +4206,9 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   opts.push({name:'VLC / مشغل خارجي',select:function(){
    // Leave current playback before issuing a different stream; never open
    // two connections intentionally or expose subscriber credentials.
-   if(state.externalPending)return;
-   var record=S.play,selected=String(state.id),stop=record&&(record.stopUrl||(record.hlsKey&&'/api/hls/'+record.hlsKey+'/stop'));
-   state.externalPending=true;state.userPaused=true;
+   if(state.externalPending||state.directStopPending||state.liveHlsHandoff||state.externalMode)return;
+   var record=S.play,selected=String(state.id),stop=state.directStopKey?'/api/hls/'+state.directStopKey+'/stop':record&&(record.stopUrl||(record.hlsKey&&'/api/hls/'+record.hlsKey+'/stop'));
+   state.externalPending=true;state.externalMode=true;state.userPaused=true;state.externalRetiringStop=stop||null;
    if(state.stopCommentary)state.stopCommentary();
    stopPlayback(false);
    function issue(){
@@ -3637,11 +4230,12 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
        if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).catch(function(){window.prompt('انسخ الرابط',url)});
        else window.prompt('انسخ الرابط',url)
       }}
+      ,{name:'العودة للتشغيل الداخلي',select:function(){returnFromExternal()}}
      ],externalButton)
     })
    }
    if(stop)api('POST',stop,{},function(st){
-    if(st===200||st===404)issue();
+    if(st===200||st===404){state.externalRetiringStop=null;state.directStopKey=null;issue()}
     else{state.externalPending=false;if(S.playerView===state)playerStatus('تعذر إغلاق جلسة البث السابقة. أعد فتح القناة.',true)}
    });else issue()
   }});
@@ -4172,7 +4766,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  }
  function markReady(){
   if(S.route!=='player')return;
-  var firstReady=!state.ready;state.ready=true;var status=document.getElementById('player-status');if(status)status.style.display='none';
+  var firstReady=!state.ready;state.ready=true;playerStatus('');
   if(state.directStartupTimer){clearTimeout(state.directStartupTimer);state.directStartupTimer=null}
   if(firstReady)revealControls();
   if(state.mode==='direct'){
@@ -4387,8 +4981,30 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   return target
  };
  state.toggle=function(){
+  if(state.externalMode){returnFromExternal();return}
   if(video.paused){
    state.userPaused=false;
+   if(isLive&&S.play&&S.play.video===video&&S.play.autoplayBlocked){
+    // Use the existing media element inside this exact user gesture.
+    // Recreating an asynchronous engine here loses WebKit activation.
+    var blockedRecord=S.play;
+    blockedRecord.autoplayBlocked=false;
+    var result=video.play();
+    if(blockedRecord.startupCheck&&!blockedRecord.startupTimer)
+     blockedRecord.startupTimer=setTimeout(blockedRecord.startupCheck,28000);
+    if(result&&result.catch)result.catch(function(error){
+     if(S.play!==blockedRecord)return;
+     if(error&&error.name==='NotAllowedError'){
+      blockedRecord.autoplayBlocked=true;
+      if(blockedRecord.startupTimer){clearTimeout(blockedRecord.startupTimer);blockedRecord.startupTimer=null}
+      playerStatus('اضغط تشغيل ▶ مرة أخرى.',true)
+     }
+    });
+    return
+   }
+   if(isLive&&(!S.play||S.play.video===video&&S.play.reconnecting)){
+    resumeSelectedLiveTransport(state,video,document.getElementById('player-status'));return
+   }
    var p=video.play();if(p&&p.catch)p.catch(function(){})
   }else{
    state.userPaused=true;video.pause()
@@ -4504,7 +5120,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  };
  var directTsButton=document.getElementById('player-direct-ts');
  if(directTsButton)directTsButton.onclick=function(){
-  if(S.route!=='player'||S.playerView!==state)return;
+  if(S.route!=='player'||S.playerView!==state||state.directStopPending)return;
   if(state.mode==='mpegts'){
    playerStatus('جار الرجوع إلى محرك HLS…');
    playHls(video,'live',String(state.id),'ts',0,document.getElementById('player-status'),false,0)
@@ -4513,9 +5129,10 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  document.getElementById('player-back').onclick=back;
  document.getElementById('player-toggle').onclick=state.toggle;
  document.getElementById('player-retry').onclick=function(){
+  if(state.externalMode){returnFromExternal();return}
   diagnose(kind,'vod_retry',state.mode,0);
   playerStatus('جار إعادة اتصال المشغّل…');
-  if(isLive)playHls(video,kind,id,'ts',0,document.getElementById('player-status'),false);
+  if(isLive)resumeSelectedLiveTransport(state,video,document.getElementById('player-status'));
   else startVod(Math.round(state.seekIncomplete&&state.lastSeekTarget!==undefined&&state.lastSeekTarget!==null?
    state.lastSeekTarget:checkpointPosition(state)))
  };
@@ -4570,11 +5187,13 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  var commentary=null,commentaryEpoch=0,commentaryNoticeTimer=null,commentaryVideoWait=null,commentaryRetryAfter=0,commentaryRetryTimer=null,commentaryResume=null;
  function commentaryNotice(message){
   var el=document.getElementById('player-audio-notice');if(!el||S.playerView!==state)return;
-  clearTimeout(commentaryNoticeTimer);el.textContent=message;el.hidden=false;
-  commentaryNoticeTimer=setTimeout(function(){el.hidden=true;el.textContent=''},3500)
+  if(commentaryNoticeTimer&&el.textContent===message&&!el.hidden)return;
+  clearTimeout(commentaryNoticeTimer);el.textContent=message;el.hidden=!message;
+  commentaryNoticeTimer=message?setTimeout(function(){commentaryNoticeTimer=null;el.hidden=true;el.textContent=''},3500):null
  }
  function stopCommentary(){
   commentaryResume=null;
+  commentaryNotice('');
   commentaryEpoch++;
   if(commentaryRetryTimer){clearTimeout(commentaryRetryTimer);commentaryRetryTimer=null}
   if(commentaryVideoWait){clearTimeout(commentaryVideoWait);commentaryVideoWait=null}
@@ -4674,9 +5293,9 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
     if(commentarySeekTarget(active.audio,1)!==null)list.push({name:'تقديم المعلق ثانية',selected:false,select:function(){adjust(1)}});
    }
    if(st!==200)commentaryNotice('تعذر جلب المعلقين الآن؛ الصوت الأصلي متاح.');
-   else if(list.length===1)commentaryNotice('لا يتوفر معلق إضافي لهذه القناة الآن.');
+   else if(list.length===1)commentaryNotice('');
    else{var notice=document.getElementById('player-audio-notice');if(notice)notice.hidden=true}
-   showPlayerChoices('المعلقين',list,origin)
+   showPlayerChoices(list.length===1?'الصوت الأصلي':'المعلقين',list,origin)
   })
  }
  var commentaryButton=document.getElementById('player-commentary'),commentaryMore=document.getElementById('player-commentary-more');
@@ -4930,7 +5549,12 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  // Register the player before starting its media engine. The native-like
  // quality dialog and first-frame callbacks need state during startup.
  S.playerView=state;
- if(isLive){playHls(video,kind,id,'ts',0,document.getElementById('player-status'),false)}
+ if(isLive){
+  var family=document.documentElement.getAttribute('data-blofy-device');
+  if(!appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)&&!installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video)&&preferDirectLiveForDevice(family,navigator.userAgent,window,installedWebApp()))
+   playDirectMpegts(video,String(id),document.getElementById('player-status'));
+  else playHls(video,kind,id,'ts',0,document.getElementById('player-status'),false)
+ }
  else if(ext==='mp4'){startDirect()}
  else{startWithMetadata(Math.round(resume))}
  if(isLive){
@@ -4940,10 +5564,13 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   }
   function selectFullscreenChannel(requestedId){
    if(S.route!=='player'||S.playerView!==state)return;
+   if(state.externalMode){returnFromExternal(function(){selectFullscreenChannel(requestedId)});return}
    var items=liveItems(),next=items.find(function(item){return itemId(item,'live')===String(requestedId)});
    if(!next){playerStatus('هذه القناة ليست في القائمة المحمّلة؛ ارجع للقائمة لعرض المزيد.');return}
    var newId=itemId(next,'live');
-   if(!newId||newId===String(id))return;
+   if(!newId)return;
+   state.userPaused=false;
+   if(newId===String(id)){if(!S.play||state.liveHlsHandoff)resumeSelectedLiveTransport(state,video,document.getElementById('player-status'));else if(video.paused&&state.toggle)state.toggle();return}
    if(state.stopCommentary)state.stopCommentary();
    if(!choicePanel.hidden)closePlayerChoices();else choiceIntent++;
    subtitleGeneration++;disableSubtitles();
@@ -4968,9 +5595,9 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    state.channelSwitchTimer=setTimeout(function(){
     state.channelSwitchTimer=null;
     if(S.route!=='player'||S.playerView!==state)return;
-    playHls(video,'live',id,'ts',0,document.getElementById('player-status'),false);
+    resumeSelectedLiveTransport(state,video,document.getElementById('player-status'));
     if(state.refreshLiveGuide)state.refreshLiveGuide()
-   },260)
+   },120)
   }
   function switchChannel(step){
    var items=liveItems(),current=items.findIndex(function(item){return itemId(item,'live')===String(id)});
@@ -5096,7 +5723,16 @@ function clickHandler(event){
  if(det){var sep=det.indexOf(':'),kind=det.slice(0,sep),id=det.slice(sep+1);
   if(kind==='live'){var channel=findItem('live',id);openPlayer('live',id,'ts',title(channel),0);return}
   navigate('detail',{kind:kind,id:id});return}
- if(ch){selectChannel(ch,true);return}
+ if(ch){
+  if(phoneLiveLayout()){
+   var chosen=findItem('live',ch);
+   if(chosen){
+    if(S.play&&S.play.preview){selectChannel(ch,false,true)}
+    S.selected=ch;openPlayer('live',ch,'ts',title(chosen),0)
+   }
+  }else selectChannel(ch,true,true);
+  return
+ }
  if(more){loadMore(more);return}
  if(node.getAttribute('data-sort')){
   S.sort=S.sort==='source'?'new':S.sort==='new'?'alpha':'source';
@@ -5314,7 +5950,103 @@ window.addEventListener('beforeunload',function(){
  persistPlaybackCheckpoint();
  if(S.playerView)recordPlaybackQuality(S.playerView)
 });
-window.addEventListener('pagehide',persistPlaybackCheckpoint);
+// Full navigation/close must release this browser's unique live HLS SID.
+// A hidden tab or bfcache page is not an abandoned viewer.
+function releaseLiveOnPageExit(event){
+ if(event&&event.persisted)return false;
+ var record=S.play;
+ if(!record||record.kind!=='live'||!record.hlsKey||
+    !/^live\/[^/]+\/[^/]+\/[^/]+\/sid-[a-zA-Z0-9_-]+(?:\/(?:compat|ultra))?$/.test(record.hlsKey))return false;
+ var url='/api/hls/'+record.hlsKey+'/stop';
+ stopPlayback(false);
+ try{
+  if(typeof navigator.sendBeacon==='function'&&navigator.sendBeacon(url,'{}'))return true
+ }catch(e){}
+ try{
+  if(typeof fetch==='function'){
+   fetch(url,{method:'POST',credentials:'same-origin',keepalive:true,body:'{}',headers:{'Content-Type':'application/json'}}).catch(function(){});
+   return true
+  }
+ }catch(e){}
+ api('POST',url,{},function(){});
+ return true
+}
+// Installed WebKit apps may survive pagehide and later restore the same
+// JavaScript document. Restore only a live player we explicitly retired.
+var installedLiveResume=null;
+function installedLiveShouldRelease(installed,hidden,record,video,pip){
+ return !!(installed&&hidden&&record&&record.kind==='live'&&video&&!pip)
+}
+// Release at the visibility event, not a timer that WebKit may suspend.
+// A foreground restoration waits for the acknowledged STOP of its own SID.
+function retireHiddenInstalledLive(){
+ var record=S.play,state=S.playerView,video=record&&record.video;
+ var pip=video&&(document.pictureInPictureElement===video||video.webkitPresentationMode==='picture-in-picture');
+ if(!installedLiveShouldRelease(installedWebApp(),document.hidden,record,video,pip))return;
+ var isFull=!record.preview&&S.route==='player'&&state&&state.video===video;
+ var key=record.hlsKey;
+ var pending=isFull?{state:state,id:String(state.id),stopKey:key||null,stopping:false}:null;
+ if(pending)installedLiveResume=pending;
+ stopPlayback(false);
+ if(key){
+  if(pending)confirmInstalledStop(pending);
+  else api('POST','/api/hls/'+key+'/stop',{},function(){})
+ }
+}
+function confirmInstalledStop(pending){
+ if(!pending||!pending.stopKey||pending.stopping)return;
+ pending.stopping=true;
+ var stopUrl='/api/hls/'+pending.stopKey+'/stop';
+ function finished(st){
+  pending.stopping=false;
+  if(st===200||st===404){
+   pending.stopKey=null;
+   if(installedLiveResume===pending&&!document.hidden)resumeInstalledLiveAfterExit()
+  }else if(installedLiveResume===pending&&!document.hidden){
+   playerStatus('تعذر تأكيد إغلاق جلسة البث السابقة؛ اضغط إعادة المحاولة بعد لحظات.',true)
+  }
+ }
+ if(typeof fetch==='function'){
+  fetch(stopUrl,{method:'POST',credentials:'same-origin',keepalive:true,cache:'no-store',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(response){finished(response.status)},function(){finished(0)})
+ }else api('POST',stopUrl,{},finished)
+}
+function installedLiveResumeDecision(pending,state,record,context){
+ if(!pending||!context.installed||!context.verified||context.route!=='player'||
+    pending.state!==state||!state||state.kind!=='live'||String(state.id)!==pending.id||
+    !state.video||!state.video.isConnected||record)return 'discard';
+ if(context.hidden||context.offline||state.userPaused||state.directStopPending)return 'defer';
+ return 'resume'
+}
+function resumeInstalledLiveAfterExit(){
+ var pending=installedLiveResume,state=S.playerView;
+ var decision=installedLiveResumeDecision(pending,state,S.play,{
+  installed:installedWebApp(),verified:S.userVerified,route:S.route,
+  hidden:document.hidden,offline:navigator.onLine===false
+ });
+ if(decision==='discard'){installedLiveResume=null;return}
+ if(decision==='defer')return;
+ if(pending.stopKey){confirmInstalledStop(pending);return}
+ installedLiveResume=null;
+ state.ready=false;
+ playerStatus('جار استعادة البث بعد العودة للتطبيق…');
+ resumeSelectedLiveTransport(state,state.video,document.getElementById('player-status'))
+}
+window.addEventListener('pagehide',function(event){
+ persistPlaybackCheckpoint();
+ var state=S.playerView,record=S.play;
+ var installed=installedWebApp()&&S.route==='player'&&state&&state.kind==='live'&&
+    record&&record.video===state.video&&!(event&&event.persisted);
+ var released=releaseLiveOnPageExit(event);
+ if(installed&&record.mode==='mpegts'&&S.play===record){
+  stopPlayback(false);released=true
+ }
+ if(installed&&released)installedLiveResume={state:state,id:String(state.id)}
+});
+window.addEventListener('pageshow',resumeInstalledLiveAfterExit);
+window.addEventListener('online',resumeInstalledLiveAfterExit);
+document.addEventListener('visibilitychange',function(){
+ if(document.hidden)retireHiddenInstalledLive();else resumeInstalledLiveAfterExit()
+});
 /* Browser network indicators are advisory; never claim to know the quality
  * of Xtream or create another FFmpeg session when Wi-Fi reconnects. */
 var connectivityHideTimer=null;
