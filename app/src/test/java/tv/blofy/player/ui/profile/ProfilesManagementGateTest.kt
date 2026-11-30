@@ -70,9 +70,13 @@ class ProfilesManagementGateTest {
         clickAndIdle(prompt.getButton(AlertDialog.BUTTON_POSITIVE))
     }
     private fun tapProfile(name: String) {
+        val profile = ProfileStore.all(context).single { it.name == name }
+        val icon = when { profile.kids -> "🧒"; profile.guest -> "◌"; else -> "👤" }
+        val lock = if (profile.pinHash != null) "  🔒" else ""
+        val expected = activity.getString(R.string.profiles_card_title, icon, profile.name, lock)
         val title = views(activity.window.decorView).filterIsInstance<TextView>()
             .single {
-                it.text.toString().contains(name) &&
+                it.text.toString() == expected &&
                     (it.parent as? View)?.isClickable == true
             }
         clickAndIdle(title.parent as View)

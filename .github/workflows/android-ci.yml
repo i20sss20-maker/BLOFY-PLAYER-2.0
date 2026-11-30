@@ -209,6 +209,8 @@ jobs:
             gradle-ci.log
             app/build/test-results/testDebugUnitTest/*.xml
             app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testStreamCodeDemoUnitTest/*.xml
+            app/build/reports/tests/testStreamCodeDemoUnitTest/
             app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
           retention-days: 7

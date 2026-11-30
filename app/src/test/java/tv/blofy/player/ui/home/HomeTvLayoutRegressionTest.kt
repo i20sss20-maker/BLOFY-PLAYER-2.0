@@ -19,6 +19,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import tv.blofy.player.R
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.data.local.StreamEntity
 import java.time.Duration
@@ -113,7 +114,10 @@ class HomeTvLayoutRegressionTest {
         val railBounds = bounds(root, rail)
         val heroBounds = bounds(root, hero)
         assertEquals(rtl, railBounds.centerX() > heroBounds.centerX())
-        listOf("side_live", "side_movies", "side_series", "side_collections", "side_favorites", "side_search", "side_settings").forEach { key ->
+        val destinations = listOf("side_live", "side_movies", "side_series", "side_collections",
+            if (BuildConfig.CODE_ONLY_LOGIN) "side_library" else "side_favorites",
+            "side_search", "side_settings") + if (BuildConfig.CODE_ONLY_LOGIN) listOf("side_ai") else emptyList()
+        destinations.forEach { key ->
             val item = root.findViewWithTag<View>(key)
             assertNotNull(key, item)
             assertTrue("$key must be fully inside the visible rail", railBounds.contains(bounds(root, item)))
