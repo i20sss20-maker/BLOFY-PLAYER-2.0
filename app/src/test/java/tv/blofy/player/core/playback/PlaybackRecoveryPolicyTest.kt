@@ -44,4 +44,30 @@ class PlaybackRecoveryPolicyTest {
         assertEquals(65_000L to 1,PlaybackRecoveryPolicy.failureWindowCount(65_000,5000,4))
         assertEquals(42L to 1,PlaybackRecoveryPolicy.failureWindowCount(42,5000,4))
     }
+
+    @Test fun previewIntentRejectsDelayedSelectionAfterNewFocusAndCategoryChange() {
+        val intent = tv.blofy.player.ui.browser.PreviewIntent()
+        intent.resume()
+        val initial = intent.snapshot()
+        val first = intent.invalidate()
+        val latest = intent.invalidate()
+        assertFalse(intent.accepts(initial))
+        assertFalse(intent.accepts(first))
+        assertTrue(intent.accepts(latest))
+        intent.invalidate()
+        assertFalse(intent.accepts(latest))
+    }
+
+    @Test fun previewIntentRejectsOldRequestsAfterPauseAndResume() {
+        val intent = tv.blofy.player.ui.browser.PreviewIntent()
+        assertFalse(intent.accepts(intent.snapshot()))
+        intent.resume()
+        val pending = intent.invalidate()
+        intent.pause()
+        assertFalse(intent.accepts(pending))
+        assertFalse(intent.accepts(intent.snapshot()))
+        intent.resume()
+        assertFalse(intent.accepts(pending))
+        assertTrue(intent.accepts(intent.snapshot()))
+    }
 }
