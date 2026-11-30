@@ -4545,7 +4545,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  state.closePlayerChoices=closePlayerChoices;
  function showPlayerChoices(heading,options,origin){
   if(!options.length){playerStatus('المصدر الحالي لا يتيح خيارات '+heading+' إضافية.');return}
-  choiceIntent++;
+  var renderedIntent=++choiceIntent,renderedAccount=S.accountEpoch,renderedChannel=String(state.id),renderedPlayback=S.play;
   choiceOrigin=origin;
   choicePanel.innerHTML='<div class="native-player-choice-card">'+
    '<div class="native-player-choice-head"><strong>'+esc(heading)+'</strong><button type="button" id="player-choice-close" aria-label="إغلاق">✕</button></div>'+
@@ -4558,7 +4558,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   Array.prototype.forEach.call(choicePanel.querySelectorAll('[data-choice-index]'),function(button){
    button.onclick=function(){
     var index=Number(button.getAttribute('data-choice-index')),option=options[index];
-    if(!option)return;
+    if(!option||choiceIntent!==renderedIntent||S.accountEpoch!==renderedAccount||S.route!=='player'||S.playerView!==state||String(state.id)!==renderedChannel||S.play!==renderedPlayback){closePlayerChoices();return}
     try{option.select()}catch(err){playerStatus('لم يتمكن المتصفح من تطبيق الخيار.')}
     if(!option.keepOpen)closePlayerChoices()
    }
@@ -4635,21 +4635,21 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  }
  var audioButton=document.getElementById('player-audio');
  audioButton.onclick=function(){
-  var engine=S.play&&S.play.engine,tracks=video.audioTracks,options=[];
+  var playback=S.play,engine=playback&&playback.engine,tracks=video.audioTracks,options=[];
   if(isLive)options.push({name:'الصوت الأصلي',selected:!commentary,select:stopCommentary});
-  if(tracks&&tracks.length>1){
+  if(tracks&&tracks.length>0){
    for(var i=0;i<tracks.length;i++)(function(track,index){
     options.push({name:track.label||track.language||('المسار الصوتي '+(index+1)),selected:!commentary&&!!track.enabled,
      select:function(){if(S.playerView!==state||video.audioTracks!==tracks||tracks[index]!==track)return;stopCommentary();for(var n=0;n<tracks.length;n++)tracks[n].enabled=n===index}})
    })(tracks[i],i)
-  }else if(engine&&engine.audioTracks&&engine.audioTracks.length>1){
+  }else if(engine&&engine.audioTracks&&engine.audioTracks.length>0){
    var list=engine.audioTracks;
    for(var j=0;j<list.length;j++)(function(track,index){
     options.push({name:track.name||track.lang||('المسار الصوتي '+(index+1)),selected:!commentary&&engine.audioTrack===index,
      select:function(){if(S.playerView!==state||!S.play||S.play.engine!==engine||!engine.audioTracks||engine.audioTracks[index]!==track)return;stopCommentary();engine.audioTrack=index}})
    })(list[j],j)
   }
-  if(!isLive){showPlayerChoices('المسارات الصوتية',options,this);return}
+  if(!options.length)options.push({name:'إعادة فحص المسارات الصوتية',selected:false,keepOpen:true,select:function(){audioButton.onclick()}});
   showPlayerChoices('المسارات الصوتية',options,this)
  };
  function openCommentaryChoices(origin){
