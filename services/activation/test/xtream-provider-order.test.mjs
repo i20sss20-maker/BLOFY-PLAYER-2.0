@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {ensureXtreamItemPublisherColumns} from '../src/xtream-item-schema.mjs';
 import {xtreamProviderOrder,withXtreamProviderPosition} from '../src/xtream-provider-order.mjs';
 
 test('Xtream category order uses explicit upstream ranking when supplied',()=>{
@@ -39,7 +40,15 @@ test('upstream order is persisted on sync and used by catalog listing',async()=>
  assert.match(code,/for\(const item of fallback\.categories\[mediaType\]\)/);
  assert.match(code,/xtreamProviderOrder\(raw,accepted\+1,'category'\)/);
  assert.match(code,/xtreamProviderOrder\(raw,accepted\+1,'item'\)/);
- assert.match(code,/ALTER TABLE blofy_xtream_items ADD COLUMN IF NOT EXISTS source_sort_order INTEGER/);
+ assert.match(code,/await ensureXtreamItemPublisherColumns\(client\)/);
+ const ddl=[];
+ await ensureXtreamItemPublisherColumns({async query(sql){
+  if(sql.startsWith('SELECT current_setting'))return {rows:[{value:'0'}]};
+  if(sql.startsWith('ALTER TABLE'))ddl.push(sql);
+  return {rows:[]};
+ }});
+ assert.equal(ddl.length,1);
+ assert.match(ddl[0],/ADD COLUMN IF NOT EXISTS source_sort_order INTEGER\b/);
 });
 
 test('Gemini library chat never publishes category ordering over Xtream authority',async()=>{

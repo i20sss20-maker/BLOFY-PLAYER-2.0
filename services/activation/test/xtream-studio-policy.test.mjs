@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {ensureXtreamItemPublisherColumns} from '../src/xtream-item-schema.mjs';
 import {
   normalizeStudioName,normalizeStudioArtworkUrl,
   normalizeStudioItemEdit,validateStudioLogo,readStudioLogoRequest
@@ -73,8 +74,16 @@ test('gateway output uses the custom name/logo with stable source ID',()=>{
 
 test('admin editing does not mutate original upstream name/icon or credentials',async()=>{
   const file=await readFile(new URL('../src/xtream-admin-hook.mjs',import.meta.url),'utf8');
-  assert.match(file,/ADD COLUMN IF NOT EXISTS custom_name/);
-  assert.match(file,/ADD COLUMN IF NOT EXISTS custom_icon_url/);
+  assert.match(file,/await ensureXtreamItemPublisherColumns\(client\)/);
+ const ddl=[];
+ await ensureXtreamItemPublisherColumns({async query(sql){
+  if(sql.startsWith('SELECT current_setting'))return {rows:[{value:'0'}]};
+  if(sql.startsWith('ALTER TABLE'))ddl.push(sql);
+  return {rows:[]};
+ }});
+ assert.equal(ddl.length,1);
+  assert.match(ddl[0],/ADD COLUMN IF NOT EXISTS custom_name TEXT\b/);
+  assert.match(ddl[0],/ADD COLUMN IF NOT EXISTS custom_icon_url TEXT\b/);
   assert.match(file,/UPDATE blofy_xtream_items SET \$\{assignments\.join/);
   assert.match(file,/UPDATE blofy_xtream_studio_branding SET logo_mime/);
   assert.match(file,/readStudioLogoRequest\(req\)/);
