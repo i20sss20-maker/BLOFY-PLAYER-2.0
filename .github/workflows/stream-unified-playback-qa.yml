@@ -1,7 +1,7 @@
 name: STREAM Web 56.0.5 integrated release QA
 on:
   pull_request:
-    branches: [qa/stream-5605-verification-base-20261130, qa/web-5605-integrated-20261130]
+    branches: [qa/stream-5605-verification-base-20261130, qa/web-5605-integrated-20261130, qa/web-direct-live-eof-20261130]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 permissions:
