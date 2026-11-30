@@ -161,7 +161,9 @@ class PlaylistActivity : AppCompatActivity() {
                         dao.saveAndActivateProvider(next)
                         CatalogSyncState.markReady(applicationContext, id)
                     }
-                    val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim(); if (endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }
+                    // STREAM external sources remain device-local; do not send Xtream credentials to BLOFY activation.
+                    val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim()
+                    if (!BuildConfig.CODE_ONLY_LOGIN && endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }
                     next
                 }
                 setResult(RESULT_OK); status.text = getString(if (connectAfter) R.string.playlist_form_saved_entering else R.string.playlist_form_saved)
