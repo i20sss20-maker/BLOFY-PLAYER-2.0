@@ -1316,7 +1316,7 @@ async function proxySharedLiveTicket(req,res,destination,observe){
   const controller=new AbortController();
   const cancel=()=>controller.abort();
   req.once('aborted',cancel);res.once('close',cancel);
-  let timer=null,response=null;
+  let timer=null,response=null,bodyStartedAt=null;
   try{
     const target=new URL(destination);
     if(!isConfiguredRelayTicket(target))throw Error('shared_live_ticket_invalid');
@@ -1372,10 +1372,25 @@ async function proxySharedLiveTicket(req,res,destination,observe){
     observe('started',{transport:'licensed_shared_ts',upstreamStatus:200});
     res.writeHead(200,{'content-type':'video/mp2t','cache-control':'no-store, no-transform',
       'referrer-policy':'no-referrer','x-content-type-options':'nosniff'});
+    bodyStartedAt=Date.now();
     await pipeline(Readable.fromWeb(response.body),res);
+    observe('ended',{reason:'upstream_stream_ended',durationMs:Math.max(0,Date.now()-bodyStartedAt)});
     return;
     }
   }catch{
+    // pipeline destroys the response before rejecting on body failures. Do
+    // not lose terminal evidence merely because that socket is already gone.
+    // A non-explicit abort is ambiguous: do not claim provider blame.
+    if(bodyStartedAt!==null){
+      const durationMs=Math.max(0,Date.now()-bodyStartedAt);
+      const clientAborted=req.aborted===true;
+      observe(clientAborted?'client_closed':'interrupted',{
+        reason:clientAborted?'client_or_proxy_closed':'licensed_fanout_unavailable',durationMs});
+      if(!clientAborted)console.info('BLOFY_SHARED_LIVE_BODY_END',JSON.stringify({
+        reason:'transport_interrupted',elapsedMs:durationMs}));
+      if(!res.destroyed&&!res.writableEnded)res.destroy();
+      return;
+    }
     if(!res.destroyed&&!req.aborted){
       observe(res.headersSent?'interrupted':'failed',{reason:'licensed_fanout_unavailable'});
       if(!res.headersSent)return text(res,503,'Shared live relay unavailable','text/plain; charset=utf-8',{'retry-after':'5'});
