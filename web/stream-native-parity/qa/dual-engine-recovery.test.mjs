@@ -47,7 +47,7 @@ test('explicit direct MPEGTS uses first-party auth stream only after old HLS STO
  assert.match(m,/if\(st!==200&&st!==404\)/);
  assert.match(m,/stopPlayback\(false\)/);
  assert.match(m,/api\/media\/live\//);
- assert.match(m,/enableStashBuffer:true,stashInitialSize:131072/);
+ assert.match(m,/enableStashBuffer:true,stashInitialSize:393216/);
  assert.match(m,/window\.mpegts\.createPlayer/);
  assert.match(m,/window\.mpegts\.Events\.ERROR/);
  assert.match(m,/record\.startupTimer=setTimeout/);
