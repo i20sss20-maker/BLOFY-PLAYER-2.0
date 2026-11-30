@@ -367,7 +367,7 @@ open class PlayerActivity : ContentAccessActivity() {
     // Diagnostic only: never retry a working video session just because
     // audio is missing, and never include the Xtream URL or code in logs.
     private fun reportStreamAudioHealth() {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             arabicAudioSession?.isActive == true) return
         val status = StreamAudioHealth.inspect(
             session.player.currentTracks,
@@ -1625,7 +1625,7 @@ open class PlayerActivity : ContentAccessActivity() {
         val isText = trackType == C.TRACK_TYPE_TEXT
         val isAudio = trackType == C.TRACK_TYPE_AUDIO
         val englishStreamUi = BuildConfig.CODE_ONLY_LOGIN && !streamUiLanguage().startsWith("ar", ignoreCase = true)
-        val allowArabicSidecar = isAudio && BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE
+        val allowArabicSidecar = isAudio && ownsBlofyAudio() && kind == KIND_LIVE
         val labels = buildList {
             if (isText && entries.isNotEmpty()) add(if (englishStreamUi) "Subtitles off" else "إيقاف الترجمة")
             if (isAudio && entries.isNotEmpty()) add(if (englishStreamUi) "Automatic audio" else "الصوت التلقائي")
@@ -1744,8 +1744,11 @@ open class PlayerActivity : ContentAccessActivity() {
      * no customer file import, Xtream host entry or separate admin page.
      * The server returns safe names and first-party media IDs only.
      */
+    private fun ownsBlofyAudio(): Boolean = BuildConfig.CODE_ONLY_LOGIN &&
+        providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId
+
     private fun showArabicAudioMenu(chooseAnother: Boolean = false) {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             currentStreamId.isBlank()) return
         val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
         if (arabicAudioSession?.isActive == true && !chooseAnother) {
@@ -1796,7 +1799,7 @@ open class PlayerActivity : ContentAccessActivity() {
      * stays attached, and the sidecar uses the protected existing session.
      */
     internal suspend fun inlineArabicAudioTracks(): StreamArabicAudioCatalog.Lookup? {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             isFinishing || currentStreamId.isBlank()) return null
         val channel = currentStreamId
         val response = StreamArabicAudioCatalog.lookup(applicationContext, channel)
@@ -1836,7 +1839,7 @@ open class PlayerActivity : ContentAccessActivity() {
         choice: StreamArabicAudioCatalog.Track,
         onPlaybackState: (Boolean) -> Unit
     ): Boolean {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             isFinishing || isDestroyed ||
             !StreamArabicAudioCatalog.trustedAudioUrl(choice.playbackUrl)) return false
         activateArabicTrack(choice,
@@ -1902,7 +1905,7 @@ open class PlayerActivity : ContentAccessActivity() {
         showControls: Boolean = true,
         onPlaybackState: ((Boolean) -> Unit)? = null
     ) {
-        if (!BuildConfig.CODE_ONLY_LOGIN || sessionReleased || kind != KIND_LIVE ||
+        if (!ownsBlofyAudio() || sessionReleased || kind != KIND_LIVE ||
             !StreamArabicAudioCatalog.trustedAudioUrl(choice.playbackUrl)) return
         val controller = StreamArabicAudioSession(
             this, session.player, profileFromIntent(),
