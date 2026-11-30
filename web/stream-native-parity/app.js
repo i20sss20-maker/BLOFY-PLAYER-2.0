@@ -887,7 +887,10 @@ function enrichPosters(kind,source,force){
  pump()
 }
 function selectChannel(id,activate){
- var item=findItem('live',id);if(!item)return;S.selected=id;
+ var item=findItem('live',id);if(!item)return;
+ // An explicit channel selection supersedes any pending remote focus preview.
+ if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
+ S.selected=id;
  var rows=document.querySelectorAll('[data-channel]');for(var i=0;i<rows.length;i++)rows[i].className='channel-item'+(rows[i].getAttribute('data-channel')===id?' selected':'');
  var name=document.getElementById('live-title'),desc=document.getElementById('live-desc');
  if(name)name.textContent=title(item);if(desc)desc.textContent='معاينة '+title(item)+' • التشغيل تلقائي عند التحديد';
