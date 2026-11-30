@@ -1321,3 +1321,26 @@ html[data-blofy-device="touch"] .app.native-compact-navigation>.native-home-bott
 /* Animate content only, never translate the viewport-sized shell on touch.
    A moving shell can put the bottom navigation below the visible screen. */
 html[data-blofy-device="touch"] .app.screen-appear{animation:none;transform:none;opacity:1}
+
+
+/* Standalone Apple and notched phones: keep the existing player layout but
+   keep interactive controls out of the physical unsafe screen edges. */
+@media (orientation:landscape) and (max-height:600px){
+ html[data-blofy-device="touch"] .player-hud.native-stream-hud{
+  padding-left:14px;padding-right:14px;
+  padding-left:max(14px,env(safe-area-inset-left,0px));
+  padding-right:max(14px,env(safe-area-inset-right,0px));
+  padding-bottom:max(10px,env(safe-area-inset-bottom,0px));
+ }
+ html[data-blofy-device="touch"] .native-player-choice-panel{
+  box-sizing:border-box;
+  padding:8px;
+  padding-top:max(8px,env(safe-area-inset-top,0px));
+  padding-bottom:max(8px,env(safe-area-inset-bottom,0px));
+  padding-left:max(8px,env(safe-area-inset-left,0px));
+  padding-right:max(8px,env(safe-area-inset-right,0px));
+ }
+ html[data-blofy-device="touch"] .native-player-choice-card{
+  max-height:100%;
+ }
+}
