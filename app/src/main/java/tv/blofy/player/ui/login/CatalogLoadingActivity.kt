@@ -179,7 +179,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         // STREAM always enters from the saved server catalogue immediately.
                         if (!BuildConfig.CODE_ONLY_LOGIN) awaitEntryReadyCache(providerId)
                         openHome(providerId)
-                    } else if (BuildConfig.CODE_ONLY_LOGIN && forceRefresh && hasCachedCatalog) {
+                    } else if (BuildConfig.CODE_ONLY_LOGIN && providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId && forceRefresh && hasCachedCatalog) {
                         // STREAM 56 refresh from Settings uses the same login
                         // loader UI, but NOT the obsolete 95% full-catalog Room
                         // replacement. Server-side delta pages commit quietly.
