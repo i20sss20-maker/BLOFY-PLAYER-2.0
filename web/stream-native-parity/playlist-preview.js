@@ -66,3 +66,4 @@ $('playlist-load').disabled=true;
 try{const response=await fetch('/playlist-preview-policy',{cache:'no-store',credentials:'same-origin'});const data=await response.json();if(response.ok&&Array.isArray(data.origins)){policy=data.origins;userOrigin=data.userOrigin===true;$('playlist-load').disabled=!policy.length&&!userOrigin}}
 catch{}
 if(!policy.length&&!userOrigin)notice('المصادر الخارجية غير مفعلة حاليًا.');
+else if(new URLSearchParams(window.location.search).get('mode')==='xtream')selectMode('xtream');
