@@ -329,3 +329,29 @@ test('direct live clean EOF reuses the existing paced retry only for the current
  const stop=app.slice(app.indexOf('function stopPlayback('),app.indexOf('function cleanupPlayer('));
  assert.match(stop,/old\.video\.removeEventListener\('ended',old\.cleanEndListener\)/);
 });
+
+
+test('VOD recovery schedules one cancellable retry and defers while paused or offline',()=>{
+ for(const segmented of [false,true]){
+  const name=segmented?' function interrupted(detail){':' function recoverFilm(){';
+  const next=segmented?'\n rec.timer=setTimeout':'\n function checkStall(';
+  const begin=app.indexOf(name),end=app.indexOf(next,begin);
+  assert.ok(begin>=0&&end>begin);
+  let scheduled=null,opens=0,active=true,cleared=0;
+  const state={ready:true,duration:300},rec={retryTimer:99},video={currentTime:40};
+  const doc={hidden:false},nav={onLine:true};
+  const args={alive:()=>active,rec,state,video,at:10,seconds:300,kind:'movie',id:'1',ext:'mp4',track:0,ready:()=>{},document:doc,navigator:nav,
+   fail:()=>{},saveResume:()=>{},diagnose:()=>{},playerStatus:()=>{},formatTime:String,
+   clearTimeout:()=>{cleared++},setTimeout:(fn,ms)=>{scheduled={fn,ms};return 1},
+   playFullVod:()=>{opens++},playVodSegments:()=>{opens++}};
+  const recover=new Function(...Object.keys(args),app.slice(begin,end)+';return '+(segmented?'interrupted':'recoverFilm'))(...Object.values(args));
+  recover();recover();
+  assert.equal(cleared,1);assert.equal(scheduled.ms,650);
+  assert.equal(segmented?state.recoveries:state.fullRecoveryCount,1);
+  state.userPaused=true;scheduled.fn();assert.equal(opens,0);assert.equal(scheduled.ms,3000);
+  state.userPaused=false;nav.onLine=false;scheduled.fn();assert.equal(opens,0);
+  nav.onLine=true;doc.hidden=true;scheduled.fn();assert.equal(opens,0);
+  doc.hidden=false;scheduled.fn();assert.equal(opens,1);
+  active=false;scheduled.fn();assert.equal(opens,1);
+ }
+});
