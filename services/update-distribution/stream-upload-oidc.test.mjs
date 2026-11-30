@@ -115,3 +115,19 @@ test('final 56.0.4 bytes have a separate exact owner-signed upload authorization
   assert.equal(isTrustedStreamUploadClaims(finalClaims,now,STREAM_5604_APK),false);
   assert.equal(isTrustedStreamUploadClaims({...finalClaims,event_name:'pull_request'},now,STREAM_5604_FINAL_APK),false);
 });
+
+test('STREAM 56.0.5 upload permits only exact pinned owner-signed bytes and dedicated main workflow', () => {
+  const filename = 'BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk';
+  const approved = approvedStreamUpload(filename);
+  assert.equal(approved.sha256, '2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5');
+  assert.equal(approved.bytes, 135802180);
+  const candidate = {...claims, aud:'blofy-stream-56-0-5-owner-signed-upload',
+    workflow_ref:'i20sss20-maker/BLOFY-PLAYER-2.0/.github/workflows/publish-blofy-stream-56-0-5-site.yml@refs/heads/main'};
+  assert.equal(isTrustedStreamUploadClaims(candidate,now,filename),true);
+  assert.equal(isTrustedStreamUploadClaims(candidate,now,STREAM_5604_FINAL_APK),false);
+  for (const [key,value] of [['event_name','pull_request'],['event_name','workflow_dispatch'],
+    ['workflow_ref',claims.workflow_ref],['aud',claims.aud],['ref','refs/heads/testing'],
+    ['repository_id','9999']]) {
+    assert.equal(isTrustedStreamUploadClaims({...candidate,[key]:value},now,filename),false,key);
+  }
+});
