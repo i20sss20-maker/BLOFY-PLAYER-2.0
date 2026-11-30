@@ -2551,6 +2551,21 @@ function queueLiveHlsHandoff(state,request,oldKey,ops){
  return true
 }
 function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAttempt){
+ if(preview){
+  var previousKey=S.play&&S.play.preview&&S.play.hlsKey;
+  if(previousKey||pendingPreviewStop()){
+   if(previousKey)stopPlayback(false);
+   var account=S.accountEpoch;
+   waitForPreviewStop(previousKey,function(ok){
+    if(S.accountEpoch!==account||S.route!=='live'||!S.userVerified||!video.isConnected||String(S.selected)!==String(id))return;
+    if(!ok){if(statusElement)statusElement.textContent='تعذر إنهاء الاتصال السابق؛ أعد المحاولة.';return}
+    if(document.hidden||navigator.onLine===false)return;
+    S.livePreview=String(id);
+    playHls(video,kind,id,extension,track,statusElement,true,recoveryAttempt)
+   });
+   return
+  }
+ }
  var player=S.playerView;
  if(!preview&&kind==='live'&&S.route==='player'&&player&&player.video===video){
   var oldKey=S.play&&S.play.video===video&&S.play.hlsKey;
@@ -2717,7 +2732,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    playerStatus('انقطع مصدر البث. إعادة محاولة تلقائية بعد 25 ثانية أو اضغط إعادة المحاولة.',true);
    record.retryTimer=setTimeout(function(){
     record.retryTimer=null;
-    if(!alive()||S.route!=='player'||!video.isConnected||state.userPaused)return;
+    if(!alive()||S.route!=='player'||!video.isConnected||state.userPaused||document.hidden||navigator.onLine===false)return;
     // A decoder may set video.paused=true on a fatal error without user input.
     playHls(video,kind,id,extension,track,statusElement,false,0)
    },25000);
