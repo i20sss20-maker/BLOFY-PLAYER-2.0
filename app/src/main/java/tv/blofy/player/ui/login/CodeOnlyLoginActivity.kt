@@ -54,7 +54,22 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         buildPremiumScreen()
-        if (StreamCodeSession.isClaimed(this)) restoreSession() else focusFirst()
+        val external = tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(this)
+        if (external != null && !intent.getBooleanExtra("choose_source", false)) {
+            lifecycleScope.launch {
+                val active = withContext(Dispatchers.IO) {
+                    BlofyDatabase.get(applicationContext).dao().activeProviderId()
+                }
+                if (active == external && !isFinishing && !isDestroyed) {
+                    startActivity(Intent(this@CodeOnlyLoginActivity, CatalogLoadingActivity::class.java)
+                        .putExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID, external))
+                    finish()
+                } else {
+                    tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
+                    focusFirst()
+                }
+            }
+        } else if (StreamCodeSession.isClaimed(this) && !intent.getBooleanExtra("choose_source", false)) restoreSession() else focusFirst()
     }
 
     private fun buildPremiumScreen() {
@@ -215,8 +230,27 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 50 else 46)).apply {
                 topMargin = dp(18)
             })
+        val externalButton = Button(this).apply {
+            id = View.generateViewId()
+            text = "Xtream Codes"
+            isAllCaps = false
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true))
+            }
+        }
+        panel.addView(externalButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
+        languageButton.nextFocusDownId = externalButton.id
+        externalButton.nextFocusUpId = languageButton.id
 
         codeInput.nextFocusDownId = submitButton.id
         submitButton.nextFocusUpId = codeInput.id
