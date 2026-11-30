@@ -42,7 +42,7 @@ import java.util.UUID
 class PlaylistActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.CODE_ONLY_LOGIN) {
+        if (BuildConfig.CODE_ONLY_LOGIN && (!intent.getBooleanExtra(EXTRA_DIRECT_FORM, false) || intent.hasExtra(EXTRA_PROVIDER_ID))) {
             startActivity(Intent(this, tv.blofy.player.ui.login.CodeOnlyLoginActivity::class.java))
             finish()
             return
@@ -59,7 +59,7 @@ class PlaylistActivity : AppCompatActivity() {
             setPadding(dp(if (phone) 22 else 54), dp(if (phone) 24 else 28), dp(if (phone) 22 else 54), dp(if (phone) 24 else 28))
             background = AppCompatResources.getDrawable(this@PlaylistActivity, R.drawable.blofy_home_background)
         }
-        root.addView(ImageView(this).apply { setImageResource(R.drawable.blofy_logo); scaleType = ImageView.ScaleType.CENTER_INSIDE }, LinearLayout.LayoutParams(dp(if (phone) 150 else 170), dp(if (phone) 72 else 76)))
+        root.addView(ImageView(this).apply { setImageResource(if (BuildConfig.CODE_ONLY_LOGIN) R.drawable.stream_logo else R.drawable.blofy_logo); scaleType = ImageView.ScaleType.CENTER_INSIDE }, LinearLayout.LayoutParams(dp(if (phone) 150 else 170), dp(if (phone) 72 else 76)))
         root.addView(TextView(this).apply {
             text = getString(if (editingProviderId == null) R.string.playlist_form_add_server else R.string.playlist_form_edit_server); textSize = if (phone) 25f else 30f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
@@ -138,7 +138,11 @@ class PlaylistActivity : AppCompatActivity() {
                     val cacheReady = hasCatalog && CatalogSyncState.isReady(applicationContext, id)
                     val sourceChanged = existing != null && (existing.baseUrl != next.baseUrl || existing.username != next.username || existing.password != next.password || existing.providerType != next.providerType)
 
-                    if (!cacheReady) {
+                    if (BuildConfig.CODE_ONLY_LOGIN && !cacheReady) {
+                        // Do not replace the active BLOFY account before the external import commits.
+                        CatalogSyncState.markPending(applicationContext, id)
+                        dao.upsertProvider(next.copy(enabled = false))
+                    } else if (!cacheReady) {
                         // Do not perform a huge first import inside this form. Persist the provider and
                         // let CatalogLoadingActivity own progress, cancellation and section checkpoints.
                         CatalogSyncState.markPending(applicationContext, id)
@@ -158,7 +162,8 @@ class PlaylistActivity : AppCompatActivity() {
                         } finally { if (!promoted) withContext(NonCancellable) { dao.discardStagedCatalog(staging.id) } }
                         CatalogSyncState.markReady(applicationContext, id)
                     } else {
-                        dao.saveAndActivateProvider(next)
+                        if (BuildConfig.CODE_ONLY_LOGIN) dao.upsertProvider(next.copy(enabled = existing?.enabled == true))
+                        else dao.saveAndActivateProvider(next)
                         CatalogSyncState.markReady(applicationContext, id)
                     }
                     // STREAM external sources remain device-local; do not send Xtream credentials to BLOFY activation.
@@ -194,9 +199,9 @@ class PlaylistActivity : AppCompatActivity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = resources.configuration.layoutDirection; gravity = Gravity.CENTER }
         val saveConnect = action(getString(R.string.playlist_form_save_connect), true, true); val saveOnly = action(getString(R.string.playlist_form_save), false, false)
         actions.addView(saveConnect, LinearLayout.LayoutParams(if (phone) 0 else dp(300), dp(if (phone) 62 else 66), if (phone) 1f else 0f).apply { marginStart = dp(8) })
-        actions.addView(saveOnly, LinearLayout.LayoutParams(if (phone) 0 else dp(220), dp(if (phone) 62 else 66), if (phone) 1f else 0f))
+        if (!BuildConfig.CODE_ONLY_LOGIN) actions.addView(saveOnly, LinearLayout.LayoutParams(if (phone) 0 else dp(220), dp(if (phone) 62 else 66), if (phone) 1f else 0f))
         panel.addView(actions, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (phone) 72 else 76)).apply { topMargin = dp(12) })
-        setContentView(root); name.requestFocus()
+        setContentView(android.widget.ScrollView(this).apply { isFillViewport = true; addView(root) }); name.requestFocus()
 
         if (editingProviderId != null) lifecycleScope.launch {
             saveConnect.isEnabled = false
