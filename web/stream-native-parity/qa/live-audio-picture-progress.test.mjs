@@ -218,9 +218,10 @@ test('explicit channel choice cancels an outstanding remote preview timer',()=>{
  const item={id:'chosen'};
  const select=vm.runInNewContext(app.slice(start,end)+';selectChannel',{
   S:state,findItem:()=>item,document:{querySelectorAll:()=>[],getElementById:()=>null},
-  clearTimeout:id=>cleared.push(id),loadShortEpg(){},beginPreview:i=>started.push(i)
+  clearTimeout:id=>cleared.push(id),loadShortEpg(){},beginPreview:i=>started.push(i),
+  phoneLiveLayout:()=>false,installedWebApp:()=>false
  });
- select('chosen',true);
+ select('chosen',true,true);
  assert.deepEqual(cleared,[42]);assert.equal(state.previewFocusTimer,null);
  assert.equal(state.selected,'chosen');assert.equal(started[0],item);
 });
@@ -244,11 +245,11 @@ test('source subtitle menu excludes local or invented translation options',()=>{
 
 test('Apple touch browsers including standalone iPad prefer native supported HLS',()=>{
  const appleStart=app.indexOf('function appleTouchBrowser('),appleEnd=app.indexOf('\n}',appleStart)+2;
- const start=app.indexOf('function shouldUseNativeHls('),end=app.indexOf('\nfunction loadHls(',start);
+ const start=app.indexOf('function installedNativeHlsPreferred('),end=app.indexOf('\nfunction loadHls(',start);
  assert.ok(appleStart>=0&&appleEnd>appleStart&&start>=0&&end>start);
  const S={},navigator={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15',maxTouchPoints:5};
  const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
-  S,navigator,window:{MediaSource:{isTypeSupported(){return true}}}
+  S,navigator,installedWebApp:()=>false,window:{MediaSource:{isTypeSupported(){return true}}}
  });
  const video={canPlayType(){return 'maybe'}};
  assert.equal(run(video),true);
