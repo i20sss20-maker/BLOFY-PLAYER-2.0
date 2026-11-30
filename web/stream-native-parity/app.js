@@ -3675,9 +3675,16 @@ function playFullVod(video,kind,id,ext,track,duration,state,ready){
   state.resume=resumeAt;
   diagnose(kind,'vod_retry','fullvod',0);
   playerStatus('انقطع المصدر مؤقتًا؛ جار استكمال الفيلم من '+formatTime(resumeAt)+'…');
-  setTimeout(function(){
-   if(alive())playFullVod(video,kind,id,ext,track,seconds,state,ready)
-  },Math.min(1800,state.fullRecoveryCount*650))
+  if(rec.retryTimer)clearTimeout(rec.retryTimer);
+  function resumeRecovery(){
+   rec.retryTimer=null;
+   if(!alive())return;
+   if(state.userPaused||state.externalMode||document.hidden||navigator.onLine===false){
+    rec.retryTimer=setTimeout(resumeRecovery,3000);return
+   }
+   playFullVod(video,kind,id,ext,track,seconds,state,ready)
+  }
+  rec.retryTimer=setTimeout(resumeRecovery,Math.min(1800,state.fullRecoveryCount*650))
  }
  function checkStall(){
   if(!alive()||video.paused)return;
@@ -3785,7 +3792,7 @@ function playFullVod(video,kind,id,ext,track,duration,state,ready){
    });
    var recovery=0;
    hls.on(window.Hls.Events.ERROR,function(event,detail){
-    if(!alive()||!detail||!detail.fatal)return;
+    if(!alive()||!detail||!detail.fatal||rec.pendingRecovery||rec.retryTimer)return;
     var status=Number(detail.response&&detail.response.code||detail.networkDetails&&detail.networkDetails.status||0);
     diagnose(kind,'hls_error','video',0);
     if(status===416){
@@ -3870,7 +3877,7 @@ function playVodSegments(video,kind,id,ext,track,start,state,ready){
  }
  function fail(text){if(alive()){if(rec.timer)clearTimeout(rec.timer);playerStatus(text,true)}}
  function interrupted(detail){
-  if(!alive())return;
+  if(!alive()||rec.pendingRecovery)return;
   var current=Math.max(at,at+Math.max(0,video.currentTime||0)-1);
   var now=Date.now();
   if(!state.recoveryWindow||now-state.recoveryWindow>180000){state.recoveryWindow=now;state.recoveries=0}
@@ -3878,11 +3885,20 @@ function playVodSegments(video,kind,id,ext,track,start,state,ready){
    fail('انقطع مصدر الفيديو أكثر من مرة. موضع المشاهدة محفوظ؛ ارجع ثم افتح العنوان مجددًا.');
    return
   }
-  state.recoveries++;
+  rec.pendingRecovery=true;state.recoveries++;
   if(state.ready)saveResume(kind,id,current,state.duration,true);
   playerStatus('انقطع مصدر الفيديو مؤقتًا. جار استكمال المشاهدة من '+formatTime(current)+'…');
   var delay=state.recoveries*650;
-  setTimeout(function(){if(alive())playVodSegments(video,kind,id,ext,track,Math.round(current),state,ready)},delay)
+  if(rec.retryTimer)clearTimeout(rec.retryTimer);
+  function resumeRecovery(){
+   rec.retryTimer=null;
+   if(!alive())return;
+   if(state.userPaused||state.externalMode||document.hidden||navigator.onLine===false){
+    rec.retryTimer=setTimeout(resumeRecovery,3000);return
+   }
+   playVodSegments(video,kind,id,ext,track,Math.round(current),state,ready)
+  }
+  rec.retryTimer=setTimeout(resumeRecovery,delay)
  }
  rec.timer=setTimeout(function(){if(alive()&&!rec.ready){diagnose(kind,'startup_timeout','video',video.readyState||0);playerStatus('الفيلم يستغرق وقتًا أطول من المتوقع للتجهيز. جار محاولة تحميل المقاطع الأولى…')}} ,18000);
  video.onerror=function(){if(!alive())return;diagnose(kind,'media_error','video',video.error&&video.error.code);interrupted('media_error')};
@@ -3923,7 +3939,7 @@ function playVodSegments(video,kind,id,ext,track,start,state,ready){
    });
    var recovered=0;
    engine.on(window.Hls.Events.ERROR,function(event,detail){
-    if(!alive()||!detail||!detail.fatal)return;
+    if(!alive()||!detail||!detail.fatal||rec.pendingRecovery||rec.retryTimer)return;
     diagnose(kind,'hls_error','video',0);
     if(recovered<2&&detail.type===window.Hls.ErrorTypes.NETWORK_ERROR){
      recovered++;
