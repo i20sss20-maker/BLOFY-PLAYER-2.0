@@ -49,6 +49,7 @@ class BlofyPlaybackSession(
     private var liveStallStartedAtMs = 0L
     private var lastLiveStallRecoveryAtMs = 0L
     private var liveStallRecoveries = 0
+    private var liveStallTerminalReported = false
     private var noFirstFrameRecoveries = 0
     // HTTP 200 live relays can close cleanly after ~1 minute; this reaches
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
@@ -239,6 +240,7 @@ class BlofyPlaybackSession(
         alternateLiveFormatAttempted = false
         ultraHdCompatibilityFallbackAttempted = false
         liveStallRecoveries = 0
+        liveStallTerminalReported = false
         noFirstFrameRecoveries = 0
         lastLiveStallRecoveryAtMs = 0L
         resetLiveStallTimer(keepPosition = false)
@@ -268,6 +270,7 @@ class BlofyPlaybackSession(
         seekRecoveryGeneration++
         resetLiveStallTimer(keepPosition = false)
         playStartedAtMs = SystemClock.elapsedRealtime()
+        liveStallTerminalReported = false
         metric?.let { metric = PlaybackDiagnostics.recovered(it) }
         player.stop()
         player.setMediaItem(item)
@@ -353,6 +356,15 @@ class BlofyPlaybackSession(
 
         val stalledForMs = now - liveStallStartedAtMs
         val recoveryCooldownPassed = now - lastLiveStallRecoveryAtMs >= LIVE_STALL_RECOVERY_COOLDOWN_MS
+        if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS &&
+            liveStallRecoveries >= MAX_LIVE_STALL_RECOVERIES_PER_ITEM &&
+            !liveStallTerminalReported
+        ) {
+            liveStallTerminalReported = true
+            val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+            if (failedUrl.isNotBlank()) onTerminalError?.invoke(failedUrl)
+            return
+        }
         if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS &&
             recoveryCooldownPassed &&
             liveStallRecoveries < MAX_LIVE_STALL_RECOVERIES_PER_ITEM
