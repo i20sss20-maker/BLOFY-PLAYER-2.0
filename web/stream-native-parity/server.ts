@@ -22,7 +22,8 @@ import {createCatalogPageCache} from './catalog-page-cache.mjs';
 import {createCatalogFlights} from './catalog-flights.mjs';
 import {audioWorkerHost} from './audio-worker-policy.mjs';
 import {createAdmission,readBoundedJson,sessionFailure,createPlaybackMetrics} from './web-security-controls.mjs';
-const HTML=await Bun.file(new URL('./index.html',import.meta.url)).text()
+const SMART_SERVER_CAPTIONS=Bun.env.BLOFY_QA_SMART_SERVER_CAPTIONS==='1';
+const HTML=(await Bun.file(new URL('./index.html',import.meta.url)).text()).replace('data-blofy-edition="smart-tv"','data-blofy-edition="smart-tv" data-smart-server-captions="'+(SMART_SERVER_CAPTIONS?'1':'0')+'"')
 const ORIGIN='https://blofyplayer.com';
 const SYNTHETIC_PROJECT=Bun.env.RAILWAY_PROJECT_ID==='9501c37d-dd0c-44b5-90c6-5cb170d4e689';
 const PLAYLIST_ORIGINS=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'?externalPlaylistOrigins(Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_ORIGINS||''):[];
@@ -515,8 +516,9 @@ if(p==='/api/catalog'&&method==='GET'){
 
 if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
  if(!h){console.warn('BLOFY_SMART_VOD_AUTH', {stage:'web_session_missing',status:401});return json(401,{error:'activation_required'})}
- const match=p.match(/^\/api\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/);
+ const match=p.match(/^\/api\/vodfull\/(movie|series)\/([1-9][0-9]{0,14})\/(mkv|mp4|avi|mov|ts)\/([0-3])\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|meta|subs-[0-9]{1,6}-[0-9]{1,2}\.json|stop)$/);
  if(!match)return json(400,{error:'invalid_full_vod_path'});
+ if((match[6]==='meta'||match[6].startsWith('subs-'))&&!SMART_SERVER_CAPTIONS)return json(404,{error:'subtitle_feature_disabled'});
  const duration=Number(match[5]);
  if(!Number.isSafeInteger(duration)||duration<120||duration>21600)return json(400,{error:'invalid_full_vod_duration'});
  const rawSid=u.searchParams.get('sid')||'';
@@ -534,7 +536,7 @@ if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
   const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:req.signal});
   if(response.status>=300&&response.status<400)return json(502,{error:'vod_worker_redirect_rejected'});
   if(!response.ok){if(response.status===401||response.status===403)console.warn('BLOFY_SMART_VOD_AUTH',{stage:'worker_authorization',status:response.status});let error='vod_unavailable';try{error=(await response.json()).error||error}catch{};return json(response.status,{error},verifiedWorkerRetryHeaders(response.headers))}
-  return new Response(response.body,{status:200,headers:noCache({'Content-Type':match[6].endsWith('m3u8')?'application/vnd.apple.mpegurl':match[6]==='stop'?'application/json':'video/mp2t','Accept-Ranges':'none'})})
+  return new Response(response.body,{status:200,headers:noCache({'Content-Type':match[6].endsWith('m3u8')?'application/vnd.apple.mpegurl':(match[6]==='stop'||match[6]==='meta'||match[6].startsWith('subs-'))?'application/json':'video/mp2t','Accept-Ranges':'none'})})
  }catch{return json(502,{error:'vod_worker_unreachable'})}
 }
 if(p.startsWith('/api/vod/')&&(method==='GET'||method==='POST')){
