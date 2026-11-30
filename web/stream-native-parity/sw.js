@@ -2,7 +2,7 @@
  * Network-first ensures freshly deployed app assets appear immediately.
  * Offline copies allow the interface to open; protected content still needs auth.
  */
-const CACHE_NAME='blofy-stream-shell-v20';
+const CACHE_NAME='blofy-stream-shell-v21';
 const SHELL=['/','/app.js','/profile-transfer.js','/playback-acceptance.js','/styles.css','/stream-icon.svg','/apple-touch-icon.png','/icon-192.png','/icon-512.png','/manifest.webmanifest'];
 self.addEventListener('install',function(event){
  event.waitUntil((async function(){
@@ -10,9 +10,11 @@ self.addEventListener('install',function(event){
   await Promise.all(SHELL.map(async function(path){
    try{
     const response=await fetch(path,{cache:'no-store',credentials:'same-origin'});
-    if(response.ok)await cache.put(path,response)
-   }catch(e){}
+    if(!response.ok)throw Error('shell_asset_unavailable');
+    await cache.put(path,response)
+   }catch(e){throw e}
   }));
+  // Keep the previous active shell if any required asset fails installation.
   await self.skipWaiting()
  })())
 });
@@ -34,9 +36,11 @@ self.addEventListener('fetch',function(event){
   const cache=await caches.open(CACHE_NAME);
   try{
    const fresh=await fetch(request,{cache:'no-store'});
-   if(fresh.ok)await cache.put(url.pathname,fresh.clone());
+   // A versioned request must not overwrite the offline copy for another build.
+   if(fresh.ok&&!url.search)await cache.put(url.pathname,fresh.clone());
    return fresh
   }catch(e){
+   // The cached HTML and its exact versioned assets were staged together at install.
    const cached=await cache.match(url.pathname);
    return cached||new Response('BLOFY STREAM is offline',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}})
   }
