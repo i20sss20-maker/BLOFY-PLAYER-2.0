@@ -254,4 +254,16 @@ class ContentUrlResolverTest {
             }.isFailure)
         }
     }
+
+    @Test fun codeMediaAuthorizationRequiresExactSecureOriginAndPath() {
+        val url = okhttp3.HttpUrl.Builder().scheme("https").host("blofyplayer.com")
+            .addPathSegments("api/v1/stream/media/live/7.ts").build()
+        val transport = tv.blofy.player.core.network.TransportFactory
+        org.junit.Assert.assertTrue(transport.isCodeMediaRequest(url))
+        assertFalse(transport.isCodeMediaRequest(url.newBuilder().host("external.example.com").build()))
+        assertFalse(transport.isCodeMediaRequest(url.newBuilder().port(8443).build()))
+        assertFalse(transport.isCodeMediaRequest(url.newBuilder().scheme("http").port(80).build()))
+        assertFalse(transport.isCodeMediaRequest(url.newBuilder().encodedPath("/player_api.php").build()))
+        assertFalse(transport.isCodeMediaRequest(url.newBuilder().username("external").build()))
+    }
 }
