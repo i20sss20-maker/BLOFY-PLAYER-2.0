@@ -839,6 +839,77 @@ const smartV201=function(app,css,html){
  html=html.replace(/2026\.11\.30\.smart\.20/g,'2026.11.30.smart.20.1');return {app,css,html}
 };
 const v201=smartV201(app,css,html);app=v201.app;css=v201.css;html=v201.html;
+const smartV21=function(app,css,html){
+ function one(a,b){if(app.split(a).length!==2)throw Error("V21 anchor "+a.slice(0,120));app=app.replace(a,b)}
+ const helper=`function smartServerCaptionPath(record,file){
+ if(!record||typeof record.stopUrl!=='string'||!/^\\/api\\/vodfull\\/(movie|series)\\/\\d+\\/mkv\\/[0-3]\\/\\d{3,5}\\/stop\\?sid=[a-f0-9]{24,32}$/.test(record.stopUrl))return '';
+ if(!/^(meta|subs-\\d{1,6}-\\d{1,2}\\.json)$/.test(file))return '';
+ return record.stopUrl.replace('/stop?', '/'+file+'?')
+}
+function smartServerCaptionText(cues,at){
+ if(!Array.isArray(cues)||!isFinite(at))return '';
+ var lines=[];
+ for(var i=0;i<cues.length&&i<100&&lines.length<8;i++){
+  var c=cues[i];if(!c||typeof c.start!=='number'||typeof c.end!=='number'||typeof c.text!=='string')continue;
+  if(at>=c.start&&at<c.end&&c.end>c.start&&lines.indexOf(c.text)<0)lines.push(c.text.slice(0,1500))
+ }
+ return lines.join('\\n')
+}
+`;
+ one("function subtitleTrackLabel(label,language,index){",helper+"function subtitleTrackLabel(label,language,index){");
+ one(" var smartCaptionTrack=null,smartCaptionNode=document.createElement('div');"," var smartCaptionTrack=null,smartCaptionNode=document.createElement('div');\n var serverCaptionEnabled=document.documentElement.getAttribute('data-smart-server-captions')==='1',serverCaption=null,serverMeta=null,serverMetaRequest=null;");
+ one(" function clearSmartCaption(){",` function clearServerCaption(){
+  var old=serverCaption;serverCaption=null;
+  if(old&&old.xhr)try{old.xhr.abort()}catch(e){}
+ }
+ function paintCaption(line){if(smartCaptionNode.textContent!==line)smartCaptionNode.textContent=line;smartCaptionNode.hidden=!line}
+ function drawServerCaption(){
+  var c=serverCaption;if(!c)return;
+  if(S.playerView!==state||S.play!==c.record){clearServerCaption();paintCaption('');return}
+  if(video.seeking||document.hidden){paintCaption('');return}
+  var at=Number(video.currentTime)||0,first=Math.floor(at/24)*6,now=Date.now();
+  if(c.first!==first){var old=c.xhr;c.first=first;c.cues=null;c.xhr=null;c.ticket=null;c.next=0;if(old)try{old.abort()}catch(e){}}
+  paintCaption(smartServerCaptionText(c.cues,at));
+  if(c.cues||c.ticket||now<c.next)return;
+  var path=smartServerCaptionPath(c.record,'subs-'+first+'-'+c.ordinal+'.json');if(!path)return;
+  var ticket={};c.ticket=ticket;c.next=now+4000;
+  c.xhr=api('GET',path,null,function(st,r){
+   if(serverCaption!==c||S.play!==c.record||c.ticket!==ticket||c.first!==first)return;
+   c.ticket=null;c.xhr=null;
+   if(st===200&&r&&r.first===first&&r.ordinal===c.ordinal&&Array.isArray(r.cues)){c.cues=r.cues.slice(0,100);drawServerCaption()}
+   else if(st===401||st===403){clearServerCaption();paintCaption('')}
+  })
+ }
+ function clearSmartCaption(){`);
+ one("function drawSmartCaption(){if(!smartCaptionTrack||S.playerView!==state)return;","function drawSmartCaption(){if(serverCaption){drawServerCaption();return}if(!smartCaptionTrack||S.playerView!==state)return;");
+ one("function showSmartCaption(track){clearSmartCaption();try{track.mode='hidden';smartCaptionTrack=track;drawSmartCaption()}","function showSmartCaption(track){clearSmartCaption();try{if(!('activeCues' in track)){track.mode='showing';return}track.mode='hidden';smartCaptionTrack=track;drawSmartCaption()}");
+ one("state.disposeSubtitles=function(){clearSmartCaption();clearLocalSubtitle();","state.disposeSubtitles=function(){clearServerCaption();if(serverMetaRequest)try{serverMetaRequest.abort()}catch(e){}serverMetaRequest=null;clearSmartCaption();clearLocalSubtitle();");
+ one("function disableSubtitles(){\n  clearSmartCaption();","function disableSubtitles(){\n  clearServerCaption();clearSmartCaption();");
+ one("if(subtitleButton)subtitleButton.onclick=function(){\n  var engine=",`if(subtitleButton)subtitleButton.onclick=function(){
+  var origin=this,record=S.play,path=serverCaptionEnabled?smartServerCaptionPath(record,'meta'):'';
+  if(path&&(!serverMeta||serverMeta.record!==record)){
+   if(serverMetaRequest)return;
+   serverMeta={record:record,tracks:[]};
+   serverMetaRequest=api('GET',path,null,function(st,r){
+    serverMetaRequest=null;
+    if(S.playerView!==state||S.play!==record||S.route!=='player')return;
+    if(st===200&&r&&Array.isArray(r.tracks))serverMeta.tracks=r.tracks.filter(function(t){return t&&t.kind==='subtitle'&&t.text===true&&Number.isInteger(t.ordinal)&&t.ordinal>=0&&t.ordinal<32}).slice(0,32);
+    renderSubtitleChoices(origin)
+   });return
+  }
+  renderSubtitleChoices(origin)
+ };
+ function renderSubtitleChoices(origin){
+  var engine=`);
+ one("selected:(!subs.length||engine.subtitleTrack===-1)&&list.every","selected:!serverCaption&&(!subs.length||engine.subtitleTrack===-1)&&list.every");
+ one("  if(!isLive&&window.FileReader&&window.URL&&URL.createObjectURL)options.push({name:'اختيار ملف ترجمة SRT / VTT'","  var serverTracks=serverMeta&&serverMeta.record===S.play?serverMeta.tracks:[];\n  serverTracks.forEach(function(track){options.push({name:smartTrackName('',track.language,track.ordinal,'subtitle')+' • السيرفر',selected:!!serverCaption&&serverCaption.ordinal===track.ordinal,select:function(){disableSubtitles();serverCaption={record:S.play,ordinal:track.ordinal,first:null,cues:null,next:0,xhr:null,ticket:null};drawServerCaption()}})});\n  if(!isLive&&window.FileReader&&window.URL&&URL.createObjectURL)options.push({name:'اختيار ملف ترجمة SRT / VTT'");
+ one("if(!subs.length&&!list.length)options.push({name:'فحص مسارات الترجمة مجددًا',selected:false,select:function(){subtitleButton.click()}});","if(!subs.length&&!list.length&&!serverTracks.length)options.push({name:'فحص مسارات الترجمة مجددًا',selected:false,select:function(){serverMeta=null;subtitleButton.click()}});");
+ one("showPlayerChoices(subs.length||list.some(function(t){return !localSubtitle||t!==localSubtitle.element.track})?'الترجمة':'السيرفر لم يرسل مسارات ترجمة لهذا التشغيل',options,this)\n };","showPlayerChoices(serverTracks.length||subs.length||list.some(function(t){return !localSubtitle||t!==localSubtitle.element.track})?'الترجمة':'لا تتوفر مسارات ترجمة لهذا التشغيل',options,origin)\n }");
+ one("2026.11.30.smart.20.1&refresh=","2026.11.30.smart.21&refresh=");
+ one("BLOFY STREAM Smart TV · V20.1","BLOFY STREAM Smart TV · V21");
+ html=html.replace(/2026\.11\.30\.smart\.20\.1/g,'2026.11.30.smart.21');return {app,css,html}
+};
+const v21=smartV21(app,css,html);app=v21.app;css=v21.css;html=v21.html;
 return {html,css,app,profile};
 };
 const files=['index.html','styles.css','app.js','profile-transfer.js'];
