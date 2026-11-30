@@ -1604,6 +1604,8 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun showTrackDialog(trackType: Int) {
+        if (sessionReleased || isFinishing || isDestroyed) return
+        val mediaItem = session.player.currentMediaItem
         val groups = session.player.currentTracks.groups.filter {
             it.type == trackType && it.length > 0
         }
@@ -1633,7 +1635,7 @@ open class PlayerActivity : ContentAccessActivity() {
             val dialog = AlertDialog.Builder(this)
                 .setMessage(
                     if (isText) {
-                        if (englishStreamUi) "No subtitles available" else "لا توجد ترجمات متاحة"
+                        if (englishStreamUi) "No supported source subtitles detected yet" else "لم تظهر مسارات ترجمة مدعومة من المصدر حتى الآن"
                     } else if (BuildConfig.CODE_ONLY_LOGIN) {
                         if (englishStreamUi) "No additional audio available"
                         else "لا توجد أصوات إضافية متاحة"
@@ -1642,6 +1644,11 @@ open class PlayerActivity : ContentAccessActivity() {
                     }
                 )
                 .setPositiveButton(if (englishStreamUi) "OK" else "حسنًا", null)
+            if (isText) {
+                dialog.setNeutralButton(if (englishStreamUi) "Check again" else "إعادة الفحص") { _, _ ->
+                    if (!sessionReleased && session.player.currentMediaItem == mediaItem) showTrackDialog(trackType)
+                }
+            }
             // A channel with zero supported embedded audio still permits
             // curated Arabic sidecar audio from the BLOFY server.
             if (allowArabicSidecar) {
@@ -1662,13 +1669,31 @@ open class PlayerActivity : ContentAccessActivity() {
                 }
             )
             .setItems(labels.toTypedArray()) { dialog, which ->
+                if (sessionReleased || isFinishing || isDestroyed || session.player.currentMediaItem != mediaItem) {
+                    dialog.dismiss()
+                    return@setItems
+                }
+                val choice = AudioTrackChoicePolicy.choice(isAudio, isText, which, entries.size)
+                if (choice == AudioTrackChoicePolicy.Choice.TRACK) {
+                    val index = AudioTrackChoicePolicy.trackIndex(isAudio, isText, which, entries.size) ?: return@setItems
+                    val selected = entries[index]
+                    val stillAvailable = session.player.currentTracks.groups.any { group ->
+                        group.type == trackType && group.mediaTrackGroup == selected.group.mediaTrackGroup &&
+                            selected.index in 0 until group.length && group.isTrackSupported(selected.index)
+                    }
+                    if (!stillAvailable) {
+                        dialog.dismiss()
+                        showTrackDialog(trackType)
+                        return@setItems
+                    }
+                }
                 if (isText) subtitlePolicy.manual = true
                 // Selecting embedded/original audio deactivates Arabic sidecar.
                 if (isAudio) {
                     arabicAudioSession?.stop()
                     arabicAudioSession = null
                 }
-                when (AudioTrackChoicePolicy.choice(isAudio, isText, which, entries.size)) {
+                when (choice) {
                     AudioTrackChoicePolicy.Choice.OFF -> {
                         session.player.trackSelectionParameters = session.player.trackSelectionParameters
                             .buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
