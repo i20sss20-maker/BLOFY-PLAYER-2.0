@@ -240,3 +240,21 @@ test('source subtitle menu excludes local or invented translation options',()=>{
  assert.ok(shown[0].options.some(o=>o.name==='Original'));
  assert.ok(!shown[0].options.some(o=>o.name==='local'||/SRT|VTT/.test(o.name)));
 });
+
+
+test('Apple touch browsers including standalone iPad prefer native supported HLS',()=>{
+ const appleStart=app.indexOf('function appleTouchBrowser('),appleEnd=app.indexOf('\n}',appleStart)+2;
+ const start=app.indexOf('function shouldUseNativeHls('),end=app.indexOf('\nfunction loadHls(',start);
+ assert.ok(appleStart>=0&&appleEnd>appleStart&&start>=0&&end>start);
+ const S={},navigator={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15',maxTouchPoints:5};
+ const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
+  S,navigator,window:{MediaSource:{isTypeSupported(){return true}}}
+ });
+ const video={canPlayType(){return 'maybe'}};
+ assert.equal(run(video),true);
+ navigator.userAgent='Mozilla/5.0 (iPhone) CriOS/131 Mobile';assert.equal(run(video),true);
+ navigator.userAgent='Mozilla/5.0 Chrome/130 Safari/537';navigator.maxTouchPoints=0;assert.equal(run(video),false);
+ assert.equal(run({canPlayType(){return ''}}),false);
+ navigator.userAgent='Mozilla/5.0 (iPad)';navigator.maxTouchPoints=5;
+ S.preferMseHls=true;assert.equal(run(video),false);
+});
