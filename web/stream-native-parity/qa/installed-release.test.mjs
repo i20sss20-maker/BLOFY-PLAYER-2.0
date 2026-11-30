@@ -239,9 +239,13 @@ test('Apple touch devices prefer native HLS even after prior MSE fallback',()=>{
  const isTouch=(ua,t)=>/iPhone|iPad|iPod/i.test(ua)||/Macintosh/i.test(ua)&&t>1;
  const video={canPlayType:()=> 'maybe'};
  for(const ua of ['iPhone Safari','iPad Safari','Macintosh AppleWebKit Safari','iPhone CriOS']){
-  const fn=policy(isTouch,{userAgent:ua,maxTouchPoints:5},{preferMseHls:true},{MediaSource:{isTypeSupported:()=>true}},()=>false);
-  assert.equal(fn(video),true);
+  for(const preferMseHls of [false,true]){
+   const fn=policy(isTouch,{userAgent:ua,maxTouchPoints:5},{preferMseHls},{MediaSource:{isTypeSupported:()=>true}},()=>false);
+   assert.equal(fn(video),true);
+  }
  }
+ const tv=policy(isTouch,{userAgent:'VIDAA',maxTouchPoints:0},{preferMseHls:true},{MediaSource:{isTypeSupported:()=>true}},()=>false);
+ assert.equal(tv(video),false);
  assert.match(app,/if\(!appleMobileNativeHls\(navigator.userAgent,navigator.maxTouchPoints,video\)&&!installedNativeHlsPreferred/);
 });
 

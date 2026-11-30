@@ -103,7 +103,10 @@ test('UI and CI integration: real-player stats only, account-partitioned report,
  assert.doesNotMatch(app,/id="last-long-playback-test"/);
  assert.doesNotMatch(app,/api\('POST','\/api\/acceptance/);
  assert.match(server,/p==='\/playback-acceptance\.js'/);
- assert.match(html,/<script src="\/playback-acceptance\.js\?v=56\.0\.5-rc1"><\/script>/);
+ const revision=/<script src="\/app\.js\?v=([^"]+)"><\/script>/.exec(html);
+ assert.ok(revision,"app script has a cache revision");
+ assert.ok(html.includes('<script src="/playback-acceptance.js?v='+revision[1]+'"></script>'));
+ assert.ok(worker.includes("const SHELL_VERSION='"+revision[1]+"'"),"worker and HTML share the same release revision");
  assert.match(docker,/COPY .*playback-acceptance\.js/);
  assert.match(worker,/\/playback-acceptance\.js/);
 });

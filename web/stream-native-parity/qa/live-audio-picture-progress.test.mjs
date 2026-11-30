@@ -218,7 +218,8 @@ test('explicit channel choice cancels an outstanding remote preview timer',()=>{
  const item={id:'chosen'};
  const select=vm.runInNewContext(app.slice(start,end)+';selectChannel',{
   S:state,findItem:()=>item,document:{querySelectorAll:()=>[],getElementById:()=>null},
-  clearTimeout:id=>cleared.push(id),loadShortEpg(){},phoneLiveLayout:()=>false,installedWebApp:()=>false,beginPreview:i=>started.push(i)
+  clearTimeout:id=>cleared.push(id),loadShortEpg(){},beginPreview:i=>started.push(i),
+  phoneLiveLayout:()=>false,installedWebApp:()=>false
  });
  select('chosen',true,true);
  assert.deepEqual(cleared,[42]);assert.equal(state.previewFocusTimer,null);
@@ -244,12 +245,10 @@ test('source subtitle menu excludes local or invented translation options',()=>{
 
 test('Apple touch browsers including standalone iPad prefer native supported HLS',()=>{
  const appleStart=app.indexOf('function appleTouchBrowser('),appleEnd=app.indexOf('\n}',appleStart)+2;
- const start=app.indexOf('function shouldUseNativeHls('),end=app.indexOf('\nfunction loadHls(',start);
+ const start=app.indexOf('function installedNativeHlsPreferred('),end=app.indexOf('\nfunction loadHls(',start);
  assert.ok(appleStart>=0&&appleEnd>appleStart&&start>=0&&end>start);
  const S={},navigator={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15',maxTouchPoints:5};
- const nativeStart=app.indexOf('function installedNativeHlsPreferred('),nativeEnd=app.indexOf('\nfunction ',nativeStart+10);
- const mobileStart=app.indexOf('function appleMobileNativeHls('),mobileEnd=app.indexOf('\nfunction ',mobileStart+10);
- const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(nativeStart,nativeEnd)+'\n'+app.slice(mobileStart,mobileEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
+ const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
   S,navigator,installedWebApp:()=>false,window:{MediaSource:{isTypeSupported(){return true}}}
  });
  const video={canPlayType(){return 'maybe'}};
@@ -258,7 +257,8 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
  navigator.userAgent='Mozilla/5.0 Chrome/130 Safari/537';navigator.maxTouchPoints=0;assert.equal(run(video),false);
  assert.equal(run({canPlayType(){return ''}}),false);
  navigator.userAgent='Mozilla/5.0 (iPad)';navigator.maxTouchPoints=5;
- S.preferMseHls=true;assert.equal(run(video),true); // Apple mobile native capability wins over desktop MSE preference.
+ S.preferMseHls=true;assert.equal(run(video),true);
+ navigator.userAgent='Mozilla/5.0 VIDAA';navigator.maxTouchPoints=0;assert.equal(run(video),false);
 });
 
 
