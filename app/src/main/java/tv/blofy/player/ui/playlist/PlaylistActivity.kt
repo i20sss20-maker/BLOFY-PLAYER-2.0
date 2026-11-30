@@ -128,10 +128,11 @@ class PlaylistActivity : AppCompatActivity() {
             busy = true; status.setText(R.string.playlist_form_saving)
             try {
                 val provider = withContext(Dispatchers.IO) {
-                    val dao = BlofyDatabase.get(applicationContext).dao(); val existing = editingProviderId?.let { dao.provider(it) }
+                    val dao = BlofyDatabase.get(applicationContext).dao()
                     val type = "xtream"
                     val normalizedBaseUrl = baseUrl.trimEnd('/')
-                    val id = existing?.id ?: UUID.nameUUIDFromBytes("$type|$normalizedBaseUrl|$user".toByteArray()).toString()
+                    val id = editingProviderId ?: UUID.nameUUIDFromBytes("$type|$normalizedBaseUrl|$user".toByteArray()).toString()
+                    val existing = dao.provider(id)
                     val next = ProviderEntity(id, playlistName, normalizedBaseUrl, user, pass, type,
                         existing?.liveFormat ?: "ts", existing?.preferredTransport ?: "cronet", existing?.preferredEngine ?: "media3", existing?.allowCrossProtocolRedirects ?: true, true, System.currentTimeMillis())
                     val hasCatalog = dao.hasCatalog(id)
@@ -141,7 +142,7 @@ class PlaylistActivity : AppCompatActivity() {
                     if (BuildConfig.CODE_ONLY_LOGIN && !cacheReady) {
                         // Do not replace the active BLOFY account before the external import commits.
                         CatalogSyncState.markPending(applicationContext, id)
-                        dao.upsertProvider(next.copy(enabled = false))
+                        dao.upsertProvider(next.copy(enabled = existing?.enabled == true))
                     } else if (!cacheReady) {
                         // Do not perform a huge first import inside this form. Persist the provider and
                         // let CatalogLoadingActivity own progress, cancellation and section checkpoints.
