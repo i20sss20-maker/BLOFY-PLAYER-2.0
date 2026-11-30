@@ -1,7 +1,8 @@
 name: STREAM unified playback offline QA
 on:
-  push:
-    branches: [qa/stream-unified-playback-20261130]
+  pull_request:
+    branches: [qa/stream-5605-verification-base-20261130]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 permissions:
   contents: read
@@ -70,7 +71,7 @@ jobs:
   owner-signed-stream-qa:
     # Private owner-signed artifact only. Never upload to release, website or customer update feed.
     needs: [web, android]
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/qa/stream-unified-playback-20261130'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.ref == 'refs/heads/qa/stream-unified-playback-20261130' || (github.event_name == 'pull_request' && github.head_ref == 'qa/stream-unified-playback-20261130' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 150
