@@ -1,5 +1,6 @@
 {
   "name": "blofy-stream-web",
+  "version": "56.0.5-rc.1",
   "private": true,
   "type": "module",
   "devDependencies": {
