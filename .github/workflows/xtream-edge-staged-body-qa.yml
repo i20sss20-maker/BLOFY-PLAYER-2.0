@@ -1,0 +1,25 @@
+name: BLOFY Edge staged body runtime QA
+on:
+  pull_request:
+    paths:
+      - 'services/activation/test/xtream-edge-staged-body.test.mjs'
+      - '.github/workflows/xtream-edge-staged-body-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  edge-body-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pull same version of Bun image as the Railway Edge
+        run: docker pull ghcr.io/railwayapp/function-bun:1.4.4
+      - name: Run isolated Edge body regression on Bun
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,source=$PWD/services/activation/test/xtream-edge-staged-body.test.mjs,target=/qa/xtream-edge-staged-body.test.mjs,readonly" \
+            --entrypoint bun ghcr.io/railwayapp/function-bun:1.4.4 \
+            test /qa/xtream-edge-staged-body.test.mjs
