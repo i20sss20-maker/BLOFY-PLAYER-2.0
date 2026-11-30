@@ -199,7 +199,8 @@ object ContentUrlResolver {
     }
 
     private fun codeEdition(provider: ProviderEntity) =
-        BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST
+        BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST &&
+            provider.username.isEmpty() && provider.password.isEmpty()
 
     private fun codeMedia(kind:String,id:String,extension:String):String {
         require(id.matches(Regex("[0-9]{1,15}"))) { "Invalid stream ID" }
