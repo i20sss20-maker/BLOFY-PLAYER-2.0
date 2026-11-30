@@ -1041,6 +1041,9 @@ function fullVodExitReason(code,stderr,existing,hasFirst,hasLast){
   /\b416\b|range not satisfiable|source_range_unavailable/i.test(stderr)?'vod_source_seek_unsupported':'vod_chunk_processing_failed'
 }
 // Opt-in QA only. Both outputs consume the same demuxer input.
+function smartVodSubtitleSessionEnabled(enabled,marker,ext){
+ return enabled==='1'&&marker==='1'&&ext==='mkv'
+}
 function fullVodSubtitleArgs(args,dir,first,ext,enabled){
  if(!enabled||ext!=='mkv'||!/^\/[A-Za-z0-9_./-]+$/.test(dir)||!Number.isSafeInteger(first)||first<0)return args;
  const at=args.indexOf('-output_ts_offset');
@@ -1137,7 +1140,7 @@ function fullVodChunk(session,first){
  '-hls_list_size','0','-hls_playlist_type','vod','-start_number',String(first),
  '-hls_flags','independent_segments+temp_file',
  '-hls_segment_filename',join(session.dir,'seg-%06d.ts'),join(session.dir,'chunk-'+first+'.m3u8')];
- const outputArgs=fullVodSubtitleArgs(args,session.dir,first,session.ext,Bun.env.BLOFY_QA_VOD_SUBTITLE_TEE==='1');
+ const outputArgs=fullVodSubtitleArgs(args,session.dir,first,session.ext,session.smartSubtitles===true);
  if(outputArgs!==args){session.subtitleReady??=new Set();session.subtitleReady.delete(first);try{rmSync(join(session.dir,'tracks-'+first+'.mks'),{force:true})}catch{}}
  try{
   const proc=Bun.spawn([FFMPEG,...outputArgs],{stdin:'ignore',stdout:'ignore',stderr:'pipe',signal:session.abort.signal});
@@ -1234,6 +1237,7 @@ async function fullVodRequest(req,url){
   const dir=join(hlsRoot,key+'-'+randomBytes(6).toString('hex'));
   try{mkdirSync(dir,{recursive:true})}catch{return hlsError(503,'vod_storage_unavailable',2)}
   session={key,vod:true,fullVod:true,kind,id,ext,track,duration,bearer,dir,abort:new AbortController(),
+   smartSubtitles:smartVodSubtitleSessionEnabled(Bun.env.BLOFY_QA_VOD_SUBTITLE_TEE,req.headers.get('x-blofy-smart-subtitles'),ext),
    proc:null,chunkStart:-1,stopped:false,released:true,finished:true,exitCode:0,lastAccess:Date.now()};
   hlsSessions.set(key,session);
   session.hardTimer=setTimeout(()=>stopHls(session,'session_expired'),4*60*60*1000);session.hardTimer.unref?.()
