@@ -68,7 +68,7 @@ test('provider retry hint accepts only bounded integer seconds from XHR or Fetch
 });
 
 test('live HLS has explicit forward and back buffer caps',()=>{
- assert.match(app,/maxBufferLength:bufferProfile\.buffer,maxMaxBufferLength:preview\?25:45,backBufferLength:preview\?8:15/);
+ assert.match(app,/maxBufferLength:Math\.min\(bufferProfile\.buffer,budget\.forward\),maxMaxBufferLength:Math\.min\(preview\?25:45,budget\.forward\),maxBufferSize:budget\.bytes,backBufferLength:Math\.min\(preview\?8:15,budget\.back\)/);
 });
 
 test('startup recovers when decoder stays paused but no user gesture is required',()=>{
@@ -207,7 +207,7 @@ test('runtime diagnostic identifies installed, browser and preview modes without
  assert.equal(mode(false,false),'browser');
  assert.equal(mode(true,true),'preview');
  assert.match(app,/runtime:webRuntimeMode\(installedWebApp\(\)/);
- assert.match(app,/2026\.11\.28\.56\.0\.3/);
+ assert.match(app,/56\.0\.5-rc1/);
 });
 
 test('installed Apple HLS policy is restricted to supported standalone WebKit',()=>{
@@ -292,7 +292,11 @@ test('delayed HLS retry discards obsolete viewer and defers offline, hidden or p
   const flags=[true,true,false,false,false,false];flags[i]=true;
   assert.equal(decide(...flags),'defer');
  }
- assert.equal((app.match(/deferHlsRetry\('/g)||[]).length,4);
+ // All five recovery routes must use the guarded scheduler, including a
+ // playlist sequence reset. Keep the route-specific checks, not just a count.
+ assert.deepEqual(Array.from(app.matchAll(/deferHlsRetry\('([^']+)'/g),m=>m[1]),
+  ['originTimer','originTimer','capacityTimer','originTimer','retryTimer']);
+ assert.match(app,/deferHlsRetry\('originTimer',liveSessionRetryDelay\(attempt,0\)/);
 });
 
 test('expired live segment does not jump a healthy playhead or seek during recovery',()=>{

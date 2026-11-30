@@ -67,7 +67,7 @@ test('live player reports audio-without-picture separately and recovers within a
  assert.match(app,/picture_freeze:'تجمد الصورة'/,
   'visible frozen-frame diagnosis remains available');
  assert.match(hls,/recoverConnection\(\)/);
- assert.match(hls,/if\(video.paused\|\|video.ended\|\|video.seeking\|\|document.hidden\)/,
+ assert.match(hls,/if\(video.paused\|\|video.ended\|\|video.seeking\|\|document.hidden\|\|intentionalPause\)/,
   'never restart a user-paused or hidden TV player');
 });
 
@@ -218,9 +218,9 @@ test('explicit channel choice cancels an outstanding remote preview timer',()=>{
  const item={id:'chosen'};
  const select=vm.runInNewContext(app.slice(start,end)+';selectChannel',{
   S:state,findItem:()=>item,document:{querySelectorAll:()=>[],getElementById:()=>null},
-  clearTimeout:id=>cleared.push(id),loadShortEpg(){},beginPreview:i=>started.push(i)
+  clearTimeout:id=>cleared.push(id),loadShortEpg(){},phoneLiveLayout:()=>false,installedWebApp:()=>false,beginPreview:i=>started.push(i)
  });
- select('chosen',true);
+ select('chosen',true,true);
  assert.deepEqual(cleared,[42]);assert.equal(state.previewFocusTimer,null);
  assert.equal(state.selected,'chosen');assert.equal(started[0],item);
 });
@@ -247,8 +247,10 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
  const start=app.indexOf('function shouldUseNativeHls('),end=app.indexOf('\nfunction loadHls(',start);
  assert.ok(appleStart>=0&&appleEnd>appleStart&&start>=0&&end>start);
  const S={},navigator={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15',maxTouchPoints:5};
- const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
-  S,navigator,window:{MediaSource:{isTypeSupported(){return true}}}
+ const nativeStart=app.indexOf('function installedNativeHlsPreferred('),nativeEnd=app.indexOf('\nfunction ',nativeStart+10);
+ const mobileStart=app.indexOf('function appleMobileNativeHls('),mobileEnd=app.indexOf('\nfunction ',mobileStart+10);
+ const run=vm.runInNewContext(app.slice(appleStart,appleEnd)+'\n'+app.slice(nativeStart,nativeEnd)+'\n'+app.slice(mobileStart,mobileEnd)+'\n'+app.slice(start,end)+';shouldUseNativeHls',{
+  S,navigator,installedWebApp:()=>false,window:{MediaSource:{isTypeSupported(){return true}}}
  });
  const video={canPlayType(){return 'maybe'}};
  assert.equal(run(video),true);
@@ -256,7 +258,7 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
  navigator.userAgent='Mozilla/5.0 Chrome/130 Safari/537';navigator.maxTouchPoints=0;assert.equal(run(video),false);
  assert.equal(run({canPlayType(){return ''}}),false);
  navigator.userAgent='Mozilla/5.0 (iPad)';navigator.maxTouchPoints=5;
- S.preferMseHls=true;assert.equal(run(video),false);
+ S.preferMseHls=true;assert.equal(run(video),true); // Apple mobile native capability wins over desktop MSE preference.
 });
 
 
@@ -293,64 +295,51 @@ test('external HLS selection preserves native Apple support but avoids false Chr
 
 
 test('VOD upgrade cannot open a second source after stop failure or timeout',()=>{
- const start=app.indexOf('function playFullVod('),end=app.indexOf(' var seconds=Math.round(duration)',start);
- assert.ok(start>=0&&end>start);
- const state={},S={route:'player',playerView:state,accountEpoch:1,play:{stopUrl:'/api/vod/movie/stop'}};
- const callbacks=[],timers=[],starts=[],messages=[];
- const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); } ;playFullVod',{
-  S,starts,stopPlayback(){S.play=null},playerStatus:(msg,error)=>messages.push({msg,error}),
-  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},
-  api(method,url,body,cb){callbacks.push(cb)}
- });
- const attempt=()=>run({},'movie','7','mkv',0,300,state,()=>{});
- attempt();attempt();assert.equal(callbacks.length,1);
- timers[0]();assert.equal(starts.length,0);assert.equal(messages.at(-1).error,true);
- callbacks[0](200);assert.equal(starts.length,0);
- attempt();callbacks[1](503);assert.equal(starts.length,0);assert.ok(state.pendingVodStop);
- attempt();callbacks[2](200);assert.deepEqual(starts,['7']);assert.equal(state.pendingVodStop,null);
+ const start=app.indexOf('function retireVodBeforeUpgrade('),end=app.indexOf('function playFullVod(',start);
+ const retire=vm.runInNewContext(app.slice(start,end)+';retireVodBeforeUpgrade');
+ const state={},calls=[],starts=[],errors=[];
+ const ops={detach(){},current:()=>true,stop(url,cb){calls.push({url,cb})},start(){starts.push(1)},error(){errors.push(1)}};
+ assert.equal(retire(state,'/api/vod/stop',ops),true);
+ retire(state,null,ops);assert.equal(calls.length,1);
+ calls[0].cb(0);assert.equal(starts.length,0);assert.equal(errors.length,1);assert.ok(state.vodUpgradeStop);
+ retire(state,null,ops);calls[1].cb(503);assert.equal(starts.length,0);
+ retire(state,null,ops);calls[2].cb(404);assert.equal(starts.length,1);assert.equal(state.vodUpgradeStop,null);
+ assert.match(app,/timer=setTimeout\(function\(\)\{finish\(0\)\},6500\)/);
 });
+
+
 test('VOD upgrade ignores a stop response from a replaced account',()=>{
- const start=app.indexOf('function playFullVod('),end=app.indexOf(' var seconds=Math.round(duration)',start);
- const state={},S={route:'player',playerView:state,accountEpoch:1,play:{stopUrl:'/api/vod/movie/stop'}};
- const starts=[],callbacks=[];
- const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); };playFullVod',{
-  S,starts,stopPlayback(){S.play=null},playerStatus(){},setTimeout(){return 1},clearTimeout(){},api(m,u,b,cb){callbacks.push(cb)}
- });
- run({},'movie','7','mkv',0,300,state,()=>{});S.accountEpoch++;callbacks[0](200);assert.equal(starts.length,0);
+ const start=app.indexOf('function retireVodBeforeUpgrade('),end=app.indexOf('function playFullVod(',start);
+ const retire=vm.runInNewContext(app.slice(start,end)+';retireVodBeforeUpgrade');
+ const state={},calls=[];let epoch=1,starts=0;const captured=epoch;
+ retire(state,'/stop',{detach(){},current:()=>epoch===captured,stop(url,cb){calls.push(cb)},start(){starts++},error(){}});
+ epoch++;calls[0](200);assert.equal(starts,0);
+ assert.match(app,/current:function\(\)\{return S\.accountEpoch===accountEpoch&&S\.route==='player'/);
 });
 
 
 test('preview stop retains its session key after timeout and runs only latest intent',()=>{
- const start=app.indexOf('function pendingPreviewStop('),end=app.indexOf('\nfunction beginPreview(',start);
- assert.ok(start>=0&&end>start);
- const S={accountEpoch:1},calls=[],timers=[],results=[];
- const wait=vm.runInNewContext(app.slice(start,end)+';waitForPreviewStop',{
-  S,api(method,path,body,cb){calls.push({path,cb})},
-  setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){}
- });
- wait('live/7/ts/0/sid-abc',ok=>results.push(['first',ok]));
- wait(null,ok=>results.push(['latest',ok]));
- assert.equal(calls.length,1);
- timers[0]();assert.deepEqual(results,[['latest',false]]);
- assert.ok(S.previewStopRecord);
- calls[0].cb(200);assert.ok(S.previewStopRecord);
- wait(null,ok=>results.push(['retry',ok]));
- assert.equal(calls[1].path,calls[0].path);
- calls[1].cb(404);
- assert.equal(S.previewStopRecord,null);
- assert.deepEqual(results,[['latest',false],['retry',true]]);
-});
-test('preview stop from a previous account cannot start playback in a new account',()=>{
- const start=app.indexOf('function pendingPreviewStop('),end=app.indexOf('\nfunction beginPreview(',start);
+ const start=app.indexOf('function markPreviewRetiring('),end=app.indexOf('function beginPreview(',start);
  const S={accountEpoch:1},calls=[],results=[];
- const wait=vm.runInNewContext(app.slice(start,end)+';waitForPreviewStop',{
-  S,api(m,p,b,cb){calls.push(cb)},setTimeout(){return 1},clearTimeout(){}
- });
- wait('old',ok=>results.push(ok));S.accountEpoch++;
- wait('new',ok=>results.push(ok));calls[0](200);
- assert.equal(S.previewStopRecord.key,'new');assert.equal(results.length,0);
- calls[1](200);assert.deepEqual(results,[true]);
+ const controls=vm.runInNewContext(app.slice(start,end)+';({mark:markPreviewRetiring,retry:retryRetiredPreview})',{S,document:{getElementById(){return null}},api(method,path,body,cb){calls.push({path,cb})}});
+ controls.mark('live/7/ts/0/sid-abc');controls.retry(()=>results.push('first'));controls.retry(()=>results.push('latest'));
+ assert.equal(calls.length,1);calls[0].cb(0);assert.ok(S.retiredPreview);assert.equal(results.length,0);
+ controls.retry(()=>results.push('retry'));assert.equal(calls[1].path,calls[0].path);
+ calls[1].cb(404);assert.equal(S.retiredPreview,null);assert.deepEqual(results,['retry']);
+ assert.match(app,/xhr\.timeout=mediaStop\?6500:40000/);
 });
+
+
+test('preview stop from a previous account cannot start playback in a new account',()=>{
+ const start=app.indexOf('function markPreviewRetiring('),end=app.indexOf('function beginPreview(',start);
+ const S={accountEpoch:1},calls=[],results=[];
+ const controls=vm.runInNewContext(app.slice(start,end)+';({mark:markPreviewRetiring,retry:retryRetiredPreview})',{S,document:{getElementById(){return null}},api(m,p,b,cb){calls.push(cb)}});
+ controls.mark('old');controls.retry(()=>results.push('old'));S.accountEpoch++;
+ controls.mark('new');controls.retry(()=>results.push('new'));calls[0](200);
+ assert.equal(S.retiredPreview.key,'new');assert.equal(results.length,0);
+ calls[1](200);assert.deepEqual(results,['new']);
+});
+
 
 test('external buffer budget follows low-memory television policy without forcing worker',()=>{
  const source=readFileSync(new URL('../playlist-preview.js',import.meta.url),'utf8');
@@ -365,23 +354,14 @@ test('external buffer budget follows low-memory television policy without forcin
 });
 test('preview automatic recovery waits for acknowledged teardown and ignores obsolete selection',()=>{
  const start=app.indexOf('function playHls('),end=app.indexOf(' var player=S.playerView;',start);
- assert.ok(start>=0&&end>start);
- const S={accountEpoch:1,route:'live',userVerified:true,selected:'7',play:{preview:true,hlsKey:'old'}};
+ const S={accountEpoch:1,route:'live',userVerified:true,selected:'7',retiredPreview:{}};
  const calls=[],starts=[],video={isConnected:true},box={};
- let pending=null;
  const run=vm.runInNewContext(app.slice(start,end)+' starts.push(id); };playHls',{
-  S,starts,document:{hidden:false},navigator:{onLine:true},
-  pendingPreviewStop(){return pending},
-  stopPlayback(){S.play=null},
-  waitForPreviewStop(key,cb){pending=key||pending;calls.push({key:pending,cb})}
+  S,starts,document:{hidden:false},navigator:{onLine:true},retryRetiredPreview(cb){calls.push(cb);return true}
  });
- run(video,'live','7','ts',0,box,true,1);
- assert.equal(starts.length,0);assert.equal(calls[0].key,'old');
- calls[0].cb(false);assert.equal(starts.length,0);
- run(video,'live','7','ts',0,box,true,1);S.selected='8';
- pending=null;calls[1].cb(true);assert.equal(starts.length,0);
- S.play={preview:true,hlsKey:'second'};
- run(video,'live','8','ts',0,box,true,1);pending=null;calls[2].cb(true);assert.deepEqual(starts,['8']);
+ run(video,'live','7','ts',0,box,true,1);assert.equal(starts.length,0);assert.equal(calls.length,1);
+ S.selected='8';S.retiredPreview=null;calls[0]();assert.equal(starts.length,0);
+ S.retiredPreview={};run(video,'live','8','ts',0,box,true,1);S.retiredPreview=null;calls[1]();assert.deepEqual(starts,['8']);
 });
 
 
