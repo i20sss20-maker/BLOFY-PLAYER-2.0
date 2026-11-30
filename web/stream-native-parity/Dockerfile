@@ -1,4 +1,6 @@
 FROM oven/bun:1-debian
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json /app/package.json
 RUN bun install --production --no-save
@@ -23,6 +25,9 @@ COPY audio-worker.ts /app/
 RUN bun build audio-worker.ts --target=bun --outfile=/tmp/audio-worker-check.js && rm /tmp/audio-worker-check.js
 COPY smart-tv-prepare.mjs /app/
 RUN bun run ./smart-tv-prepare.mjs && bun build app.js --target=browser --outfile=/tmp/smart-tv-syntax-check.js && rm /tmp/smart-tv-syntax-check.js
+COPY smart-media/ /app/smart-media/
+RUN cd /app/smart-media && bun run media-ended-drain-fix.mjs && bun run smart-media-prepare.mjs && bun test qa/live-finished-drain.test.mjs && bun build media-worker.ts --target=bun --outfile=/tmp/smart-media-check.js && rm /tmp/smart-media-check.js
+RUN bun build server.ts --target=bun --outfile=/tmp/smart-web-check.js && rm /tmp/smart-web-check.js
 ENV PORT=8080
 EXPOSE 8080
 USER bun

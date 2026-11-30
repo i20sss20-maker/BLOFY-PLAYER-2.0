@@ -23,6 +23,37 @@ import {createCatalogFlights} from './catalog-flights.mjs';
 import {audioWorkerHost} from './audio-worker-policy.mjs';
 import {createAdmission,readBoundedJson,sessionFailure,createPlaybackMetrics} from './web-security-controls.mjs';
 const SMART_SERVER_CAPTIONS=Bun.env.BLOFY_QA_SMART_SERVER_CAPTIONS==='1';
+const SMART_MEDIA_HOST='http://127.0.0.1:8081';
+let smartMediaChild=null,smartMediaStart=null,smartMediaReady=false;
+function smartMediaRoute(enabled,ext){return enabled&&ext==='mkv'?'http://127.0.0.1:8081':'http://blofy-stream-web-media.railway.internal:8080'}
+async function ensureSmartMedia(){
+ if(!SMART_SERVER_CAPTIONS)return false;
+ if(smartMediaChild&&smartMediaReady)return true;
+ if(smartMediaStart)return smartMediaStart;
+ smartMediaStart=(async()=>{
+  try{
+   if(!smartMediaChild){
+    const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
+    if(!/^[a-f0-9]{64}$/i.test(secret))return false;
+    const child=Bun.spawn([process.execPath,'run','/app/smart-media/media-worker.ts'],{cwd:'/app/smart-media',env:{PATH:Bun.env.PATH||'/usr/bin:/bin',PORT:'8081',VIDAA_COMPAT_KEY:secret,BLOFY_QA_VOD_SUBTITLE_TEE:'1',BLOFY_WEB_MEDIA_MAX_JOBS:'2',VIDAA_VOD_VIDEO_PROFILE:'1080'},stdin:'ignore',stdout:'inherit',stderr:'inherit'});
+    smartMediaChild=child;
+    const closed=()=>{if(smartMediaChild===child){smartMediaChild=null;smartMediaReady=false}};
+    child.exited.then(closed).catch(closed)
+   }
+   const deadline=Date.now()+12000;
+   while(Date.now()<deadline){
+    if(!smartMediaChild)return false;
+    try{const r=await fetch(SMART_MEDIA_HOST+'/health',{redirect:'manual',signal:AbortSignal.timeout(6000)});const body=await r.json();if(r.ok&&body.ok===true){smartMediaReady=true;return true}}catch{}
+    await new Promise(resolve=>setTimeout(resolve,200))
+   }
+   return false
+  }catch{return false}
+ })();
+ const result=await smartMediaStart;
+ smartMediaStart=null;return result
+}
+process.on('exit',()=>{try{smartMediaChild?.kill()}catch{}});
+
 const HTML=(await Bun.file(new URL('./index.html',import.meta.url)).text()).replace('data-blofy-edition="smart-tv"','data-blofy-edition="smart-tv" data-smart-server-captions="'+(SMART_SERVER_CAPTIONS?'1':'0')+'"')
 const ORIGIN='https://blofyplayer.com';
 const SYNTHETIC_PROJECT=Bun.env.RAILWAY_PROJECT_ID==='9501c37d-dd0c-44b5-90c6-5cb170d4e689';
@@ -531,9 +562,11 @@ if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
  const params=new URLSearchParams();
  if(sid)params.set('sid',sid);
  if(match[6]==='index.m3u8')params.set('at',String(prefetch));
- const target='http://blofy-stream-web-media.railway.internal:8080/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
+ const mediaHost=smartMediaRoute(SMART_SERVER_CAPTIONS,match[3]);
+ if(mediaHost===SMART_MEDIA_HOST&&!await ensureSmartMedia())return json(503,{error:'smart_subtitle_worker_starting'},{'Retry-After':'2'});
+ const target=mediaHost+'/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
  try{
-  const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret,...(SMART_SERVER_CAPTIONS?{'X-Blofy-Smart-Subtitles':'1'}:{})},redirect:'manual',signal:req.signal});
+  const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret,...(mediaHost===SMART_MEDIA_HOST?{'X-Blofy-Smart-Subtitles':'1'}:{})},redirect:'manual',signal:req.signal});
   if(response.status>=300&&response.status<400)return json(502,{error:'vod_worker_redirect_rejected'});
   if(!response.ok){if(response.status===401||response.status===403)console.warn('BLOFY_SMART_VOD_AUTH',{stage:'worker_authorization',status:response.status});let error='vod_unavailable';try{error=(await response.json()).error||error}catch{};return json(response.status,{error},verifiedWorkerRetryHeaders(response.headers))}
   return new Response(response.body,{status:200,headers:noCache({'Content-Type':match[6].endsWith('m3u8')?'application/vnd.apple.mpegurl':(match[6]==='stop'||match[6]==='meta'||match[6].startsWith('subs-'))?'application/json':'video/mp2t','Accept-Ranges':'none'})})
