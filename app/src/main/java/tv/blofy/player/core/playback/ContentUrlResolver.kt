@@ -181,7 +181,8 @@ object ContentUrlResolver {
     }
 
     fun alternateLiveFormat(url: String, profile: ProviderProfile): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN || profile.providerKind != ProviderKind.XTREAM) return null
+        if (profile.providerKind != ProviderKind.XTREAM) return null
+        // BLOFY code media paths do not match the Xtream /live/user/pass/id shape below.
 
         val suffixStart = listOf(url.indexOf('?'), url.indexOf('#'))
             .filter { it >= 0 }
