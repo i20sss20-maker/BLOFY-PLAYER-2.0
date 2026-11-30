@@ -2704,6 +2704,14 @@ function playDirectMpegts(video,id,statusElement,recoveryAttempt){
     if(state.revealControls)state.revealControls()
    };
    video.onerror=function(){fallback('رفض المتصفح ترميز البث المباشر؛ جار تجربة HLS.')};
+   // A live HTTP body can end cleanly after headers were accepted. Let the
+   // buffered picture drain, then use the existing owned, paced retry path.
+   // stopPlayback removes this listener before another channel is opened.
+   record.cleanEndListener=function(){
+    if(!alive()||!video.ended||record.reconnecting||record.fallback)return;
+    retryDirect(false)
+   };
+   video.addEventListener('ended',record.cleanEndListener);
    video.onwaiting=video.onstalled=function(){
     if(!alive()||video.paused||record.fallback||document.hidden||navigator.onLine===false||state.userPaused||record.autoplayBlocked)return;
     var last=Number(video.currentTime)||0;
