@@ -5,7 +5,7 @@ import net from 'node:net';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { STREAM_56_APK, STREAM_56_BYTES, STREAM_56_SHA256, STREAM_5601_APK, STREAM_5601_BYTES, STREAM_5601_SHA256, STREAM_5602_APK, STREAM_5602_BYTES, STREAM_5602_SHA256 } from './stream-upload-oidc.mjs';
+import { STREAM_56_APK, STREAM_56_BYTES, STREAM_56_SHA256, STREAM_5601_APK, STREAM_5601_BYTES, STREAM_5601_SHA256, STREAM_5602_APK, STREAM_5602_BYTES, STREAM_5602_SHA256, STREAM_5605_APK, STREAM_5605_BYTES, STREAM_5605_SHA256 } from './stream-upload-oidc.mjs';
 import { ensureDownloadMetrics, recordCompletedDownload } from './download-metrics.mjs';
 
 const { Pool } = pg;
@@ -24,6 +24,7 @@ const CATEGORIES = new Set(['media', 'files', 'downloads', 'launcher', 'screensa
 const MODES = new Set(['official', 'direct']);
 // Version 7 inserts the independent BLOFY STREAM app into already-seeded production databases.
 const SEED_VERSION = 21;
+const STREAM_5605_PROMOTION_SEED_VERSION = 22;
 
 // Fail closed on a missing or altered signed APK. Never advance the live
 // customer catalog or STREAM updater merely because a seed value changed.
@@ -57,6 +58,17 @@ async function signedStream5602Available() {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(file)) hash.update(chunk);
     return hash.digest('hex') === STREAM_5602_SHA256;
+  } catch { return false; }
+}
+
+async function signedStream5605Available() {
+  try {
+    const file = '/data/releases/' + STREAM_5605_APK;
+    const info = await stat(file);
+    if (info.size !== STREAM_5605_BYTES) return false;
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    return hash.digest('hex') === STREAM_5605_SHA256;
   } catch { return false; }
 }
 
@@ -1259,6 +1271,32 @@ export async function initAppLibrary() {
       await client.query('update blofy_app_catalog_meta set seed_version=$1 where id=1', [SEED_VERSION]);
     } else {
       for (const seed of DEFAULT_APPS) await insertSeed(client, cleanApp(seed));
+    }
+    // Promote only the exact currently published STREAM 56.0.2 row. A failed
+    // file check leaves its download and updater intact; retry on next startup.
+    // Never touch PLAYER, customer activation records or manually changed rows.
+    const stream5605From = await client.query(
+      "select slug from blofy_app_catalog where slug='blofy-stream' and version='56.0.2' and download_url=$1 and download_mode='direct' and enabled=true",
+      ['https://updates.blofyplayer.com/files/releases/' + STREAM_5602_APK]
+    );
+    if (version < STREAM_5605_PROMOTION_SEED_VERSION && stream5605From.rowCount && await signedStream5605Available()) {
+      const promoted = await client.query(
+        `update blofy_app_catalog
+         set previous_version=version, previous_download_url=download_url,
+             previous_apk_size_bytes=apk_size_bytes, previous_saved_at=now(),
+             version=$2, download_url=$3, apk_size_bytes=$4,
+             description=$5, version_updated_at=now(), updated_at=now()
+         where slug=$1 and version='56.0.2' and download_url=$6
+           and download_mode='direct' and enabled=true`,
+        ['blofy-stream', '56.0.5', 'https://updates.blofyplayer.com/files/releases/' + STREAM_5605_APK,
+         STREAM_5605_BYTES, 'BLOFY STREAM 56.0.5 — تحسين استعادة الاتصال وتشغيل الفيديو وإدارة المصادر. يحافظ على كود التفعيل والمكتبة والمفضلة.',
+         'https://updates.blofyplayer.com/files/releases/' + STREAM_5602_APK]
+      );
+      if (promoted.rowCount) {
+        await client.query("delete from blofy_app_health where slug='blofy-stream'");
+        await client.query('update blofy_app_catalog_meta set seed_version=$1 where id=1', [STREAM_5605_PROMOTION_SEED_VERSION]);
+        console.log('STREAM_5605_PROMOTED');
+      }
     }
     for (const variant of DEFAULT_VARIANTS) await insertVariantSeed(client, variant);
     await client.query('COMMIT');
