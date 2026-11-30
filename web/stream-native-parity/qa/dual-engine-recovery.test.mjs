@@ -34,7 +34,7 @@ test('desktop browsers remux in a worker; old TV engines retain main-thread comp
 });
 test('HLS+VOD use the same safe remux-worker policy, live starts closer without rate changing pitch',()=>{
  assert.equal((app.match(/enableWorker:hlsRemuxWorkerSupported\(\)/g)||[]).length,3);
- assert.match(app,/liveSyncDurationCount:4,liveMaxLatencyDurationCount:10,maxBufferLength:budget\.forward/);
+ assert.match(app,/liveSyncDurationCount:bufferProfile\.sync,liveMaxLatencyDurationCount:Infinity,maxBufferLength:Math\.min\(bufferProfile\.buffer,budget\.forward\)/);
  assert.match(app,/maxLiveSyncPlaybackRate:1/);
  const vod=app.slice(app.indexOf('function playFullVod('),app.indexOf('function playVodSegments('));
  assert.match(vod,/rec\.retryTimer=setTimeout/);
@@ -83,5 +83,5 @@ test('live HLS buffer budget preserves ordinary forward target and bounds legacy
  assert.equal(budget('Desktop',2).forward,28);
  assert.equal(budget('Desktop',undefined).forward,35);
  assert.equal(budget('Android 14',8).bytes,32*1024*1024);
- assert.match(app,/maxMaxBufferLength:budget\.forward,maxBufferSize:budget\.bytes,backBufferLength:budget\.back/);
+ assert.match(app,/maxMaxBufferLength:Math\.min\(preview\?25:45,budget\.forward\),maxBufferSize:budget\.bytes,backBufferLength:Math\.min\(preview\?8:15,budget\.back\)/);
 });
