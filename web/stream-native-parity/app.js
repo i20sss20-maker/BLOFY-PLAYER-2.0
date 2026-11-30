@@ -4910,7 +4910,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    var newId=itemId(next,'live');
    if(!newId||newId===String(id))return;
    if(state.stopCommentary)state.stopCommentary();
-   closePlayerChoices();
+   if(!choicePanel.hidden)closePlayerChoices();else choiceIntent++;
    subtitleGeneration++;disableSubtitles();
    id=newId;state.id=id;state.name=title(next);state.ready=false;S.selected=id;S.livePreview=null;
    if(state.stats){state.pictureObservationAllowed=false;state.stats.liveEvents=[];state.stats.firstFrameAt=0;state.stats.firstFrameBasis=null;state.stats.openedAt=Date.now();
