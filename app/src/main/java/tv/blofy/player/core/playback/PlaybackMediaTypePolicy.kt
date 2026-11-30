@@ -4,7 +4,6 @@ import tv.blofy.player.core.provider.LiveFormat
 
 internal object PlaybackMediaTypePolicy {
     fun shouldHintHls(contentKind: String, configuredFormat: LiveFormat, url: String): Boolean {
-        if (contentKind != "live" && contentKind != "live_preview") return false
         val suffixStart = listOf(url.indexOf('?'), url.indexOf('#'))
             .filter { it >= 0 }
             .minOrNull() ?: url.length
@@ -12,7 +11,7 @@ internal object PlaybackMediaTypePolicy {
         return when {
             path.endsWith(".m3u8", ignoreCase = true) -> true
             path.endsWith(".ts", ignoreCase = true) -> false
-            else -> configuredFormat == LiveFormat.HLS
+            else -> (contentKind == "live" || contentKind == "live_preview") && configuredFormat == LiveFormat.HLS
         }
     }
 }
