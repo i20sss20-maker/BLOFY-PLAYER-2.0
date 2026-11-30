@@ -117,3 +117,26 @@ test('an obsolete preview audio rejection cannot undo a newer intent or playback
  toggle();toggle();state.accountEpoch++;rejects[3]();
  assert.equal(state.previewAudioEnabled,true);
 });
+
+
+test('preview starts only for the current focused channel after a short settling interval',()=>{
+ const start=app.indexOf("   channelList.addEventListener('focusin'"),end=app.indexOf('\n }else{',start);
+ assert.ok(start>=0&&end>start);
+ // Extract the two focus listeners, not the surrounding catalog rendering.
+ const finish=app.indexOf('\n  }',start);
+ const handlers={},timers=[],selected=[];
+ const state={route:'live',accountEpoch:1,selected:'old'};
+ const list={isConnected:true,contains:()=>true,addEventListener:(type,fn)=>handlers[type]=fn};
+ const document={activeElement:null};
+ const channel=(id)=>({getAttribute:()=>id,closest(){return this}});
+ const a=channel('a'),b=channel('b');
+ vm.runInNewContext(app.slice(start,finish),{S:state,document,channelList:list,
+  setTimeout(fn,ms){timers.push({fn,ms});return timers.length},
+  clearTimeout(){},selectChannel(id,activate){selected.push([id,activate])}
+ });
+ document.activeElement=a;handlers.focusin({target:a});
+ assert.equal(timers[0].ms,250);
+ document.activeElement=b;timers[0].fn();assert.equal(selected.length,0);
+ handlers.focusin({target:b});timers[1].fn();assert.deepEqual(selected,[['b',true]]);
+ handlers.focusin({target:b});state.accountEpoch++;timers[2].fn();assert.equal(selected.length,1);
+});
