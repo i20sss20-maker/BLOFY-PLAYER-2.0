@@ -42,7 +42,7 @@ class PlaylistManager(
         onProgress: suspend (PlaylistSyncProgress) -> Unit = {}
     ): PlaylistSyncResult {
         require(provider.providerType.equals("xtream", true)) { "Xtream provider required" }
-        require((BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST) ||
+        require((BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST && provider.username.isEmpty() && provider.password.isEmpty()) ||
             (provider.username.isNotBlank() && provider.password.isNotBlank())) {
             "Xtream credentials required"
         }
@@ -540,7 +540,7 @@ class PlaylistManager(
     private fun actionUrl(provider: ProviderEntity, action: String, extra: Map<String, String> = emptyMap()): String {
         val base = provider.baseUrl.trim().trimEnd('/')
         val tail = extra.entries.joinToString("") { "&${enc(it.key)}=${enc(it.value)}" }
-        if (BuildConfig.CODE_ONLY_LOGIN && base==StreamCodeSession.HOST)
+        if (BuildConfig.CODE_ONLY_LOGIN && base==StreamCodeSession.HOST && provider.username.isEmpty() && provider.password.isEmpty())
             return "$base/player_api.php?action=${enc(action)}$tail"
         return "$base/player_api.php?username=${enc(provider.username)}&password=${enc(provider.password)}&action=${enc(action)}$tail"
     }
