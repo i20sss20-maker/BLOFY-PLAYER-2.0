@@ -44,3 +44,20 @@ test('approved Y host accepts standard HTTPS port and both login modes; legacy X
  }
  for(const host of ['https://y.blofyplayer.com.evil.test','https://y.blofyplayer.com:8443','http://y.blofyplayer.com','https://y.blofyplayer.com@evil.test'])assert.throws(()=>normalizeDirectEntry({mode:'xtream',host,username:'u',password:'p'}));
 });
+
+
+import {selectedExternalOrigin,approvedXtreamPlaylistUrl,loadApprovedM3u} from '../approved-m3u-loader.mjs';
+test('user-selected public external origin is independent of BLOFY host and credentials',async()=>{
+ const origin=selectedExternalOrigin('https://provider.example.com:8443/get.php?username=u&password=p');
+ assert.equal(origin,'https://provider.example.com:8443');
+ const url=approvedXtreamPlaylistUrl({host:origin,username:'user&x',password:'p+q'},[origin]);
+ assert.equal(new URL(url).searchParams.get('username'),'user&x');
+ assert.equal(new URL(url).searchParams.get('password'),'p+q');
+ let calls=0;
+ const result=await loadApprovedM3u(url,{approvedOrigins:[origin],fetchImpl:async(target,opts)=>{
+  calls++;assert.equal(new URL(target).origin,origin);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
+  return new Response('#EXTM3U\n#EXTINF:-1,External channel\n'+origin+'/live/user/pass/7.m3u8\n')
+ }});
+ assert.equal(calls,1);assert.equal(result.items[0].url,origin+'/live/user/pass/7.m3u8');
+ for(const raw of ['http://provider.example.com','https://127.0.0.1','https://[::1]','https://metadata.internal','https://user:pass@provider.example.com','https://localhost','https://provider.example.com/#x'])assert.throws(()=>selectedExternalOrigin(raw));
+});
