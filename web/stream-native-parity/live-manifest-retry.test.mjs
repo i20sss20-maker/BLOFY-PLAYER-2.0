@@ -355,3 +355,15 @@ test('VOD recovery schedules one cancellable retry and defers while paused or of
   active=false;scheduled.fn();assert.equal(opens,1);
  }
 });
+
+test('terminal preview retires only its current viewer and never touches full-screen playback',()=>{
+ const a=app.indexOf(' function finishFailedPreview('),b=app.indexOf(' function recoverConnection(',a);
+ assert.ok(a>=0&&b>a);
+ for(const [preview,current,expected] of [[true,true,['status','stop']],[true,false,[]],[false,true,[]]]){
+  const calls=[];
+  const finish=new Function('preview','alive','status','stopPlayback',app.slice(a,b)+';return finishFailedPreview')(
+   preview,()=>current,()=>calls.push('status'),send=>{assert.equal(send,true);calls.push('stop')});
+  finish('fixture');assert.deepEqual(calls,expected);
+ }
+ assert.equal((app.match(/finishFailedPreview\('/g)||[]).length,5);
+});
