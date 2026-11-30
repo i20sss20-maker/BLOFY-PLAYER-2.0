@@ -131,7 +131,7 @@ jobs:
         env:
           BLOFY_EXPECTED_PLAY_VERSION_CODE: "2000088"
         run: python3 tools/verify_play_2000073.py
-      - name: Verify STREAM 56.0.5 QA identity and retained manifest routes
+      - name: Verify STREAM 56.0.5 QA identity and website manifest routes
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qa/web-direct-live-eof-20261130' && github.base_ref == 'qa/web-5605-integrated-20261130'
         run: python3 tools/verify_play_2000073.py --stream-5605-qa
       - name: Test and build isolated STREAM 56.0.5 QA package
@@ -148,6 +148,10 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/stream-qa-badging.txt"
           grep -Fq "name='tv.blofy.player.v2.stream.qa' versionCode='2000120' versionName='2.0.0-rc07.56.0.5-STREAM-QA'" "$RUNNER_TEMP/stream-qa-badging.txt"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/stream-qa-manifest.txt"
+          for route in AiChatActivity DownloadsActivity VlcFallbackActivity SectionSearchActivity; do
+            grep -Fq "$route" "$RUNNER_TEMP/stream-qa-manifest.txt"
+          done
       - name: Test lint and assemble
         shell: bash
         run: |
