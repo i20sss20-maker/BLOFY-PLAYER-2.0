@@ -462,7 +462,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 !CatalogSyncState.isReady(applicationContext, providerId) || !dao.hasStreamsForProvider(providerId)
             }
         }
-        val pendingSource = if (firstLoad) null else withContext(Dispatchers.IO) {
+        val pendingSource = if (firstLoad || BuildConfig.CODE_ONLY_LOGIN) null else withContext(Dispatchers.IO) {
             PortalPlaylistClient.pendingSource(applicationContext, dao, providerId)
         }
         val source = pendingSource ?: target
