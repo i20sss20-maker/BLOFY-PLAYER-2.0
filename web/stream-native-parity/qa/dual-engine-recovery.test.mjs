@@ -11,7 +11,7 @@ function extract(name,next){
  return app.slice(a,b)
 }
 test('HLS transient network recoveries are bounded and spaced (Wi-Fi recovery no tight source storm)',()=>{
- const fn=runInNewContext(extract('liveTransientRetryMs','liveHlsBufferBudget')+';liveTransientRetryMs');
+ const fn=runInNewContext(extract('liveTransientRetryMs','liveHlsBufferBudget')+ '\n;liveTransientRetryMs');
  assert.deepEqual([fn(1),fn(2),fn(3),fn(4)], [950,1800,3600,3600]);
  assert.ok(fn(-4)>=950);
  const live=app.slice(app.indexOf('function playHls('),app.indexOf('\nfunction durationSeconds(',app.indexOf('function playHls(')));
@@ -59,7 +59,10 @@ test('explicit direct MPEGTS uses first-party auth stream only after old HLS STO
  assert.match(server,/p==='\/vendor\/mpegts\.js'/);
  assert.match(server,/p\.indexOf\('\/api\/media\/'\)===0/);
  assert.match(docker,/bun install --production/);
- assert.match(app,/id="player-direct-ts"/);
+ // The deployed baseline removed the direct-TS button; retain the
+ // dormant compatibility handler without reintroducing a UI feature.
+ assert.match(app,/getElementById\('player-direct-ts'\)/);
+ assert.doesNotMatch(app,/id="player-direct-ts"/);
  assert.doesNotMatch(m,/https?:\/\//);
 });
 test('direct mode can be switched back to HLS without touching other live-viewer sessions',()=>{
