@@ -37,8 +37,16 @@ object XtreamMetadataFallback {
         if (!provider.providerType.equals("xtream", true) || stream.remoteId.isBlank()) return null
         val url = runCatching {
             (provider.baseUrl.trim().trimEnd('/') + "/player_api.php").toHttpUrl().newBuilder()
-                .addQueryParameter("username", provider.username)
-                .addQueryParameter("password", provider.password)
+                .apply {
+                    val codeSource = tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN &&
+                        provider.id == tv.blofy.player.core.identity.StreamCodeSession.providerId &&
+                        provider.baseUrl.trimEnd('/') == tv.blofy.player.core.identity.StreamCodeSession.HOST &&
+                        provider.username.isEmpty() && provider.password.isEmpty()
+                    if (!codeSource) {
+                        addQueryParameter("username", provider.username)
+                        addQueryParameter("password", provider.password)
+                    }
+                }
                 .addQueryParameter("action", action)
                 .addQueryParameter(idKey, stream.remoteId)
                 .build().toString()
