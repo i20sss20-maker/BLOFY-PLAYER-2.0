@@ -311,6 +311,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                     ))
                     dao.disableAllProviders()
                     dao.activateProvider(StreamCodeSession.providerId)
+                    tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
                     StreamCodeSession.save(applicationContext,result.accessToken,
                         result.activatedAt,result.expiresAt)
                     CatalogSyncState.markPending(applicationContext,StreamCodeSession.providerId)
@@ -365,6 +366,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         withContext(Dispatchers.IO) {
                             dao.disableAllProviders()
                             dao.activateProvider(StreamCodeSession.providerId)
+                            tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
                         }
                         val ready=withContext(Dispatchers.IO) {
                             CatalogSyncState.isReady(applicationContext,StreamCodeSession.providerId) &&
