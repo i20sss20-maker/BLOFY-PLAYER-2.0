@@ -2083,10 +2083,10 @@ function installedNativeHlsPreferred(installed,ua,video){
 }
 function appleMobileNativeHls(ua,touchPoints,video){return !!(appleTouchBrowser(ua,touchPoints)&&video&&video.canPlayType&&video.canPlayType('application/vnd.apple.mpegurl'))}
 function shouldUseNativeHls(video){
- // Prefer native Apple HLS initially, but honor a requested MSE recovery
- // only on devices that actually expose MSE.
- if(S.preferMseHls&&window.MediaSource&&window.MediaSource.isTypeSupported)return false;
+ // Apple touch browsers use native HLS even after a prior TV/desktop
+ // MSE preference. MediaSource presence alone does not prove Apple playback.
  if(appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video))return true;
+ if(S.preferMseHls&&window.MediaSource&&window.MediaSource.isTypeSupported)return false;
  if(!video||!video.canPlayType||!video.canPlayType('application/vnd.apple.mpegurl'))return false;
  // Chrome and Edge sometimes report "maybe" here yet fail to decode MPEG-TS
  // with MEDIA_ERR_SRC_NOT_SUPPORTED (4). Use Hls.js/MSE on these browsers.

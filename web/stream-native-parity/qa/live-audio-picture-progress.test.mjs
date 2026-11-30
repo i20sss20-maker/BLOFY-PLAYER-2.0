@@ -257,7 +257,8 @@ test('Apple touch browsers including standalone iPad prefer native supported HLS
  navigator.userAgent='Mozilla/5.0 Chrome/130 Safari/537';navigator.maxTouchPoints=0;assert.equal(run(video),false);
  assert.equal(run({canPlayType(){return ''}}),false);
  navigator.userAgent='Mozilla/5.0 (iPad)';navigator.maxTouchPoints=5;
- S.preferMseHls=true;assert.equal(run(video),false);
+ S.preferMseHls=true;assert.equal(run(video),true);
+ navigator.userAgent='Mozilla/5.0 VIDAA';navigator.maxTouchPoints=0;assert.equal(run(video),false);
 });
 
 
