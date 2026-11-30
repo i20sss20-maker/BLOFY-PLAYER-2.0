@@ -1,0 +1,39 @@
+name: Verify published STREAM 56.0.5 customer endpoints
+on:
+  push:
+    branches: [qa/stream-5605-live-readback-20261130]
+    paths: ['.github/workflows/verify-stream-5605-live.yml']
+permissions:
+  contents: read
+jobs:
+  live-readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify website, exact customer update and isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          base='https://updates.blofyplayer.com'
+          ready=0
+          for attempt in $(seq 1 12); do
+            if curl -fsS -m 20 "$base/stream/release.json" -o "$RUNNER_TEMP/feed.json" && jq -e '.release.app.versionCode==2000120 and .release.app.versionName=="2.0.0-rc07.56.0.5-STREAM" and .release.app.packageName=="tv.blofy.player.v2.stream" and .release.app.sha256=="2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5" and .release.app.apkSizeBytes==135802180 and .release.app.downloadUrl=="https://updates.blofyplayer.com/d/blofy-stream"' "$RUNNER_TEMP/feed.json" >/dev/null; then
+              ready=1; break
+            fi
+            sleep 10
+          done
+          test "$ready" = 1
+          curl -fsSI -m 60 "$base/d/blofy-stream" > "$RUNNER_TEMP/apk-head"
+          grep -iq '^content-length: 135802180' "$RUNNER_TEMP/apk-head"
+          grep -iq '^content-type: application/vnd.android.package-archive' "$RUNNER_TEMP/apk-head"
+          curl -fsSL -m 180 "$base/d/blofy-stream" -o "$RUNNER_TEMP/stream.apk"
+          test "$(sha256sum "$RUNNER_TEMP/stream.apk" | awk '{print $1}')" = '2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5'
+          curl -fsS -m 20 "$base/release.json" | jq -e '.release.app.downloadUrl!="https://updates.blofyplayer.com/d/blofy-stream" and .release.app.packageName!="tv.blofy.player.v2.stream"'
+          curl -fsS -m 20 "$base/downloads" -o "$RUNNER_TEMP/site.html"
+          grep -Fq '56.0.5' "$RUNNER_TEMP/site.html"
+          curl -fsS -m 20 'https://tv.blofyplayer.com/health' | jq -e '.ok==true and .ready==true and .app=="blofy-stream-web"'
+          curl -fsS -m 20 'https://tv.blofyplayer.com/' -o "$RUNNER_TEMP/web.html"
+          test -s "$RUNNER_TEMP/web.html"
+          echo 'STREAM_5605_CUSTOMER_FEED_AND_APK=PASS'
+          echo 'STREAM_WEB_PUBLIC_HEALTH=PASS'
+          echo 'PLAYER_FEED_ISOLATION=PASS'
