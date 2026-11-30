@@ -2055,7 +2055,10 @@ function stopPlayback(sendStop){
  }catch(e){}
  if(old.engine){try{old.engine.destroy()}catch(e){}}
  try{if(old.video){old.video.pause();old.video.removeAttribute('src');old.video.load()}}catch(e){}
- if(sendStop!==false&&(old.hlsKey||old.stopUrl))api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
+ if(sendStop!==false&&(old.hlsKey||old.stopUrl)){
+  if(old.preview&&old.hlsKey&&!pendingPreviewStop())waitForPreviewStop(old.hlsKey,function(){});
+  else api('POST',old.stopUrl||'/api/hls/'+old.hlsKey+'/stop',{},function(){})
+ }
 }
 function cleanupPlayer(){
  if(S.playerView){
@@ -3385,6 +3388,7 @@ function playerControl(id,icon,label,primary){
 }
 
 function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
+ if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
  var item=findItem(kind,id)||S.item&&S.item.data,ext=String(extension||item&&item.container_extension||(kind==='live'?'ts':'mp4')).toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
  if(['ts','mp4','mkv','avi','mov'].indexOf(ext)<0)ext=kind==='live'?'ts':'mp4';
  var explicitStart=from!==undefined&&from!==null&&from!=='';var initial=Math.max(0,Number(from)||0),isLive=kind==='live',prior=getResume(kind,id),resume=isLive?0:(explicitStart?initial:(prior&&prior.position||0));
