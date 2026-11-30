@@ -679,6 +679,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
         progressPulseJob?.cancel()
         withContext(Dispatchers.IO) {
             BlofyDatabase.get(applicationContext).dao().activateExistingProvider(providerId)
+            if (BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.core.identity.StreamSourceSelection.rememberCommitted(applicationContext, providerId)
         }
         // The durable worker owns deep metadata/episode/artwork enrichment. It survives process
         // death and resumes from a disk checkpoint without blocking entry into Home.
