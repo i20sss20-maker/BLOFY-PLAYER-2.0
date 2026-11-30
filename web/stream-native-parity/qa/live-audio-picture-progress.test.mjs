@@ -182,8 +182,8 @@ test('late local subtitle load respects a newer off or track choice',()=>{
  const URL={createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}};
  const context={S,state,video,isLive:false,document,window:{FileReader:true,URL},URL,Blob:function(){},root:{appendChild(){}},playerStatus(){},localSubtitleVtt:()=> 'WEBVTT',
   FileReader:function(){reader=this;this.readAsText=()=>{}},};
- const picker=vm.runInNewContext(app.slice(start,end)+';localSubtitlePicker',context);
- picker();input.onchange();reader.onload();assert.equal(track.track.mode,'showing');
- context.subtitleGeneration++;video.textTracks[0].mode='disabled';track.onload();
+ const actions=vm.runInNewContext(app.slice(start,end)+';({picker:localSubtitlePicker,off:function(){subtitleGeneration++;disableSubtitles()}})',context);
+ actions.picker();input.onchange();reader.onload();assert.equal(track.track.mode,'showing');
+ actions.off();track.onload();
  assert.equal(track.track.mode,'disabled');
 });
