@@ -68,7 +68,7 @@ test('provider retry hint accepts only bounded integer seconds from XHR or Fetch
 });
 
 test('live HLS has explicit forward and back buffer caps',()=>{
- assert.match(app,/maxBufferLength:bufferProfile\.buffer,maxMaxBufferLength:preview\?25:45,backBufferLength:preview\?8:15/);
+ assert.match(app,/maxBufferLength:Math\.min\(bufferProfile\.buffer,budget\.forward\),maxMaxBufferLength:Math\.min\(preview\?25:45,budget\.forward\),maxBufferSize:budget\.bytes,backBufferLength:Math\.min\(preview\?8:15,budget\.back\)/);
 });
 
 test('startup recovers when decoder stays paused but no user gesture is required',()=>{
