@@ -227,14 +227,15 @@ function login(message){
  '<input class="input" id="activation-code" placeholder="•••• ••••" maxlength="24" inputmode="numeric" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr">'+
  '</div><div id="login-direct-fields" hidden></div><button class="btn native-login-submit" id="redeem" type="submit">ابدأ المشاهدة</button></form><div class="login-status" id="login-status" role="status" aria-live="polite">'+esc(message||'أدخل كود اشتراكك')+'</div>'+
  '<div id="saved-login-slots" hidden></div><p class="native-login-secure">اتصال آمن بحسابك</p><p class="native-login-unavailable" id="direct-login-notice">دخول اكستريم وM3U غير متاح في الويب بعد.</p><a class="btn secondary" id="external-playlist-entry" href="/playlist-preview" hidden>مصادر Xtream وM3U الخارجية</a></div></div>';
- var form=document.getElementById('stream-login-form'),mode='code',directReady=false;
+ var form=document.getElementById('stream-login-form'),mode='code',directReady=false,externalReady=false;
  var codeFields=document.getElementById('login-code-fields'),directFields=document.getElementById('login-direct-fields'),notice=document.getElementById('direct-login-notice');
  var modes={code:document.getElementById('login-mode-code'),xtream:document.getElementById('login-mode-xtream'),m3u:document.getElementById('login-mode-m3u')};
  function updateModeButtons(busy){
-  Object.keys(modes).forEach(function(k){modes[k].disabled=!!busy||(k!=='code'&&!directReady);modes[k].setAttribute('aria-pressed',String(k===mode));modes[k].classList.toggle('active',k===mode)})
+  Object.keys(modes).forEach(function(k){modes[k].disabled=!!busy||(k!=='code'&&!directReady&&!externalReady);modes[k].setAttribute('aria-pressed',String(k===mode));modes[k].classList.toggle('active',k===mode)})
  }
  function selectMode(k){
   if(!modes[k]||modes[k].disabled||document.getElementById('redeem').disabled)return;
+  if(k!=='code'&&externalReady&&!directReady){window.location.href='/playlist-preview?mode='+k;return}
   mode=k;codeFields.hidden=k!=='code';directFields.hidden=k==='code';
   directFields.innerHTML=k==='xtream'?'<label class="native-login-title" for="provider-host">الهوست</label><input class="input" id="provider-host" value="https://y.blofyplayer.com:443" type="url" maxlength="512" dir="ltr" autocomplete="off" spellcheck="false"><label class="native-login-title" for="provider-username">اسم المستخدم</label><input class="input" id="provider-username" maxlength="256" dir="ltr" autocomplete="off" spellcheck="false"><label class="native-login-title" for="provider-password">كلمة المرور</label><input class="input" type="password" id="provider-password" maxlength="256" dir="ltr" autocomplete="off">':k==='m3u'?'<label class="native-login-title" for="provider-url">رابط M3U الخاص ببلوفي</label><input class="input" id="provider-url" type="password" maxlength="2048" dir="ltr" autocomplete="off" spellcheck="false" placeholder="https://y.blofyplayer.com:443/get.php?...">':'';
   updateModeButtons(false);setStatus(k==='code'?'أدخل كود اشتراكك':'يتطلب اشتراك BLOFY مؤهلًا للدخول المباشر.');
@@ -283,8 +284,8 @@ function login(message){
     }
    })
   }
-  if(st===200&&v.external===true){var external=document.getElementById('external-playlist-entry');if(external)external.hidden=false}
-  if(st===200&&v.direct===true){directReady=true;notice.textContent='دخول اشتراكات BLOFY المؤهلة؛ الروابط الخارجية غير مدعومة هنا.';updateModeButtons(false)}
+  if(st===200&&v.external===true){externalReady=true;var external=document.getElementById('external-playlist-entry');if(external)external.hidden=false;notice.textContent='يمكن الدخول إلى مصادر Xtream وM3U الخارجية.';updateModeButtons(false)}
+  if(st===200&&v.direct===true){directReady=true;notice.textContent=externalReady?'لاشتراكات المزود الخارجي اختر رابط المصادر الخارجية أدناه.':'دخول اشتراكات BLOFY المؤهلة فقط.';updateModeButtons(false)}
  });
  setTimeout(function(){if(S.route==='login'&&mode==='code')(document.getElementById('activation-code')||{focus:function(){}}).focus()},70)
 }
