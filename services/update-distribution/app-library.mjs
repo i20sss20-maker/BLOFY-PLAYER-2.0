@@ -24,6 +24,7 @@ const CATEGORIES = new Set(['media', 'files', 'downloads', 'launcher', 'screensa
 const MODES = new Set(['official', 'direct']);
 // Version 7 inserts the independent BLOFY STREAM app into already-seeded production databases.
 const SEED_VERSION = 21;
+const STREAM_5605_PROMOTION_SEED_VERSION = 22;
 
 // Fail closed on a missing or altered signed APK. Never advance the live
 // customer catalog or STREAM updater merely because a seed value changed.
@@ -1278,7 +1279,7 @@ export async function initAppLibrary() {
       "select slug from blofy_app_catalog where slug='blofy-stream' and version='56.0.2' and download_url=$1 and download_mode='direct' and enabled=true",
       ['https://updates.blofyplayer.com/files/releases/' + STREAM_5602_APK]
     );
-    if (stream5605From.rowCount && await signedStream5605Available()) {
+    if (version < STREAM_5605_PROMOTION_SEED_VERSION && stream5605From.rowCount && await signedStream5605Available()) {
       const promoted = await client.query(
         `update blofy_app_catalog
          set previous_version=version, previous_download_url=download_url,
@@ -1293,6 +1294,7 @@ export async function initAppLibrary() {
       );
       if (promoted.rowCount) {
         await client.query("delete from blofy_app_health where slug='blofy-stream'");
+        await client.query('update blofy_app_catalog_meta set seed_version=$1 where id=1', [STREAM_5605_PROMOTION_SEED_VERSION]);
         console.log('STREAM_5605_PROMOTED');
       }
     }
