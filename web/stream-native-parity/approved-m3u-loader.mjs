@@ -12,24 +12,29 @@ export async function loadApprovedM3u(raw,{approvedOrigins,fetchImpl,signal}={})
  if(signal?.aborted)throw Error('playlist_aborted');
  signal?.addEventListener('abort',abort,{once:true});
  const timer=setTimeout(abort,15000);
- let reader;
+ let reader,res;
+ const checkAbort=()=>{if(controller.signal.aborted)throw Error('playlist_aborted')};
  try{
-  const res=await fetchImpl(url.href,{method:'GET',mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal});
+  res=await fetchImpl(url.href,{method:'GET',mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal});
+  checkAbort();
   if(!res.ok||res.redirected||res.type==='opaque'||(res.url&&res.url!==url.href))throw Error('playlist_response_invalid');
   const max=8*1024*1024,length=res.headers.get('content-length');
   if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max))throw Error('playlist_too_large');
   reader=res.body?.getReader();if(!reader)throw Error('playlist_response_invalid');
   const decoder=new TextDecoder('utf-8',{fatal:true});let bytes=0,text='';
   while(true){
-   const part=await reader.read();if(part.done)break;
+   checkAbort();
+   const part=await reader.read();checkAbort();if(part.done)break;
    bytes+=part.value.byteLength;if(bytes>max)throw Error('playlist_too_large');
    text+=decoder.decode(part.value,{stream:true});
   }
+  checkAbort();
   return parseApprovedM3u(text+decoder.decode(),{baseUrl:url.href,approvedOrigins});
  }finally{
   clearTimeout(timer);signal?.removeEventListener('abort',abort);
+  // Release the response even if validation failed before acquiring a reader.
+  try{void (reader?reader.cancel():res?.body?.cancel())?.catch(()=>{})}catch{}
   controller.abort();
-  try{void reader?.cancel().catch(()=>{})}catch{}
  }
 }
 
