@@ -4504,14 +4504,16 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  choicePanel.id='player-choice-panel';choicePanel.className='native-player-choice-panel';
  choicePanel.hidden=true;choicePanel.setAttribute('role','dialog');choicePanel.setAttribute('aria-modal','true');
  root.appendChild(choicePanel);
- var choiceOrigin=null;
+ var choiceOrigin=null,choiceIntent=0;
  function closePlayerChoices(){
+  choiceIntent++;
   choicePanel.hidden=true;choicePanel.innerHTML='';
   if(choiceOrigin&&choiceOrigin.isConnected)try{choiceOrigin.focus({preventScroll:true})}catch(err){choiceOrigin.focus()}
  }
  state.closePlayerChoices=closePlayerChoices;
  function showPlayerChoices(heading,options,origin){
   if(!options.length){playerStatus('المصدر الحالي لا يتيح خيارات '+heading+' إضافية.');return}
+  choiceIntent++;
   choiceOrigin=origin;
   choicePanel.innerHTML='<div class="native-player-choice-card">'+
    '<div class="native-player-choice-head"><strong>'+esc(heading)+'</strong><button type="button" id="player-choice-close" aria-label="إغلاق">✕</button></div>'+
@@ -4565,7 +4567,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  document.addEventListener('visibilitychange',commentaryVisibility);
  state.stopCommentary=stopCommentary;
  state.disposeCommentary=function(){document.removeEventListener('visibilitychange',commentaryVisibility);clearTimeout(commentaryNoticeTimer);stopCommentary()};
- video.addEventListener('pause',function(){if(document.hidden)suspendCommentary();else stopCommentary()});
+ video.addEventListener('pause',suspendCommentary);
  video.addEventListener('emptied',stopCommentary);
  // Independent live audio cannot safely keep running through a frozen picture.
  video.addEventListener('seeking',stopCommentary);
@@ -4620,10 +4622,10 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  };
  function openCommentaryChoices(origin){
   if(!isLive||S.route!=='player'||S.playerView!==state||document.hidden)return;
-  var epoch=++commentaryEpoch,channel=String(state.id);
+  var epoch=commentaryEpoch,intent=++choiceIntent,channel=String(state.id),account=S.accountEpoch;
   commentaryNotice('جار تحميل المعلقين…');
   api('GET','/api/commentary?channel='+enc(channel),null,function(st,data){
-   if(S.route!=='player'||S.playerView!==state||String(state.id)!==channel||epoch!==commentaryEpoch||document.hidden)return;
+   if(S.route!=='player'||S.playerView!==state||String(state.id)!==channel||epoch!==commentaryEpoch||intent!==choiceIntent||account!==S.accountEpoch||document.hidden)return;
    var list=[{name:'الصوت الأصلي للقناة',selected:!commentary,select:stopCommentary}];
    if(st===200&&data&&Array.isArray(data.tracks))data.tracks.slice(0,64).forEach(function(track){
     if(track&&typeof track.label==='string'&&/^anis-[a-z0-9-]{1,54}$/.test(track.id))list.push({name:track.label,selected:!!commentary&&commentary.id===track.id,select:function(){startCommentary(track)}})
@@ -4677,8 +4679,8 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
     clearLocalSubtitle();disableSubtitles();
     var url=URL.createObjectURL(new Blob([vtt],{type:'text/vtt;charset=utf-8'})),track=document.createElement('track');
     track.kind='subtitles';track.label='ترجمة من الجهاز';track.srclang='ar';track.src=url;
-    localSubtitle={element:track,url:url};var chosen=localSubtitle;
-    track.onload=function(){if(localSubtitle===chosen&&S.playerView===state)try{track.track.mode='showing'}catch(e){}};
+    localSubtitle={element:track,url:url};var chosen=localSubtitle,loadGeneration=subtitleGeneration;
+    track.onload=function(){if(localSubtitle===chosen&&S.playerView===state&&S.route==='player'&&loadGeneration===subtitleGeneration)try{track.track.mode='showing'}catch(e){}};
     track.onerror=function(){if(localSubtitle===chosen){clearLocalSubtitle();playerStatus('تعذر قراءة ملف الترجمة.')}};
     video.appendChild(track);try{track.track.mode='showing'}catch(e){}
    };
@@ -4908,6 +4910,8 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    var newId=itemId(next,'live');
    if(!newId||newId===String(id))return;
    if(state.stopCommentary)state.stopCommentary();
+   closePlayerChoices();
+   subtitleGeneration++;disableSubtitles();
    id=newId;state.id=id;state.name=title(next);state.ready=false;S.selected=id;S.livePreview=null;
    if(state.stats){state.pictureObservationAllowed=false;state.stats.liveEvents=[];state.stats.firstFrameAt=0;state.stats.firstFrameBasis=null;state.stats.openedAt=Date.now();
     // Do not report the previous channel's frozen frames as this channel's QoE.
