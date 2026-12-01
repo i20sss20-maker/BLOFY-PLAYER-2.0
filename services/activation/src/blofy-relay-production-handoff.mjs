@@ -2,7 +2,7 @@ import {createEngineIngressGate} from './blofy-engine-ingress-gate.mjs';
 import {readApprovedEngineSource} from './blofy-engine-schema-preflight.mjs';
 import {createRelayHandoffCoordinator} from './blofy-relay-handoff-coordinator.mjs';
 import {createRelayProviderReleaseObserver} from './blofy-relay-provider-release-observer.mjs';
-import {checkProductionRelayPair} from './xtream-stream-relay-bridge.mjs';
+import {readRelayHandoffHealth} from './xtream-stream-relay-bridge.mjs';
 
 // Internal composition only. No timers, HTTP route, provider call, or DB
 // mutation at import. Never accept coverage/stop assertions from customers.
@@ -12,7 +12,7 @@ export function createProductionRelayHandoff({
  pool,env=process.env,readProviderAccount,verifyCoverage,stopPreviousOwner,
  readApproved=()=>readApprovedEngineSource(pool,env),
  createGate=opts=>createEngineIngressGate(pool,opts),
- readPair=()=>checkProductionRelayPair({env}),clock=Date.now
+ readPair=()=>readRelayHandoffHealth({env}),clock=Date.now
 }={}){
  let runner=null,busy=false;
  const requiredFlags=['BLOFY_ENGINE_LEGACY_INGRESS_GATE','BLOFY_ENGINE_RELAY_HOLDS',
