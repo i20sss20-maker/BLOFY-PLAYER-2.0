@@ -74,7 +74,7 @@ async function remoteRelayRequest(path,{method='GET',body,env=process.env,
   // Safe bounded response parser; never trust arbitrarily large foreign JSON.
   // Portable relays expose bounded per-feed and reconnect diagnostics.
   // A healthy busy relay can exceed 8 KiB; retain a hard health-only cap.
-  const maxBytes=path==='/internal/relay-health'?128*1024:2048;
+  const maxBytes=path.split('?')[0]==='/internal/relay-health'?128*1024:2048;
   if(Number(response.headers.get('content-length')||0)>maxBytes){
     await response.body?.cancel().catch(()=>{});
     throw new Error('stream_bridge_bad_response');
@@ -255,7 +255,9 @@ export async function readRelayHandoffHealth({env=process.env,fetchImpl=fetch}={
  if(env.BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER!=='1'||!Object.values(engines).includes(selected))return {};
  const entries=await Promise.all(Object.entries(engines).map(async ([id,origin])=>{
   try{
-   const report=await remoteRelayRequest('/internal/relay-health',{
+   // Older relays may ignore the summary query and return full health;
+   // retain the existing bounded health parser for rolling compatibility.
+   const report=await remoteRelayRequest('/internal/relay-health?detail=summary',{
     env:{...env,BLOFY_STREAM_RELAY_MEDIA_ORIGIN:origin},fetchImpl});
    if(report?.service!=='BLOFY-STREAM'||report?.role!=='media_plane'||
       report?.ok!==true||typeof report.relayReady!=='boolean')return null;
