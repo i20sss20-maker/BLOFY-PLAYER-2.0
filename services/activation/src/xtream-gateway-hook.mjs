@@ -1,3 +1,4 @@
+import {readRelayHandoffHealth} from './xtream-stream-relay-bridge.mjs';
 import { collectSourceEpisodes, mapSeriesEpisodes, normalizePlayableSeriesInfo } from './xtream-series-resolver.mjs';
 import { databaseOptions } from './database-options.mjs';
 import { safeErrorSummary } from './diagnostics-sanitizer.mjs';
@@ -51,7 +52,7 @@ import {createReadyProofReader} from './blofy-engine-ready-proof-read.mjs';
 import {createLinodeFeedLedger} from './linode-feed-ledger.mjs';
 import {createRelayFenceEndpoint} from './blofy-engine-relay-fence-endpoint.mjs';
 import {createEngineIngressGate} from './blofy-engine-ingress-gate.mjs';
-import {issueV6PrivateViewer,v6ViewerPilotSelected,isV6PrivateViewerTarget} from './blofy-engine-v6-viewer-bridge.mjs';
+import {issueV6PrivateViewer,v6ViewerPilotSelected,selectV6ViewerDelivery,isV6PrivateViewerTarget} from './blofy-engine-v6-viewer-bridge.mjs';
 import {createRelayHoldEndpoint} from './blofy-engine-relay-hold-endpoint.mjs';
 import {createAuthorityReadEndpoint,ensureAuthorityReadSchema} from './blofy-engine-authority-read.mjs';
 import {prepareEngineSchema,resolveApprovedEngineSource,resolveEngineIngressSource} from './blofy-engine-schema-preflight.mjs';
@@ -1524,7 +1525,12 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       })))){
     try{
       if(viewerGone())return;
-      if(v6ViewerPilotSelected(account.id)){
+      const delivery=v6ViewerPilotSelected(account.id)?await selectV6ViewerDelivery({accountId:account.id,sourceId:row.server_id},{
+        readApprovedSource:()=>resolveEngineIngressSource(pool),readOwner:sourceId=>
+          createEngineIngressGate(pool,{sourceId,enabled:true}).readV6OriginOwner(),
+        readHealth:()=>readRelayHandoffHealth()}):'shared';
+      if(viewerGone())return;
+      if(delivery==='edge'){
         const privateViewer=await issueV6PrivateViewer({accountId:account.id,licensedSourceId:row.server_id,
           gatewayId,sourceUrl:upstream.href,approvedProviderRedirect:true,
           providerMaxConcurrentFeeds:authorizedLiveTrialQuota({sourceId:row.server_id,sourceName:row.source_name,
