@@ -246,6 +246,29 @@ export async function checkProductionRelayPair({env=process.env,fetchImpl=fetch}
  }));
  return out;
 }
+// Handoff-specific observation: distinguish an unreachable relay from a
+// misconfigured/auth-denied/malformed response. Unknown observations must
+// break the continuous outage window. No owner or release proof here.
+export async function readRelayHandoffHealth({env=process.env,fetchImpl=fetch}={}){
+ const selected=relayConfiguration(env).origin;
+ const engines={hostbrr:'https://media2.blofyplayer.com',linode:'https://media.blofyplayer.com'};
+ if(env.BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER!=='1'||!Object.values(engines).includes(selected))return {};
+ const entries=await Promise.all(Object.entries(engines).map(async ([id,origin])=>{
+  try{
+   const report=await remoteRelayRequest('/internal/relay-health',{
+    env:{...env,BLOFY_STREAM_RELAY_MEDIA_ORIGIN:origin},fetchImpl});
+   if(report?.service!=='BLOFY-STREAM'||report?.role!=='media_plane'||
+      report?.ok!==true||typeof report.relayReady!=='boolean')return null;
+   return [id,{ok:report.relayReady}];
+  }catch(error){
+   // A network failure is negative reachability evidence, not proof that
+   // the previous engine stopped. Authentication and parse failures remain unknown.
+   return error?.message==='stream_bridge_unreachable'?[id,{ok:false}]:null;
+  }
+ }));
+ return Object.fromEntries(entries.filter(Boolean));
+}
+
 // Reuse the explicit existing operator health flag. No media grants, provider
 // requests, routing mutation or customer data in the periodic signal.
 if(process.env.BLOFY_STREAM_RELAY_PROBE_ON_BOOT==='1'&&
