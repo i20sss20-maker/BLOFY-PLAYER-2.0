@@ -152,3 +152,34 @@ test('real PostgreSQL multi-channel handoff requires all holds closed and exact 
   admin.release();await root.end();
  }
 });
+
+import {ensureV6OriginEpoch} from '../src/blofy-engine-v6-origin-epoch.mjs';
+test('real PostgreSQL V6 generation changes on drain and return to same origin, not ordinary reads', {skip:!url,timeout:30000},async()=>{
+ const u=new URL(url);assert.ok(['127.0.0.1','localhost'].includes(u.hostname));
+ assert.equal(u.pathname,'/blofy_handoff_test');
+ const root=new pg.Pool({connectionString:url,max:2});
+ const sourceId=randomUUID(),schema='v6_'+sourceId.replaceAll('-','');
+ const admin=await root.connect();let isolated;
+ try{
+  await admin.query('CREATE SCHEMA '+schema);
+  isolated=new pg.Pool({connectionString:url,max:3,options:'-c search_path='+schema});
+  await ensureEngineIngressGate(isolated);
+  const gate=createEngineIngressGate(isolated,{sourceId,enabled:true});
+  await gate.initialize();
+  await isolated.query("UPDATE blofy_engine_ingress_gate SET relay_owner='hostbrr' WHERE source_id=$1",[sourceId]);
+  assert.equal((await gate.readV6OriginOwner()).ok,false,'unmigrated schema denies V6');
+  await ensureV6OriginEpoch(isolated);
+  const first=await gate.readV6OriginOwner();
+  assert.equal(first.engineId,'hostbrr');assert.ok(first.epoch>0);
+  await ensureV6OriginEpoch(isolated);
+  assert.equal((await gate.readV6OriginOwner()).epoch,first.epoch);
+  await isolated.query("UPDATE blofy_engine_ingress_gate SET mode='draining',relay_next_owner='linode' WHERE source_id=$1",[sourceId]);
+  assert.equal((await gate.readV6OriginOwner()).ok,false);
+  await isolated.query("UPDATE blofy_engine_ingress_gate SET mode='legacy',relay_next_owner=NULL WHERE source_id=$1",[sourceId]);
+  const second=await gate.readV6OriginOwner();
+  assert.equal(second.engineId,'hostbrr');assert.ok(second.epoch>first.epoch);
+  await isolated.query("UPDATE blofy_engine_ingress_gate SET relay_owner='linode' WHERE source_id=$1",[sourceId]);
+  const third=await gate.readV6OriginOwner();
+  assert.equal(third.engineId,'linode');assert.ok(third.epoch>second.epoch);
+ }finally{await isolated?.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');admin.release();await root.end()}
+});

@@ -78,6 +78,18 @@ export function createEngineIngressGate(pool,{sourceId,enabled=false,expectedRel
   },
   // Persist the intended destination before any drain. Compare-and-set under
   // the shared source lock prevents competing controllers choosing a new owner.
+  // Read-only V6 owner snapshot under the same source lock. No grant to
+  // open upstream: the normal per-owner ingress hold is still required.
+  async readV6OriginOwner(){return tx(async(c,row)=>{
+   const epoch=Number(row?.v6_owner_epoch);
+   if(row?.mode!=='legacy'||!['hostbrr','linode'].includes(row.relay_owner)||
+      row.relay_next_owner||!Number.isSafeInteger(epoch)||epoch<1)
+    return denied('origin_unavailable');
+   const {rows:[t]}=await c.query('SELECT clock_timestamp() AS now');
+   const observedAt=new Date(t?.now).getTime();
+   if(!Number.isSafeInteger(observedAt))return denied('origin_unavailable');
+   return {ok:true,mode:'active',engineId:row.relay_owner,epoch,observedAt};
+  })},
   async readRelayOwnerState(){return tx(async(c,row)=>{
    if(!row)return denied('gate_missing');
    const {rows:[n]}=await c.query('SELECT count(*)::int n FROM blofy_engine_legacy_holds WHERE source_id=$1 AND NOT closed',[sourceId]);

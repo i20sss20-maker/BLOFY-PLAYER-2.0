@@ -25,6 +25,13 @@ export function createRelayFenceEndpoint(pool,env=process.env){
    const sourceId=await resolveEngineIngressSource(pool,env);
    if(!sourceId)return reply(503,{ok:false});
    const gate=createEngineIngressGate(pool,{sourceId,enabled});
+   const v6=req.headers['x-blofy-v6-owner'];
+   if(v6!==undefined){
+    if(v6!=='1'||!owned||!engineId||env.BLOFY_V6_ORIGIN_OWNER_READ!=='1')
+     return reply(403,{ok:false});
+    const state=await gate.readV6OriginOwner();
+    return state?.ok?reply(200,state):reply(503,{ok:false});
+   }
    const r=owned?await gate.readRelayAdmission(engineId):await gate.readMode();
    if(!r?.ok)return reply(503,{ok:false});
    return reply(200,r);
