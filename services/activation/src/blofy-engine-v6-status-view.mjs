@@ -4,7 +4,7 @@ const unit=(value,suffix)=>Number.isSafeInteger(value)&&value>=0?n(value)+' '+su
 const fields=[
  ['القنوات النشطة','edge','activeFeeds'],['المشاهدون','edge','viewers'],
  ['قنوات قيد الإغلاق','edge','retiringFeeds'],['اتصالات المصدر النشطة','source','activeFeeds'],
- ['تحرير المصدر قيد الانتظار','source','pendingSourceHandoffs'],['أخطاء Origin','edge','originFailures'],
+ ['اتصالات المصدر قيد التحرير','source','pendingSourceReleaseSlots'],['المجموع المشغول من سعة المحرك','source','occupiedFeedSlots'],['الحد المحلي للقنوات','source','maxFeeds'],['اتصالات مرخصة محجوزة','source','reservedLicensedFeedSlots'],['إغلاق غير مؤكد في Edge','edge','unconfirmedOriginCleanup'],['أخطاء Origin','edge','originFailures'],
  ['متوسط بدء وصول البث','performance','firstMediaAverageMs','ms'],
  ['أقصى تأخر بدء البث','performance','firstMediaMaxMs','ms'],
  ['انتهاء مهلة بدء البث','performance','firstMediaTimeouts'],
@@ -14,7 +14,7 @@ const fields=[
 function card(id,data){
  const name=id==='hostbrr'?'HostBrr':'Linode';
  const state=!data?.reachable?'غير متاح للفحص':data.enabled?'V6 مفعّل':'V6 غير مفعّل';
- const transport=!data?.reachable?'—':data.transport==='srt_pilot'?'SRT — تجريبي':data.transport==='local_pilot'?'SRT — محلي':'HTTPS';
+ const transport=!data?.reachable||!data.enabled?'—':data.transport==='srt_pilot'?'SRT — تجريبي':data.transport==='local_pilot'?'SRT — محلي':'HTTPS';
  return '<section><h2 dir="ltr">'+name+'</h2><p class="state">'+state+'</p><p>النقل: '+transport+'</p><dl>'+
   fields.map(([label,group,key,suffix])=>'<div><dt>'+label+'</dt><dd dir="ltr">'+
    (suffix?unit(data?.reachable?data?.[group]?.[key]:null,suffix):n(data?.reachable?data?.[group]?.[key]:null))+'</dd></div>').join('')+'</dl></section>';

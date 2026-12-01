@@ -21,3 +21,8 @@ test('V6 central status refuses misidentified engine and does not contact hosts 
  const missing=await readV6EngineStatus({token:'',fetchImpl:async()=>{throw Error('must not fetch')}});
  assert.equal(missing.engines.linode.reason,'unconfigured');
 });
+
+test('V6 status preserves separate source slot counts rather than source scope count',async()=>{
+ const r=await readV6EngineStatus({token:'x'.repeat(40),fetchImpl:async()=>new Response(JSON.stringify({ok:true,enabled:false,sourceCapacity:{activeFeeds:2,pendingSourceHandoffs:1,pendingSourceReleaseSlots:3,occupiedFeedSlots:5,reservedLicensedFeedSlots:5,maxFeeds:8}}))});
+ assert.equal(r.engines.hostbrr.source.pendingSourceReleaseSlots,3);assert.equal(r.engines.hostbrr.source.occupiedFeedSlots,5);assert.equal(r.engines.hostbrr.transport,null);
+});

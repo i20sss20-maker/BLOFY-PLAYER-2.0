@@ -23,10 +23,10 @@ export async function readV6EngineStatus({token=process.env.BLOFY_STREAM_RELAY_S
    if(data?.ok!==true||typeof data.enabled!=='boolean'||data.enabled&&data.runtime?.localEngine!==id)
     return {reachable:false,reason:'invalid_status'};
    const edge=data.runtime?.edge,source=data.sourceCapacity,perf=edge?.performance;
-   return {reachable:true,enabled:data.enabled,edge:keys(edge,['activeFeeds','viewers','retiringFeeds','bufferedBytes','originFailures']),
+   return {reachable:true,enabled:data.enabled,edge:keys(edge,['activeFeeds','viewers','retiringFeeds','bufferedBytes','originFailures','unconfirmedOriginCleanup']),
     performance:keys(perf,['firstMediaSamples','firstMediaAverageMs','firstMediaMaxMs','firstMediaTimeouts','idleTimeouts','mediaBytes','viewerBytesQueued','peakViewers','peakFeeds']),
-    source:keys(source,['activeFeeds','viewers','pendingSourceHandoffs','maxFeeds','sourceLimitRejections']),
-    transport:data.runtime?.srt?.mode==='restricted_network_pilot'?'srt_pilot':data.runtime?.srt?.mode==='local_pilot'?'local_pilot':'https_default',
+    source:keys(source,['activeFeeds','viewers','pendingSourceHandoffs','pendingSourceReleaseSlots','reservedLicensedFeedSlots','occupiedFeedSlots','maxFeeds','sourceLimitRejections']),
+    transport:!data.enabled?null:data.runtime?.srt?.mode==='restricted_network_pilot'?'srt_pilot':data.runtime?.srt?.mode==='local_pilot'?'local_pilot':'https_default',
     providerSlotVerified:false,playbackVerified:false};
   }catch{return {reachable:false,reason:'status_unavailable'}}
  }
