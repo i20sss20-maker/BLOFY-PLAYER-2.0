@@ -50,6 +50,8 @@ import {createGatewayTsRoute,readGatewayOwnedFeed} from './blofy-engine-gateway-
 import {createReadyProofReader} from './blofy-engine-ready-proof-read.mjs';
 import {createLinodeFeedLedger} from './linode-feed-ledger.mjs';
 import {createRelayFenceEndpoint} from './blofy-engine-relay-fence-endpoint.mjs';
+import {createEngineIngressGate} from './blofy-engine-ingress-gate.mjs';
+import {issueV6PrivateViewer,v6ViewerPilotSelected,isV6PrivateViewerTarget} from './blofy-engine-v6-viewer-bridge.mjs';
 import {createRelayHoldEndpoint} from './blofy-engine-relay-hold-endpoint.mjs';
 import {createAuthorityReadEndpoint,ensureAuthorityReadSchema} from './blofy-engine-authority-read.mjs';
 import {prepareEngineSchema,resolveApprovedEngineSource,resolveEngineIngressSource} from './blofy-engine-schema-preflight.mjs';
@@ -1312,19 +1314,21 @@ if(process.env.BLOFY_XTREAM_UNAVAILABLE_SEED_ON_BOOT==='1'){
 // redirect bearer clients (web and TV clients may reject cross-origin 307).
 // Closing one response cancels only its relay viewer; the shared feed remains
 // owned by the media plane. No origin retry on capacity or provider refusal.
-async function proxySharedLiveTicket(req,res,destination,observe){
+async function proxySharedLiveTicket(req,res,destination,observe,privateViewerGrant=null){
   const controller=new AbortController();
   const cancel=()=>controller.abort();
   req.once('aborted',cancel);res.once('close',cancel);
   let timer=null,response=null,bodyStartedAt=null;
   try{
     const target=new URL(destination);
-    if(!isConfiguredRelayTicket(target))throw Error('shared_live_ticket_invalid');
+    if(privateViewerGrant===null?!isConfiguredRelayTicket(target):
+      (!isV6PrivateViewerTarget(target)||typeof privateViewerGrant!=='string'||!/^\d{1,16}\.[a-f0-9]{64}$/.test(privateViewerGrant)))throw Error('shared_live_ticket_invalid');
     if(req.aborted||res.destroyed)return;
     for(let attempt=0;attempt<2;attempt++){
     timer=setTimeout(cancel,attempt===0?20000:8000);timer.unref?.();
     response=await fetch(target,{method:'GET',redirect:'manual',
-      signal:controller.signal,headers:{accept:'video/mp2t','accept-encoding':'identity'}});
+      signal:controller.signal,headers:{accept:'video/mp2t','accept-encoding':'identity',
+        ...(privateViewerGrant===null?{}:{'x-blofy-v6-viewer':privateViewerGrant})}});
     clearTimeout(timer);timer=null;
     if(response.status!==200||!response.body||
       !/^video\/mp2t(?:\s*;|$)/i.test(response.headers.get('content-type')||'')){
@@ -1520,6 +1524,18 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       })))){
     try{
       if(viewerGone())return;
+      if(v6ViewerPilotSelected(account.id)){
+        const privateViewer=await issueV6PrivateViewer({accountId:account.id,licensedSourceId:row.server_id,
+          gatewayId,sourceUrl:upstream.href,approvedProviderRedirect:true,
+          providerMaxConcurrentFeeds:authorizedLiveTrialQuota({sourceId:row.server_id,sourceName:row.source_name,
+            sourceNameMatches:row.source_name_matches,providerMaxConcurrentFeeds:row.source_reported_max_connections})},
+          {readApprovedSource:()=>resolveEngineIngressSource(pool),readOwner:sourceId=>
+            createEngineIngressGate(pool,{sourceId,enabled:true}).readV6OriginOwner()});
+        if(!await ingress.close())return text(res,503,'Source temporarily unavailable','text/plain; charset=utf-8',{'retry-after':'5'});
+        if(viewerGone())return;
+        observe('shared_grant');
+        return await proxySharedLiveTicket(req,res,privateViewer.url,observe,privateViewer.viewerGrant);
+      }
       const destination=await issueStreamRelayGrant({routingSourceId:row.server_id,
         sourceUrl:upstream.href,kind,sharedLive:true,
         requireSharedLive:true,licensedCdnRedirect:true,

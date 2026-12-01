@@ -11,3 +11,13 @@ neither receives a new upstream permission. Unmigrated, draining and unknown
 states fail closed. Existing fence response remains unchanged without header.
 Canonical engine IDs are hostbrr and linode. No automatic handoff, deployment,
 provider quota, customer IDs or source data changes in this draft.
+
+## Gateway viewer integration
+The existing authorized licensed shared-live branch has an explicit default-off
+single-account V6 pilot. No URL, ID, account, catalog, entitlement or source
+quota changes. Register resolved source only at current origin; recheck owner
+after registration; send short-lived capability to the other engine privately
+through the same streaming proxy. Close gateway ingress before opening media.
+Failures never fall back to direct source in this branch. Existing accounts
+stay on the old path unless explicitly selected. Not enabled or deployed.
+TLS, secret provisioning, real device acceptance and complete V6 testing remain.

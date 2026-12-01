@@ -40,4 +40,4 @@ jobs:
         working-directory: services/activation
         env:
           BLOFY_TEST_DISPOSABLE_PG_URL: postgresql://qa:local_test_only@127.0.0.1:5432/blofy_handoff_test
-        run: node --test test/blofy-relay-handoff-postgres.test.mjs test/blofy-relay-handoff-coordinator.test.mjs test/blofy-relay-health-tracker.test.mjs test/blofy-engine-relay-fence-endpoint.test.mjs
+        run: node --test test/blofy-relay-handoff-postgres.test.mjs test/blofy-relay-handoff-coordinator.test.mjs test/blofy-relay-health-tracker.test.mjs test/blofy-engine-relay-fence-endpoint.test.mjs test/blofy-engine-v6-viewer-bridge.test.mjs
