@@ -183,3 +183,61 @@ test('real PostgreSQL V6 generation changes on drain and return to same origin, 
   assert.equal(third.engineId,'linode');assert.ok(third.epoch>second.epoch);
  }finally{await isolated?.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');admin.release();await root.end()}
 });
+
+import {createRelayProviderReleaseObserver} from '../src/blofy-relay-provider-release-observer.mjs';
+test('V6 real PostgreSQL round-trip handoff uses independent release observer and monotonic private epochs',
+ {skip:!url,timeout:30000},async()=>{
+ const u=new URL(url);assert.ok(['127.0.0.1','localhost'].includes(u.hostname));
+ assert.equal(u.pathname,'/blofy_handoff_test');
+ const root=new pg.Pool({connectionString:url,max:2}),admin=await root.connect();
+ const sourceId=randomUUID(),schema='roundtrip_'+sourceId.replaceAll('-',''),quota=5;
+ let pool;
+ try{
+  await admin.query('CREATE SCHEMA '+schema);
+  pool=new pg.Pool({connectionString:url,max:4,options:'-c search_path='+schema});
+  await ensureEngineIngressGate(pool);
+  await pool.query('CREATE TABLE blofy_linode_feed_ledger(source_id uuid PRIMARY KEY,state text NOT NULL)');
+  const gate=createEngineIngressGate(pool,{sourceId,enabled:true,expectedRelayMaxConnections:quota});
+  assert.equal((await gate.initialize()).ok,true);
+  await pool.query("UPDATE blofy_engine_ingress_gate SET relay_owner='hostbrr' WHERE source_id=$1",[sourceId]);
+  await ensureV6OriginEpoch(pool);
+  const first=await gate.readV6OriginOwner();assert.equal(first.engineId,'hostbrr');
+  let active=3,reportedQuota=quota,covered=true,stopOK=true,healthyHost=false,reads=0;
+  const stops=[];
+  const verifyCoverage=async()=>covered;
+  const observe=createRelayProviderReleaseObserver({sourceId,expectedRelayMaxConnections:quota,
+   readApprovedSource:async()=>({sourceId,reportedMaxConnections:quota}),
+   readOwnerState:()=>gate.readRelayOwnerState(),verifyCoverage,
+   readProviderAccount:async id=>{assert.equal(id,sourceId);reads++;return {activeConnections:active,maxConnections:reportedQuota}}});
+  const tick=createRelayHandoffCoordinator({enabled:true,gate,sourceId,expectedRelayMaxConnections:quota,
+   verifyCoverage,observeProviderRelease:observe,
+   stopPreviousOwner:async i=>{stops.push(i.previousOwner);return stopOK},
+   readHealth:async()=>{const now=Date.now();return {
+    hostbrr:{ok:healthyHost,observedAt:now,since:now-360000},
+    linode:{ok:true,observedAt:now,since:now-360000}}}});
+  const holds=Array.from({length:3},()=>randomUUID());
+  for(const id of holds)assert.equal((await gate.enterOwnedRelay(id,'hostbrr')).ok,true);
+  stopOK=false;assert.equal((await tick()).reason,'stop_unconfirmed');
+  assert.equal((await gate.readV6OriginOwner()).ok,false);
+  stopOK=true;assert.equal((await tick()).reason,'holds_open');assert.equal(reads,0);
+  for(const id of holds)assert.equal((await gate.closeOwnedRelay(id,'hostbrr')).ok,true);
+  assert.equal((await tick()).reason,'provider_release_unconfirmed');assert.equal(reads,1);
+  active=0;reportedQuota=quota-1;assert.equal((await tick()).reason,'provider_release_unconfirmed');
+  reportedQuota=quota;covered=false;assert.equal((await tick()).reason,'coverage_unconfirmed');
+  covered=true;
+  assert.deepEqual(await tick(),{ok:true,action:'owner_committed',owner:'linode'});
+  const second=await gate.readV6OriginOwner();assert.equal(second.engineId,'linode');assert.ok(second.epoch>first.epoch);
+  assert.equal((await gate.enterOwnedRelay(randomUUID(),'hostbrr')).ok,false);
+  const hold=randomUUID();assert.equal((await gate.enterOwnedRelay(hold,'linode')).ok,true);
+  healthyHost=true;active=1;
+  assert.equal((await tick()).reason,'holds_open');assert.equal((await gate.readV6OriginOwner()).ok,false);
+  assert.equal((await gate.closeOwnedRelay(hold,'linode')).ok,true);
+  assert.equal((await tick()).reason,'provider_release_unconfirmed');
+  active=0;
+  assert.deepEqual(await tick(),{ok:true,action:'owner_committed',owner:'hostbrr'});
+  const third=await gate.readV6OriginOwner();assert.equal(third.engineId,'hostbrr');assert.ok(third.epoch>second.epoch);
+  assert.equal((await gate.enterOwnedRelay(randomUUID(),'linode')).ok,false);
+  assert.equal((await gate.readRelayOwnerState()).openHolds,0);
+  assert.ok(stops.includes('hostbrr')&&stops.includes('linode'));
+ }finally{await pool?.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');admin.release();await root.end()}
+});
