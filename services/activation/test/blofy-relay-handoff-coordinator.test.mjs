@@ -19,7 +19,7 @@ function fixture({owner='hostbrr',primaryHealthy=false,standbyHealthy=true,age=4
 }
 test('stable outage commits standby only after stop, zero holds and release',async()=>{
  const f=fixture();assert.deepEqual(await f.run(),{ok:true,action:'owner_committed',owner:'linode'});
- assert.deepEqual(f.calls,['preflight','begin','stop:hostbrr','drained','observe','commit']);
+ assert.deepEqual(f.calls,['preflight','begin','stop:hostbrr','drained','observe','drained','commit']);
  assert.equal(f.state().owner,'linode');
 });
 test('primary return is delayed and independently fenced',async()=>{
@@ -85,4 +85,35 @@ test('tracked health requires 30 seconds of continuous observations before drain
  }
  assert.equal((await run()).owner,'linode');
  assert.equal(f.calls.filter(x=>x==='begin').length,1);
+});
+
+test('multichannel handoff requires the same explicitly approved quota and zero source sessions',async()=>{
+ for(const [quota,observed,active,reason] of [[5,5,0,null],[5,1,0,'provider_release_unconfirmed'],[5,5,1,'provider_release_unconfirmed'],[0,5,0,'source_capacity_unconfirmed']]){
+  const f=fixture();f.opts.expectedRelayMaxConnections=quota;
+  f.opts.observeProviderRelease=async i=>({...i,authoritative:true,scope:'all_paths',activeConnections:active,maxConnections:observed,observedAt:now});
+  const result=await createRelayHandoffCoordinator(f.opts)();
+  assert.equal(result.ok,reason===null);
+  if(reason)assert.equal(result.reason,reason);
+  assert.equal(f.calls.includes('commit'),reason===null);
+ }
+});
+
+test('lost coverage during last health observation prevents ownership commit',async()=>{
+ const f=fixture();let healthyReads=0,covered=true;
+ const original=f.opts.readHealth,verify=f.opts.verifyCoverage;
+ f.opts.readHealth=async()=>{const value=await original();if(++healthyReads===2)covered=false;return value};
+ f.opts.verifyCoverage=async i=>{await verify(i);return covered};
+ assert.equal((await createRelayHandoffCoordinator(f.opts)()).reason,'coverage_unconfirmed');
+ assert.ok(!f.calls.includes('commit'));
+ assert.equal(f.state().mode,'draining');
+});
+test('slow final coverage makes previous release proof expire before commit',async()=>{
+ const f=fixture();let at=now,checks=0;
+ f.opts.clock=()=>at;
+ const verify=f.opts.verifyCoverage;
+ f.opts.verifyCoverage=async i=>{const value=await verify(i);if(++checks===3)at+=11000;return value};
+ const original=f.opts.readHealth;
+ f.opts.readHealth=async()=>{const health=await original();health.linode.observedAt=at;return health};
+ assert.equal((await createRelayHandoffCoordinator(f.opts)()).reason,'destination_unavailable');
+ assert.ok(!f.calls.includes('commit'));
 });

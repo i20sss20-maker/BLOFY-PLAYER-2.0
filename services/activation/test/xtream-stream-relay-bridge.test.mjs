@@ -260,3 +260,29 @@ test('busy portable relay diagnostic report larger than 8 KiB remains healthy, w
  }
  await assert.rejects(issueStreamRelayGrant({kind:'live',sourceUrl:'https://fixture.example/live.ts'},{env:enabled,fetchImpl:async()=>new Response(JSON.stringify({ok:true,path:'/relay/'+'f'.repeat(48),expiresInSeconds:45,extra:'x'.repeat(2048)}),{status:201})}),/stream_bridge_bad_response/);
 });
+
+test('handoff health never counts auth denial, malformed health or missing configuration as confirmed outage',async()=>{
+ const {readRelayHandoffHealth}=await import('../src/xtream-stream-relay-bridge.mjs');
+ const host='https://media2.blofyplayer.com';
+ const env={...enabled,BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER:'1',BLOFY_STREAM_RELAY_MEDIA_ORIGIN:host};
+ const report={ok:true,relayReady:true,service:'BLOFY-STREAM',role:'media_plane'};
+ for(const response of [
+  ()=>new Response('Unauthorized',{status:401}),
+  ()=>new Response('Forbidden',{status:403}),
+  ()=>new Response('Unavailable',{status:503}),
+  ()=>new Response('{invalid'),
+  ()=>new Response(JSON.stringify({...report,relayReady:undefined})),
+  ()=>new Response(JSON.stringify({...report,service:'unexpected'}))
+ ]){
+  const result=await readRelayHandoffHealth({env,fetchImpl:async url=>url.startsWith(host)?response():new Response(JSON.stringify(report))});
+  assert.deepEqual(result,{linode:{ok:true}});
+ }
+ const disconnected=await readRelayHandoffHealth({env,fetchImpl:async url=>{
+  if(url.startsWith(host))throw Error('private network error');
+  return new Response(JSON.stringify(report));
+ }});
+ assert.deepEqual(disconnected,{hostbrr:{ok:false},linode:{ok:true}});
+ const notReady=await readRelayHandoffHealth({env,fetchImpl:async url=>new Response(JSON.stringify({...report,relayReady:!url.startsWith(host)}))});
+ assert.deepEqual(notReady,{hostbrr:{ok:false},linode:{ok:true}});
+ assert.deepEqual(await readRelayHandoffHealth({env:{...env,BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER:'0'},fetchImpl:async()=>{assert.fail('unexpected request')}}),{});
+});
