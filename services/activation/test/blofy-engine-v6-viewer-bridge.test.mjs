@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {issueV6PrivateViewer,v6ViewerPilotSelected,isV6PrivateViewerTarget} from '../src/blofy-engine-v6-viewer-bridge.mjs';
+const account='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',source='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',content='c'.repeat(64);
+const env={BLOFY_V6_EDGE_VIEWER_PILOT:'1',BLOFY_V6_EDGE_VIEWER_ACCOUNT_ID:account,
+ BLOFY_V6_ORIGIN_OWNER_READ:'1',BLOFY_RELAY_ENGINE_OWNERSHIP:'1',BLOFY_RELAY_OWNER_ROUTING:'1',
+ BLOFY_ENGINE_RELAY_HOLDS:'1',BLOFY_ENGINE_LEGACY_INGRESS_GATE:'1',BLOFY_STREAM_RELAY_EXTERNAL_CUTOVER:'1',
+ BLOFY_V6_GATEWAY_REGISTRY_TOKEN:'g'.repeat(40),BLOFY_V6_LINODE_VIEWER_KEY:'l'.repeat(40),
+ BLOFY_V6_HOSTBRR_VIEWER_KEY:'h'.repeat(40)};
+const item={accountId:account,licensedSourceId:source,gatewayId:'42',sourceUrl:'https://licensed.example/live/account/secret/42.ts',
+ providerMaxConcurrentFeeds:5,approvedProviderRedirect:true};
+const owner={ok:true,mode:'active',engineId:'hostbrr',epoch:7,observedAt:9900};
+const setup=overrides=>({env,readApprovedSource:async()=>source,readOwner:async()=>owner,clock:()=>10000,
+ fetchImpl:async(url,opts)=>{
+  assert.equal(url,'https://media2.blofyplayer.com/internal/v6/catalog-register');
+  assert.equal(opts.redirect,'error');assert.equal(opts.headers.authorization,'Bearer '+env.BLOFY_V6_GATEWAY_REGISTRY_TOKEN);
+  assert.deepEqual(JSON.parse(opts.body),{licensedSourceId:source,gatewayId:'42',sourceUrl:item.sourceUrl,
+   providerMaxConcurrentFeeds:5,approvedProviderRedirect:true,epoch:7});
+  return new Response(JSON.stringify({ok:true,content,epoch:7}),{status:201});
+ },...overrides});
+test('V6 bridge preserves authorized gateway ID and issues only an internal edge capability',async()=>{
+ const out=await issueV6PrivateViewer(item,setup());
+ assert.equal(out.url,'https://media.blofyplayer.com/internal/v6/viewer/'+content);
+ const expected=createHmac('sha256',env.BLOFY_V6_LINODE_VIEWER_KEY).update(JSON.stringify(['blofy-v6-viewer','linode',content,35000])).digest('hex');
+ assert.equal(out.viewerGrant,'35000.'+expected);
+ assert.equal(isV6PrivateViewerTarget(out.url),true);
+ assert.equal(isV6PrivateViewerTarget(out.url+'?token=x'),false);
+ assert.equal(isV6PrivateViewerTarget('https://evil.example/internal/v6/viewer/'+content),false);
+ assert.equal(JSON.stringify(out).includes(item.sourceUrl),false);
+});
+test('V6 bridge disabled, out-of-scope and stale owner never register',async()=>{
+ let calls=0;const fetchImpl=async()=>{calls++;throw Error('unexpected')};
+ assert.equal(v6ViewerPilotSelected(account,{}),false);
+ for(const opts of [{env:{...env,BLOFY_ENGINE_RELAY_HOLDS:'0'}},{readApprovedSource:async()=>account},
+  {readOwner:async()=>({...owner,observedAt:100})},{readOwner:async()=>({...owner,mode:'draining'})}]){
+  await assert.rejects(issueV6PrivateViewer(item,setup({...opts,fetchImpl})));
+ }
+ await assert.rejects(issueV6PrivateViewer({...item,accountId:source},setup({fetchImpl})));
+ assert.equal(calls,0);
+});
+test('V6 bridge fails closed on owner change during registration',async()=>{
+ let reads=0;
+ await assert.rejects(issueV6PrivateViewer(item,setup({readOwner:async()=>({...owner,epoch:++reads===1?7:8})})),/v6_owner_changed/);
+});
