@@ -53,7 +53,7 @@ export function createAuthorityReadEndpoint(pool,{env=process.env,key=createPubl
      probeProvider=p.rowCount===1;
     }
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))',['blofy-linode-feed:'+sourceId]);
-    const {rows:[g]}=await c.query('SELECT mode,reservation_id,engine_id FROM blofy_engine_ingress_gate WHERE source_id=$1',[sourceId]);
+    const {rows:[g]}=await c.query('SELECT mode,reservation_id,engine_id,relay_owner,relay_next_owner,updated_at FROM blofy_engine_ingress_gate WHERE source_id=$1',[sourceId]);
     const {rows:[r]}=await c.query('SELECT state,engine_id,channel_id,reservation_id,generation FROM blofy_linode_feed_ledger WHERE source_id=$1',[sourceId]);
     const {rows:[h]}=await c.query('SELECT count(*)::int n,min(created_at) oldest,max(created_at) newest FROM blofy_engine_legacy_holds WHERE source_id=$1 AND NOT closed',[sourceId]);
     const {rows:[t]}=await c.query('SELECT clock_timestamp() AS now');
@@ -61,7 +61,17 @@ export function createAuthorityReadEndpoint(pool,{env=process.env,key=createPubl
     const observedAt=new Date(t.now).getTime();
     const age=value=>Math.max(0,Math.floor((observedAt-new Date(value).getTime())/1000));
     const legacyHoldAgesSeconds=h.n>0?{oldest:age(h.oldest),newest:age(h.newest)}:null;
-    out={ok:true,sourceId,mode:g.mode,reportedMaxConnections,registeredLegacyHolds:h.n,legacyHoldAgesSeconds,gateReservationMatches:g.mode==='engine'&&!!r&&g.reservation_id===r.reservation_id&&g.engine_id===r.engine_id,allPathsFenced:false,observedAt,reservation:r?{sourceId,state:r.state,engineId:r.engine_id,channelId:r.channel_id,reservationId:r.reservation_id,generation:r.generation}:null};
+    // Signed read-only owner evidence under the same source lock. Never
+    // infer owner from routing health or authorize a transition here.
+    const validOwner=x=>x==='hostbrr'||x==='linode';
+    const epoch=new Date(g.updated_at??NaN).getTime();
+    const relayOwnership={owner:validOwner(g.relay_owner)?g.relay_owner:null,
+     nextOwner:validOwner(g.relay_next_owner)?g.relay_next_owner:null,
+     epoch:Number.isSafeInteger(epoch)?epoch:null,
+     configured:env.BLOFY_RELAY_ENGINE_OWNERSHIP==='1',
+     routingConfigured:env.BLOFY_RELAY_OWNER_ROUTING==='1',
+     automaticConfigured:env.BLOFY_RELAY_AUTO_HANDOFF==='1'};
+    out={ok:true,sourceId,mode:g.mode,relayOwnership,reportedMaxConnections,registeredLegacyHolds:h.n,legacyHoldAgesSeconds,gateReservationMatches:g.mode==='engine'&&!!r&&g.reservation_id===r.reservation_id&&g.engine_id===r.engine_id,allPathsFenced:false,observedAt,reservation:r?{sourceId,state:r.state,engineId:r.engine_id,channelId:r.channel_id,reservationId:r.reservation_id,generation:r.generation}:null};
     await c.query('COMMIT');
    }catch(e){try{await c.query('ROLLBACK')}catch{}throw e}finally{c.release()}
    if(e.probeProvider){
