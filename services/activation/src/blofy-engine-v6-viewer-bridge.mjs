@@ -90,3 +90,31 @@ export async function selectV6ViewerDelivery({accountId,sourceId},{env=process.e
  if(health?.[peer]?.ok===false)return 'shared';
  throw Error('v6_edge_health_unknown');
 }
+
+// Share concurrent on-demand reachability checks across viewers; never cache
+// source ownership, provider release, subscriber permission or media grants.
+// No timer is created until a caller requests a health observation.
+export function createV6DeliveryHealthReader({readPair,clock=()=>performance.now(),maxAgeMs=1000,timeoutMs=6500}={}){
+ if(typeof readPair!=='function'||typeof clock!=='function'||
+  !Number.isInteger(maxAgeMs)||maxAgeMs<0||maxAgeMs>1000||
+  !Number.isInteger(timeoutMs)||timeoutMs<100||timeoutMs>6500)throw Error('v6_delivery_health_config');
+ let cached=null,pending=null;
+ return function read(){
+  const now=clock();
+  if(cached&&now>=cached.started&&now-cached.started<=maxAgeMs)return Promise.resolve(cached.value);
+  cached=null;
+  if(pending)return pending;
+  const started=now;
+  let timer;
+  const work=Promise.resolve().then(readPair).catch(()=>null);
+  pending=Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),timeoutMs)})])
+   .then(report=>{
+    const value=Object.freeze(Object.fromEntries(['hostbrr','linode'].flatMap(id=>
+     typeof report?.[id]?.ok==='boolean'?[[id,Object.freeze({ok:report[id].ok})]]:[])));
+    const ended=clock();
+    if(Object.keys(value).length===2&&ended>=started&&ended-started<=maxAgeMs)cached={started,value};
+    return value;
+   }).finally(()=>{clearTimeout(timer);pending=null});
+  return pending;
+ };
+}

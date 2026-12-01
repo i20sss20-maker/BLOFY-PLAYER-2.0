@@ -61,3 +61,25 @@ test('V6 outage delivery selects committed owner shared path before admission on
  await assert.rejects(selectV6ViewerDelivery(args,{...deps,readOwner:async()=>++reads===1?owner:{...owner,epoch:10}}),/owner_changed/);
  assert.equal(await selectV6ViewerDelivery(args,{...deps,env:{...env,BLOFY_V6_OWNER_ONLY_ON_EDGE_FAILURE:'0'},readHealth:async()=>{throw Error('must not probe')}}),'edge');
 });
+
+import {createV6DeliveryHealthReader} from '../src/blofy-engine-v6-viewer-bridge.mjs';
+test('V6 150 simultaneous route health reads share one probe and never reuse stale evidence',async()=>{
+ let now=10000,calls=0,finish;
+ const read=createV6DeliveryHealthReader({clock:()=>now,readPair:()=>{
+  calls++;return new Promise(resolve=>{finish=resolve});
+ }});
+ const pending=Array.from({length:150},()=>read());
+ await Promise.resolve();assert.equal(calls,1);
+ finish({hostbrr:{ok:true,secret:'private'},linode:{ok:false}});
+ const values=await Promise.all(pending);
+ for(const value of values)assert.deepEqual(value,{hostbrr:{ok:true},linode:{ok:false}});
+ now+=500;assert.deepEqual(await read(),values[0]);assert.equal(calls,1);
+ now+=501;const next=read();await Promise.resolve();assert.equal(calls,2);
+ finish({hostbrr:{ok:true}});assert.deepEqual(await next,{hostbrr:{ok:true}});
+ const unknown=read();await Promise.resolve();assert.equal(calls,3);
+ finish(null);assert.deepEqual(await unknown,{});
+});
+test('V6 hung delivery health read returns unknown rather than stale route',async()=>{
+ const read=createV6DeliveryHealthReader({readPair:()=>new Promise(()=>{}),timeoutMs:100});
+ assert.deepEqual(await read(),{});
+});

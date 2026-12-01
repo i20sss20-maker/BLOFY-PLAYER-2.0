@@ -52,7 +52,7 @@ import {createReadyProofReader} from './blofy-engine-ready-proof-read.mjs';
 import {createLinodeFeedLedger} from './linode-feed-ledger.mjs';
 import {createRelayFenceEndpoint} from './blofy-engine-relay-fence-endpoint.mjs';
 import {createEngineIngressGate} from './blofy-engine-ingress-gate.mjs';
-import {issueV6PrivateViewer,v6ViewerPilotSelected,selectV6ViewerDelivery,isV6PrivateViewerTarget} from './blofy-engine-v6-viewer-bridge.mjs';
+import {issueV6PrivateViewer,v6ViewerPilotSelected,selectV6ViewerDelivery,createV6DeliveryHealthReader,isV6PrivateViewerTarget} from './blofy-engine-v6-viewer-bridge.mjs';
 import {createRelayHoldEndpoint} from './blofy-engine-relay-hold-endpoint.mjs';
 import {createAuthorityReadEndpoint,ensureAuthorityReadSchema} from './blofy-engine-authority-read.mjs';
 import {prepareEngineSchema,resolveApprovedEngineSource,resolveEngineIngressSource} from './blofy-engine-schema-preflight.mjs';
@@ -156,6 +156,7 @@ const pool = new pg.Pool({
 });
 pool.on('error', error => console.error('xtream gateway database error:', safeErrorSummary(error)));
 const enterLegacyIngress=createLegacyIngress(pool);
+const readV6DeliveryHealth=createV6DeliveryHealthReader({readPair:()=>readRelayHandoffHealth()});
 async function issueStreamRelayGrant({routingSourceId,...grant}){
   const env=await selectOwnedRelayEnvironment({sourceId:routingSourceId,
     readApprovedSource:()=>resolveEngineIngressSource(pool),
@@ -1528,7 +1529,7 @@ async function proxyMedia(req, res, kind, username, password, gatewayId, request
       const delivery=v6ViewerPilotSelected(account.id)?await selectV6ViewerDelivery({accountId:account.id,sourceId:row.server_id},{
         readApprovedSource:()=>resolveEngineIngressSource(pool),readOwner:sourceId=>
           createEngineIngressGate(pool,{sourceId,enabled:true}).readV6OriginOwner(),
-        readHealth:()=>readRelayHandoffHealth()}):'shared';
+        readHealth:readV6DeliveryHealth}):'shared';
       if(viewerGone())return;
       if(delivery==='edge'){
         const privateViewer=await issueV6PrivateViewer({accountId:account.id,licensedSourceId:row.server_id,
