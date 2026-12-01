@@ -30,6 +30,7 @@ test('authority reports legacy hold ages without treating them as open or releas
  const env={BLOFY_ENGINE_AUTHORITY_READ:'1',BLOFY_XTREAM_SHARED_LIVE_SOURCE_NAME:'test',
   BLOFY_XTREAM_SHARED_LIVE_RIGHTS_CONFIRMED:'1',BLOFY_STREAM_SHARED_LIVE_CANARY:'1',BLOFY_STREAM_LICENSED_LIVE_PRODUCTION:'1'};
  let rows={n:2,oldest:new Date(now-60000),newest:new Date(now-19000)},quota='5';
+ let ownerRow={mode:'legacy',relay_owner:null,relay_next_owner:null,updated_at:new Date(now-1000)};
  let readCount=0,probeClaimed=false,released=false;
  const pool={
   async query(){return {rows:[{id:sourceId,enabled:true,publish_catalog:true,restreamer:'true',quota}]};},
@@ -39,7 +40,7 @@ test('authority reports legacy hold ages without treating them as open or releas
     if(probeClaimed)return {rowCount:0};
     probeClaimed=true;return {rowCount:1};
    }
-   if(sql.includes('FROM blofy_engine_ingress_gate'))return {rows:[{mode:'legacy'}]};
+   if(sql.includes('FROM blofy_engine_ingress_gate'))return {rows:[ownerRow]};
    if(sql.includes('FROM blofy_linode_feed_ledger'))return {rows:[]};
    if(sql.includes('FROM blofy_engine_legacy_holds'))return {rows:[rows]};
    if(sql.startsWith('SELECT clock_timestamp()'))return {rows:[{now:new Date(now)}]};
@@ -67,11 +68,15 @@ test('authority reports legacy hold ages without treating them as open or releas
  assert.equal(readCount,0);
  assert.equal(Object.hasOwn(active,'providerAccount'),false);
  assert.equal(active.reportedMaxConnections,5);
+ assert.deepEqual(active.relayOwnership,{owner:null,nextOwner:null,epoch:now-1000,configured:false,routingConfigured:false,automaticConfigured:false});
  assert.equal(active.registeredLegacyHolds,2);
  assert.deepEqual(active.legacyHoldAgesSeconds,{oldest:60,newest:19});
  rows={n:0,oldest:null,newest:null};
  quota=null;
+ ownerRow={...ownerRow,relay_owner:'hostbrr'};
+ env.BLOFY_RELAY_ENGINE_OWNERSHIP='1';env.BLOFY_RELAY_OWNER_ROUTING='1';
  const idle=await request();
+ assert.deepEqual(idle.relayOwnership,{owner:'hostbrr',nextOwner:null,epoch:now-1000,configured:true,routingConfigured:true,automaticConfigured:false});
  assert.equal(idle.legacyHoldAgesSeconds,null);
  assert.equal(idle.reportedMaxConnections,null);
  const probe=await request(true);
