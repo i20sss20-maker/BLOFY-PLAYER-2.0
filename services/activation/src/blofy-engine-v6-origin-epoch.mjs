@@ -15,7 +15,7 @@ export async function ensureV6OriginEpoch(pool){
    BEGIN
     IF NEW.mode IS DISTINCT FROM OLD.mode OR NEW.relay_owner IS DISTINCT FROM OLD.relay_owner
        OR NEW.relay_next_owner IS DISTINCT FROM OLD.relay_next_owner THEN
-      NEW.v6_owner_epoch := nextval(TG_TABLE_SCHEMA || '.blofy_v6_owner_epoch_seq');
+      NEW.v6_owner_epoch := nextval(format('%I.%I', TG_TABLE_SCHEMA, 'blofy_v6_owner_epoch_seq')::regclass);
     ELSE
       NEW.v6_owner_epoch := OLD.v6_owner_epoch;
     END IF;

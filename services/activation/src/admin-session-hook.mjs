@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { createAdminSessionStore } from './admin-session-store.mjs';
 import { verifyNativeXtreamCsrf } from './xtream-native-csrf.mjs';
 import { controlCenterAsset, controlCenterSnapshot } from './admin-control-center.mjs';
+import {readV6EngineStatus} from './blofy-engine-v6-status.mjs';
+import {renderV6StatusPage} from './blofy-engine-v6-status-view.mjs';
 import { proxyStreamOperator, operatorProxyPath, distributorProxyPath, proxyStreamDistributor } from './admin-stream-operator-proxy.mjs';
 
 const ADMIN_TOKEN = String(process.env.BLOFY_ADMIN_TOKEN || '').trim();
@@ -176,6 +178,14 @@ http.createServer = function patchedAdminSessionCreateServer(listener) {
     if (req.method==='GET' && url.pathname==='/admin/control-center') {
       if (!await validSession(req)) return html(res,await loginPage());
       return proxyStreamOperator(req,res,{pathOverride:'/operator'});
+    }
+    if(req.method==='GET' && url.pathname==='/admin/control-center/v6'){
+      if(!await validSession(req))return html(res,await loginPage());
+      const body=renderV6StatusPage(await readV6EngineStatus());
+      res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store, private',
+        'x-content-type-options':'nosniff','x-robots-tag':'noindex','referrer-policy':'no-referrer',
+        'x-frame-options':'DENY','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"});
+      return res.end(body);
     }
     // Keep our earlier lightweight HTTP monitor at a separate admin URL.
     if (req.method==='GET' && url.pathname==='/admin/control-center/health') {
