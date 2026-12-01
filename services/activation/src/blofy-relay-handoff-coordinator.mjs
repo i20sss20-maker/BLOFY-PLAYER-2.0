@@ -70,6 +70,10 @@ export function createRelayHandoffCoordinator({enabled=false,gate,sourceId,
    // Stopping the old owner and observing provider release can take time.
    // Do not commit a destination using the pre-drain health snapshot.
    const finalHealth=await sampleHealth();
+   // Coverage and source approval can change while health is in flight.
+   // Revalidate them before committing, then check freshness of BOTH proofs.
+   if(canContinue()!==true)return runtimeHold();
+   if(await verifyCoverage({...identity,phase:'drained'})!==true){tracker?.observe({});return hold('coverage_unconfirmed')}
    const commitAt=clock();
    if(!stable(identity.nextOwner,true,failoverAfterMs,finalHealth,commitAt))
       return hold('destination_unavailable');
