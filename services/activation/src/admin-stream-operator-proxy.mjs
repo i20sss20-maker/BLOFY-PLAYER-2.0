@@ -3,6 +3,7 @@
 // cookies, query params, HTML or client-side fetch to the external Railway host.
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {readV6EngineStatus} from './blofy-engine-v6-status.mjs';
 
 const ORIGIN='https://blofy-stream-api-production.up.railway.app';
 const MAX_REQUEST_BYTES=64*1024;
@@ -108,6 +109,13 @@ export async function proxyStreamOperator(req,res,{
   const path=pathOverride||uri.pathname;
   if(!operatorProxyMethod(req.method,path))return respond(res,405,'operator_method_not_allowed');
   if(typeof secret!=='string'||secret.length<40)return operatorUnavailablePage(res,503,'operator_proxy_not_configured',path);
+  if(path==='/operator/api/v6-status'){
+    if(req.method!=='GET')return respond(res,405,'operator_method_not_allowed');
+    const report=await readV6EngineStatus({fetchImpl});
+    res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store, private',
+      'x-content-type-options':'nosniff','x-robots-tag':'noindex'});
+    return res.end(JSON.stringify(report));
+  }
   const upstream=operatorProxyTarget(req.url||'/',path);
   const controller=new AbortController();
   const onClose=()=>{if(!res.writableFinished)controller.abort();};
