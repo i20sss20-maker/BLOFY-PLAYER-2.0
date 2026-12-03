@@ -4,6 +4,8 @@ import '../catalog/catalog_item.dart';
 import '../catalog/catalog_store.dart';
 import '../catalog/catalog_sync.dart';
 import '../identity/stream_identity.dart';
+import '../catalog/episode.dart';
+import '../player/secure_media3.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -13,7 +15,7 @@ class LibraryPage extends StatefulWidget {
   @override
   State<LibraryPage> createState() => _LibraryPageState();
 }
-class _LibraryPageState extends State<LibraryPage> {
+class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final code = TextEditingController();
   final search = TextEditingController();
   String? account;
@@ -22,29 +24,65 @@ class _LibraryPageState extends State<LibraryPage> {
   CatalogKind kind = CatalogKind.live;
   List<Map<String,Object?>> rows = [];
   int request = 0;
-  Timer? debounce;
+  Timer? debounce, automatic;
+  DateTime? lastCheck;
+  bool opening = false;
+  String? categoryId;
+  int offset = 0;
+  List<Map<String,Object?>> categories = [];
   @override
-  void initState() { super.initState(); initialize(); }
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    automatic = Timer.periodic(const Duration(minutes:15), (_) => autoRefresh());
+    initialize();
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) autoRefresh();
+  }
+  Future<void> autoRefresh() async {
+    if (!mounted || opening || busy || account == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final now = DateTime.now();
+    if (lastCheck != null && now.difference(lastCheck!) < const Duration(minutes:5)) return;
+    lastCheck = now;
+    await refresh(force:false);
+  }
   Future<void> initialize() async {
     try {
       final saved = await widget.identity.account();
       if (!mounted) return;
       setState(() { account = saved; loading = false; });
       await load();
+      await autoRefresh();
     } catch (_) {
       if (mounted) setState(() { loading=false; status='تعذر قراءة الاشتراك المحفوظ'; });
     }
   }
-  Future<void> load() async {
+  Future<void> load({bool append = false}) async {
     final id = account;
     if (id == null) return;
     final sequence = ++request;
     final q = search.text.trim();
-    final result = q.isEmpty ? await widget.store.browse(id,kind) :
-      await widget.store.search(id,q,kind:kind);
-    if (mounted && sequence == request && account == id) setState(() => rows=result);
+    try {
+      final currentKind = kind;
+      final currentCategory = categoryId;
+      final groups = await widget.store.categories(id,currentKind);
+      final nextOffset = append ? offset + 100 : 0;
+      final result = q.isEmpty ? await widget.store.browse(id,currentKind,
+        offset:nextOffset,categoryId:currentCategory) :
+        await widget.store.search(id,q,kind:currentKind,categoryId:currentCategory);
+      if (mounted && sequence == request && account == id) setState(() {
+        categories = groups;
+        offset = nextOffset;
+        rows = append ? [...rows,...result] : result;
+      });
+    } catch (_) {
+      if (mounted && sequence == request) setState(() => status='تعذر قراءة المكتبة');
+    }
   }
-  Future<void> activate() async {
+  Future<void> redeemCode() async {
     if (busy) return;
     setState(() { busy=true; status='جارٍ التفعيل'; });
     try {
@@ -60,13 +98,13 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     if (account != null && mounted) await refresh();
   }
-  Future<void> refresh() async {
+  Future<void> refresh({bool force = true}) async {
     final id=account;
     if (id==null || busy) return;
     setState(() { busy=true; status='جارٍ تحديث المحتوى'; });
     try {
-      await widget.sync.refresh(id);
-      if (mounted) setState(() => status='تم تحديث المحتوى');
+      await widget.sync.refresh(id,force:force);
+      if (mounted) setState(() => status=force?'تم تحديث المحتوى':'اكتمل فحص المحتوى');
       await load();
     } catch (_) {
       if (mounted) setState(() => status='تعذر التحديث، المكتبة السابقة محفوظة');
@@ -74,8 +112,42 @@ class _LibraryPageState extends State<LibraryPage> {
       if (mounted) setState(() => busy=false);
     }
   }
+  Future<void> openItem(Map<String,Object?> row) async {
+    final id = account;
+    if (id == null || opening || busy) return;
+    opening = true;
+    try {
+      final mediaId = row['id'] as String;
+      final type = row['kind'] as String;
+      final engine = SecureMedia3(widget.identity);
+      if (type == 'series') {
+        final token = await widget.identity.token();
+        if (token == null) throw StateError('No subscription');
+        final details = await widget.sync.client.object(token, 'get_series_info',
+            parameters:{'series_id':mediaId});
+        final episodes = Episode.parse(details);
+        if (!mounted) return;
+        final selected = await showDialog<Episode>(context:context,builder:(context) =>
+          AlertDialog(title:Text(row['name'] as String),content:SizedBox(width:560,height:440,
+            child:ListView.builder(itemCount:episodes.length,itemBuilder:(context,i) {
+              final e=episodes[i];
+              return ListTile(title:Text(e.name),subtitle:Text('S${e.season} / E${e.number}'),
+                onTap:()=>Navigator.pop(context,e));
+            }))));
+        if (selected != null) await engine.open(account:id,id:selected.id,kind:'series',extension:selected.extension);
+      } else {
+        await engine.open(account:id,id:mediaId,kind:type,
+          extension:type=='live'?'ts':(row['extension'] as String? ?? 'mp4'));
+      }
+    } catch (_) {
+      if (mounted) setState(()=>status='تعذر فتح المحتوى');
+    } finally { opening=false; }
+  }
   @override
-  void dispose() { debounce?.cancel(); code.dispose(); search.dispose(); super.dispose(); }
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    automatic?.cancel(); debounce?.cancel(); code.dispose(); search.dispose(); super.dispose();
+  }
   @override
   Widget build(BuildContext context) {
     if (loading) return const Scaffold(body:Center(child:CircularProgressIndicator()));
@@ -87,21 +159,30 @@ class _LibraryPageState extends State<LibraryPage> {
           child:Column(mainAxisSize:MainAxisSize.min,children:[
             const Text('نسخة اختبار مستقلة — لا تستخدم كود جهازك الحالي'),
             TextField(controller:code,obscureText:true,decoration:const InputDecoration(labelText:'كود اختبار')),
-            FilledButton(onPressed:busy?null:activate,child:const Text('تفعيل')),
+            FilledButton(onPressed:busy?null:redeemCode,child:const Text('تفعيل')),
             Text(status),
           ]))) : Column(children:[
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
-                  selected:kind==k,onSelected:(_) {setState(()=>kind=k); load();}),
+                  selected:kind==k,onSelected:(_) {setState((){kind=k;categoryId=null;}); load();}),
               FilledButton(onPressed:busy?null:refresh,child:const Text('تحديث المحتوى')),
             ]),
+            DropdownButton<String>(value:categories.any((c)=>c['id']==categoryId)?categoryId:null,
+              hint:const Text('كل التصنيفات'),isExpanded:true,
+              items:[const DropdownMenuItem<String>(value:'',child:Text('كل التصنيفات')),
+                for(final c in categories) DropdownMenuItem<String>(
+                  value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
+              onChanged:(value){setState(()=>categoryId=value==''?null:value);load();}),
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
               onChanged:(_) {debounce?.cancel(); debounce=Timer(const Duration(milliseconds:250),load);}),
             Expanded(child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
-              ListTile(title:Text(rows[i]['name'] as String),subtitle:Text(rows[i]['kind'] as String)))),
+              ListTile(title:Text(rows[i]['name'] as String),subtitle:Text(rows[i]['kind'] as String),
+                onTap:()=>openItem(rows[i])))),
+            if(search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
+              TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),
     );
   }
