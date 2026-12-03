@@ -7,6 +7,8 @@ import '../identity/stream_identity.dart';
 import '../catalog/episode.dart';
 import '../player/secure_media3.dart';
 import '../player/mpv_vod_page.dart';
+import '../player/secure_vlc.dart';
+import '../player/engine_contract.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -28,7 +30,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Timer? debounce, automatic;
   DateTime? lastCheck;
   bool opening = false;
-  bool useMpv = false;
+  PlaybackEngine vodEngine = PlaybackEngine.media3;
   String? categoryId;
   int offset = 0;
   List<Map<String,Object?>> categories = [];
@@ -115,11 +117,20 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     }
   }
   Future<void> openMedia(String account,String id,String kind,String extension) async {
-    if (useMpv && kind!='live' && mounted) {
+    if (vodEngine==PlaybackEngine.mpv && kind!='live' && mounted) {
       final fallback=await Navigator.push<bool>(context,MaterialPageRoute(
         builder:(_)=>MpvVodPage(identity:widget.identity,account:account,id:id,
           kind:kind,extension:extension)));
       if (fallback!=true || !mounted) return;
+    }
+    if (vodEngine==PlaybackEngine.vlc && kind!='live') {
+      try {
+        final fallback=await SecureVlc(widget.identity).open(account,id,kind,extension);
+        if (!fallback) return;
+      } catch (_) {
+        // Incompatible route or unavailable library: safe Media3 path.
+      }
+      if (!mounted) return;
     }
     await SecureMedia3(widget.identity).open(account:account,id:id,kind:kind,extension:extension);
   }
@@ -184,8 +195,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 for(final c in categories) DropdownMenuItem<String>(
                   value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
               onChanged:(value){setState(()=>categoryId=value==''?null:value);load();}),
-            if(kind!=CatalogKind.live) SwitchListTile(title:const Text('MPV للأفلام والمسلسلات (اختبار)'),
-              value:useMpv,onChanged:(value)=>setState(()=>useMpv=value)),
+            if(kind!=CatalogKind.live) DropdownButton<PlaybackEngine>(
+              value:vodEngine,isExpanded:true,
+              items:PlaybackEngine.values.map((e)=>DropdownMenuItem(
+                value:e,child:Text('محرك الأفلام: '+e.name.toUpperCase()))).toList(),
+              onChanged:(value){if(value!=null)setState(()=>vodEngine=value);}),
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),

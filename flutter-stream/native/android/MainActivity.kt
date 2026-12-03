@@ -6,10 +6,39 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var vlcResult: MethodChannel.Result? = null
+    private val vlcRequestCode = 5701
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == vlcRequestCode) {
+            val result = vlcResult
+            vlcResult = null
+            PendingVlc.take()
+            result?.success(resultCode == RESULT_OK)
+        }
+    }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "blofy/stream57/playback")
             .setMethodCallHandler { call, result ->
+                if (call.method == "openVlc") {
+                    val url = call.argument<String>("url").orEmpty()
+                    if (!url.matches(Regex("http://127\\.0\\.0\\.1:[0-9]{1,5}/[a-f0-9]{64}/video")) ||
+                        vlcResult != null || !PendingVlc.set(url)) {
+                        result.error("invalid_vlc", "Invalid or busy VLC session", null)
+                        return@setMethodCallHandler
+                    }
+                    vlcResult = result
+                    try {
+                        startActivityForResult(Intent(this, StreamVlcActivity::class.java), vlcRequestCode)
+                    } catch (_: Exception) {
+                        PendingVlc.take()
+                        vlcResult = null
+                        result.error("vlc_open_failed", "Unable to open VLC", null)
+                    }
+                    return@setMethodCallHandler
+                }
                 if (call.method != "open") {
                     result.notImplemented()
                     return@setMethodCallHandler

@@ -22,6 +22,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.videolan.android:libvlc-all:3.7.6")
 }
 """
 p.write_text(s)
@@ -41,6 +42,15 @@ app = root.find("application")
 app.set(a+"label","BLOFY STREAM 57 QA")
 app.set(a+"allowBackup","false")
 app.set(a+"usesCleartextTraffic","false")
+app.set(a+"networkSecurityConfig","@xml/stream57_network_security")
+security = Path("android/app/src/main/res/xml/stream57_network_security.xml")
+security.parent.mkdir(parents=True,exist_ok=True)
+security.write_text("""<network-security-config>
+  <base-config cleartextTrafficPermitted="false"/>
+  <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config>
+</network-security-config>""")
+ET.SubElement(app,"activity",{a+"name":".StreamVlcActivity",a+"exported":"false",
+    a+"theme":"@android:style/Theme.Material.NoActionBar",a+"configChanges":"orientation|screenSize|keyboardHidden"})
 ET.SubElement(app, "activity", {a+"name":".StreamPlaybackActivity", a+"exported":"false",
     a+"theme":"@android:style/Theme.Material.NoActionBar", a+"configChanges":"orientation|screenSize|keyboardHidden"})
 activity = app.find("activity")

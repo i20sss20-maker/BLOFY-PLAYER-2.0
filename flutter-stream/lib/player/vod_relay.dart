@@ -69,7 +69,9 @@ class VodRelay {
       if (!{200,206,416}.contains(source.statusCode) ||
           type.contains('mpegurl') || type.contains('dash+xml') ||
           type.startsWith('text/') || type.contains('json') ||
-          type.contains('xml')) {
+          type.contains('xml') ||
+          (range != null && !range.startsWith('bytes=0-') && source.statusCode == 200) ||
+          (source.statusCode == 206 && source.headers.value(HttpHeaders.contentRangeHeader) == null)) {
         forward.abort();
         out.statusCode=502;
         return;
