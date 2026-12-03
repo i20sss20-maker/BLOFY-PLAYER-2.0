@@ -15,27 +15,54 @@ class CatalogSync {
   Future<void> refresh(String account) => _running.putIfAbsent(account, () =>
     _refresh(account).whenComplete(() { _running.remove(account); }));
 
+  Future<int> _batches(Stream<Map<String, dynamic>> stream,
+      Future<void> Function(List<Map<String, dynamic>>) write,
+      Future<void> Function() checkSession) async {
+    var count = 0;
+    var batch = <Map<String, dynamic>>[];
+    await for (final row in stream) {
+      batch.add(row);
+      if (batch.length >= 250) {
+        await checkSession();
+        await write(batch);
+        count += batch.length;
+        batch = [];
+      }
+    }
+    await checkSession();
+    if (batch.isNotEmpty) {
+      await write(batch);
+      count += batch.length;
+    }
+    return count;
+  }
+
   Future<void> _refresh(String account) async {
     if (account.isEmpty || await activeAccount() != account) {
       throw StateError('No active subscription');
     }
     final token = await client.readToken();
     if (token == null || token.isEmpty) throw StateError('No authorized session');
+    Future<void> checkSession() async {
+      if (await activeAccount() != account || await client.readToken() != token) {
+        throw StateError('Subscription changed');
+      }
+    }
     final generation = '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
     final previous = await store.current(account);
     var total = 0;
     try {
       for (final kind in CatalogKind.values) {
-        await store.writeCategories(account, generation, kind,
-          await client.categories(kind, token));
-        final rows = await client.items(kind, token);
+        await _batches(client.categories(kind, token),
+          (rows) => store.writeCategories(account, generation, kind, rows), checkSession);
+        final count = await _batches(client.items(kind, token),
+          (rows) => store.writeItems(account, generation, kind, rows), checkSession);
         // Empty formerly populated sections require independent confirmation.
-        if (rows.isEmpty && previous != null &&
+        if (count == 0 && previous != null &&
             await store.count(account, previous, kind) > 0) {
           throw StateError('Unexpected empty catalog section');
         }
-        await store.writeItems(account, generation, kind, rows);
-        total += rows.length;
+        total += count;
       }
       if (total == 0 || await activeAccount() != account ||
           await client.readToken() != token) {
