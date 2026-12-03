@@ -2,6 +2,10 @@ package tv.blofy.player.v2.stream
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.media3.exoplayer.DefaultLoadControl
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.media3.common.MediaItem
@@ -35,6 +39,35 @@ class StreamPlaybackActivity : Activity() {
     private lateinit var view: PlayerView
     private var resumeMs = 0L
     private var retries = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private var readySince = 0L
+    private var liveRecoveries = 0
+    private var pendingRecovery = false
+
+    private fun media(item: StreamPlaybackRequest): MediaItem =
+        MediaItem.Builder().setUri(item.url).apply {
+            if (item.live) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+        }.build()
+
+    private fun recoverLive(p: ExoPlayer, item: StreamPlaybackRequest) {
+        if (pendingRecovery || player !== p || !p.playWhenReady) return
+        if (liveRecoveries >= 3) {
+            Toast.makeText(this,"انقطع البث، أعد فتح القناة",Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingRecovery = true
+        liveRecoveries++
+        handler.postDelayed({
+            pendingRecovery = false
+            if (player === p && p.playWhenReady && !isFinishing) {
+                p.stop()
+                p.setMediaItem(media(item))
+                p.prepare()
+                p.playWhenReady = true
+            }
+        }, liveRecoveries * 1000L)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,20 +100,47 @@ class StreamPlaybackActivity : Activity() {
                 chain.proceed(next.build())
             }.build()
         val dataSource = OkHttpDataSource.Factory(client)
+        val lowMemory = (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(if (item.live) 8000 else 15000,
+                if (item.live) 25000 else 50000, 1500, 3000)
+            .setTargetBufferBytes(if (lowMemory) 16*1024*1024 else 32*1024*1024)
+            .build()
         val p = ExoPlayer.Builder(this, DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true))
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource)).build()
         player = p
         view.player = p
         view.requestFocus()
         p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (player !== p || !item.live) return
+                if (state == Player.STATE_READY) {
+                    readySince = SystemClock.elapsedRealtime()
+                } else if (state == Player.STATE_ENDED && p.playWhenReady) {
+                    if (readySince > 0L && SystemClock.elapsedRealtime()-readySince >= 60000L) {
+                        liveRecoveries=0
+                    }
+                    readySince=0L
+                    recoverLive(p,item)
+                }
+            }
             override fun onPlayerError(error: PlaybackException) {
                 if (player !== p) return
-                if (retries < 1 && error.errorCode in 2000..2999) {
+                if (item.live && error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED)) {
+                    recoverLive(p,item)
+                } else if (!item.live && retries < 1 && error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED)) {
                     retries++
                     val position = if (item.live) 0L else p.currentPosition.coerceAtLeast(0L)
                     p.stop()
-                    p.setMediaItem(MediaItem.fromUri(item.url))
+                    p.setMediaItem(media(item))
                     if (position > 0) p.seekTo(position)
                     p.prepare()
                     p.playWhenReady = true
@@ -90,12 +150,14 @@ class StreamPlaybackActivity : Activity() {
                 }
             }
         })
-        p.setMediaItem(MediaItem.fromUri(item.url))
+        p.setMediaItem(media(item))
         if (!item.live && resumeMs > 0L) p.seekTo(resumeMs)
         p.prepare()
         p.playWhenReady = true
     }
     override fun onStop() {
+        handler.removeCallbacksAndMessages(null)
+        pendingRecovery=false
         player?.let {
             resumeMs = if (request?.live == true) 0L else it.currentPosition.coerceAtLeast(0L)
             view.player = null

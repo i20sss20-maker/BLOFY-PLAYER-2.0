@@ -64,9 +64,19 @@ class CatalogStore {
     }
   });
 
+  Future<void> toggleFavorite(String account,String kind,String id) => db.transaction((tx) async {
+    final key = [account,kind,id];
+    await tx.rawInsert('INSERT OR IGNORE INTO user_state(account,kind,id,favorite,positionMs) VALUES(?,?,?,0,0)', key);
+    await tx.rawUpdate('UPDATE user_state SET favorite=1-favorite WHERE account=? AND kind=? AND id=?',key);
+  });
+
+  Future<List<Map<String,Object?>>> favorites(String account,CatalogKind kind) =>
+    db.rawQuery('SELECT i.*,1 AS favorite FROM items i JOIN snapshots s ON s.account=i.account AND s.generation=i.generation JOIN user_state u ON u.account=i.account AND u.kind=i.kind AND u.id=i.id WHERE i.account=? AND i.kind=? AND u.favorite=1 ORDER BY i.name LIMIT 500',
+      [account,kind.name]);
+
   Future<List<Map<String, Object?>>> browse(String account, CatalogKind kind,
       {int limit = 100, int offset = 0, String? categoryId}) => db.rawQuery(
-    'SELECT i.* FROM items i JOIN snapshots s ON s.account=i.account AND s.generation=i.generation WHERE i.account=? AND i.kind=?' +
+    'SELECT i.*,COALESCE((SELECT u.favorite FROM user_state u WHERE u.account=i.account AND u.kind=i.kind AND u.id=i.id),0) AS favorite FROM items i JOIN snapshots s ON s.account=i.account AND s.generation=i.generation WHERE i.account=? AND i.kind=?' +
       (categoryId == null ? '' : ' AND i.categoryId=?') + ' ORDER BY i.name,i.id LIMIT ? OFFSET ?',
     [account, kind.name, if (categoryId != null) categoryId, limit, offset]);
   Future<List<Map<String, Object?>>> categories(String account, CatalogKind kind) =>
@@ -83,6 +93,6 @@ class CatalogStore {
     final args = <Object?>[account, ...words.map((w) => '%${escapeLike(w)}%')];
     if (kind != null) { clauses.add('i.kind=?'); args.add(kind.name); }
     if (categoryId != null) { clauses.add('i.categoryId=?'); args.add(categoryId); }
-    return db.rawQuery('SELECT i.* FROM items i JOIN snapshots s ON s.account=i.account WHERE ${clauses.join(' AND ')} ORDER BY i.name LIMIT 120', args);
+    return db.rawQuery('SELECT i.*,COALESCE((SELECT u.favorite FROM user_state u WHERE u.account=i.account AND u.kind=i.kind AND u.id=i.id),0) AS favorite FROM items i JOIN snapshots s ON s.account=i.account WHERE ${clauses.join(' AND ')} ORDER BY i.name LIMIT 120', args);
   }
 }

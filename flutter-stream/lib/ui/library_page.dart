@@ -9,6 +9,7 @@ import '../player/secure_media3.dart';
 import '../player/mpv_vod_page.dart';
 import '../player/secure_vlc.dart';
 import '../player/engine_contract.dart';
+import '../player/engine_policy.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -30,8 +31,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Timer? debounce, automatic;
   DateTime? lastCheck;
   bool opening = false;
-  PlaybackEngine vodEngine = PlaybackEngine.media3;
+  String vodChoice = 'auto';
   String? categoryId;
+  bool favoritesOnly = false;
   int offset = 0;
   List<Map<String,Object?>> categories = [];
   @override
@@ -74,7 +76,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       final currentCategory = categoryId;
       final groups = await widget.store.categories(id,currentKind);
       final nextOffset = append ? offset + 100 : 0;
-      final result = q.isEmpty ? await widget.store.browse(id,currentKind,
+      final result = favoritesOnly ? await widget.store.favorites(id,currentKind) :
+        q.isEmpty ? await widget.store.browse(id,currentKind,
         offset:nextOffset,categoryId:currentCategory) :
         await widget.store.search(id,q,kind:currentKind,categoryId:currentCategory);
       if (mounted && sequence == request && account == id) setState(() {
@@ -117,6 +120,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     }
   }
   Future<void> openMedia(String account,String id,String kind,String extension) async {
+    final vodEngine = chooseEngine(kind,extension,override:vodChoice=='auto' ? null :
+      PlaybackEngine.values.byName(vodChoice));
     if (vodEngine==PlaybackEngine.mpv && kind!='live' && mounted) {
       final fallback=await Navigator.push<bool>(context,MaterialPageRoute(
         builder:(_)=>MpvVodPage(identity:widget.identity,account:account,id:id,
@@ -187,6 +192,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
                   selected:kind==k,onSelected:(_) {setState((){kind=k;categoryId=null;}); load();}),
+              FilterChip(label:const Text('المفضلة'),selected:favoritesOnly,
+                onSelected:(v){setState(()=>favoritesOnly=v);load();}),
               FilledButton(onPressed:busy?null:refresh,child:const Text('تحديث المحتوى')),
             ]),
             DropdownButton<String>(value:categories.any((c)=>c['id']==categoryId)?categoryId:null,
@@ -195,19 +202,29 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 for(final c in categories) DropdownMenuItem<String>(
                   value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
               onChanged:(value){setState(()=>categoryId=value==''?null:value);load();}),
-            if(kind!=CatalogKind.live) DropdownButton<PlaybackEngine>(
-              value:vodEngine,isExpanded:true,
-              items:PlaybackEngine.values.map((e)=>DropdownMenuItem(
-                value:e,child:Text('محرك الأفلام: '+e.name.toUpperCase()))).toList(),
-              onChanged:(value){if(value!=null)setState(()=>vodEngine=value);}),
+            if(kind!=CatalogKind.live) DropdownButton<String>(
+              value:vodChoice,isExpanded:true,
+              items:[const DropdownMenuItem(value:'auto',child:Text('المحرك: تلقائي')),
+                ...PlaybackEngine.values.map((e)=>DropdownMenuItem(
+                value:e.name,child:Text('محرك الأفلام: '+e.name.toUpperCase())))],
+              onChanged:(value){if(value!=null)setState(()=>vodChoice=value);}),
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
               onChanged:(_) {debounce?.cancel(); debounce=Timer(const Duration(milliseconds:250),load);}),
             Expanded(child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
               ListTile(title:Text(rows[i]['name'] as String),subtitle:Text(rows[i]['kind'] as String),
+                trailing:IconButton(
+                  icon:Icon(rows[i]['favorite']==1?Icons.favorite:Icons.favorite_border),
+                  onPressed:() async {
+                    final item=rows[i];
+                    final owner=account;
+                    if(owner==null)return;
+                    await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
+                    if(mounted && account==owner)await load();
+                  }),
                 onTap:()=>openItem(rows[i])))),
-            if(search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
+            if(!favoritesOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),
     );
