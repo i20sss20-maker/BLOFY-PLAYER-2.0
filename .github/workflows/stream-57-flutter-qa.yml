@@ -25,7 +25,10 @@ jobs:
           channel: stable
       - run: |
           test -d "$ANDROID_HOME"
-          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
       - name: Create isolated Android host
         run: |
           flutter create --no-pub --platforms=android --org tv.blofy.player.v2 --project-name stream "$RUNNER_TEMP/flutter-host"
@@ -56,7 +59,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: sdkmanager 'build-tools;35.0.0'
+      - run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" 'build-tools;35.0.0'
       - uses: actions/download-artifact@v4
         with:
           name: stream57-qa-build-input
