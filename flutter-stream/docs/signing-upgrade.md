@@ -1,0 +1,4 @@
+# Signing and upgrade policy
+The latest 56.0.5 owner-signed workflow pins SHA-256 certificate C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E, application ID tv.blofy.player.v2.stream, version code 2000120.
+Flutter candidate: 57.0.0+2000200. First private QA uses the same certificate but separate package tv.blofy.player.v2.stream.flutterqa. It cannot replace or read current production app data. The CI builds and tests before signing; no update endpoint or release publication.
+Production must retain the original application ID, certificate and monotonic version, and pass encrypted session/device identity, catalog, favorites, history and downloads migration tests before upgrade. Original SharedPreferences and AndroidKeyStore formats must be preserved. No secrets or key material in source control.

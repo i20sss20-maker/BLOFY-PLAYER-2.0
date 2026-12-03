@@ -1,0 +1,96 @@
+name: BLOFY STREAM 57 Flutter private QA
+on:
+  push:
+    branches: [feature/blofy-stream-flutter-57-20261204]
+    paths: ['flutter-stream/**', '.github/workflows/stream-57-flutter-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flutter-stream
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Create isolated Android host
+        run: |
+          flutter create --no-pub --platforms=android --org tv.blofy.player.v2 --project-name stream "$RUNNER_TEMP/flutter-host"
+          cp -a "$RUNNER_TEMP/flutter-host/android" .
+          python3 tools/configure_qa_android.py
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - name: Build QA APK
+        run: flutter build apk --release --target-platform android-arm,android-arm64
+      - name: Verify isolated package
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -F "name='tv.blofy.player.v2.stream.flutterqa'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream57-qa-build-input
+          path: flutter-stream/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+  owner-sign:
+    needs: build
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/feature/blofy-stream-flutter-57-20261204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'build-tools;35.0.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: stream57-qa-build-input
+          path: input
+      - name: Verify and use original STREAM owner certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT: C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/stream57.p12" "$RUNNER_TEMP/aligned.apk"' EXIT
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -cd 'A-Za-z0-9+/=' | base64 -d > "$RUNNER_TEMP/stream57.p12"
+          cert="$(keytool -exportcert -keystore "$RUNNER_TEMP/stream57.p12" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$cert" = "$EXPECTED_CERT"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="input/app-release.apk"
+          "$tools/aapt" dump badging "$apk" | grep -F "name='tv.blofy.player.v2.stream.flutterqa'"
+          "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/aligned.apk"
+          mkdir -p output
+          out="output/BLOFY-STREAM-57.0.0-FLUTTER-OWNER-QA.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/stream57.p12" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "$out" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$out" > output/SIGNATURE.txt
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' output/SIGNATURE.txt | head -1 | tr -d '[:space:]-:' | tr '[:lower:]' '[:upper:]')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 4 "$out"
+          (cd output && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-STREAM-57.0.0-FLUTTER-OWNER-QA
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
