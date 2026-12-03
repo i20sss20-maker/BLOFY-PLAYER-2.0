@@ -479,6 +479,9 @@ class CatalogLoadingActivity : AppCompatActivity() {
             tv.blofy.player.core.identity.StreamCodeSession.token(applicationContext)
                 ?: return fail(getString(R.string.catalog_provider_not_found))
         } else null
+        val repairRevisionBefore = repairToken?.let {
+            StreamCatalogDeltaWorker.readRepairRevision(applicationContext, it)
+        }
         val explicitSourceReplacement = CatalogLoadPersistence.isApprovedSourceReplacement(
             forceRefresh, pendingSource, intent.getStringExtra(EXTRA_APPROVED_SOURCE_FINGERPRINT)
         )
@@ -518,6 +521,9 @@ class CatalogLoadingActivity : AppCompatActivity() {
             }
             check(result.freshItemCount > 0) { getString(R.string.catalog_invalid_content) }
             check(result.failedSectionCount == 0) { getString(R.string.catalog_section_failed) }
+            val repairRevisionAfter = repairToken?.let {
+                StreamCatalogDeltaWorker.readRepairRevision(applicationContext, it)
+            }
             val savingLabel = getString(if (firstLoad) R.string.catalog_finishing else R.string.catalog_saving_refresh)
             render(30, savingLabel)
             // SQLite commit has no measurable percentage. Keep the completed download checkpoint internally,
@@ -544,7 +550,12 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         )
                     }
                 }
-                if (fullRepair) StreamCatalogDeltaWorker.resetAfterFullRepair(applicationContext)
+                if (fullRepair && repairToken != null) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        StreamCatalogDeltaWorker.resetAfterFullRepair(
+                            applicationContext, repairToken, repairRevisionBefore, repairRevisionAfter)
+                    }
+                }
             }
             try {
                 if (pendingSource != null) PortalPlaylistClient.commitPendingSource(applicationContext, dao, pendingSource, commit)

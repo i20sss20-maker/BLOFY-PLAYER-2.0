@@ -20,6 +20,18 @@ class StreamCatalogRefreshRouteTest {
         assertEquals("active-code-provider",
             intent.getStringExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID))
         assertTrue(intent.getBooleanExtra(CatalogLoadingActivity.EXTRA_FORCE_REFRESH, false))
+        assertFalse(intent.getBooleanExtra(CatalogLoadingActivity.EXTRA_FULL_REPAIR, false))
+        assertNull(intent.getStringExtra("code"))
+        assertNull(intent.getStringExtra("access_token"))
+        assertNull(intent.getStringExtra("clear_session"))
+    }
+
+    @Test fun fullRepairUsesSameAccountWithoutRedeemingOrResettingIt() {
+        val intent = StreamCatalogRefreshRoute.fromSettings(app, "active-code-provider", fullRepair = true)
+        assertEquals("active-code-provider",
+            intent.getStringExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID))
+        assertTrue(intent.getBooleanExtra(CatalogLoadingActivity.EXTRA_FORCE_REFRESH, false))
+        assertTrue(intent.getBooleanExtra(CatalogLoadingActivity.EXTRA_FULL_REPAIR, false))
         assertNull(intent.getStringExtra("code"))
         assertNull(intent.getStringExtra("access_token"))
         assertNull(intent.getStringExtra("clear_session"))

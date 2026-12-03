@@ -91,9 +91,7 @@ internal class StreamCatalogDeltaWorker(
         // A new redemption may refer to a different account/source even though
         // STREAM reuses the same local provider ID. A revision number is not an
         // account identity. Never reuse a previous subscriber's delta cursor.
-        val accountFingerprint = MessageDigest.getInstance("SHA-256")
-            .digest(sessionAtStart.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val accountFingerprint = fingerprint(sessionAtStart)
         if (prefs.getString(KEY_ACCOUNT_FINGERPRINT, null) != accountFingerprint) {
             check(prefs.edit().clear()
                 .putString(KEY_ACCOUNT_FINGERPRINT, accountFingerprint).commit())
@@ -281,13 +279,37 @@ internal class StreamCatalogDeltaWorker(
         suspend fun <T> withExclusiveSync(block: suspend () -> T): T =
             syncMutex.withLock { block() }
 
-        /** Called only inside the exclusive lock, after a verified staged import commits. */
-        fun resetAfterFullRepair(context: Context) {
+        private fun fingerprint(token: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(token.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        /** Optional revision check; standard Xtream import still works if this extension is absent. */
+        suspend fun readRepairRevision(context: Context, token: String): Long? {
+            if (StreamCodeSession.token(context) != token) return null
+            return try {
+                val version = XtreamClient.episodeApi.objectResponse(
+                    "${StreamCodeSession.HOST}/player_api.php?action=get_blofy_catalog_version")
+                version["revision"].asNumber()?.toLong()?.takeIf {
+                    it > 0L && version["ok"] == true && version["syncStatus"] == "online" &&
+                        StreamCodeSession.token(context) == token
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /** A full repair adopts a baseline ONLY when the source revision stayed stable. */
+        fun resetAfterFullRepair(context: Context, token: String, before: Long?, after: Long?) {
+            check(StreamCodeSession.token(context) == token) { "Subscription changed during repair" }
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            check(prefs.edit().remove(KEY_COMPLETE_REVISION)
-                .remove(KEY_PENDING_REVISION).remove(KEY_PENDING_BASE)
-                .remove(KEY_PART_INDEX).remove(KEY_CURSOR).remove(KEY_APPLIED_COUNT)
-                .remove(KEY_LAST_ATTEMPT).commit()) { "Unable to reset catalog revision" }
+            val stable = before != null && before > 0L && before == after
+            val edit = prefs.edit().clear().putString(KEY_ACCOUNT_FINGERPRINT, fingerprint(token))
+                .putLong(KEY_LAST_SUCCESS, System.currentTimeMillis())
+            if (stable) edit.putLong(KEY_COMPLETE_REVISION, before!!)
+                .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
+            check(edit.commit()) { "Unable to reset catalog revision" }
         }
 
         /** Only reads a timestamp, no network or subscriber credentials. */
