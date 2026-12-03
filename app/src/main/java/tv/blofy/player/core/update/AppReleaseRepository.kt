@@ -69,12 +69,12 @@ object AppReleaseRepository {
             val app = context.applicationContext
             val cached = cached(app)
             val now = System.currentTimeMillis()
-            if (!force && cached != null && now - cached.fetchedAt <= CACHE_TTL_MS) {
+            if (!force && cached != null && isFreshCache(cached, now)) {
                 return@withContext cached
             }
 
             val base = BuildConfig.UPDATE_BASE_URL.trim().trimEnd('/')
-            if (!isSafeBaseUrl(base)) return@withContext usableStaleCache(cached, now)
+            if (!isSafeBaseUrl(base)) return@withContext if (force) null else usableStaleCache(cached, now)
 
             val fetched = endpointCandidates(base)
                 .asSequence()
@@ -83,6 +83,7 @@ object AppReleaseRepository {
                         val request = Request.Builder()
                             .url(endpoint)
                             .header("Accept", "application/json")
+                            .header("Cache-Control", "no-cache")
                             .header(
                                 "User-Agent",
                                 "BLOFY-PLAYER/${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
@@ -112,7 +113,7 @@ object AppReleaseRepository {
                 writeCache(app, fetched)
                 fetched
             } else {
-                usableStaleCache(cached, now)
+                if (force) null else usableStaleCache(cached, now)
             }
         }
 
@@ -185,8 +186,13 @@ object AppReleaseRepository {
             .apply()
     }
 
+    private fun isFreshCache(release: Release, now: Long): Boolean {
+        val ttl = if (BuildConfig.CODE_ONLY_LOGIN) 15L * 60L * 1000L else CACHE_TTL_MS
+        return now - release.fetchedAt in 0L..ttl
+    }
+
     private fun usableStaleCache(cached: Release?, now: Long): Release? =
-        cached?.takeIf { now - it.fetchedAt <= MAX_STALE_CACHE_MS }
+        cached?.takeIf { now - it.fetchedAt in 0L..MAX_STALE_CACHE_MS }
 
     private fun isValidRelease(release: Release): Boolean =
         release.versionCode > 0 &&
