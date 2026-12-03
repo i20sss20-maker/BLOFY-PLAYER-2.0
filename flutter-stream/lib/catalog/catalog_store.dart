@@ -64,6 +64,10 @@ class CatalogStore {
     }
   });
 
+  Future<List<Map<String, Object?>>> browse(String account, CatalogKind kind,
+      {int limit = 100, int offset = 0}) => db.rawQuery(
+    'SELECT i.* FROM items i JOIN snapshots s ON s.account=i.account AND s.generation=i.generation WHERE i.account=? AND i.kind=? ORDER BY i.name,i.id LIMIT ? OFFSET ?',
+    [account, kind.name, limit, offset]);
   Future<List<Map<String, Object?>>> search(String account, String query,
       {CatalogKind? kind, String? categoryId}) async {
     final normalized = normalizeSearch(query);
