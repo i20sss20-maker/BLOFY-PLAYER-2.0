@@ -42,6 +42,44 @@ class XtreamCatalogClient {
     if (await readToken() != expectedToken) throw StateError('Subscription changed');
   }
 
+  Future<Map<String, dynamic>> object(String token, String action,
+      {Map<String, String> parameters = const {}}) async {
+    if (token.isEmpty || await readToken() != token) throw StateError('Subscription changed');
+    final request = http.Request('GET', Uri.https(host, '/player_api.php',
+        {...parameters, 'action': action}))
+      ..followRedirects = false
+      ..headers.addAll({'Authorization': 'Bearer $token', 'Accept': 'application/json',
+        'Cache-Control': 'no-cache'});
+    final response = await _client.send(request).timeout(const Duration(seconds: 30));
+    final bytes = <int>[];
+    await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
+      if (bytes.length + chunk.length > 8 * 1024 * 1024) {
+        throw const FormatException('Details response too large');
+      }
+      bytes.addAll(chunk);
+    }
+    if (response.statusCode != 200 || await readToken() != token) {
+      throw StateError('Catalog details unavailable');
+    }
+    final result = jsonDecode(utf8.decode(bytes));
+    if (result is! Map<String, dynamic>) throw const FormatException('Invalid details');
+    return result;
+  }
+
+  /// Revision is an optional optimization; standard Xtream remains authoritative.
+  Future<int?> revision(String token) async {
+    Map<String, dynamic> value;
+    try {
+      value = await object(token, 'get_blofy_catalog_version');
+    } catch (_) {
+      return null;
+    }
+    if (value['ok'] != true) return null;
+    if (value['syncStatus'] != 'online') throw StateError('Source is syncing');
+    final revision = int.tryParse(value['revision'].toString());
+    return revision != null && revision > 0 ? revision : null;
+  }
+
   Stream<Map<String, dynamic>> categories(CatalogKind kind, String token) =>
     _list(kind.categoryAction, token);
   Stream<Map<String, dynamic>> items(CatalogKind kind, String token) =>

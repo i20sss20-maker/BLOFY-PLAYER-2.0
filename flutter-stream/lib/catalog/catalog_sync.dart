@@ -10,10 +10,12 @@ class CatalogSync {
   final XtreamCatalogClient client;
   final Future<String?> Function() activeAccount;
   final Map<String, Future<void>> _running = {};
+  final Map<String, int> _revision = {};
+  final Map<String, DateTime> _lastFull = {};
   CatalogSync(this.store, this.client, this.activeAccount);
 
-  Future<void> refresh(String account) => _running.putIfAbsent(account, () =>
-    _refresh(account).whenComplete(() { _running.remove(account); }));
+  Future<void> refresh(String account, {bool force = true}) => _running.putIfAbsent(account, () =>
+    _refresh(account, force: force).whenComplete(() { _running.remove(account); }));
 
   Future<int> _batches(Stream<Map<String, dynamic>> stream,
       Future<void> Function(List<Map<String, dynamic>>) write,
@@ -37,7 +39,7 @@ class CatalogSync {
     return count;
   }
 
-  Future<void> _refresh(String account) async {
+  Future<void> _refresh(String account, {required bool force}) async {
     if (account.isEmpty || await activeAccount() != account) {
       throw StateError('No active subscription');
     }
@@ -50,6 +52,12 @@ class CatalogSync {
     }
     final generation = '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
     final previous = await store.current(account);
+    final revisionBefore = await client.revision(token);
+    await checkSession();
+    final last = _lastFull[account];
+    if (!force && previous != null && last != null &&
+        DateTime.now().difference(last) < const Duration(hours: 6) &&
+        (revisionBefore == null || _revision[account] == revisionBefore)) return;
     var total = 0;
     try {
       for (final kind in CatalogKind.values) {
@@ -62,13 +70,31 @@ class CatalogSync {
             await store.count(account, previous, kind) > 0) {
           throw StateError('Unexpected empty catalog section');
         }
+        final actual = await store.count(account, generation, kind);
+        if (actual != count) throw StateError('Incomplete catalog write');
+        // A severely truncated but syntactically valid list must not replace a
+        // previously complete section without independent confirmation.
+        if (previous != null) {
+          final oldCount = await store.count(account, previous, kind);
+          if (oldCount >= 100 && actual * 2 < oldCount) {
+            throw StateError('Catalog shrink requires verification');
+          }
+        }
         total += count;
       }
       if (total == 0 || await activeAccount() != account ||
           await client.readToken() != token) {
         throw StateError('Incomplete or changed subscription');
       }
+      final revisionAfter = await client.revision(token);
+      if (revisionBefore != null && revisionAfter != revisionBefore) {
+        throw StateError('Source changed during import');
+      }
+      await checkSession();
       await store.publish(account, generation);
+      _lastFull[account] = DateTime.now();
+      if (revisionAfter != null) _revision[account] = revisionAfter;
+      else _revision.remove(account);
     } catch (_) {
       await store.discard(account, generation);
       rethrow;
