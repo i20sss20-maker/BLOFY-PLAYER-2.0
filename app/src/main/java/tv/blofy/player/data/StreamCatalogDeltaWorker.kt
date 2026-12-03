@@ -12,6 +12,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.google.gson.JsonParser
+import retrofit2.HttpException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -53,8 +55,31 @@ internal class StreamCatalogDeltaWorker(
             recoverableFailure("timeout")
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (failure: HttpException) {
+            // Retrofit throws on a non-2xx response; the server's 409 baseline
+            // recovery contract used to be lost in the generic exception handler.
+            val code = runCatching {
+                failure.response()?.errorBody()?.use { body ->
+                    JsonParser.parseString(body.string()).asJsonObject.get("code")?.asString
+                }
+            }.getOrNull()
+            when {
+                failure.code() == 409 && code == "catalog_delta_baseline_missing" &&
+                    prefs.getLong(KEY_COMPLETE_REVISION, 0L) > 0L -> {
+                    // Preserve the actual library; only discard the obsolete revision cursor.
+                    if (prefs.edit().remove(KEY_COMPLETE_REVISION)
+                            .remove(KEY_PENDING_REVISION).remove(KEY_PENDING_BASE)
+                            .remove(KEY_PART_INDEX).remove(KEY_CURSOR)
+                            .remove(KEY_APPLIED_COUNT).commit()) Result.retry()
+                    else recoverableFailure("unavailable")
+                }
+                failure.code() == 409 && code == "catalog_delta_revision_changed" ->
+                    recoverableFailure("source_syncing")
+                failure.code() == 503 -> recoverableFailure("source_syncing")
+                failure.code() in listOf(401, 403) -> recoverableFailure("authorization")
+                else -> recoverableFailure("unavailable")
+            }
         } catch (_: Exception) {
-            // Detailed network/server faults are kept away from the customer.
             recoverableFailure("unavailable")
         }
     }
@@ -209,8 +234,13 @@ internal class StreamCatalogDeltaWorker(
     private fun notReady() = Result.failure(workDataOf(KEY_STATUS to "not_ready"))
 
     private fun recoverableFailure(reason: String = "unavailable"): Result =
-        if (!inputData.getBoolean(KEY_AUTO, true))
-            Result.failure(workDataOf(KEY_STATUS to reason))
+        if (!inputData.getBoolean(KEY_AUTO, true)) {
+            // A large catalogue may exceed one six-minute work slice.
+            // The saved cursor allows the next slice to continue rather than
+            // require another customer tap. Bound manual continuation.
+            if (reason == "timeout" && runAttemptCount < 2) Result.retry()
+            else Result.failure(workDataOf(KEY_STATUS to reason))
+        }
         // Unlimited automatic one-time retries can remain ENQUEUED for hours
         // on TV boxes when the source is syncing or offline. WorkManager's
         // periodic schedule and entry checks will retry later; let the current
@@ -305,8 +335,8 @@ private fun Any?.asNumber(): Number? = when(this) {
  * Not a push service: sleeping devices may be checked later by Android.
  */
 internal object StreamCatalogRefreshCadence {
-    const val ENTRY_MINIMUM_GAP_MS = 20L * 60_000L
-    const val PERIODIC_MINUTES = 30L
+    const val ENTRY_MINIMUM_GAP_MS = 5L * 60_000L
+    const val PERIODIC_MINUTES = 15L
 
     fun isEntryCheckDue(lastAttemptMs: Long, nowMs: Long): Boolean =
         lastAttemptMs <= 0L || nowMs < lastAttemptMs ||
