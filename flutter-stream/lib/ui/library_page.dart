@@ -6,6 +6,7 @@ import '../catalog/catalog_sync.dart';
 import '../identity/stream_identity.dart';
 import '../catalog/episode.dart';
 import '../player/secure_media3.dart';
+import '../player/mpv_vod_page.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -27,6 +28,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Timer? debounce, automatic;
   DateTime? lastCheck;
   bool opening = false;
+  bool useMpv = false;
   String? categoryId;
   int offset = 0;
   List<Map<String,Object?>> categories = [];
@@ -112,6 +114,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       if (mounted) setState(() => busy=false);
     }
   }
+  Future<void> openMedia(String account,String id,String kind,String extension) async {
+    if (useMpv && kind!='live' && mounted) {
+      final fallback=await Navigator.push<bool>(context,MaterialPageRoute(
+        builder:(_)=>MpvVodPage(identity:widget.identity,account:account,id:id,
+          kind:kind,extension:extension)));
+      if (fallback!=true || !mounted) return;
+    }
+    await SecureMedia3(widget.identity).open(account:account,id:id,kind:kind,extension:extension);
+  }
   Future<void> openItem(Map<String,Object?> row) async {
     final id = account;
     if (id == null || opening || busy) return;
@@ -119,7 +130,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     try {
       final mediaId = row['id'] as String;
       final type = row['kind'] as String;
-      final engine = SecureMedia3(widget.identity);
       if (type == 'series') {
         final token = await widget.identity.token();
         if (token == null) throw StateError('No subscription');
@@ -134,10 +144,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               return ListTile(title:Text(e.name),subtitle:Text('S${e.season} / E${e.number}'),
                 onTap:()=>Navigator.pop(context,e));
             }))));
-        if (selected != null) await engine.open(account:id,id:selected.id,kind:'series',extension:selected.extension);
+        if (selected != null) await openMedia(id,selected.id,'series',selected.extension);
       } else {
-        await engine.open(account:id,id:mediaId,kind:type,
-          extension:type=='live'?'ts':(row['extension'] as String? ?? 'mp4'));
+        await openMedia(id,mediaId,type,
+          type=='live'?'ts':(row['extension'] as String? ?? 'mp4'));
       }
     } catch (_) {
       if (mounted) setState(()=>status='تعذر فتح المحتوى');
@@ -174,6 +184,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 for(final c in categories) DropdownMenuItem<String>(
                   value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
               onChanged:(value){setState(()=>categoryId=value==''?null:value);load();}),
+            if(kind!=CatalogKind.live) SwitchListTile(title:const Text('MPV للأفلام والمسلسلات (اختبار)'),
+              value:useMpv,onChanged:(value)=>setState(()=>useMpv=value)),
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
