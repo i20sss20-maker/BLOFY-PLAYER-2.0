@@ -60,4 +60,19 @@ class ContentRepositorySearchTest {
         assertEquals(setOf("second"), results.map { it.providerId }.toSet())
         assertEquals(setOf("series"), results.map { it.kind }.toSet())
     }
+
+    @Test fun fts4PrefixesMatchLongerWordsInArabicAndEnglish(): Unit = runBlocking(Dispatchers.IO) {
+        val dao = db.dao()
+        val providerId = "prefix-provider"
+        val english = StreamEntity("english", providerId, "1", null, "movie", "Euro Trip")
+        val arabic = StreamEntity("arabic", providerId, "2", null, "movie", "أحمد محمد")
+        dao.replaceCatalog(providerId, "movie", emptyList(), listOf(english, arabic))
+        val repository = ContentRepository(dao)
+        // One-character searches deliberately do not use the unindexed LIKE fallback.
+        assertEquals(listOf(english), repository.searchKind(providerId, "movie", "e"))
+        assertEquals(listOf(arabic), repository.searchKind(providerId, "movie", "ا"))
+        // AND across partial words must also be handled by the FTS4 index.
+        assertEquals(listOf(english), repository.searchKind(providerId, "movie", "eu tr"))
+        assertEquals(listOf(arabic), repository.searchKind(providerId, "movie", "اح مح"))
+    }
 }
