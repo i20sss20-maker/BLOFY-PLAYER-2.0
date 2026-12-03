@@ -183,7 +183,13 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         // STREAM 56 refresh from Settings uses the same login
                         // loader UI, but NOT the obsolete 95% full-catalog Room
                         // replacement. Server-side delta pages commit quietly.
-                        syncStreamDelta(providerId)
+                        if (intent.getBooleanExtra(EXTRA_FULL_REPAIR, false)) {
+                            // Explicit repair uses the already verified staged Xtream import.
+                            // Do not run it alongside an incremental catalog writer.
+                            StreamCatalogDeltaWorker.withExclusiveSync {
+                                sync(providerId, forceRefresh)
+                            }
+                        } else syncStreamDelta(providerId)
                     } else {
                         if (!hasCachedCatalog) CatalogSyncState.markPending(applicationContext, providerId)
                         sync(providerId, forceRefresh)
@@ -466,6 +472,13 @@ class CatalogLoadingActivity : AppCompatActivity() {
             PortalPlaylistClient.pendingSource(applicationContext, dao, providerId)
         }
         val source = pendingSource ?: target
+        val fullRepair = !firstLoad && BuildConfig.CODE_ONLY_LOGIN &&
+            providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId &&
+            intent.getBooleanExtra(EXTRA_FULL_REPAIR, false)
+        val repairToken = if (fullRepair) {
+            tv.blofy.player.core.identity.StreamCodeSession.token(applicationContext)
+                ?: return fail(getString(R.string.catalog_provider_not_found))
+        } else null
         val explicitSourceReplacement = CatalogLoadPersistence.isApprovedSourceReplacement(
             forceRefresh, pendingSource, intent.getStringExtra(EXTRA_APPROVED_SOURCE_FINGERPRINT)
         )
@@ -513,6 +526,11 @@ class CatalogLoadingActivity : AppCompatActivity() {
             percent.text = "…"
             val commit: suspend () -> Unit = {
                 persistence.commit {
+                    if (fullRepair) {
+                        check(tv.blofy.player.core.identity.StreamCodeSession.token(applicationContext) == repairToken) {
+                            "Subscription changed during repair"
+                        }
+                    }
                     if (firstLoad) {
                         dao.activateImportedProvider(target)
                     } else if (explicitSourceReplacement) {
@@ -526,6 +544,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         )
                     }
                 }
+                if (fullRepair) StreamCatalogDeltaWorker.resetAfterFullRepair(applicationContext)
             }
             try {
                 if (pendingSource != null) PortalPlaylistClient.commitPendingSource(applicationContext, dao, pendingSource, commit)
@@ -746,6 +765,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_PROVIDER_ID = "provider_id"
         const val EXTRA_FORCE_REFRESH = "force_refresh"
+        const val EXTRA_FULL_REPAIR = "full_catalog_repair"
         const val EXTRA_APPROVED_SOURCE_FINGERPRINT = "approved_source_fingerprint"
     }
 }

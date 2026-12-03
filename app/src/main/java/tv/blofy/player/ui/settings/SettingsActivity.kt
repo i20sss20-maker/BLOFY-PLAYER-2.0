@@ -195,6 +195,18 @@ class SettingsActivity : AppCompatActivity() {
             copy("تحديث تلقائي في الخلفية • اضغط للفحص الآن",
                 "Automatically updated in background • tap to check now")) { refreshLibrary() }
         addCard(refreshCard)
+        addCard(actionCard(copy("إعادة مزامنة كاملة", "Repair content library"),
+            copy("استرجاع القائمة مباشرة من السيرفر عند تعطل التحديث السريع • مع حفظ الاشتراك والمفضلة",
+                "Reload the server playlist if quick refresh fails; keep your subscription and favorites")) {
+            val active = provider
+            if (active == null || !CatalogSyncState.isReady(applicationContext, active.id)) {
+                refreshNotice = copy("أكمل إعداد القائمة أولًا.", "Finish playlist setup first.")
+                updateSyncStatus()
+            } else {
+                startActivity(StreamCatalogRefreshRoute.fromSettings(this, active.id, fullRepair = true))
+                finish()
+            }
+        })
         addCard(actionCard(copy("تحديث الحلقات تلقائياً", "Automatic episode updates"),
             if (CatalogAutoRefreshPolicy.isEnabled(applicationContext))
                 copy("مفعل • يفحص المسلسلات التي شاهدتها بصمت",
@@ -704,8 +716,9 @@ class SettingsActivity : AppCompatActivity() {
                     val current = all.firstOrNull { !it.state.isFinished } ?: all.lastOrNull()
                     refreshState = current?.state
                     refreshStage = current?.progress?.getString(StreamCatalogDeltaWorker.KEY_KIND)
-                    refreshItems = current?.progress?.getInt(StreamCatalogDeltaWorker.KEY_APPLIED, 0)
-                        ?: current?.outputData?.getInt(StreamCatalogDeltaWorker.KEY_APPLIED, 0) ?: 0
+                    refreshItems = if (current?.state?.isFinished == true)
+                        current.outputData.getInt(StreamCatalogDeltaWorker.KEY_APPLIED, 0)
+                    else current?.progress?.getInt(StreamCatalogDeltaWorker.KEY_APPLIED, 0) ?: 0
                     refreshError = current?.outputData?.getString(StreamCatalogDeltaWorker.KEY_STATUS)
                     if (::status.isInitialized) updateSyncStatus()
                 }
@@ -871,9 +884,11 @@ class SettingsActivity : AppCompatActivity() {
                     refreshState == WorkInfo.State.BLOCKED ->
                     copy("جارٍ تجهيز التحديث…", "Preparing refresh…")
                 refreshRequested && refreshState == WorkInfo.State.SUCCEEDED ->
-                    if (refreshError == "up_to_date")
-                        copy("✓ المحتوى محدّث بالفعل", "✓ Content already up to date")
-                    else copy("✓ تم تحديث المحتوى", "✓ Content updated")
+                    when (refreshError) {
+                        "up_to_date" -> copy("✓ المحتوى محدّث بالفعل", "✓ Content already up to date")
+                        "updated" -> copy("✓ تم تحديث المحتوى", "✓ Content updated")
+                        else -> copy("لم يكتمل الفحص • أعد المحاولة", "Check incomplete • try again")
+                    }
                 refreshRequested && (refreshState == WorkInfo.State.FAILED ||
                     refreshState == WorkInfo.State.CANCELLED) ->
                     copy("تعذر التحديث • اضغط للمحاولة", "Refresh failed • tap to retry")

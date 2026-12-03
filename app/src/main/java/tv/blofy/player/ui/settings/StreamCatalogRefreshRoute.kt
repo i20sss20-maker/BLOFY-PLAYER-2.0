@@ -10,11 +10,12 @@ import tv.blofy.player.ui.login.CatalogLoadingActivity
  * clearing the saved library is part of this navigation.
  */
 internal object StreamCatalogRefreshRoute {
-    fun fromSettings(context: Context, providerId: String): Intent {
+    fun fromSettings(context: Context, providerId: String, fullRepair: Boolean = false): Intent {
         require(providerId.isNotBlank()) { "Active provider required" }
         return Intent(context, CatalogLoadingActivity::class.java).apply {
             putExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID, providerId)
             putExtra(CatalogLoadingActivity.EXTRA_FORCE_REFRESH, true)
+            putExtra(CatalogLoadingActivity.EXTRA_FULL_REPAIR, fullRepair)
         }
     }
 }

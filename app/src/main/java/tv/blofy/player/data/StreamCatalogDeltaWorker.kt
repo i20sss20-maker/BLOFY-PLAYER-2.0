@@ -219,15 +219,15 @@ internal class StreamCatalogDeltaWorker(
         )
         if (endVersion["revision"].asNumber()?.toLong() != current ||
             endVersion["syncStatus"] != "online") return recoverableFailure()
+        // Invalidate derived views before advancing the durable revision. If this fails,
+        // a subsequent retry must not report "up to date" with stale Home/search data.
+        CatalogSyncState.markSourceReplaced(app,providerId)
         if (!prefs.edit().putLong(KEY_COMPLETE_REVISION,current)
                 .putLong(KEY_LAST_SUCCESS,System.currentTimeMillis())
                 .putLong(KEY_LAST_CHECK,System.currentTimeMillis()).commit())
             return recoverableFailure()
         clearCheckpoint()
-        // Invalidate derived home metadata only after all nine parts have been
-        // applied; neither the code token nor the provider identity changes.
-        CatalogSyncState.markSourceReplaced(app,providerId)
-        return Result.success(workDataOf(KEY_STATUS to "updated",
+         return Result.success(workDataOf(KEY_STATUS to "updated",
             KEY_APPLIED to completedItems.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
     }
 
@@ -276,6 +276,19 @@ internal class StreamCatalogDeltaWorker(
         private const val PERIODIC = "blofy-stream-56-periodic-"
 
         fun workName(providerId: String) = UNIQUE + providerId
+
+        /** The repair import and delta pages must never write the same library concurrently. */
+        suspend fun <T> withExclusiveSync(block: suspend () -> T): T =
+            syncMutex.withLock { block() }
+
+        /** Called only inside the exclusive lock, after a verified staged import commits. */
+        fun resetAfterFullRepair(context: Context) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            check(prefs.edit().remove(KEY_COMPLETE_REVISION)
+                .remove(KEY_PENDING_REVISION).remove(KEY_PENDING_BASE)
+                .remove(KEY_PART_INDEX).remove(KEY_CURSOR).remove(KEY_APPLIED_COUNT)
+                .remove(KEY_LAST_ATTEMPT).commit()) { "Unable to reset catalog revision" }
+        }
 
         /** Only reads a timestamp, no network or subscriber credentials. */
         fun lastCheckedAt(context: Context): Long = context.applicationContext
