@@ -23,8 +23,9 @@ jobs:
         with:
           flutter-version: '3.35.7'
           channel: stable
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - run: |
+          test -d "$ANDROID_HOME"
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - name: Create isolated Android host
         run: |
           flutter create --no-pub --platforms=android --org tv.blofy.player.v2 --project-name stream "$RUNNER_TEMP/flutter-host"
@@ -55,7 +56,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - run: sdkmanager 'build-tools;35.0.0'
       - uses: actions/download-artifact@v4
         with:
