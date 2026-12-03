@@ -1,0 +1,79 @@
+import 'package:sqflite/sqflite.dart';
+import '../search/normalize.dart';
+import 'catalog_item.dart';
+
+class CatalogStore {
+  final Database db;
+  CatalogStore(this.db);
+  static Future<void> create(Database db, int version) async {
+    await db.execute('CREATE TABLE snapshots (account TEXT PRIMARY KEY, generation TEXT NOT NULL)');
+    await db.execute('CREATE TABLE categories (account TEXT, generation TEXT, kind TEXT, id TEXT, name TEXT, PRIMARY KEY(account,generation,kind,id))');
+    await db.execute('CREATE TABLE items (account TEXT, generation TEXT, kind TEXT, id TEXT, name TEXT, normalized TEXT, categoryId TEXT, icon TEXT, extension TEXT, PRIMARY KEY(account,generation,kind,id))');
+    await db.execute('CREATE INDEX items_scope ON items(account,generation,kind,categoryId)');
+    // User data belongs to stable IDs, not a replaceable snapshot.
+    await db.execute('CREATE TABLE user_state (account TEXT, kind TEXT, id TEXT, favorite INTEGER DEFAULT 0, positionMs INTEGER DEFAULT 0, PRIMARY KEY(account,kind,id))');
+  }
+
+  Future<void> writeCategories(String account, String generation, CatalogKind kind,
+      List<Map<String, dynamic>> rows) async {
+    for (var start = 0; start < rows.length; start += 250) {
+      final batch = db.batch();
+      for (final row in rows.skip(start).take(250)) {
+        batch.insert('categories', {'account': account, 'generation': generation,
+          'kind': kind.name, 'id': catalogId(row['category_id']),
+          'name': catalogName(row['category_name'])});
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+  Future<void> writeItems(String account, String generation, CatalogKind kind,
+      List<Map<String, dynamic>> rows) async {
+    for (var start = 0; start < rows.length; start += 250) {
+      final batch = db.batch();
+      for (final row in rows.skip(start).take(250)) {
+        final item = CatalogItem.parse(kind, row);
+        batch.insert('items', {'account': account, 'generation': generation,
+          'kind': kind.name, 'id': item.id, 'name': item.name,
+          'normalized': normalizeSearch(item.name), 'categoryId': item.categoryId,
+          'icon': item.icon, 'extension': item.extension});
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+
+  Future<int> count(String account, String generation, CatalogKind kind) async =>
+    Sqflite.firstIntValue(await db.rawQuery(
+      'SELECT COUNT(*) FROM items WHERE account=? AND generation=? AND kind=?',
+      [account, generation, kind.name])) ?? 0;
+
+  Future<String?> current(String account) async {
+    final rows = await db.query('snapshots', where: 'account=?', whereArgs: [account]);
+    return rows.isEmpty ? null : rows.single['generation'] as String;
+  }
+  Future<void> publish(String account, String generation) => db.transaction((tx) async {
+    await tx.insert('snapshots', {'account':account, 'generation':generation},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+  });
+  Future<void> discard(String account, String generation) => db.transaction((tx) async {
+    final active = await tx.query('snapshots', where: 'account=? AND generation=?',
+      whereArgs: [account,generation]);
+    if (active.isNotEmpty) return;
+    for (final table in ['items','categories']) {
+      await tx.delete(table, where: 'account=? AND generation=?',
+        whereArgs: [account,generation]);
+    }
+  });
+
+  Future<List<Map<String, Object?>>> search(String account, String query,
+      {CatalogKind? kind, String? categoryId}) async {
+    final normalized = normalizeSearch(query);
+    if (normalized.isEmpty) return [];
+    final words = normalized.split(' ');
+    final clauses = ['i.account=?', 'i.generation=s.generation',
+      ...words.map((_) => "i.normalized LIKE ? ESCAPE '\\'")];
+    final args = <Object?>[account, ...words.map((w) => '%${escapeLike(w)}%')];
+    if (kind != null) { clauses.add('i.kind=?'); args.add(kind.name); }
+    if (categoryId != null) { clauses.add('i.categoryId=?'); args.add(categoryId); }
+    return db.rawQuery('SELECT i.* FROM items i JOIN snapshots s ON s.account=i.account WHERE ${clauses.join(' AND ')} ORDER BY i.name LIMIT 120', args);
+  }
+}
