@@ -1,10 +1,12 @@
 import {api,normalizeItem,mediaPath,request,ApiError} from "./api.mjs";
-import {homeLayout} from "./native-layout.mjs";
+import {homeLayout,livePanelDimensions,initialChannelIndex} from "./native-layout.mjs";
+import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath,durationSeconds} from "./playback-policy.mjs";
 const app=document.querySelector("#app");
 const sections=[["home","الرئيسية","⌂"],["live","البث المباشر","▣"],["movie","الأفلام","▰"],["series","المسلسلات","▤"],["collections","المجموعات","▦"],["downloads","التنزيلات","↓"],["search","البحث","⌕"],["ai","المساعد الذكي","✧"],["settings","الإعدادات","⚙"]];
 const labels=Object.fromEntries(sections.map(([k,v])=>[k,v]));
 const kinds=["live","movie","series"];
-let section="home",main=null,screenController=null,player=null,session=null;
+let section="home",main=null,screenController=null,player=null,session=null,liveItems=[];
+let playEpoch=0,pendingStop=null,stopChain=Promise.resolve(true);
 function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 function logo(){const image=node("img","brand-logo");image.src="./assets/logo.svg";image.alt="BLOFY STREAM";return image;}
 function icon(key){const e=node("span","native-icon");e.style.setProperty("--icon",`url("${new URL("../assets/"+key+".svg",import.meta.url).href}")`);e.setAttribute("aria-hidden","true");return e;}
@@ -16,7 +18,7 @@ function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.prot
 function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);if(!url)return node("div",cls);const image=node("img",cls);image.alt="";image.loading="lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(node("div",cls)),{once:true});return image;}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
-function login(reason=""){screenController?.abort();session=null;const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
+function login(reason=""){closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
 form.addEventListener("submit",async e=>{e.preventDefault();const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
 async function connect(form){form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));const status=note("جارٍ التحقق من طرق الدخول…");form.append(status,button("رجوع",()=>login()));try{const modes=await api.modes();status.textContent=modes.direct?"ربط حساب مدعوم من خادم بلوفي":"ربط الحسابات الخارجية غير متاح في هذه البيئة";if(!modes.direct)return;
 for(const mode of ["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U");const host=field(mode==="xtream"?"Host":"رابط القائمة",{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button("ربط الاشتراك",async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
@@ -33,15 +35,124 @@ function poster(item){const b=button("",()=>openItem(item),"poster");b.append(ar
 function shelf(view,title,items){if(!items.length)return;const s=node("section","shelf"),row=node("div","shelf-row");s.append(node("h2","",title),row);row.append(...items.map(poster));view.append(s);}
 async function home(view,signal){const hero=node("section","hero"),copy=node("div","hero-copy");hero.append(copy);copy.append(node("div","kicker","BLOFY STREAM"),node("h2","","كل المحتوى في مكان واحد"),node("p","","الأفلام والمسلسلات والقنوات المباشرة"));const actions=node("div","actions");actions.append(button("شاهد الآن",()=>navigate("live"),"action primary"),button("استكشف الأفلام",()=>navigate("movie")));copy.append(actions);view.append(hero);const result=await Promise.allSettled(["movie","series"].map(k=>api.page(k,{limit:18},signal)));if(signal.aborted)return;let featured=null;result.forEach((r,i)=>{if(r.status==="fulfilled"){const items=(r.value.items||[]).map(x=>normalizeItem(["movie","series"][i],x)).filter(Boolean);featured??=items[0];shelf(view,i===0?"أحدث الأفلام":"أحدث المسلسلات",items);}else if(r.reason?.status===401)throw r.reason;else view.append(note("تعذر تحميل "+(i===0?"الأفلام":"المسلسلات"),true));});if(featured){hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button("شاهد الآن",()=>openItem(featured),"action primary"));}}
 async function listing(view,kind,signal){const toolbar=node("div","toolbar"),select=node("select","field"),all=node("option","","جميع التصنيفات");all.value="";select.append(all);const input=field("بحث في القسم",{type:"search"}),go=button("بحث",()=>load(true));toolbar.append(select,input,go);const results=node("div",kind==="live"?"channels":"grid"),status=note(),more=button("عرض المزيد",()=>load(false),"action load-more");more.hidden=true;view.append(toolbar,results,status,more);let offset=0,revision=0,loading=false;
-async function load(reset){if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;results.replaceChildren();}status.textContent="جارٍ التحميل…";try{const p=await api.page(kind,{offset,limit:30,category:select.value,query:input.value},signal);if(signal.aborted||rev!==revision)return;const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);for(const item of rows)results.append(kind==="live"?button(item.title,()=>openItem(item),"channel"):poster(item));status.textContent=results.children.length?"":"لا توجد نتائج";offset=Number(p.nextOffset)||offset+rows.length;more.hidden=!p.hasMore||!rows.length||offset>10000;}catch(e){if(!signal.aborted&&rev===revision){if(e.status===401){login("انتهت جلسة الاشتراك");return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}}
+async function load(reset){if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;results.replaceChildren();if(kind==="live")liveItems=[];}status.textContent="جارٍ التحميل…";try{const p=await api.page(kind,{offset,limit:30,category:select.value,query:input.value},signal);if(signal.aborted||rev!==revision)return;const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);if(kind==="live")liveItems=[...liveItems,...rows].filter((row,index,all)=>all.findIndex(x=>x.id===row.id)===index);for(const item of rows)results.append(kind==="live"?button(item.title,()=>openItem(item),"channel"):poster(item));status.textContent=results.children.length?"":"لا توجد نتائج";offset=Number(p.nextOffset)||offset+rows.length;more.hidden=!p.hasMore||!rows.length||offset>10000;}catch(e){if(!signal.aborted&&rev===revision){if(e.status===401){login("انتهت جلسة الاشتراك");return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}}
 select.onchange=()=>load(true);input.onkeydown=e=>{if(e.key==="Enter")load(true);};const categories=await api.categories(kind);if(signal.aborted)return;for(const c of Array.isArray(categories)?categories:[]){if(!/^[1-9][0-9]{0,14}$/.test(String(c.category_id)))continue;const o=node("option","",String(c.category_name||""));o.value=c.category_id;select.append(o);}await load(true);}
 async function collections(view,signal){const p=await api.page("movie",{limit:48},signal);if(signal.aborted)return;const rows=(p.items||[]).map(x=>normalizeItem("movie",x)).filter(Boolean).sort((a,b)=>(Number(b.rating)||0)-(Number(a.rating)||0));shelf(view,"الأعلى تقييمًا ضمن الصفحة المحملة",rows);}
 async function search(view,signal){const bar=node("form","toolbar"),q=field("ابحث عن قناة أو فيلم أو مسلسل",{type:"search"}),submit=node("button","action primary","بحث"),results=node("div");submit.type="submit";bar.append(q,submit);view.append(bar,results);let version=0;bar.onsubmit=async e=>{e.preventDefault();if(!q.value.trim())return;const v=++version;results.replaceChildren(note("جارٍ البحث…"));const queries=await Promise.allSettled(kinds.map(k=>api.page(k,{query:q.value,limit:30},signal)));if(signal.aborted||v!==version)return;results.replaceChildren();queries.forEach((p,i)=>{if(p.status==="fulfilled"){const rows=(p.value.items||[]).map(x=>normalizeItem(kinds[i],x)).filter(Boolean);shelf(results,labels[kinds[i]],rows);}else results.append(note("تعذر البحث في "+labels[kinds[i]],true));});if(!results.children.length)results.append(note("لا توجد نتائج"));};}
-async function openItem(item){if(item.kind==="live"){play(item);return;}screenController?.abort();const ctrl=new AbortController();screenController=ctrl;main.replaceChildren(button("رجوع",()=>navigate(section)));const panel=node("section","surface detail"),copy=node("div");panel.append(artwork(item),copy);copy.append(node("h2","",item.title),note("جارٍ تحميل التفاصيل…"));main.append(panel);try{const d=await api.details(item.kind,item.id);if(ctrl.signal.aborted)return;const info=d.info||{};copy.replaceChildren(node("h2","",item.title),node("p","",String(info.plot||info.description||"")),node("p","",String(info.cast||info.actors||"")),node("p","",String(info.rating||item.rating||"")));if(item.kind==="movie"){copy.append(button("شاهد الآن",()=>play({...item,extension:d.movie_data?.container_extension||item.extension}),"action primary"));}else{for(const [season,episodes] of Object.entries(d.episodes||{})){const group=node("section","shelf");group.append(node("h3","","الموسم "+season));for(const ep of Array.isArray(episodes)?episodes:[]){if(!/^[1-9][0-9]{0,14}$/.test(String(ep.id)))continue;group.append(button(String(ep.title||"الحلقة "+ep.episode_num),()=>play({kind:"series",id:String(ep.id),title:String(ep.title||item.title),extension:ep.container_extension||"mp4"}),"channel"));}main.append(group);}}}catch(e){if(!ctrl.signal.aborted)copy.append(note(message(e),true));}}
-function closePlayer(){const p=player;if(!p)return;player=null;p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();p.root.remove();if(p.stop)void request(p.stop,{method:"POST",body:{}}).catch(()=>{});p.previous?.focus();}
-async function play(item){closePlayer();const root=node("div","player"),video=node("video"),status=note("جارٍ بدء التشغيل…"),bar=node("div","player-bar");const current={root,video,previous:document.activeElement,hls:null,stop:null};player=current;video.controls=true;video.autoplay=true;video.playsInline=true;bar.append(button("رجوع",closePlayer),node("strong","",item.title));root.append(video,bar,status);document.body.append(root);bar.firstChild.focus();video.addEventListener("playing",()=>status.textContent="");video.addEventListener("error",()=>{status.textContent="تعذر تشغيل الوسائط في المتصفح. رمز المشغل: "+(video.error?.code||"غير معروف");});try{if(item.kind==="live"){const sid=deviceSession();const key="live/"+item.id+"/ts/0/sid-"+sid;current.stop="/api/hls/"+key+"/stop";const url="/api/hls/"+key+"/index.m3u8";if(video.canPlayType("application/vnd.apple.mpegurl"))video.src=url;else{await loadHls();if(player!==current)return;if(!globalThis.Hls?.isSupported())throw Error("HLS unsupported");const hls=new globalThis.Hls({liveSyncDurationCount:3,liveMaxLatencyDurationCount:6,maxBufferLength:15,backBufferLength:0,maxLiveSyncPlaybackRate:1.08});current.hls=hls;hls.on(globalThis.Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent="تعذر تشغيل البث • "+(data.response?.code||"HLS");});hls.loadSource(url);hls.attachMedia(video);}}else video.src=mediaPath(item.kind,item.id,item.extension||"mp4");if(player===current)await video.play().catch(()=>{});}catch(e){if(player===current)status.textContent="محرك التشغيل غير متاح أو صيغة الفيديو غير مدعومة";}}
+async function openItem(item){if(item.kind==="live"){play(item);return;}screenController?.abort();const ctrl=new AbortController();screenController=ctrl;main.replaceChildren(button("رجوع",()=>navigate(section)));const panel=node("section","surface detail"),copy=node("div");panel.append(artwork(item),copy);copy.append(node("h2","",item.title),note("جارٍ تحميل التفاصيل…"));main.append(panel);try{const d=await api.details(item.kind,item.id);if(ctrl.signal.aborted)return;const info=d.info||{};copy.replaceChildren(node("h2","",item.title),node("p","",String(info.plot||info.description||"")),node("p","",String(info.cast||info.actors||"")),node("p","",String(info.rating||item.rating||"")));if(item.kind==="movie"){copy.append(button("شاهد الآن",()=>play({...item,extension:d.movie_data?.container_extension||item.extension,duration:durationSeconds(info.duration_secs??info.duration??d.movie_data?.duration_secs)}),"action primary"));}else{for(const [season,episodes] of Object.entries(d.episodes||{})){const group=node("section","shelf");group.append(node("h3","","الموسم "+season));for(const ep of Array.isArray(episodes)?episodes:[]){if(!/^[1-9][0-9]{0,14}$/.test(String(ep.id)))continue;group.append(button(String(ep.title||"الحلقة "+ep.episode_num),()=>play({kind:"series",id:String(ep.id),title:String(ep.title||item.title),extension:ep.container_extension||"mp4",duration:durationSeconds(ep.info?.duration_secs??ep.info?.duration)}),"channel"));}main.append(group);}}}catch(e){if(!ctrl.signal.aborted)copy.append(note(message(e),true));}}
+function flushStop(){
+ stopChain=stopChain.catch(()=>false).then(async()=>{
+  const target=pendingStop;if(!target)return true;
+  try{const response=await fetch(target,{method:"POST",body:"{}",headers:{"Content-Type":"application/json"},credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(5000)});
+   if(!response.ok&&![404,410].includes(response.status))return false;
+   if(response.ok){const result=await response.json().catch(()=>null);if(result?.ok===false)return false;}
+   if(pendingStop===target)pendingStop=null;return true;
+  }catch{return false;}
+ });
+ return stopChain;
+}
+function disposePlayer(restoreFocus=true){
+ const p=player;player=null;
+ if(p){p.controller.abort();clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();p.root.remove();if(p.stop)pendingStop=p.stop;if(restoreFocus)p.previous?.focus();}
+ return flushStop();
+}
+function closePlayer(){++playEpoch;void disposePlayer();}
+function liveWindow(video){
+ try{const r=video.seekable;if(!r.length)return null;const i=r.length-1;const start=r.start(i),end=r.end(i);return Number.isFinite(start)&&Number.isFinite(end)&&end>start?{start,end}:null;}catch{return null;}
+}
+function bufferAhead(video){
+ try{const t=video.currentTime;for(let i=0;i<video.buffered.length;i++){if(video.buffered.start(i)<=t&&video.buffered.end(i)>=t)return video.buffered.end(i)-t;}}catch{}return 0;
+}
+function moveToLive(p,manual=false){
+ const range=liveWindow(p.video);if(!range)return false;
+ const current=p.video.currentTime,target=forwardLiveTarget({current,...range,targetLatency:6,maxLatency:manual?7:12});
+ if(target===null)return false;
+ try{p.video.currentTime=target;return true;}catch{return false;}
+}
+function attachLivePanel(p,initialRows){
+ const panel=node("aside","surface live-panel"),heading=node("div","panel-heading"),input=field("بحث عن قناة",{type:"search"}),list=node("div","panel-channels"),status=note(),more=button("عرض المزيد",()=>load(false));
+ panel.hidden=true;panel.setAttribute("aria-label","قائمة القنوات");
+ heading.append(node("h3","","القنوات"),button("إغلاق",()=>toggle(false)));
+ const searchBar=node("form","toolbar");const submit=node("button","action","بحث");submit.type="submit";searchBar.append(input,submit);
+ const controls=node("div","actions");controls.append(button("المعلقين",()=>status.textContent="يلزم ربط خدمة المعلقين الحالية والتحقق من تزامنها"),button("المزيد",()=>{extra.hidden=!extra.hidden;}));
+ const extra=node("div","actions");extra.hidden=true;
+ extra.append(button("معلومات البث",()=>{status.textContent=(p.video.videoWidth||0)+" × "+(p.video.videoHeight||0)+" • HLS";}),button("إعادة الاتصال",()=>play(p.item,{panel:true,rows,budget:new RecoveryBudget()})));
+ panel.append(heading,searchBar,list,more,controls,extra,status);p.root.append(panel);
+ let rows=initialRows.length?initialRows:[p.item],offset=0,revision=0,loading=false,hasMore=true,queried=false,loadedInitial=false;
+ const render=()=>{list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
+  for(const row of unique){const b=button(row.title,()=>play(row,{panel:true,rows:unique}),"channel");b.dataset.channelId=row.id;if(row.id===p.item.id)b.setAttribute("aria-current","true");list.append(b);}
+  more.hidden=!hasMore;};
+ async function load(reset){
+  if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;queried=true;rows=[];}
+  status.textContent="جارٍ تحميل القنوات…";
+  try{const page=await api.page("live",{offset,limit:30,query:input.value},p.controller.signal);if(player!==p||rev!==revision)return;
+   rows.push(...(page.items||[]).map(r=>normalizeItem("live",r)).filter(Boolean));offset=Number(page.nextOffset)||offset+(page.items||[]).length;hasMore=!!page.hasMore&&(page.items||[]).length>0&&offset<=10000;loadedInitial=true;render();status.textContent=rows.length?"":"لا توجد قنوات";
+  }catch(e){if(player===p&&rev===revision)status.textContent=message(e);}
+  finally{if(rev===revision){loading=false;more.disabled=false;}}
+ }
+ function toggle(show=!panel.hidden?false:true){panel.hidden=!show;if(show){render();const index=initialChannelIndex(rows,null,p.item.id);list.children[index]?.focus();if(!loadedInitial&&!queried&&!initialRows.length)void load(true);}else p.video.focus();}
+ searchBar.onsubmit=e=>{e.preventDefault();void load(true);};
+ render();p.panel=panel;p.togglePanel=toggle;return toggle;
+}
+async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget(),compatible=false}={}){
+ const previous=player?.previous||document.activeElement,epoch=++playEpoch;
+ const released=await disposePlayer(false);if(epoch!==playEpoch||!session)return;
+ const root=node("div","player"),video=node("video"),status=note("جارٍ بدء التشغيل…"),bar=node("div","player-bar");
+ const isLive=item.kind==="live";
+ const current={root,video,item,previous,hls:null,stop:null,controller:new AbortController(),budget,watchdog:null,retryTimer:null,terminal:false,ready:false};player=current;
+ video.controls=!isLive;video.autoplay=true;video.playsInline=true;video.tabIndex=0;video.setAttribute("aria-label",item.title);
+ const retry=button("إعادة الاتصال",()=>play(item,{panel:current.panel&&!current.panel.hidden,rows,budget:new RecoveryBudget(),compatible}));
+ bar.append(button("رجوع",closePlayer),node("strong","",item.title),retry);
+ let vodPath=null;if(!isLive){try{vodPath=compatibleVodPath({...item,sid:deviceSession()});}catch{}if(vodPath&&!compatible)bar.append(button("HLS متوافق",()=>play(item,{compatible:true})));}
+ if(isLive){bar.append(button("مباشر",()=>{if(!moveToLive(current,true))void video.play().catch(()=>{});}),button("قائمة القنوات",()=>current.togglePanel?.()));}
+ root.append(video,bar,status);document.body.append(root);
+ if(isLive){attachLivePanel(current,rows||[]);if(panel)current.togglePanel(true);else video.focus();}else bar.firstChild.focus();
+ const alive=()=>player===current&&!current.controller.signal.aborted;
+ const fail=text=>{if(alive()){current.terminal=true;clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
+ if(!released){fail("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية.");return;}
+ const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal)status.textContent="اضغط تشغيل للمتابعة";});};
+ video.addEventListener("playing",()=>{if(!alive())return;current.ready=true;status.textContent="";});
+ video.addEventListener("error",()=>{if(alive()&&!current.terminal)status.textContent="تعذر تشغيل الوسائط • رمز "+(video.error?.code||"غير معروف")+(!isLive&&vodPath&&!compatible?" — جرّب HLS متوافق":"");});
+ const recover=(type,httpStatus=0)=>{
+  if(!alive()||current.terminal||current.retryTimer)return;
+  if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail("تعذر استعادة التشغيل"+(httpStatus?" • HTTP "+httpStatus:"")+" — استخدم إعادة الاتصال");return;}
+  status.textContent="انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…";
+  current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
+   if(type==="media"&&current.hls){try{current.hls.recoverMediaError();return;}catch{}}
+   if(isLive)void play(item,{panel:!!current.panel&&!current.panel.hidden,rows,budget:current.budget});
+   else if(current.hls){try{current.hls.startLoad();}catch{fail("تعذر استعادة الفيلم");}}
+   else fail("تعذر استعادة الملف؛ استخدم إعادة الاتصال");
+  },1200);
+ };
+ const attachHls=async(url,live)=>{
+  if(video.canPlayType("application/vnd.apple.mpegurl")&&(!globalThis.Hls||!globalThis.Hls.isSupported())){video.src=url;startVideo();return;}
+  await loadHls();if(!alive())return;
+  if(!globalThis.Hls?.isSupported())throw Error("HLS unsupported");
+  const hls=new globalThis.Hls(live?{liveSyncDurationCount:3,liveMaxLatencyDurationCount:6,maxBufferLength:15,maxMaxBufferLength:24,backBufferLength:0,maxLiveSyncPlaybackRate:1.05}:{maxBufferLength:24,maxMaxBufferLength:48,backBufferLength:12});
+  current.hls=hls;
+  hls.on(globalThis.Hls.Events.MANIFEST_PARSED,startVideo);
+  hls.on(globalThis.Hls.Events.ERROR,(_,data)=>{if(!alive()||!data.fatal)return;const code=Number(data.response?.code||data.networkDetails?.status||0),type=data.type===globalThis.Hls.ErrorTypes.MEDIA_ERROR?"media":"network";recover(type,code);});
+  hls.attachMedia(video);hls.loadSource(url);
+ };
+ try{
+  if(isLive){
+   const key="live/"+item.id+"/ts/0/sid-"+deviceSession();current.stop="/api/hls/"+key+"/stop";
+   await attachHls("/api/hls/"+key+"/index.m3u8",true);
+   if(!alive())return;let last=video.currentTime,lastAdvance=performance.now();
+   current.watchdog=setInterval(()=>{
+    if(!alive()||document.hidden||video.paused||current.terminal){lastAdvance=performance.now();return;}
+    const range=liveWindow(video),now=performance.now(),time=video.currentTime;
+    if(time>last+.2){last=time;lastAdvance=now;}else if(time<last-1){last=time;lastAdvance=now;}
+    if(range&&video.readyState>=2){moveToLive(current);try{video.playbackRate=liveRate({current:video.currentTime,end:range.end,bufferedAhead:bufferAhead(video),paused:video.paused});}catch{}}
+    if(current.ready&&now-lastAdvance>14000){lastAdvance=now;recover("stall");}
+   },2000);
+  }else if(compatible){
+   if(!vodPath){fail("مسار التوافق يحتاج مدة فيلم موثوقة وصيغة مدعومة.");return;}current.stop=vodPath.stop;await attachHls(vodPath.manifest,false);
+  }else{video.src=mediaPath(item.kind,item.id,item.extension||"mp4");startVideo();}
+ }catch{if(alive())fail("محرك التشغيل غير متاح أو صيغة الفيديو غير مدعومة");}
+}
 function deviceSession(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 let hlsLoading;function loadHls(){if(globalThis.Hls)return Promise.resolve();return hlsLoading??=new Promise((resolve,reject)=>{const s=node("script");s.src="/vendor/hls.min.js";s.onload=resolve;s.onerror=()=>{hlsLoading=null;s.remove();reject(Error("HLS unavailable"));};document.head.append(s);});}
 function settings(view){const s=node("section","surface detail");const body=node("div");body.append(node("h2","","الاشتراك"),node("p","",session.daysRemaining==null?"اشتراك نشط":"الأيام المتبقية: "+session.daysRemaining),button("تسجيل الخروج",async()=>{try{closePlayer();await api.logout();login();}catch(e){body.append(note(message(e),true));}}));s.append(body);view.append(s);}
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&player){e.preventDefault();closePlayer();return;}if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)||/^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName||""))return;const scope=player?.root||app;const active=document.activeElement;const candidates=[...scope.querySelectorAll("button:not(:disabled),a[href],input,select")].filter(x=>x.getClientRects().length&&!x.hidden);if(!candidates.length)return;if(!candidates.includes(active)){candidates[0].focus();e.preventDefault();return;}const a=active.getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2;const horizontal=e.key==="ArrowLeft"||e.key==="ArrowRight",sign=e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1;let best=null,score=Infinity;for(const c of candidates){if(c===active)continue;const b=c.getBoundingClientRect(),dx=b.left+b.width/2-ax,dy=b.top+b.height/2-ay,primary=(horizontal?dx:dy)*sign,secondary=Math.abs(horizontal?dy:dx);if(primary<=1)continue;const n=primary+secondary*3;if(n<score){score=n;best=c;}}if(best){e.preventDefault();best.focus();}});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&player){e.preventDefault();if(player.panel&&!player.panel.hidden)player.togglePanel(false);else closePlayer();return;}if(player?.item.kind==="live"&&["ContextMenu","Guide","MediaTrackNext"].includes(e.key)){e.preventDefault();player.togglePanel?.();return;}if(player?.item.kind==="live"&&document.activeElement===player.video&&["Enter","ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();player.togglePanel?.(true);return;}if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)||/^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName||""))return;const scope=player?.root||app;const active=document.activeElement;const candidates=[...scope.querySelectorAll("button:not(:disabled),a[href],input,select")].filter(x=>x.getClientRects().length&&!x.hidden);if(!candidates.length)return;if(!candidates.includes(active)){candidates[0].focus();e.preventDefault();return;}const a=active.getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2;const horizontal=e.key==="ArrowLeft"||e.key==="ArrowRight",sign=e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1;let best=null,score=Infinity;for(const c of candidates){if(c===active)continue;const b=c.getBoundingClientRect(),dx=b.left+b.width/2-ax,dy=b.top+b.height/2-ay,primary=(horizontal?dx:dy)*sign,secondary=Math.abs(horizontal?dy:dx);if(primary<=1)continue;const n=primary+secondary*3;if(n<score){score=n;best=c;}}if(best){e.preventDefault();best.focus();}});
 enter().catch(()=>login());
