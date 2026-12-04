@@ -190,6 +190,18 @@ test('adaptive live buffer increases on sustained waiting, caps growth and cools
  assert.equal(adapt({ready:true,reconnecting:true},engine,450000,true,false),null);
 });
 
+test('adaptive buffer respects device ceiling without increasing constrained live sync distance',()=>{
+ const a=app.indexOf('function adaptLiveBuffer('),b=app.indexOf('function resumeLiveHlsNetwork(',a);
+ const adapt=new Function(app.slice(a,b)+';return adaptLiveBuffer')();
+ for(const ceiling of [20,25,28,35,45]){
+  const record={ready:true},engine={config:{maxBufferLength:Math.min(25,ceiling),maxMaxBufferLength:ceiling,liveSyncDurationCount:3}};
+  for(const now of [1000,10000,20000,30000,40000,50000,60000,70000,80000])adapt(record,engine,now,true,false);
+  assert.ok(engine.config.maxBufferLength<=ceiling);
+  assert.equal(engine.config.liveSyncDurationCount,ceiling<35?3:ceiling===35?4:5);
+  assert.equal(engine.config.maxBufferLength,ceiling);
+ }
+});
+
 test('live recovery cannot allocate another connection while paused, hidden, offline or external',()=>{
  const i=app.indexOf('function liveRecoveryAllowed('),j=app.indexOf('function resumeLiveHlsNetwork(',i);
  const f=new Function(app.slice(i,j)+';return liveRecoveryAllowed')();
