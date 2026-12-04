@@ -1,3 +1,4 @@
+import {normalizeSearch,compileCatalogSearch} from './smart-catalog-search.mjs';
 // Fixed vocabulary and bounded fields; never expose worker-provided text.
 const HLS_FAILURE_REASONS=new Set(['hls_worker_failure','live_source_channel_limit','hls_storage_unavailable','hls_source_probe_timeout','shared_source_unavailable','sharing_disabled','shared_source_stopped','shared_source_failed','hls_origin_backoff','hls_session_closed','hls_session_retired','hls_source_finished','hls_live_segment_not_ready','hls_source_stalled','hls_segment_unavailable','hls_file_empty','hls_capacity','ultra_capacity','shared_viewers_capacity','hls_start_cancelled','hls_start_failed','forbidden','authorization_missing','hls_invalid_resource','hls_session_missing','hls_segment_evicted','hls_request_cancelled','hls_read_failed','hls_segment_timeout','source_session_expired','upstream_source_unavailable','upstream_redirect_rejected']);
 function hlsFailureEvidence(kind:string,filename:string,status:number,error:unknown,retrySeconds:number){
@@ -78,28 +79,6 @@ function verifiedWorkerRetryHeaders(headers){
   {'Retry-After':String(seconds)}:{}
 }
 function noCache(extra={}){return {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',...extra}}
-function normalizeSearch(text){
- return String(text||'').toLowerCase().normalize('NFKD')
-  .replace(/[\u0300-\u036f\u064b-\u065f\u0670\u0640]/g,'')
-  .replace(/[\u0622\u0623\u0625\u0671]/g,'ا')
-  .replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776))
-  .replace(/\u0649/g,'ي').replace(/\u0624/g,'و').replace(/\u0626/g,'ي').replace(/\u0629/g,'ه')
-  .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ')
-}
-function searchCatalogRank(item,query){
- const q=normalizeSearch(query),words=q.split(' ').filter(Boolean),compact=q.replace(/ /g,'');
- if(!words.length)return 0;
- const names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].filter(x=>typeof x==='string'&&x).map(normalizeSearch);
- let best=0;
- for(const name of names){
-  if(name===q||name.replace(/ /g,'')===compact)best=Math.max(best,5);
-  else if(name.startsWith(q+' '))best=Math.max(best,4);
-  else if((' '+name+' ').includes(' '+q+' '))best=Math.max(best,3);
-  else if(words.every(word=>name.split(' ').some(part=>part.startsWith(word))))best=Math.max(best,2);
-  else if(q.length>=3&&(name.includes(q)||name.replace(/ /g,'').includes(compact)||words.every(word=>word.length>=3&&name.includes(word))))best=Math.max(best,1);
- }
- return best
-}
 const catalogPageCache=createCatalogPageCache();
 const catalogFlights=createCatalogFlights();
 const allowed=new Set(['get_live_categories','get_live_streams','get_vod_categories','get_vod_streams','get_series_categories','get_series','get_vod_info','get_series_info','get_short_epg','get_blofy_catalog_version']);
@@ -492,7 +471,7 @@ if(p==='/api/page'&&method==='GET'){
    if(!upstream.ok||!upstream.body)return {status:upstream.status>=400?upstream.status:502,error:'catalog_unavailable'};
    reader=upstream.body.getReader();
    const page=await readCatalogPage(reader,{offset,limit,match:item=>
-    (!cat||String(item.category_id||'')===cat),rank:query?item=>searchCatalogRank(item,query):null});
+    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null});
    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
    const payload={...page,kind:k};
    if(pageCacheKey)catalogPageCache.put(pageCacheKey,payload);
