@@ -70,10 +70,9 @@ object ExternalM3uCatalog {
         }
     }
 
-    // Progressive TS/VOD only until a credential-safe HLS child-route adapter is integrated.
     fun playback(entry: Entry): ExternalStreamConnectCatalog.PlaybackTarget {
-        require(!entry.url.encodedPath.endsWith(".m3u8", ignoreCase = true)) { "HLS not yet supported" }
         val actual = requireNotNull(safeUrl(entry.url.toString()))
+        if (actual.encodedPath.endsWith(".m3u8", ignoreCase = true)) return ExternalHlsRoutes(actual).target()
         val opaque = actual.newBuilder().encodedPath("/__blofy_m3u_media__").query(null).build()
         val client = ExternalStreamConnectVerifier.directClient.newBuilder()
             .readTimeout(25,TimeUnit.SECONDS).callTimeout(0,TimeUnit.SECONDS)
