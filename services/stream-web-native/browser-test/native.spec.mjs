@@ -110,3 +110,16 @@ test("HLS decodes MPEG-TS and stops prior channel before switching",async({page}
  const panel=page.locator(".live-panel");await panel.getByRole("button",{name:"المزيد",exact:true}).click();await panel.getByRole("button",{name:"إضافة للمفضلة",exact:true}).click();await panel.getByRole("button",{name:"المفضلة",exact:true}).click();await expect(panel.getByRole("button",{name:"قناة ثانية",exact:true})).toBeVisible();await expect(panel.getByRole("button",{name:"قناة الاختبار",exact:true})).toHaveCount(0);
  await panel.getByRole("button",{name:"إزالة من المفضلة",exact:true}).click();await expect(panel.getByText("لا توجد قنوات في هذه القائمة")).toBeVisible();await panel.getByRole("button",{name:"الكل",exact:true}).click();await expect(panel.getByRole("button",{name:"قناة الاختبار",exact:true})).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
 });
+
+test("short-screen original login exposes direct Xtream and M3U choices",async({page},info)=>{
+ await page.setViewportSize({width:960,height:540});await fixture(page,false);
+ await expect(page.getByRole("button",{name:"Xtream Codes",exact:true})).toBeVisible();
+ await expect(page.getByRole("button",{name:"M3U / M3U8",exact:true})).toBeVisible();
+ expect(await page.locator(".login .brand-logo").evaluate(e=>Math.round(e.getBoundingClientRect().height))).toBe(55);
+ await page.screenshot({path:info.outputPath("compact-login.png")});
+ await page.getByRole("button",{name:"Xtream Codes",exact:true}).click();
+ await expect(page.getByRole("textbox",{name:"Host",exact:true})).toBeVisible();await expect(page.getByRole("textbox",{name:"Username",exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"رجوع",exact:true}).click();
+ await page.getByRole("button",{name:"M3U / M3U8",exact:true}).click();
+ await expect(page.getByRole("textbox",{name:"رابط القائمة",exact:true})).toBeVisible();await expect(page.getByRole("textbox",{name:"Username",exact:true})).toHaveCount(0);
+});
