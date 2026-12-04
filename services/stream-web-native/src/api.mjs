@@ -1,0 +1,50 @@
+// New UI talks only to the authenticated, same-origin BLOFY API contract.
+// Never store access tokens, provider passwords or playback URLs in browser storage.
+export class ApiError extends Error {
+  constructor(status) { super("HTTP "+status); this.status=status; }
+}
+export async function request(path,{method="GET",body,signal}={}) {
+  if(!/^\/api\/[a-z0-9/_?&=.%+-]+$/i.test(path)) throw new Error("Invalid API path");
+  const response=await fetch(path,{method,credentials:"same-origin",cache:"no-store",
+    redirect:"error",headers:{Accept:"application/json",...(body!==undefined?{"Content-Type":"application/json"}:{})},
+    ...(body!==undefined?{body:JSON.stringify(body)}:{}),signal});
+  if(!response.ok) throw new ApiError(response.status);
+  return response.json();
+}
+export function deviceKey() {
+  const key="blofy-native-device-v1";
+  let value=localStorage.getItem(key);
+  if(!/^[a-f0-9]{64}$/.test(value||"")){
+    value=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+    localStorage.setItem(key,value);
+  }
+  return value;
+}
+const kinds=new Set(["live","movie","series"]);
+const numeric=value=>/^[1-9][0-9]{0,14}$/.test(String(value));
+export function catalogPath(kind,{offset=0,limit=30,category="",query=""}={}) {
+  if(!kinds.has(kind)||!Number.isSafeInteger(offset)||offset<0||offset>10000)throw Error("Invalid page");
+  const p=new URLSearchParams({kind,offset:String(offset),limit:String(Math.min(48,Math.max(1,Math.trunc(limit))))});
+  if(category){if(!numeric(category))throw Error("Invalid category");p.set("category_id",category);}
+  if(query.trim())p.set("query",query.trim().slice(0,75));
+  return "/api/page?"+p;
+}
+export function normalizeItem(kind,row) {
+  const id=String(kind==="series"?row.series_id:row.stream_id);
+  if(!kinds.has(kind)||!numeric(id))return null;
+  return {kind,id,title:String(row.name||row.title||""),poster:String(row.stream_icon||row.cover||""),rating:String(row.rating||""),extension:String(row.container_extension||""),raw:row};
+}
+export function mediaPath(kind,id,ext) {
+  if(!kinds.has(kind)||!numeric(id)||!/^(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(ext))throw Error("Invalid media");
+  return "/api/media/"+kind+"/"+id+"."+ext.toLowerCase();
+}
+export const api={
+  session:()=>request("/api/session"),
+  redeem:code=>request("/api/redeem",{method:"POST",body:{code,deviceKey:deviceKey()}}),
+  modes:()=>request("/api/login-modes"),
+  direct:entry=>request("/api/direct-login",{method:"POST",body:{...entry,deviceKey:deviceKey()}}),
+  logout:()=>request("/api/logout",{method:"POST",body:{}}),
+  categories:kind=>request("/api/catalog?action=get_"+(kind==="movie"?"vod":kind)+"_categories"),
+  page:(kind,options,signal)=>request(catalogPath(kind,options),{signal}),
+  details:(kind,id)=>{if(!numeric(id)||!["movie","series"].includes(kind))throw Error("Invalid details");return request("/api/catalog?action="+(kind==="movie"?"get_vod_info&vod_id=":"get_series_info&series_id=")+id);}
+};
