@@ -62,12 +62,33 @@ for so in "$out"/lib/*.so; do
 done
 "$elf" -Ws "$out/lib/libmpv.so" | grep 'mpv_create' > "$out/mpv-symbols.txt"
 "$elf" -Ws "$out/lib/libmpv.so" | grep 'mpv_initialize' >> "$out/mpv-symbols.txt"
+# Compile and link our independent JNI bridge against the exact audited headers/libraries.
+case "$abi" in
+  arm64-v8a) triple=aarch64-linux-android ;;
+  armeabi-v7a) triple=armv7a-linux-androideabi ;;
+  x86_64) triple=x86_64-linux-android ;;
+esac
+compiler="$(dirname "$elf")/${triple}23-clang++"
+test -x "$compiler"
+"$compiler" -std=c++17 -shared -fPIC -O2 -static-libstdc++ \
+  -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+  -I"$PWD/prefix/$arch/include" -L"$out/lib" \
+  "$base/tools/stream-mpv/MpvNativeBridge.cpp" -lmpv -lavcodec \
+  -o "$out/lib/libblofy_mpv_bridge.so"
+"$elf" -Ws "$out/lib/libblofy_mpv_bridge.so" > "$out/jni-symbols.txt"
+for method in Open Pause Seek Position Event Close; do
+  grep -F "Java_tv_blofy_player_core_playback_MpvNativeBridge_native$method" "$out/jni-symbols.txt" >/dev/null
+done
+"$elf" -d "$out/lib/libblofy_mpv_bridge.so" >> "$out/dependencies.txt"
+"$elf" -lW "$out/lib/libblofy_mpv_bridge.so" | python3 -c 'import sys; a=[int(l.split()[-1],0) for l in sys.stdin if l.split() and l.split()[0]=="LOAD"]; assert a and min(a)>=16384'
+
 {
   echo "upstream=$pin"
   echo "abi=$abi"
   echo "mpv_gpl=0"
   echo "ffmpeg_gpl=0"
   echo "ffmpeg_nonfree=0"
+  echo "jni_bridge_linked=1"
   echo "status=BUILD_ONLY_NOT_APPROVED_FOR_DISTRIBUTION"
   (cd "$out/lib" && sha256sum *.so)
 } > "$out/build-report.txt"
