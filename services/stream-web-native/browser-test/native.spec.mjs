@@ -86,7 +86,7 @@ test("local HLS library loads without private or external API",async({page})=>{
 
 test("actual decoded VOD picture and playback progress",async({page},info)=>{
  await page.setViewportSize({width:1280,height:720});await fixture(page);
- await page.locator(".main").getByRole("button",{name:"فيلم الاختبار"}).click();
+ await page.locator(".shelf").filter({has:page.getByRole("heading",{name:"أحدث الأفلام",exact:true})}).getByRole("button",{name:"فيلم الاختبار"}).click();
  await page.getByRole("button",{name:"شاهد الآن"}).click();
  const video=page.locator(".player video");
  await assertDecoded(page,video);
@@ -106,5 +106,7 @@ test("HLS decodes MPEG-TS and stops prior channel before switching",async({page}
  const stop=events.findIndex(e=>e.channel==="789"&&e.part==="stop"),next=events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8");
  expect(stop).toBeGreaterThan(-1);expect(stop).toBeLessThan(next);
  await assertDecoded(page,video);
- await expect(page.locator(".live-panel")).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
+ await expect(page.locator(".live-panel")).toBeVisible();
+ const panel=page.locator(".live-panel");await panel.getByRole("button",{name:"المزيد",exact:true}).click();await panel.getByRole("button",{name:"إضافة للمفضلة",exact:true}).click();await panel.getByRole("button",{name:"المفضلة",exact:true}).click();await expect(panel.getByRole("button",{name:"قناة ثانية",exact:true})).toBeVisible();await expect(panel.getByRole("button",{name:"قناة الاختبار",exact:true})).toHaveCount(0);
+ await panel.getByRole("button",{name:"إزالة من المفضلة",exact:true}).click();await expect(panel.getByText("لا توجد قنوات في هذه القائمة")).toBeVisible();await panel.getByRole("button",{name:"الكل",exact:true}).click();await expect(panel.getByRole("button",{name:"قناة الاختبار",exact:true})).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
 });
