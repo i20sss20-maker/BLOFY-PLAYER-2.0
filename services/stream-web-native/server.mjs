@@ -113,12 +113,12 @@ async function accountBody(req,maxBytes=4096){
  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>maxBytes)throw Error("body_too_large");chunks.push(chunk);}
  const value=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}");if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid_body");return value;
 }
-export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||"",activationOrigin=process.env.BLOFY_NATIVE_ACTIVATION_ORIGIN||"",sessionKey=process.env.VIDAA_SESSION_KEY||"",providerOrigins=process.env.BLOFY_NATIVE_PROVIDER_ORIGINS||"",mediaOrigin=process.env.BLOFY_NATIVE_MEDIA_ORIGIN||"",mediaSecret=process.env.VIDAA_COMPAT_KEY||"",downloadsEnabled=process.env.BLOFY_WEB_VOD_DOWNLOAD_ENABLED==="1",aiOrigin=process.env.BLOFY_NATIVE_AI_ORIGIN||"",connectEnabled=process.env.BLOFY_NATIVE_CONNECT_ENABLED==="1"}={}){
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||"",activationOrigin=process.env.BLOFY_NATIVE_ACTIVATION_ORIGIN||"",sessionKey=process.env.VIDAA_SESSION_KEY||"",providerOrigins=process.env.BLOFY_NATIVE_PROVIDER_ORIGINS||"",mediaOrigin=process.env.BLOFY_NATIVE_MEDIA_ORIGIN||"",mediaSecret=process.env.VIDAA_COMPAT_KEY||"",downloadsEnabled=process.env.BLOFY_WEB_VOD_DOWNLOAD_ENABLED==="1",aiOrigin=process.env.BLOFY_NATIVE_AI_ORIGIN||"",connectEnabled=process.env.BLOFY_NATIVE_CONNECT_ENABLED==="1",nativePages=process.env.BLOFY_NATIVE_CATALOG_PAGE_ENABLED==="1"}={}){
  const origin=apiOrigin(upstream),activationBase=apiOrigin(activationOrigin),activation=createActivationAdapter({origin:activationBase,key:sessionKey,origins:providerOrigins,connectEnabled});
  const mediaBase=apiOrigin(mediaOrigin);if(mediaBase&&!/^[a-f0-9]{64}$/i.test(mediaSecret))throw Error("Media worker key required");
  const activeDownloads=new Set();
  const auxiliary=activation?createAuxiliaryAdapter({activationOrigin:activationBase,aiOrigin:apiOrigin(aiOrigin),tokenFromCookie:activation.tokenFromCookie,onDiagnostic:(area,reason,status)=>diagnostic(area,reason,status)}):null;
- const catalog=activation?createCatalogAdapter({origin:activationBase,tokenFromCookie:activation.tokenFromCookie}):null;
+ const catalog=activation?createCatalogAdapter({origin:activationBase,tokenFromCookie:activation.tokenFromCookie,nativePages}):null;
  const validate=async session=>{
   if(activation){try{return await activation.validateCookie(session);}catch{return null;}}
   if(!origin||! /^[A-Za-z0-9_-]{30,680}$/.test(session||""))return null;
