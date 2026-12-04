@@ -427,7 +427,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  recover=(type,httpStatus=0)=>{
   if(!alive()||current.terminal||current.retryTimer)return;
   budget.lastDetail=current.errorDetail||type;
-  if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+(current.errorDetail?" • "+current.errorDetail:"")+tr(" — استخدم إعادة الاتصال"));return;}
+  if(!retryAllowed({status:httpStatus,type,live:isLive})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+(current.errorDetail?" • "+current.errorDetail:"")+tr(" — استخدم إعادة الاتصال"));return;}
   current.commentary?.stop();status.textContent=tr("انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…");
   current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
    if(type==="media"&&current.hls&&video.error?.code!==4){try{current.hls.recoverMediaError();return;}catch{}}
