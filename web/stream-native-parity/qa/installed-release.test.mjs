@@ -246,7 +246,12 @@ test('Apple touch devices prefer native HLS even after prior MSE fallback',()=>{
  }
  const tv=policy(isTouch,{userAgent:'VIDAA',maxTouchPoints:0},{preferMseHls:true},{MediaSource:{isTypeSupported:()=>true}},()=>false);
  assert.equal(tv(video),false);
- assert.match(app,/if\(!appleMobileNativeHls\(navigator.userAgent,navigator.maxTouchPoints,video\)&&!installedNativeHlsPreferred/);
+ const start=app.indexOf('function smartInitialTransport('),end=app.indexOf('function resumeSelectedLiveTransport(',start);
+ assert.ok(start>=0&&end>start);
+ const select=new Function(app.slice(start,end)+';return smartInitialTransport')();
+ for(const directEligible of [true,false])assert.equal(select('live','ts',{nativePreferred:true,directEligible},'auto'),'hls');
+ assert.match(app,/var nativePreferred=appleMobileNativeHls\(navigator.userAgent,navigator.maxTouchPoints,video\)\|\|installedNativeHlsPreferred/);
+ assert.match(app,/nativePreferred:!!nativePreferred,directEligible:!nativePreferred&&preferDirectLiveForDevice/);
 });
 
 test('source quota denial is distinguished from transient network failure',()=>{
