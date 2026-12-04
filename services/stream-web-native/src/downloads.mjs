@@ -1,0 +1,55 @@
+// OPFS streaming downloads: keep only complete authenticated files, never buffer
+// entire movies in JS memory. Local profile isolation is not DRM.
+import {profileNamespace} from "./local-profile.mjs";
+const MAX_FILE=8*1024**3;
+const formats={mp4:"video/mp4",mkv:"video/x-matroska",avi:"video/x-msvideo",mov:"video/quicktime",ts:"video/mp2t"};
+export function downloadEntry(item){
+ const kind=item?.kind,id=String(item?.id||""),extension=String(item?.extension||"").toLowerCase();
+ if(!["movie","series"].includes(kind)||! /^[1-9][0-9]{0,14}$/.test(id)||!Object.hasOwn(formats,extension))throw Error("invalid_download");
+ return {kind,id,extension,title:String(item.title||"").slice(0,200),key:kind+"-"+id+"."+extension};
+}
+export function checkedDownloadLength(response,max=MAX_FILE){
+ const raw=response.headers.get("content-length"),encoding=response.headers.get("content-encoding"),type=(response.headers.get("content-type")||"").split(";")[0].toLowerCase();
+ const n=Number(raw);
+ if(response.status!==200||response.headers.has("content-range")||!raw||! /^[1-9][0-9]{0,14}$/.test(raw)||!Number.isSafeInteger(n)||n>max||(encoding&&encoding.toLowerCase()!=="identity")||!(type==="application/octet-stream"||type.startsWith("video/")))throw Error("download_unverified");
+ return n;
+}
+export function localPlaybackAllowed(session,now=Date.now()){
+ return !!profileNamespace(session?.profileKey)&&session.active===true&&Number.isFinite(Number(session.expiresAt))&&Number(session.expiresAt)>now;
+}
+export function createDownloads({profile,storage=globalThis.localStorage,manager=globalThis.navigator?.storage,fetcher=globalThis.fetch}){
+ const ns=profileNamespace(profile);let active=false;
+ if(!ns)throw Error("invalid_profile");
+ const indexKey=ns+"downloads";
+ function list(){try{const rows=JSON.parse(storage.getItem(indexKey)||"[]");return Array.isArray(rows)?rows.slice(0,500).flatMap(row=>{try{const clean=downloadEntry(row);return Number.isSafeInteger(row.bytes)&&row.bytes>0&&row.bytes<=MAX_FILE?[{...clean,bytes:row.bytes}]:[];}catch{return [];}}):[];}catch{return [];}}
+ function save(rows){storage.setItem(indexKey,JSON.stringify(rows));}
+ async function directory(){if(!manager?.getDirectory)throw Error("offline_storage_unsupported");const base=await manager.getDirectory();return base.getDirectoryHandle("blofy-downloads-"+profile,{create:true});}
+ async function download(item,{signal,onProgress=()=>{}}={}){
+  if(active)throw Error("download_busy");active=true;
+  let dir,writer,reader,temporary,committed=false,entry;
+  try{
+   entry=downloadEntry(item);if(list().some(x=>x.key===entry.key))throw Error("already_downloaded");if(list().length>=500)throw Error("download_limit");
+   dir=await directory();temporary=entry.key;const response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
+   const expected=checkedDownloadLength(response);if(!response.body)throw Error("download_unverified");
+   const estimate=await manager.estimate?.();if(estimate?.quota!=null&&estimate?.usage!=null&&estimate.quota-estimate.usage<expected)throw Error("storage_full");
+   if(signal?.aborted)throw Error("download_cancelled");
+   const handle=await dir.getFileHandle(temporary,{create:true});writer=await handle.createWritable();reader=response.body.getReader();let received=0;
+   while(true){if(signal?.aborted)throw Error("download_cancelled");const part=await reader.read();if(part.done)break;received+=part.value.byteLength;if(received>expected)throw Error("download_size_mismatch");await writer.write(part.value);onProgress(received,expected);}
+   if(signal?.aborted||received!==expected)throw Error("download_size_mismatch");
+   await writer.close();writer=null;const file=await handle.getFile();if(file.size!==expected)throw Error("download_size_mismatch");
+   save([{...entry,bytes:expected},...list()]);committed=true;return {...entry,bytes:expected};
+  }finally{
+   try{await reader?.cancel();}catch{}try{await writer?.abort();}catch{}
+   if(!committed&&dir&&temporary)try{await dir.removeEntry(temporary);}catch{}
+   active=false;
+  }
+ }
+ async function open(item,session){
+  if(session?.profileKey!==profile||!localPlaybackAllowed(session))throw Error("subscription_required");
+  const entry=downloadEntry(item),row=list().find(x=>x.key===entry.key);if(!row)throw Error("download_missing");
+  const dir=await directory(),handle=await dir.getFileHandle(entry.key),file=await handle.getFile();if(file.size!==row.bytes)throw Error("download_size_mismatch");
+  return new File([file],file.name,{type:formats[entry.extension]});
+ }
+ async function remove(item){if(active)throw Error("download_busy");const entry=downloadEntry(item),dir=await directory();try{await dir.removeEntry(entry.key);}catch(e){if(e.name!=="NotFoundError")throw e;}save(list().filter(x=>x.key!==entry.key));}
+ return {list,download,open,remove,get supported(){return typeof manager?.getDirectory==="function";}};
+}
