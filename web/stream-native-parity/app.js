@@ -464,9 +464,10 @@ window.addEventListener('popstate',function(event){
 function categories(kind,done){
  if(S.cats[kind]){done(S.cats[kind]);return}
  if(S.catsInflight[kind]){S.catsInflight[kind].push(done);return}
- S.catsInflight[kind]=[done];
+ var generation=S.catalogGeneration||0,waiting=[done];S.catsInflight[kind]=waiting;
  api('GET','/api/catalog?action=get_'+(kind==='movie'?'vod':kind)+'_categories',null,function(st,result){
-  var waiting=S.catsInflight[kind]||[];delete S.catsInflight[kind];
+  if(S.catsInflight[kind]===waiting)delete S.catsInflight[kind];
+  if(generation!==(S.catalogGeneration||0)){waiting.forEach(function(cb){categories(kind,cb)});return}
   if(st===401){login('انتهت جلسة الاشتراك');return}
   if(st===200&&Array.isArray(result))S.cats[kind]=result;
   for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
@@ -476,6 +477,7 @@ function pageRequest(kind,cat,offset,limit,cb,query,fresh){
  var endpoint='/api/page?kind='+enc(kind)+'&offset='+enc(offset||0)+'&limit='+enc(limit||30);
  if(cat&&cat!=='all')endpoint+='&category_id='+enc(cat);
  if(query)endpoint+='&query='+enc(query);
+ endpoint+='&catalog_generation='+enc(S.catalogGeneration||0);
  if(fresh)endpoint+='&fresh=1';
  return api('GET',endpoint,null,function(st,result){
   if(st===401){login('انتهت جلسة الاشتراك');return}
@@ -504,10 +506,11 @@ function getListing(kind,cat,cb,force){
  var key=keyOf(kind,cat);
  if(!force&&S.loaded[key]){var hit=touchListing(S.loaded[key]);pruneInactiveListings();cb(200,hit);return}
  if(!force&&S.listingInflight[key]){S.listingInflight[key].push(cb);return}
- if(!force)S.listingInflight[key]=[cb];
+ var generation=S.catalogGeneration||0,waiting=[cb];
+ if(!force)S.listingInflight[key]=waiting;
  pageRequest(kind,cat,0,36,function(st,r){
-  var waiting=force?[cb]:(S.listingInflight[key]||[cb]);
-  if(!force)delete S.listingInflight[key];
+  if(!force&&S.listingInflight[key]===waiting)delete S.listingInflight[key];
+  if(generation!==(S.catalogGeneration||0)){waiting.forEach(function(callback){getListing(kind,cat,callback)});return}
   if(st===200&&r){S.loaded[key]=touchListing(r);pruneInactiveListings()}
   for(var i=0;i<waiting.length;i++)waiting[i](st,st===200?r:null)
  },null,!!force)
@@ -1874,29 +1877,37 @@ function resetCatalogRefresh(){
 function refreshCatalog(manual,version){
  if(S.refreshing||!S.userVerified)return;
  S.refreshing=true;
- var epoch=S.accountEpoch,kinds=['live','movie','series'],errors=[],done=0;
+ var epoch=S.accountEpoch,kinds=['live','movie','series'],errors=[],done=0,staged={};
  var button=document.getElementById('refresh-content');
  if(button)button.disabled=true;
  function current(){return epoch===S.accountEpoch}
- function notify(message){
-  if(!current())return;
-  var box=document.getElementById('refresh-progress');
-  if(box)box.textContent=message
- }
+ function notify(message){if(!current())return;var box=document.getElementById('refresh-progress');if(box)box.textContent=message}
  notify('جار تحديث المحتوى • 0٪');
  function finish(){
   if(!current())return;
   S.refreshing=false;if(button)button.disabled=false;
-  if(manual&&S.route==='home'&&button&&button.isConnected){rememberView();home()}
-  if(!errors.length){
-   if(version)S.catalogVersion=version;
-   if(S.catalogVersionPending===version)S.catalogVersionPending=null;
-   notify('✓ اكتمل تحديث القنوات والأفلام والمسلسلات — 100٪');
-  }else{
-   // A partially failed refresh must not acknowledge a new revision.
-   // Recheck on the next scheduled poll, while keeping the last good lists.
-   notify('تم تحديث '+(3-errors.length)+' من 3 أقسام. تعذر: '+errors.join('، ')+' — حاول مرة أخرى')
+  if(errors.length){
+   notify('لم يتم استبدال المكتبة. تعذر تحديث: '+errors.join('، ')+' — حاول مرة أخرى');
+   return;
   }
+  // Commit all three first pages together, never publish a mixed revision.
+  // Keep the current playback UI untouched and retry later.
+  if(S.route==='player'||S.route==='live'&&S.play){
+   notify('تم تأجيل تحديث المكتبة إلى ما بعد المشاهدة');return;
+  }
+  var next={};
+  kinds.forEach(function(kind){next[keyOf(kind,'all')]=staged[kind]});
+  S.catalogGeneration=(S.catalogGeneration||0)+1;
+  S.loaded=next;S.cats={};S.pages={};S.catsInflight={};S.listingInflight={};
+  if(version)S.catalogVersion=version;
+  if(S.catalogVersionPending===version)S.catalogVersionPending=null;
+  if(S.route==='home'&&typeof home==='function'){if(typeof rememberView==='function')rememberView();home()}
+  else if((S.route==='movie'||S.route==='series'||S.route==='live')&&typeof catalog==='function')catalog(S.route);
+  else if(S.route==='search'&&typeof searchNow==='function'){
+   var input=document.getElementById('search-input'),query=input&&input.value.trim();
+   if(query&&query.length>=2){if(typeof cancelSearch==='function')cancelSearch();searchNow(query,++S.searchToken)}
+  }
+  notify('✓ تم تحديث الصفحات الرئيسية وإبطال ذاكرة الأقسام القديمة — 100٪');
  }
  function next(){
   if(!current())return;
@@ -1905,13 +1916,8 @@ function refreshCatalog(manual,version){
   notify('جار تحديث '+label+' • '+Math.round(done/3*100)+'٪');
   pageRequest(kind,'all',0,36,function(st,result){
    if(!current())return;
-   if(st===200&&result){
-    S.loaded[keyOf(kind,'all')]=result;
-    var keys=Object.keys(S.loaded);
-    for(var i=0;i<keys.length;i++)if(keys[i].indexOf(kind+':')===0&&keys[i]!==kind+':all')delete S.loaded[keys[i]];
-    delete S.cats[kind];
-    // Do not clear unrelated in-flight callbacks; their callers still need completion.
-   }else errors.push(label);
+   if(st===200&&result&&Array.isArray(result.items))staged[kind]=result;
+   else errors.push(label);
    done++;next()
   },null,true)
  }
@@ -1925,9 +1931,9 @@ function checkCatalogVersion(){
  api('GET','/api/catalog?action=get_blofy_catalog_version',null,function(st,v){
   if(epoch!==S.accountEpoch)return;
   S.catalogVersionChecking=false;
-  if(st!==200||!v)return;
+  if(st!==200||!v){if([400,404,405,501].indexOf(st)>=0&&S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
   var raw=v.version||v.epoch||v.catalogVersion||v.revision||v.lastModified;
-  if(!raw||typeof raw!=='string'&&typeof raw!=='number')return;
+  if(!raw||typeof raw!=='string'&&typeof raw!=='number'){if(S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
   var version=String(raw);
   if(!S.catalogVersion){S.catalogVersion=version;return}
   if(S.catalogVersion!==version){
