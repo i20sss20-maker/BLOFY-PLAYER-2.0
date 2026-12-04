@@ -1,6 +1,12 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+  "عنوان السيرفر (Host)": "Server address (Host)",
+  "اسم المستخدم": "Username",
+  "كلمة المرور": "Password",
+  "أدخل اسم المستخدم": "Enter username",
+  "أدخل كلمة المرور": "Enter password",
+  "ألصق رابط M3U هنا": "Paste M3U link here",
   "طريقة تسجيل الدخول": "Sign-in method",
   "الكود": "Code",
   "تحقق من بيانات الاشتراك": "Check subscription credentials",
