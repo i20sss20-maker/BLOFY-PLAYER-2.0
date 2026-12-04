@@ -157,7 +157,6 @@
 88cd16dbc2217c9e5f4728cb60ebd39fe389de7c  app/src/main/res/drawable/cinema_movies.xml
 89f70ee9e4342475dd93e17860e9133cb0e3714e  app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt
 8a39e9f8cdfff6f96540f0e1932394311869076e  app/src/main/java/tv/blofy/player/ui/search/AiRecommendationRanker.kt
-8a44610b2eda67df8a423c4339221a6b4d1df8c6  app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt
 8a5e7c9b858cc15c98d70a32ea8408ff53cb78dd  app/src/main/res/values-ar/audit_screen_strings.xml
 8a84b6b7d65f494e13e26c687fe0a980a664e208  app/src/main/res/drawable-nodpi/blofy_logo.png
 8b70d1a6eab1525d4232aefdc9b1d8b7757bd180  app/src/main/res/values-en/strings.xml

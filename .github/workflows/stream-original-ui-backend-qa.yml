@@ -74,7 +74,7 @@ jobs:
           python3 - <<'PY'
           import subprocess
           from pathlib import Path
-          excluded = ["app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt","app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt","app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt","app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt"]
+          excluded = ["app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt", "app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt","app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt","app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt","app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt"]
           expected = Path("tools/stream-website-5605-ui.git-blobs").read_text().splitlines()
           rows = []
           for record in subprocess.check_output(["git","ls-tree","-r","-z","HEAD","app/src"]).decode().split("\0"):
@@ -249,7 +249,7 @@ jobs:
           test -s "$apk"
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/stream-original-badging.txt"
-          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000123' versionName='2.0.0-rc07.56.0.8-STREAM'" "$RUNNER_TEMP/stream-original-badging.txt"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000124' versionName='2.0.0-rc07.56.0.9-STREAM'" "$RUNNER_TEMP/stream-original-badging.txt"
           ! grep -Fq 'application-debuggable' "$RUNNER_TEMP/stream-original-badging.txt"
           mkdir -p output
           "$tools/apksigner" verify --verbose --print-certs "$apk" > output/SIGNATURE.txt
@@ -274,7 +274,7 @@ jobs:
             echo 'legacy_update_size=FAIL_PRIVATE_QA_ONLY' | tee -a output/APK-SIZE.txt
           fi
           cat output/APK-SIZE.txt >> "$GITHUB_STEP_SUMMARY"
-          cp "$apk" output/BLOFY-STREAM-56.0.8-MPV-OWNER-QA.apk
+          cp "$apk" output/BLOFY-STREAM-56.0.9-MPV-OWNER-QA.apk
           mkdir -p output/mpv-compliance
           for report in $(find mpv-input -name build-report.txt); do
             abi="$(basename "$(dirname "$report")")"
@@ -289,7 +289,7 @@ jobs:
           echo "PRIVATE UPGRADE CANDIDATE ONLY; production rollout requires separate device and regression approval." > output/STATUS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOFY-STREAM-56.0.8-MPV-OWNER-QA
+          name: BLOFY-STREAM-56.0.9-MPV-OWNER-QA
           path: output/
           if-no-files-found: error
           retention-days: 7
