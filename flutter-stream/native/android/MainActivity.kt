@@ -37,6 +37,12 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/storage")
+            .setMethodCallHandler { call,result ->
+                if(call.method=="freeBytes") {
+                    result.success(android.os.StatFs(filesDir.absolutePath).availableBytes)
+                } else result.notImplemented()
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/legacy")
             .setMethodCallHandler { call,result ->
                 if (call.method !in setOf("session","statePage")) {

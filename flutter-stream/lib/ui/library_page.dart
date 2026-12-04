@@ -15,6 +15,8 @@ import '../player/playback_outcome.dart';
 import '../ai/stream_ai.dart';
 import 'ai_search_page.dart';
 import 'movie_details.dart';
+import '../offline/offline_store.dart';
+import '../offline/downloads_page.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -162,6 +164,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     await record(result);
     if(mounted)await load();
   }
+  Future<void> downloads([OfflineItem? requested]) async {
+    final owner=account;
+    if(owner==null || opening || busy)return;
+    opening=true;
+    try{
+      await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>DownloadsPage(
+        store:OfflineStore(widget.identity),account:owner,requested:requested)));
+    }finally{opening=false;}
+  }
   Future<void> aiSearch() async {
     final owner=account;
     if(owner==null || opening || busy)return;
@@ -234,7 +245,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     ])));
     return Scaffold(
       appBar:AppBar(title:const Text('BLOFY STREAM 57 • QA'),
-        actions:[if(account!=null)IconButton(tooltip:'مساعد بلوفي',onPressed:busy?null:aiSearch,
+        actions:[if(account!=null)IconButton(tooltip:'التنزيلات',onPressed:busy?null:()=>downloads(),icon:const Icon(Icons.download)),
+          if(account!=null)IconButton(tooltip:'مساعد بلوفي',onPressed:busy?null:aiSearch,
           icon:const Icon(Icons.auto_awesome))]),
       body:SafeArea(child:Padding(padding:const EdgeInsets.all(16),
         child:account==null ? Center(child:ConstrainedBox(
@@ -288,6 +300,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
                     if(mounted && account==owner)await load();
                   }),
+                onLongPress:rows[i]['kind']=='movie'?(){
+                  final r=rows[i];
+                  final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
+                  if(OfflineStore.formats.contains(ext)) downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
+                }:null,
                 onTap:()=>openItem(rows[i])))),
             if(!favoritesOnly && !historyOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
