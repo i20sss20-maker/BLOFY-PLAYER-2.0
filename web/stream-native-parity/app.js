@@ -1954,14 +1954,58 @@ function checkCatalogVersion(){
  })
 }
 function pictureFitMode(value){return value==='zoom'?'cover':value==='fill'?'fill':'contain'}
+function webDoctorSummary(diag,caps,online,session){
+ var lines=[];
+ lines.push(online===false?'الشبكة: الجهاز غير متصل بالإنترنت':'الشبكة: لم يُرصد انقطاع محلي؛ سرعة المصدر غير مقاسة');
+ if(session==='active')lines.push('الاشتراك: تم التحقق من جلسة نشطة');
+ else if(session==='inactive')lines.push('الاشتراك: الجلسة غير نشطة');
+ else if(session==='unavailable')lines.push('الاشتراك: تعذر التحقق من الخادم؛ لا يعني ذلك انتهاء الاشتراك');
+ else lines.push('الاشتراك: لم يتم التحقق بعد');
+ lines.push('توافق الجهاز: HLS أصلي '+(caps.nativeHls?'مدعوم':'غير معلن')+' • MSE/H.264 '+(caps.avc?'مدعوم':'غير معلن')+' • MSE/HEVC '+(caps.hevc?'مدعوم':'غير معلن'));
+ if(!diag||typeof diag!=='object'){lines.push('لا توجد قياسات محفوظة لجلسة مشاهدة سابقة.');return lines}
+ var modes={hls:'HLS',mpegts:'MPEG-TS',direct:'مباشر',vodhls:'VOD HLS',fullvod:'VOD HLS كامل'};
+ var num=function(n,max){return typeof n==='number'&&isFinite(n)?Math.max(0,Math.min(max,Math.round(n))):null};
+ var startup=num(diag.startupMs,120000),events=num(diag.bufferingEvents,999),wait=num(diag.bufferingMs,3600000),errors=num(diag.errors,99),seek=num(diag.seekTimeouts,999);
+ lines.push('المحرك السابق: '+(Object.prototype.hasOwnProperty.call(modes,diag.mode)?modes[diag.mode]:'غير معروف'));
+ if(startup!==null)lines.push('بدء الصورة: '+(startup/1000).toFixed(1)+' ثانية');
+ if(events!==null&&wait!==null)lines.push('التخزين المؤقت: '+events+' مرة • '+Math.round(wait/1000)+' ثانية');
+ if(errors!==null)lines.push('أخطاء التشغيل المرصودة: '+errors);
+ if(seek!==null&&seek>0)lines.push('مهل الانتقال داخل الفيديو: '+seek);
+ if(errors>0||events>=3||startup>=12000||seek>0)lines.push('توجد مؤشرات عدم استقرار؛ يلزم مقارنة قياسات المصدر والمحرك لتحديد السبب.');
+ else lines.push('هذه قياسات الجلسة السابقة فقط؛ لا تثبت سلامة المصدر الحالي.');
+ return lines
+}
+function webDoctorCapabilities(){
+ var v=document.createElement('video'),mse=window.MediaSource;
+ function supported(mime){try{return !!(mse&&mse.isTypeSupported&&mse.isTypeSupported(mime))}catch(e){return false}}
+ var nativeHls=false;try{nativeHls=!!v.canPlayType('application/vnd.apple.mpegurl')}catch(e){}
+ return {nativeHls:nativeHls,avc:supported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),hevc:supported('video/mp4; codecs="hvc1.1.6.L93.B0"')}
+}
 function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
+ '<section class="customer-setting-group"><h3>فحص التشغيل</h3><button class="customer-setting-row" id="playback-doctor">BLOFY Playback Doctor <span>‹</span></button><div id="playback-doctor-result" class="customer-setting-feedback" role="status" aria-live="polite"></div></section>'+ 
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1-r2</p></div>');
+ var doctor=document.getElementById('playback-doctor'),report=document.getElementById('playback-doctor-result');
+ if(doctor&&report)doctor.onclick=function(){
+  var epoch=S.accountEpoch,caps=webDoctorCapabilities(),online=navigator.onLine!==false;
+  function render(session){
+   if(epoch!==S.accountEpoch||S.route!=='settings'||!report.isConnected)return;
+   report.textContent='';
+   webDoctorSummary(S.lastPlaybackDiag,caps,online,session).forEach(function(line){var p=document.createElement('p');p.textContent=line;report.appendChild(p)});
+   doctor.disabled=false
+  }
+  render(null);
+  if(!online)return;
+  doctor.disabled=true;
+  api('GET','/api/session',null,function(st,data){
+   render(st===200&&data&&data.active===true&&data.profileKey===S.profileKey?'active':st===401||st===403||st===200&&data&&data.active===false?'inactive':'unavailable')
+  })
+ };
  var switchButton=document.getElementById('switch-saved-login');
  api('GET','/api/login-modes',null,function(st,data){
   if(st!==200||!data||data.savedLogins!==true||!switchButton.isConnected)return;
