@@ -45,3 +45,25 @@ test('doctor distinguishes confirmed active subscription',()=>assert.match(docto
 test('doctor reports measured instability and preserves uncertainty',()=>assert.match(doctor({mode:'hls',startupMs:12500,bufferingEvents:4,bufferingMs:7000,errors:1},caps,true,'unavailable').join(' '),/عدم استقرار/));
 test('doctor does not expose an arbitrary engine name or URL',()=>assert.doesNotMatch(doctor({mode:'https://secret.example',errors:0},caps,true,null).join(' '),/secret/));
 test('doctor does not claim current source is healthy from historical samples',()=>assert.match(doctor({mode:'direct',startupMs:500,bufferingEvents:0,bufferingMs:0,errors:0},caps,true,'active').join(' '),/لا تثبت/));
+
+const selectorStart=app.indexOf('function smartInitialTransport('),selectorEnd=app.indexOf('function resumeSelectedLiveTransport(',selectorStart);
+assert.ok(selectorStart>=0&&selectorEnd>selectorStart);
+const {smartInitialTransport,webMp4Supported}=new Function(app.slice(selectorStart,selectorEnd)+';return {smartInitialTransport,webMp4Supported}')();
+for(const [kind,ext,caps,preference,expected] of [
+ ['live','ts',{nativePreferred:true,directEligible:true},'auto','hls'],
+ ['live','ts',{directEligible:true},'auto','mpegts'],
+ ['live','ts',{directEligible:true},'hls','hls'],
+ ['live','ts',{},'auto','hls'],
+ ['movie','mp4',{mp4:true},'auto','direct'],
+ ['movie','mp4',{mp4:false},'auto','vodhls'],
+ ['series','mkv',{mp4:true},'auto','vodhls'],
+ ['series','mp4',{mp4:null},'auto','direct'],
+ ['movie','mp4',{mp4:true},'hls','vodhls'],
+ ['unknown','mp4',{},'auto','unsupported']
+])test('single transport selection '+kind+' '+expected+' '+preference,()=>assert.equal(smartInitialTransport(kind,ext,caps,preference),expected));
+test('MP4 capability probe treats unknown support differently from explicit rejection',()=>{
+ assert.equal(webMp4Supported({canPlayType:()=>''}),false);
+ assert.equal(webMp4Supported({canPlayType:()=>'maybe'}),true);
+ assert.equal(webMp4Supported(null),null);
+ assert.equal(webMp4Supported({canPlayType:()=>{throw Error('unsupported probe')}}),null);
+});
