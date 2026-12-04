@@ -81,3 +81,31 @@ test('offline recovery accepts only the exact remaining range of the same repres
 test('offline progress displays observed byte speed and actual completion fraction',()=>{
  const task={name:'Test'};assert.match(offlineTransferProgress(task,1048576,2097152,2000),/0.5 MB\/s/);assert.equal(task.pct,50);
 });
+
+const voiceStart=app.indexOf('function voiceSearchLanguage('),voiceEnd=app.indexOf('function cancelSearch(',voiceStart);
+assert.ok(voiceStart>=0&&voiceEnd>voiceStart);
+const {startVoiceSearch}=new Function('S',app.slice(voiceStart,voiceEnd)+';return {startVoiceSearch}')({});
+function fakeVoice(){
+ let instance;
+ class Recognition{constructor(){instance=this}start(){}abort(){this.aborted=true}}
+ const queries=[],messages=[];
+ return {Recognition,queries,messages,instance:()=>instance,submit:q=>queries.push(q),status:m=>messages.push(m)};
+}
+test('voice search submits only a final result and uses explicit language',()=>{
+ const f=fakeVoice();startVoiceSearch(f.Recognition,'en-US',()=>true,f.submit,f.status);
+ assert.equal(f.instance().lang,'en-US');
+ f.instance().onresult({results:[[{transcript:'Matrix'}]]});f.instance().onend();
+ assert.deepEqual(f.queries,['Matrix']);
+});
+test('voice cancellation and obsolete accounts cannot submit a search',()=>{
+ const f=fakeVoice();const stop=startVoiceSearch(f.Recognition,'other',()=>true,f.submit,f.status);
+ assert.equal(f.instance().lang,'ar-SA');stop();assert.equal(f.instance().aborted,true);
+ f.instance().onresult({results:[[{transcript:'stale'}]]});
+ startVoiceSearch(f.Recognition,'ar-SA',()=>false,f.submit,f.status);
+ f.instance().onresult({results:[[{transcript:'stale'}]]});assert.deepEqual(f.queries,[]);
+});
+test('microphone permission failures leave typed search available',()=>{
+ const f=fakeVoice();startVoiceSearch(f.Recognition,'ar-SA',()=>true,f.submit,f.status);
+ f.instance().onerror({error:'not-allowed'});
+ assert.match(f.messages.at(-1),/الميكروفون/);assert.deepEqual(f.queries,[]);
+});
