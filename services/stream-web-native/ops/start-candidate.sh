@@ -26,8 +26,10 @@ docker run -d --name "$name" --network "$BLOFY_CANDIDATE_NETWORK" \
  --publish "127.0.0.1:$port:8080" --restart no --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
  --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 512m "$image" >/dev/null
 for attempt in {1..20}; do
- if curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null && curl -fsSI --max-time 2 "http://127.0.0.1:$port/vendor/hls.min.js" >/dev/null; then
-  echo "Candidate listening on loopback port $port; production routes unchanged."; exit 0
+ if curl -fsS --max-time 2 "http://127.0.0.1:$port/readyz" >/dev/null && curl -fsSI --max-time 2 "http://127.0.0.1:$port/vendor/hls.min.js" >/dev/null; then
+  if [[ "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/session")" == 401 && "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/page?kind=live")" == 401 ]]; then
+   echo "Candidate configuration and anonymous access checks passed on loopback $port; production routes unchanged."; exit 0
+  fi
  fi
  sleep 1
 done
