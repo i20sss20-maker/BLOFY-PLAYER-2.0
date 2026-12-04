@@ -25,6 +25,10 @@ COPY web-core-recovery.test.mjs /app/
 RUN bun test ./web-core-recovery.test.mjs
 COPY qa/catalog-index/index.mjs qa/catalog-index/index.test.mjs qa/catalog-index/schema.sql /app/qa/catalog-index/
 RUN bun test ./qa/catalog-index/index.test.mjs
+COPY qa/web-service-topology.test.mjs /app/qa/
+RUN bun test ./qa/web-service-topology.test.mjs
+COPY qa/catalog-index/central-page.mjs qa/catalog-index/central-page.test.mjs /app/qa/catalog-index/
+RUN bun test ./qa/catalog-index/central-page.test.mjs
 COPY audio-worker.ts /app/
 RUN bun build audio-worker.ts --target=bun --outfile=/tmp/audio-worker-check.js && rm /tmp/audio-worker-check.js
 ENV PORT=8080
