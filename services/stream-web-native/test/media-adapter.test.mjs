@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import {workerRoute,safeManifest,verifiedDownloadHeaders} from "../media-adapter.mjs";
+import {workerRoute,safeManifest,verifiedDownloadHeaders,downloadResumeRequest,verifiedResumeHeaders} from "../media-adapter.mjs";
 import {sessionCodec} from "../activation-adapter.mjs";
 import {createServer} from "../server.mjs";
 const sid="a".repeat(32),live="/api/hls/live/123/ts/0/sid-"+sid+"/",vod="/api/vodfull/movie/123/mp4/0/5400/",url=p=>new URL(p,"https://fixture.test");
@@ -60,4 +60,15 @@ test("independent private media and download routing do not require legacy web A
   const ranged=await fetch(base+"/api/download/series/456.mp4",{headers:{cookie}});assert.equal(ranged.status,200);assert.equal(ranged.headers.get("content-length"),"3");assert.equal(await ranged.text(),"xyz");
   const unknown=await fetch(base+"/api/download/movie/789.mp4",{headers:{cookie}});assert.equal(unknown.status,502);assert.equal((await unknown.json()).error,"download_missing_length");
  }finally{await close(server);await close(upstream);await close(worker);}
+});
+
+test("download continuation requires strong matching validator, exact remaining length and original total",()=>{
+ const resume=downloadResumeRequest({range:"bytes=2-","if-range":'"same"',"x-blofy-download-size":"5"});
+ assert.deepEqual(resume,{start:2,total:5,tag:'"same"'});
+ assert.equal(downloadResumeRequest({range:"bytes=2-"}),null);
+ assert.throws(()=>downloadResumeRequest({range:"bytes=2-","if-range":'W/"same"',"x-blofy-download-size":"5"}));
+ const h={"content-type":"video/mp4","content-length":"3","content-range":"bytes 2-4/5",etag:'"same"'};
+ assert.equal(verifiedResumeHeaders(206,h,resume),3);
+ for(const invalid of [{...h,etag:'"other"'},{...h,"content-range":"bytes 0-2/5"},{...h,"content-range":"bytes 2-4/6"},{...h,"content-length":"2"},{...h,"content-encoding":"gzip"}])assert.equal(verifiedResumeHeaders(206,invalid,resume),null);
+ assert.equal(verifiedResumeHeaders(200,h,resume),null);
 });
