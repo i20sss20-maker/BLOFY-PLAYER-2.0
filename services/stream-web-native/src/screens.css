@@ -22,3 +22,18 @@ html,body{margin:0;min-height:100%;}body{overflow-x:hidden}button,input,select{f
 .login-options{display:flex;gap:7px;width:100%}.login-options>.action{flex:1;min-width:0;min-height:48px;padding-inline:6px;font-size:15px}.login-panel{padding:24px 30px;gap:10px}.login-panel h3{margin:0}.login-panel .code{border-radius:16px}.login-panel>section .field{margin-bottom:8px}.login-panel>section .action{width:100%}@media(max-width:509px){.login-panel{padding-inline:18px}}@media(max-height:649px){.login{padding-block:8px}.login-panel{padding-block:12px;gap:7px}.login .brand-logo{width:100px;height:55px}.login .brand{font-size:25px;margin:0}.login .code{height:48px}.login .primary{height:46px}.login-options>.action{min-height:40px;font-size:13px}.login hr{margin-block:3px}.login p{font-size:13px}}
 
 html[dir=ltr] .hero:before{background:linear-gradient(to right,#090b10fa,#090b10a9,#090b1008)}@media(max-width:599px){html[dir=ltr] .hero:before{background:linear-gradient(to top,#090b10fa,#090b10a9,#090b1008)}}
+
+/* All three sign-in modes share the original BLOFY activation card. */
+.login-methods{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:5px;border:1px solid #327f895c;background:#071c26;border-radius:18px;margin:6px 0}
+.login-methods>.login-method{min-width:0;min-height:46px;font-weight:600;font-size:15px;border-color:transparent;background:transparent;white-space:nowrap}
+.login-methods>.login-method[aria-pressed=true]{background:linear-gradient(90deg,var(--accent),var(--accent-deep));color:#052933;border-color:transparent}
+.login-fields{display:grid;gap:11px;width:100%}
+.login-field{display:grid;gap:5px;text-align:start;min-width:0}
+.login-field-label{font-size:14px;color:var(--text-primary);font-weight:600}
+.login-fields .field{height:52px;border-radius:16px;background:#0a2633;padding:10px 14px}
+.login-fields .code{height:68px;text-align:center;font-size:24px;letter-spacing:.21em}
+.login-fields .field::placeholder{color:#8cb7bd}
+.login-panel>.login-submit{width:100%;margin-top:5px}
+.login-panel>.status{min-height:1.5em}
+@media(max-width:380px){.login-methods{gap:3px;padding:4px}.login-methods>.login-method{font-size:13px;padding-inline:3px}}
+@media(max-height:649px){.login-methods{margin:2px 0;padding:3px;gap:5px}.login-methods>.login-method{min-height:36px;font-size:13px}.login-fields{gap:6px}.login-field{gap:3px}.login-field-label{font-size:12px}.login-fields .field{height:40px;padding-block:5px}.login-fields .code{height:48px}.login-panel>.login-submit{margin-top:0}}
