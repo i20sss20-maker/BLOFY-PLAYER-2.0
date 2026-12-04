@@ -47,14 +47,14 @@ object ArabicSearchNormalizer {
         .distinct()
         .joinToString(" ")
 
-    /** FTS4 requires the prefix star inside the quotes (unlike FTS5). */
-    fun ftsQuery(value: String): String {
-        val tokens = normalize(value)
-            .split(' ')
-            .filter { it.length >= 1 }
+    /** Normalized tokens contain only letters/numbers. FTS4 accepts bare
+     * prefix terms and implicit AND on both standard and enhanced parsers.
+     * Avoid quoted-prefix differences between older Android SQLite builds. */
+    fun ftsQuery(value: String): String =
+        normalize(value).split(' ')
+            .filter { it.isNotEmpty() }
             .take(8)
-        return tokens.joinToString(" AND ") { token -> "\"${token.replace("\"", "\"\"")}*\"" }
-    }
+            .joinToString(" ") { it + "*" }
 
     fun similarity(left: String?, right: String?): Double {
         val a = normalize(left)
