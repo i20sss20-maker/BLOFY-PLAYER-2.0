@@ -12,6 +12,11 @@ test("history and preferences isolate profiles without retaining arbitrary crede
  assert.deepEqual(recordProgress(a.history(),item,{position:100,duration:100,finished:true}),[]);
  assert.deepEqual(cleanHistory([{kind:"movie",id:"../x",updatedAt:1}]),[]);
 });
+test("episode history retains parent ID without persisting artwork or credentials",()=>{
+ const row=cleanHistory([{kind:"series",id:"45",seriesId:"67",title:"Episode",updatedAt:1,poster:"https://example.test/private",token:"secret"}])[0];
+ assert.equal(row.seriesId,"67");assert.equal(row.id,"45");assert.equal(row.poster,undefined);assert.equal(row.token,undefined);
+ assert.equal(cleanHistory([{...row,seriesId:"../secret"}])[0].seriesId,undefined);
+});
 test("downloads accept only VOD file identifiers and exact-size responses",()=>{
  assert.equal(downloadEntry(item).key,"movie-123.mp4");assert.throws(()=>downloadEntry({...item,kind:"live"}));assert.throws(()=>downloadEntry({...item,id:"../x"}));
  const response=(status,headers)=>({status,headers:new Headers(headers)});
