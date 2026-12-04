@@ -3,6 +3,7 @@
 // label; all actual requests go to the fixed private BLOFY activation service.
 import {createCipheriv,createDecipheriv,createHmac,randomBytes} from "node:crypto";
 import {cookieValue} from "./account-vault.mjs";
+import {boundedJson} from "./auxiliary-adapter.mjs";
 const TOKEN=/^v1\.([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[A-Za-z0-9_-]{43}$/i;
 const DEVICE=/^[a-f0-9]{64}$/;
 const credentials=value=>typeof value==="string"&&value.length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
@@ -45,7 +46,7 @@ export function sessionCodec(hex){
 function sealImpl(token,iv,c){const encrypted=Buffer.concat([c.update(token,"utf8"),c.final()]);return Buffer.concat([iv,c.getAuthTag(),encrypted]).toString("base64url");}
 const sessionCookie=(value,age)=>"bv_session="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age;
 const output=(status,body,cookie)=>({status,body,cookie});
-export function createActivationAdapter({origin,key,origins="",fetcher=fetch}={}){
+export function createActivationAdapter({origin,key,origins="",connectEnabled=false,fetcher=fetch}={}){
  if(!origin)return null;
  const codec=sessionCodec(key),approved=approvedOrigins(origins);
  async function call(path,{method="GET",token,body}={}){
@@ -56,16 +57,27 @@ export function createActivationAdapter({origin,key,origins="",fetcher=fetch}={}
   try{const r=await call("/api/v1/stream/app/session",{token});if([401,403].includes(r.status))return null;if(!r.ok)throw Error("session_unavailable");const s=await r.json(),expiresAt=Number(s.expiresAt);if(s.active!==true||!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return null;return {ok:true,active:true,profileKey:codec.profile(token),expiresAt,daysRemaining:s.daysRemaining??null};}catch{throw Error("session_unavailable");}
  }
  async function handle({path,method,headers,body}){
-  if(path==="/api/login-modes"&&method==="GET")return output(200,{direct:approved.size>0,external:false,providerOrigins:[...approved]});
+  if(path==="/api/login-modes"&&method==="GET")return output(200,{direct:approved.size>0,external:false,connect:connectEnabled===true&&approved.size>0,providerOrigins:[...approved]});
   if(path==="/api/logout"&&method==="POST")return output(200,{ok:true},sessionCookie("",0));
   if(path==="/api/session"&&method==="GET"){
    try{const s=await validateCookie(cookieValue(headers.cookie,"bv_session"));return s?output(200,s):output(401,{ok:false,active:false});}catch{return output(503,{ok:false,error:"session_unavailable"});}
   }
-  if(method!=="POST"||!["/api/redeem","/api/direct-login"].includes(path))return null;
+  if(method!=="POST"||!["/api/redeem","/api/direct-login","/api/connect/redeem"].includes(path))return null;
   let endpoint,input;
   if(path==="/api/redeem"){
    if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(body?.code||"")||!DEVICE.test(body?.deviceKey||""))return output(400,{ok:false,error:"invalid_code"});
    endpoint="/api/v1/stream/app/redeem";input={code:body.code,deviceKey:body.deviceKey};
+  }else if(path==="/api/connect/redeem"){
+   if(!connectEnabled||!approved.size)return output(503,{ok:false,error:"connect_disabled"});
+   if(typeof body?.code!=="string"||!/^BC-[A-Za-z0-9_-]{24}$/.test(body.code)||!DEVICE.test(body?.deviceKey||""))return output(400,{ok:false,error:"invalid_connect_code"});
+   try{
+    const r=await call("/api/v1/stream/connect/redeem",{method:"POST",body:{code:body.code}});
+    if(!r.ok){await r.body?.cancel();return output([400,401,403,404,409,429].includes(r.status)?r.status:503,{ok:false,error:"connect_rejected"});}
+    const data=await boundedJson(r,8192);
+    if(data?.ok!==true||data.type!=="external_xtream"||data.providerVerified!==false)return output(502,{ok:false,error:"invalid_connect_response"});
+    try{input=normalizeEntry({mode:"xtream",host:data.credentials?.host,username:data.credentials?.username,password:data.credentials?.password,deviceKey:body.deviceKey},approved);}catch{return output(400,{ok:false,error:"connect_provider_not_supported"});}
+    endpoint="/api/v1/stream/app/web-bound-login";
+   }catch{return output(503,{ok:false,error:"connect_unavailable"});}
   }else{
    if(!approved.size)return output(503,{ok:false,error:"direct_login_disabled"});
    try{input=normalizeEntry(body,approved);}catch{return output(400,{ok:false,error:"invalid_provider_entry"});}
