@@ -40,6 +40,7 @@ async function fixture(page,loggedIn=true){
   if(live){events.push({channel:live[1],part:live[2]});if(live[2]==="stop")return route.fulfill({json:{ok:true}});const file=await readFile(path.join(mediaDir,live[2]));return route.fulfill({contentType:live[2]==="index.m3u8"?"application/vnd.apple.mpegurl":"video/mp2t",body:file});}
   if(p==="/api/session"){data=active?session:{active:false};status=active?200:401;}
   else if(p==="/api/redeem"){active=true;data={ok:true};}
+  else if(p==="/api/direct-login"){const entry=route.request().postDataJSON();events.push({mode:entry.mode,valid:entry.mode==="xtream"?entry.host==="https://provider.example.test"&&entry.username==="fixture"&&entry.password==="fixture-pass":entry.url==="https://provider.example.test/get.php?username=fixture&password=fixture-pass"});active=true;data={ok:true};}
   else if(p==="/api/page"){
    const k=u.searchParams.get("kind"),q=u.searchParams.get("query");
    const items=k==="movie"?[{name:"فيلم الاختبار",stream_id:123,container_extension:"mp4",rating:"8"}]:k==="series"?[{name:"مسلسل الاختبار",series_id:456}]:[{name:"قناة الاختبار",stream_id:789},{name:"قناة ثانية",stream_id:790}];
@@ -183,4 +184,19 @@ test.describe("installed offline shell",()=>{
   await page.screenshot({path:info.outputPath("offline-local-movie.png")});
   expect(await page.evaluate(async()=>{const names=await caches.keys();for(const name of names){const entries=await (await caches.open(name)).keys();if(entries.some(r=>new URL(r.url).pathname.startsWith("/api/")))return false;}return true;})).toBe(true);
  });
+});
+
+for(const mode of ["Xtream","M3U"])test("unified "+mode+" form submits only its own fields",async({page})=>{
+ const events=await fixture(page,false);
+ await page.getByRole("button",{name:mode,exact:true}).click();
+ const submit=page.getByRole("button",{name:"ابدأ المشاهدة",exact:true});
+ await expect(submit).toBeEnabled();
+ if(mode==="Xtream"){
+  await page.getByRole("textbox",{name:"Host",exact:true}).fill("https://provider.example.test");
+  await page.getByRole("textbox",{name:"Username",exact:true}).fill("fixture");
+  await page.locator('input[type="password"]').fill("fixture-pass");
+ }else await page.getByRole("textbox",{name:"رابط القائمة",exact:true}).fill("https://provider.example.test/get.php?username=fixture&password=fixture-pass");
+ await submit.click();
+ await expect(page.getByRole("heading",{name:"أحدث الأفلام",exact:true})).toBeVisible();
+ expect(events).toContainEqual({mode:mode.toLowerCase(),valid:true});
 });
