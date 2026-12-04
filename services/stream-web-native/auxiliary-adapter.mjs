@@ -40,7 +40,7 @@ export function createAuxiliaryAdapter({activationOrigin,aiOrigin,tokenFromCooki
   let endpoint,payload,channel;
   try{
    if(commentary){channel=url.searchParams.get("channel");if(!/^[1-9][0-9]{0,14}$/.test(channel||""))throw Error("invalid_channel");endpoint="/api/v1/stream/audio/catalog";}
-   else if(translation){const overview=clean(body?.overview,3900);if(!overview)throw Error("invalid_overview");endpoint="/v1/translate";payload={title:"",overview,locale:"ar"};}
+   else if(translation){const overview=clean(body?.overview,3500),title=clean(body?.title,250);if(!overview)throw Error("invalid_overview");endpoint="/v1/translate";payload={title,overview,locale:"ar"};}
    else{if(typeof body?.text!=="string"||body.text.length>160)throw Error("invalid_query");endpoint="/v1/search/interpret";payload={text:contextualQuery(body.text,body.previous),locale:body.locale==="en"?"en":"ar"};}
   }catch{return {status:400,body:{ok:false,error:"invalid_request"}};}
   if(active>=8)return {status:429,body:{ok:false,error:"service_busy"}};
@@ -50,7 +50,7 @@ export function createAuxiliaryAdapter({activationOrigin,aiOrigin,tokenFromCooki
    if(!r.ok){await r.body?.cancel();return {status:[401,403,429].includes(r.status)?r.status:503,body:{ok:false,error:"service_unavailable"}};}
    const data=await boundedJson(r,commentary?262144:32768);
    if(commentary)return {status:200,body:commentaryCatalog(data,channel)};
-   if(translation){const translatedOverview=clean(data.translatedOverview,5500);if(data.ok!==true||!/[\u0600-\u06ff]/.test(translatedOverview))throw Error("invalid_translation");return {status:200,body:{ok:true,translatedOverview}};}
+   if(translation){const translatedOverview=clean(data.translatedOverview,5500);if(data.ok!==true||!/[\u0600-\u06ff]/.test(translatedOverview))throw Error("invalid_translation");return {status:200,body:{ok:true,translatedTitle:clean(data.translatedTitle,250),translatedOverview}};}
    return {status:200,body:cleanInterpretation(data)};
   }catch{return {status:503,body:{ok:false,error:"service_unavailable"}};}finally{active--;}
  };
