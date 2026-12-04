@@ -1,7 +1,7 @@
 // OPFS streaming downloads: keep only complete authenticated files, never buffer
 // entire movies in JS memory. Local profile isolation is not DRM.
 import {profileNamespace} from "./local-profile.mjs";
-const MAX_FILE=8*1024**3;
+const MAX_FILE=32*1024**3;
 const formats={mp4:"video/mp4",mkv:"video/x-matroska",avi:"video/x-msvideo",mov:"video/quicktime",ts:"video/mp2t"};
 export function downloadEntry(item){
  const kind=item?.kind,id=String(item?.id||""),extension=String(item?.extension||"").toLowerCase();
@@ -31,7 +31,7 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
   try{
    entry=downloadEntry(item);if(list().some(x=>x.key===entry.key))throw Error("already_downloaded");if(list().length>=500)throw Error("download_limit");
    dir=await directory();temporary=entry.key;response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
-   if(!response.ok){await response.body?.cancel();throw Error("download_http_"+response.status);}
+   if(!response.ok){let code="";if(response.headers.get("content-type")?.startsWith("application/json")){try{const reader=response.body?.getReader();if(reader){let text="",bytes=0;const decoder=new TextDecoder();try{for(;;){const p=await reader.read();if(p.done)break;bytes+=p.value.byteLength;if(bytes>4096)break;text+=decoder.decode(p.value,{stream:true});}if(bytes<=4096)code=JSON.parse(text+decoder.decode()).error;}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}}}catch{}}if(["download_file_over_32gib","download_missing_length","download_incomplete_range","download_mime_invalid","download_encoded_body"].includes(code))throw Error(code);throw Error("download_http_"+response.status);}
    const expected=checkedDownloadLength(response);if(!response.body)throw Error("download_unverified");
    const estimate=await manager.estimate?.();if(estimate?.quota!=null&&estimate?.usage!=null&&estimate.quota-estimate.usage<expected)throw Error("storage_full");
    if(signal?.aborted)throw Error("download_cancelled");
