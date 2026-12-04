@@ -109,3 +109,18 @@ test('microphone permission failures leave typed search available',()=>{
  f.instance().onerror({error:'not-allowed'});
  assert.match(f.messages.at(-1),/الميكروفون/);assert.deepEqual(f.queries,[]);
 });
+
+const categoryStart=app.indexOf('function categoryRefreshResult('),categoryEnd=app.indexOf('function pageRequest(',categoryStart);
+assert.ok(categoryStart>=0&&categoryEnd>categoryStart);
+const checkCategories=new Function(app.slice(categoryStart,categoryEnd)+';return categoryRefreshResult')();
+test('category failure is not an authoritative empty list',()=>{
+ assert.equal(checkCategories(503,[]).ok,false);
+ assert.equal(checkCategories(200,{}).ok,false);
+ assert.equal(checkCategories(200,[null]).ok,false);
+ assert.equal(checkCategories(200,[{category_id:'bad',category_name:'Sports'}]).ok,false);
+ assert.deepEqual(checkCategories(200,[]),{ok:true,items:[]});
+});
+test('valid categories retain original identity and deduplicate identical identifiers',()=>{
+ const row={category_id:'4',category_name:'Sports'};
+ assert.deepEqual(checkCategories(200,[row,{category_id:4,category_name:'Duplicate'}]),{ok:true,items:[row]});
+});
