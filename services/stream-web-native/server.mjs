@@ -62,7 +62,7 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
      void (async()=>{try{
       let size=0;const chunks=[];for await(const chunk of r){size+=chunk.length;if(size>1024*1024)throw Error("worker_body_limit");chunks.push(chunk);}
       const raw=Buffer.concat(chunks).toString("utf8");
-      const body=route.part==="stop"?JSON.stringify({ok:JSON.parse(raw).ok!==false}):safeManifest(raw,route);
+      const body=route.part==="stop"?JSON.stringify({ok:JSON.parse(raw).ok===true}):safeManifest(raw,route);
       res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":route.part==="stop"?"application/json":"application/vnd.apple.mpegurl","Accept-Ranges":"none"});res.end(body);
      }catch{if(!res.headersSent)json(res,502,"worker_response_invalid");else res.destroy();}})();return;
     }
