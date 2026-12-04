@@ -721,7 +721,7 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
   });
   clearTimeout(headerTimer);
   if(ctrl.signal.aborted){try{await upstream.body?.cancel()}catch{}release();return json(499,{error:'download_cancelled'})}
-  if(!downloadableResponse(upstream.status,upstream.headers.get('content-type'))||!upstream.body||upstream.headers.has('content-range')){
+  if(!downloadableResponse(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'))||!upstream.body){
    try{await upstream.body?.cancel()}catch{}
    release();
    return json(upstream.status===401||upstream.status===403?403:upstream.status===404?404:502,
