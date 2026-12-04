@@ -1784,6 +1784,7 @@ function searchNow(q,token){
   if(xhr)S.searchRequests.push(xhr)
  }
  if(!queryKey){pending=0;draw();return}
+ draw(); // Clear a prior query before any fresh results arrive.
  for(var i=0;i<kinds.length;i++)load(kinds[i],0)
 }
 function aiTitleKey(s){
