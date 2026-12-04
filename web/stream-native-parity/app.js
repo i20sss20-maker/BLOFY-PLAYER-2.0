@@ -1716,8 +1716,28 @@ function searchNow(q,token){
  var old=S.searchRequests||[];S.searchRequests=[];
  for(var j=0;j<old.length;j++)try{old[j].abort()}catch(e){}
  var kinds=S.searchKind==='all'?['live','movie','series']:[S.searchKind],
- responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={},failedOffsets=Object.create(null),generation=S.catalogGeneration||0,queryKey=aiTitleKey(q);
- function current(){return token===S.searchToken&&S.route==='search'&&generation===(S.catalogGeneration||0)}
+ responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={},failedOffsets=Object.create(null),generation=S.catalogGeneration||0,queryKey=aiTitleKey(q),epoch=S.accountEpoch;
+ // Short-lived, in-memory reuse of results already delivered to this account.
+ // Never persist search data or reuse it after a session or catalog change.
+ var scope=S.userVerified&&/^[a-f0-9]{24}$/.test(S.profileKey||'')?S.profileKey+':'+epoch+':'+generation:null;
+ if(!scope||!S.searchPageMemo||S.searchPageMemo.scope!==scope)S.searchPageMemo={scope:scope,rows:[]};
+ var memo=S.searchPageMemo;
+ function memoKey(k,offset){return JSON.stringify([queryKey,k,offset])}
+ function memoRead(key){
+  if(!scope)return null;
+  var now=Date.now();memo.rows=memo.rows.filter(function(x){return x.until>now&&x.until<=now+15000});
+  for(var i=0;i<memo.rows.length;i++)if(memo.rows[i].key===key)return memo.rows[i].page;
+  return null
+ }
+ function memoWrite(key,page){
+  if(!scope||!current()||!page.items.length)return;
+  var clean={items:page.items.slice(0,48),hasMore:page.hasMore===true,nextOffset:page.nextOffset};
+  // Bound both the number of entries and approximate string length.
+  try{if(JSON.stringify(clean).length>80000)return}catch(e){return}
+  memo.rows=memo.rows.filter(function(x){return x.key!==key&&x.until>Date.now()});
+  memo.rows.unshift({key:key,page:clean,until:Date.now()+15000});memo.rows=memo.rows.slice(0,9)
+ }
+ function current(){return token===S.searchToken&&S.route==='search'&&epoch===S.accountEpoch&&generation===(S.catalogGeneration||0)}
  function label(k){return k==='movie'?'الأفلام':k==='series'?'المسلسلات':'القنوات'}
  // Keep only the current search results, not every result ever browsed.
  ['live','movie','series'].forEach(function(k){delete S.loaded[keyOf(k,'search')]});
@@ -1747,16 +1767,20 @@ function searchNow(q,token){
   return best
  }
  function load(k,offset){
-  var xhr=pageRequest(k,'all',offset,48,function(st,p){
+  var key=memoKey(k,offset),hit=memoRead(key);
+  function received(st,p){
    if(!current())return;
    pending--;
    if(st===200&&p&&Array.isArray(p.items)){
+    if(!hit)memoWrite(key,p);
     var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return true;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
    }else{failed++;failedOffsets[k]=offset}
    draw()
-  },q);
+  }
+  if(hit){received(200,hit);return}
+  var xhr=pageRequest(k,'all',offset,48,received,q);
   if(xhr)S.searchRequests.push(xhr)
  }
  if(!queryKey){pending=0;draw();return}
@@ -1881,6 +1905,7 @@ function aiScreen(){
  };
 }
 function resetCatalogRefresh(){
+ S.searchPageMemo=null;
  S.refreshing=false;S.catalogVersion=null;S.lastCatalogCheck=0;
  S.catalogVersionPending=null;S.catalogVersionChecking=false;
 }
@@ -1907,7 +1932,7 @@ function refreshCatalog(manual,version){
   }
   var next={};
   kinds.forEach(function(kind){next[keyOf(kind,'all')]=staged[kind]});
-  S.catalogGeneration=(S.catalogGeneration||0)+1;
+  S.catalogGeneration=(S.catalogGeneration||0)+1;S.searchPageMemo=null;
   S.loaded=next;S.cats={};S.pages={};S.catsInflight={};S.listingInflight={};
   if(version)S.catalogVersion=version;
   if(S.catalogVersionPending===version)S.catalogVersionPending=null;
