@@ -14,6 +14,10 @@ export function checkedDownloadLength(response,max=MAX_FILE){
  if(response.status!==200||response.headers.has("content-range")||!raw||! /^[1-9][0-9]{0,14}$/.test(raw)||!Number.isSafeInteger(n)||n>max||(encoding&&encoding.toLowerCase()!=="identity")||!(type==="application/octet-stream"||type.startsWith("video/")))throw Error("download_unverified");
  return n;
 }
+function strongTag(value){return typeof value==="string"&&/^"[A-Za-z0-9._:-]{1,128}"$/.test(value)?value:null;}
+export function checkedResume(response,{received,expected,tag}){
+ if(response.status!==206||strongTag(response.headers.get("etag"))!==tag||response.headers.get("content-range")!=="bytes "+received+"-"+(expected-1)+"/"+expected||response.headers.get("content-length")!==String(expected-received)||!response.body||response.headers.get("content-encoding")&&!/^identity$/i.test(response.headers.get("content-encoding"))||response.headers.get("content-type")!=="application/octet-stream")throw Error("download_size_mismatch");
+}
 export function localPlaybackAllowed(session,now=Date.now()){
  return !!profileNamespace(session?.profileKey)&&session.active===true&&Number.isFinite(Number(session.expiresAt))&&Number(session.expiresAt)>now;
 }
@@ -32,11 +36,26 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
    entry=downloadEntry(item);if(list().some(x=>x.key===entry.key))throw Error("already_downloaded");if(list().length>=500)throw Error("download_limit");
    dir=await directory();temporary=entry.key;response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
    if(!response.ok){let code="";if(response.headers.get("content-type")?.startsWith("application/json")){try{const reader=response.body?.getReader();if(reader){let text="",bytes=0;const decoder=new TextDecoder();try{for(;;){const p=await reader.read();if(p.done)break;bytes+=p.value.byteLength;if(bytes>4096)break;text+=decoder.decode(p.value,{stream:true});}if(bytes<=4096)code=JSON.parse(text+decoder.decode()).error;}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}}}catch{}}if(["download_file_over_32gib","download_missing_length","download_incomplete_range","download_mime_invalid","download_encoded_body"].includes(code))throw Error(code);throw Error("download_http_"+response.status);}
-   const expected=checkedDownloadLength(response);if(!response.body)throw Error("download_unverified");
+   const expected=checkedDownloadLength(response),tag=strongTag(response.headers.get("etag"));if(!response.body)throw Error("download_unverified");
    const estimate=await manager.estimate?.();if(estimate?.quota!=null&&estimate?.usage!=null&&estimate.quota-estimate.usage<expected)throw Error("storage_full");
    if(signal?.aborted)throw Error("download_cancelled");
    const handle=await dir.getFileHandle(temporary,{create:true});writer=await handle.createWritable();reader=response.body.getReader();let received=0;
-   while(true){if(signal?.aborted)throw Error("download_cancelled");const part=await reader.read();if(part.done)break;received+=part.value.byteLength;if(received>expected)throw Error("download_size_mismatch");await writer.write(part.value);onProgress(received,expected);}
+   let retried=false;
+   while(true){
+    if(signal?.aborted)throw Error("download_cancelled");
+    let part;try{part=await reader.read();}catch(error){if(signal?.aborted)throw error;part={done:true};}
+    if(part.done){
+     if(received===expected)break;
+     if(retried||!tag||received===0||received>=expected)throw Error("download_size_mismatch");
+     retried=true;try{await reader.cancel();}catch{}reader.releaseLock();reader=null;
+     await new Promise(resolve=>setTimeout(resolve,600));
+     if(signal?.aborted)throw Error("download_cancelled");
+     response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal,headers:{Range:"bytes="+received+"-","If-Range":tag,"X-Blofy-Download-Size":String(expected)}});
+     checkedResume(response,{received,expected,tag});reader=response.body.getReader();continue;
+    }
+    if(received+part.value.byteLength>expected)throw Error("download_size_mismatch");
+    await writer.write(part.value);received+=part.value.byteLength;onProgress(received,expected);
+   }
    if(signal?.aborted||received!==expected)throw Error("download_size_mismatch");
    await writer.close();writer=null;const file=await handle.getFile();if(file.size!==expected)throw Error("download_size_mismatch");
    save([{...entry,bytes:expected},...list()]);committed=true;return {...entry,bytes:expected};
