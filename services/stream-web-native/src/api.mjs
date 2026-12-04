@@ -44,6 +44,7 @@ export const api={
   session:()=>request("/api/session"),
   redeem:code=>request("/api/redeem",{method:"POST",body:{code,deviceKey:deviceKey()}}),
   modes:()=>request("/api/login-modes"),
+  pair:code=>request("/api/connect/redeem",{method:"POST",body:{code,deviceKey:deviceKey()}}),
   direct:entry=>request("/api/direct-login",{method:"POST",body:{...entry,deviceKey:deviceKey()}}),
   logout:()=>request("/api/logout",{method:"POST",body:{}}),
   categories:kind=>request("/api/catalog?action=get_"+(kind==="movie"?"vod":kind)+"_categories"),
