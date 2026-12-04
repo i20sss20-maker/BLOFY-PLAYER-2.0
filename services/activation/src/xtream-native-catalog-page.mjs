@@ -3,11 +3,11 @@ import {gatewayOrderedItemsPageQuery,gatewayOrderCursor} from './xtream-gateway-
 export function parseNativeCatalogPage(params){
  const kind=params.get('kind');
  if(!['live','movie','series'].includes(kind))throw Error('invalid_kind');
- const integer=(name,fallback,max)=>{const raw=params.get(name);if(raw===null)return fallback;if(!/^\\d{1,8}$/.test(raw)||Number(raw)>max)throw Error('invalid_page');return Number(raw);};
+ const integer=(name,fallback,max)=>{const raw=params.get(name);if(raw===null)return fallback;if(!/^\d{1,8}$/.test(raw)||Number(raw)>max)throw Error('invalid_page');return Number(raw);};
  const offset=integer('offset',0,10000),limit=integer('limit',30,48);
  const category=params.get('category_id')||'';
  if(limit<1||category&&!/^[1-9][0-9]{0,14}$/.test(category))throw Error('invalid_page');
- const search=String(params.get('query')||'').slice(0,75).normalize('NFKC').toLowerCase().replace(/[ً-ٰٟـ]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/\\s+/g,' ').trim().slice(0,75);
+ const search=String(params.get('query')||'').slice(0,75).normalize('NFKC').toLowerCase().replace(/[ً-ٰٟـ]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/\s+/g,' ').trim().slice(0,75);
  return {kind,offset,limit,category,search};
 }
 
