@@ -1,6 +1,12 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+  "تبديل الاشتراك": "Switch subscription",
+  "التصنيفات": "Categories",
+  "معاينة القناة": "Channel preview",
+  "اختر قناة للمعاينة": "Choose a channel to preview",
+  "تعذر تحميل التصنيفات": "Could not load categories",
+  "ملء الشاشة": "Full screen",
   "عنوان السيرفر (Host)": "Server address (Host)",
   "اسم المستخدم": "Username",
   "كلمة المرور": "Password",
