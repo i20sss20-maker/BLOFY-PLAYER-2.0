@@ -23,6 +23,8 @@ COPY qa/native-56-0-3-login.test.mjs qa/native-vod-download.test.mjs qa/direct-p
 RUN bun test ./qa/native-56-0-3-login.test.mjs ./qa/native-vod-download.test.mjs ./qa/direct-provider-entry.test.mjs ./qa/approved-m3u-catalog.test.mjs ./qa/approved-m3u-loader.test.mjs ./qa/external-playlist-policy.test.mjs
 COPY web-core-recovery.test.mjs /app/
 RUN bun test ./web-core-recovery.test.mjs
+COPY qa/catalog-index/index.mjs qa/catalog-index/index.test.mjs qa/catalog-index/schema.sql /app/qa/catalog-index/
+RUN bun test ./qa/catalog-index/index.test.mjs
 COPY audio-worker.ts /app/
 RUN bun build audio-worker.ts --target=bun --outfile=/tmp/audio-worker-check.js && rm /tmp/audio-worker-check.js
 ENV PORT=8080
