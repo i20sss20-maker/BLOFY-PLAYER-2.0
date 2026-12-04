@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import {readPage,normalizeSearch,pageQuery,catalogQuery} from "../catalog-adapter.mjs";
+import {readPage,normalizeSearch,pageQuery,catalogQuery,createCatalogAdapter} from "../catalog-adapter.mjs";
 import {sessionCodec} from "../activation-adapter.mjs";
 import {createServer} from "../server.mjs";
 const bytes=text=>new TextEncoder().encode(text);
@@ -41,4 +41,15 @@ test("native direct catalog and VOD work with private authenticated gateway only
   assert.equal((await fetch(base+"/api/media/series/456.mp4",{headers:{cookie,Range:"bytes=2-4"}})).status,416);
   assert.equal((await fetch(base+"/api/catalog?action=admin",{headers:{cookie}})).status,400);
  }finally{await close(server);await close(upstream);}
+});
+
+test("opt-in native paging sends bounded search parameters and rejects disabled or malformed gateway replies",async()=>{
+ let seen,body={ok:true,kind:"movie",items:[{stream_id:123,name:"Film"}],hasMore:false,nextOffset:6};
+ const handle=createCatalogAdapter({origin:"http://127.0.0.1:9000",tokenFromCookie:()=>"fixture-token",nativePages:true,fetcher:async(url,options)=>{seen={url,options};return Response.json(body);}});
+ const args={url:new URL("https://fixture.test/api/page?kind=movie&category_id=7&offset=5&limit=10&query=Film"),headers:{cookie:"fixture"},signal:new AbortController().signal};
+ const result=await handle(args);assert.equal(result.status,200);assert.equal(result.body.items[0].stream_id,123);
+ assert.equal(seen.url.searchParams.get("action"),"get_blofy_web_page");assert.equal(seen.url.searchParams.get("query"),"film");assert.equal(seen.url.searchParams.get("category_id"),"7");assert.equal(seen.options.headers.Authorization,"Bearer fixture-token");
+ body=[];assert.equal((await handle(args)).status,502);
+ body={user_info:{auth:0}};assert.equal((await handle(args)).status,401);
+ body={ok:true,kind:"movie",items:[],hasMore:true,nextOffset:5};assert.equal((await handle(args)).status,502);
 });
