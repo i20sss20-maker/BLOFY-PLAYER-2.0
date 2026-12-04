@@ -8,7 +8,8 @@ import {allowedSingleViewerLiveTsContinuity,liveTsSameSourceContinuity}
 import {streamMediaFile} from './stream-media-file.mjs';
 const FFMPEG='/usr/bin/ffmpeg';
 const SECRET=String(Bun.env.VIDAA_COMPAT_KEY||'');
-const BASE='https://blofyplayer.com/api/v1/stream/media/';
+import {webServiceTopology} from './web-service-topology.mjs';
+const BASE=webServiceTopology(Bun.env).origin+'/api/v1/stream/media/';
 let active=0;
 // Never raise this from a synthetic CI benchmark. Only a measured Railway
 // resource profile + real subscribed-source long-play can justify scaling.
