@@ -1,0 +1,36 @@
+name: STREAM original UI backend QA
+on:
+  push:
+    branches: [fix/stream-original-ui-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify original screens and resources are byte-identical
+        run: |
+          git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Test original app catalog and search
+        run: gradle --no-daemon --max-workers=2 :app:testStreamCodeDemoUnitTest
+      - name: Build original UI private QA
+        run: gradle --no-daemon --max-workers=2 :app:assembleStreamCodeDemo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-ui-backend-test-reports
+          path: app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 7

@@ -74,7 +74,7 @@ internal class StreamCatalogDeltaWorker(
                 .putString(KEY_ACCOUNT_FINGERPRINT, accountFingerprint).commit())
         }
         val dao = BlofyDatabase.get(app).dao()
-        val provider = dao.provider(providerId) ?: return notReady()
+        dao.provider(providerId) ?: return notReady()
         if (dao.activeProviderId() != providerId || !dao.hasCatalog(providerId))
             return notReady()
         val version = XtreamClient.api.objectResponse(
@@ -89,7 +89,9 @@ internal class StreamCatalogDeltaWorker(
         val base = if (storedBase in 0L..current) storedBase else 0L
         val priorPending = prefs.getLong(KEY_PENDING_REVISION, -1L)
         val priorBase = prefs.getLong(KEY_PENDING_BASE, -1L)
-        if (current == base) {
+        if (StreamCodeSession.token(app) != sessionAtStart ||
+            dao.activeProviderId() != providerId) return Result.failure()
+        if (current == base && priorPending < 0L) {
             // A successful no-change poll is still useful diagnostic information.
             if (!prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).commit())
                 return recoverableFailure()
@@ -129,7 +131,11 @@ internal class StreamCatalogDeltaWorker(
                     dao.activeProviderId() != providerId) return Result.failure()
                 val items = page["items"] as? List<*>
                     ?: return recoverableFailure()
-                if (items.size > 120) return recoverableFailure()
+                val next = page["nextCursor"].asNumber()?.toLong()
+                val complete = page["complete"] as? Boolean ?: return recoverableFailure()
+                if (!StreamDeltaPagePolicy.accepts(cursor, next, complete, items.size))
+                    return recoverableFailure("invalid_page")
+                if (CatalogPlaybackGate.isPlaying) return recoverableFailure("playback_busy")
                 when (part) {
                     "categories" -> {
                         val parsed = items.mapNotNull { value ->
@@ -172,10 +178,6 @@ internal class StreamCatalogDeltaWorker(
                     }
                 }
                 completedItems += items.size
-                val next = page["nextCursor"].asNumber()?.toLong()
-                val complete = page["complete"] == true
-                if (!complete && (next == null || next <= cursor))
-                    return recoverableFailure()
                 cursor = if (complete) 0L else checkNotNull(next)
                 // Save only AFTER the Room page commit. Retrying repeats at
                 // most one idempotent small batch, not a full-library import.
@@ -192,16 +194,19 @@ internal class StreamCatalogDeltaWorker(
         val endVersion = XtreamClient.api.objectResponse(
             "${StreamCodeSession.HOST}/player_api.php?action=get_blofy_catalog_version"
         )
-        if (endVersion["revision"].asNumber()?.toLong() != current ||
+        if (endVersion["ok"] != true ||
+            endVersion["revision"].asNumber()?.toLong() != current ||
             endVersion["syncStatus"] != "online") return recoverableFailure()
+        if (StreamCodeSession.token(app) != sessionAtStart ||
+            dao.activeProviderId() != providerId) return Result.failure()
+        // Invalidate derived data before declaring the revision committed. If
+        // invalidation fails, the durable page checkpoint survives for retry.
+        CatalogSyncState.markSourceReplaced(app,providerId)
         if (!prefs.edit().putLong(KEY_COMPLETE_REVISION,current)
                 .putLong(KEY_LAST_SUCCESS,System.currentTimeMillis())
                 .putLong(KEY_LAST_CHECK,System.currentTimeMillis()).commit())
             return recoverableFailure()
         clearCheckpoint()
-        // Invalidate derived home metadata only after all nine parts have been
-        // applied; neither the code token nor the provider identity changes.
-        CatalogSyncState.markSourceReplaced(app,providerId)
         return Result.success(workDataOf(KEY_STATUS to "updated",
             KEY_APPLIED to completedItems.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
     }
@@ -305,8 +310,8 @@ private fun Any?.asNumber(): Number? = when(this) {
  * Not a push service: sleeping devices may be checked later by Android.
  */
 internal object StreamCatalogRefreshCadence {
-    const val ENTRY_MINIMUM_GAP_MS = 20L * 60_000L
-    const val PERIODIC_MINUTES = 30L
+    const val ENTRY_MINIMUM_GAP_MS = 5L * 60_000L
+    const val PERIODIC_MINUTES = 15L
 
     fun isEntryCheckDue(lastAttemptMs: Long, nowMs: Long): Boolean =
         lastAttemptMs <= 0L || nowMs < lastAttemptMs ||
@@ -317,4 +322,10 @@ internal object StreamCatalogRefreshCadence {
 internal object StreamCatalogRetryPolicy {
     const val MAX_RETRIES_PER_CYCLE = 1
     fun shouldDefer(runAttemptCount: Int) = runAttemptCount >= MAX_RETRIES_PER_CYCLE
+}
+
+/** Validate pagination before any Room writes, including destructive removals. */
+internal object StreamDeltaPagePolicy {
+    fun accepts(cursor: Long, next: Long?, complete: Boolean, count: Int): Boolean =
+        cursor >= 0L && count in 0..120 && (complete || (count > 0 && next != null && next > cursor))
 }
