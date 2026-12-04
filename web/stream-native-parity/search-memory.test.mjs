@@ -78,3 +78,28 @@ test('series deduplication uses series identity, not an unrelated stream field',
  ]});
  assert.deepEqual(Array.from(f.S.loaded['series:search'].items,x=>x.series_id),[201,202]);
 });
+
+test('search retry reloads only the failed section and preserves successful results',()=>{
+ const f=fixture(),retries=[];
+ f.output.querySelectorAll=selector=>{
+  if(selector!=='[data-search-retry]')return [];
+  retries.splice(0,retries.length,...Array.from(f.output.innerHTML.matchAll(/data-search-retry="([^"]+)"/g),m=>({getAttribute:()=>m[1]})));
+  return retries;
+ };
+ f.search('Matrix');f.calls[0].cb(503,null);f.calls[1].cb(200,{items:[{id:1,name:'Matrix'}]});f.calls[2].cb(200,{items:[]});
+ assert.match(f.output.innerHTML,/<b>1<\/b>/);
+ assert.equal(retries.length,1);retries[0].onclick();
+ assert.equal(f.calls.length,4);assert.equal(f.calls[3].kind,'live');
+ f.calls[3].cb(200,{items:[{id:2,name:'Matrix'}]});
+ assert.match(f.output.innerHTML,/<b>1<\/b>/);assert.match(f.output.innerHTML,/<b>2<\/b>/);
+ assert.doesNotMatch(f.output.innerHTML,/data-search-retry/);
+});
+test('catalog generation invalidates a late search response',()=>{
+ const f=fixture();f.search('Matrix');f.S.catalogGeneration=1;
+ f.calls[1].cb(200,{items:[{id:99}]});
+ assert.equal(f.S.loaded['movie:search'],undefined);
+});
+test('punctuation-only search does not browse the entire catalog',()=>{
+ const f=fixture();f.search('!!');
+ assert.equal(f.calls.length,0);assert.equal(f.status.textContent,'لا توجد نتائج');
+});
