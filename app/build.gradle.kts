@@ -31,6 +31,17 @@ val ffmpegAarPath = providers.gradleProperty("BLOFY_FFMPEG_AAR").orElse("").get(
 val ffmpegAar = ffmpegAarPath.takeIf { it.isNotBlank() }?.let { file(it) }
 if (ffmpegAar != null) check(ffmpegAar.exists() && ffmpegAar.isFile) { "BLOFY_FFMPEG_AAR points to a missing file: ${ffmpegAar.absolutePath}" }
 
+// Opt-in native bundle for private STREAM candidates only.
+val mpvJniPath = providers.gradleProperty("BLOFY_MPV_JNI_DIR").orElse("").get().trim()
+val mpvJniDir = mpvJniPath.takeIf { it.isNotBlank() }?.let { file(it) }
+if (mpvJniDir != null) {
+    for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64")) {
+        for (lib in listOf("mpv", "avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale", "blofy_mpv_bridge")) {
+            check(mpvJniDir.resolve("$abi/lib$lib.so").isFile) { "Incomplete MPV native bundle: $abi/$lib" }
+        }
+    }
+}
+
 fun releaseSetting(name: String) = providers.environmentVariable(name).orElse(providers.gradleProperty(name))
 val releaseKeystorePath = releaseSetting("BLOFY_RELEASE_KEYSTORE_PATH")
 val releaseStorePassword = releaseSetting("BLOFY_RELEASE_STORE_PASSWORD")
@@ -49,9 +60,9 @@ android {
         targetSdk = 36
         // Isolated STREAM 56.0.4 final: nonblocking catalog refresh, poster recovery, and Android 9 compatibility fixes. This branch does
         // not change the main app, customer updater or Google Play releases.
-        versionCode = 2000121
+        versionCode = 2000122
         // VersionCode is higher than the published signed STREAM 55.8.24 (2000101).
-        versionName = "2.0.0-rc07.56.0.6" // STREAM build type appends -STREAM
+        versionName = "2.0.0-rc07.56.0.7" // STREAM build type appends -STREAM
         manifestPlaceholders["blofyApplicationLabel"] = "@string/app_name"
         manifestPlaceholders["blofyApplicationIcon"] = "@drawable/blofy_logo"
         manifestPlaceholders["blofyApplicationBanner"] = "@drawable/blofy_tv_banner"
@@ -62,6 +73,7 @@ android {
         buildConfigField("String", "BUILD_SHA", "\"$buildShaEscaped\"")
         buildConfigField("boolean", "IS_GOOGLE_PLAY", googlePlayBuild.toString())
         buildConfigField("boolean", "FFMPEG_EXTENSION_BUNDLED", (ffmpegAar != null).toString())
+        buildConfigField("boolean", "MPV_EXTENSION_BUNDLED", (mpvJniDir != null).toString())
     }
     signingConfigs {
         create("release") {
@@ -113,6 +125,10 @@ android {
             buildConfigField("boolean", "CODE_ONLY_LOGIN", "true")
             matchingFallbacks += listOf("debug")
         }
+    }
+    if (mpvJniDir != null) {
+        sourceSets.getByName("streamCodeOnly").jniLibs.srcDir(mpvJniDir)
+        sourceSets.getByName("streamCodeDemo").jniLibs.srcDir(mpvJniDir)
     }
     buildFeatures { viewBinding = true; buildConfig = true }
     compileOptions {

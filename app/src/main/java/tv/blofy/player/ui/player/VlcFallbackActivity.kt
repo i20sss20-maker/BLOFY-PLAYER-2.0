@@ -10,6 +10,9 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -22,6 +25,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import tv.blofy.player.BlofyApp
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.playback.SecureVodEngineRelay
+import tv.blofy.player.core.playback.MpvNativeBridge
 import tv.blofy.player.R
 import tv.blofy.player.data.ResumeWriteRequest
 import tv.blofy.player.ui.common.BlofyTvDesign
@@ -56,6 +60,14 @@ class VlcFallbackActivity : AppCompatActivity() {
     private var resumeApplied = false
     private var started = false
     private var ended = false
+    private lateinit var engineBadge: TextView
+    private var mpv: MpvNativeBridge? = null
+    private var mpvView: SurfaceView? = null
+    private var mpvAttempted = false
+    private var mpvLoaded = false
+    private var mpvPaused = false
+    private var mpvDeadline = 0L
+    private var mpvGeneration = 0
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -84,13 +96,18 @@ class VlcFallbackActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         foreground = true
-        if (!started && playbackUrl.isNotBlank()) startVlc(hardware = true)
+        if (!started && playbackUrl.isNotBlank()) {
+            softwareAttempted = false
+            mpvAttempted = false
+            startVlc(hardware = true)
+        }
     }
 
     override fun onStop() {
         foreground = false
         mainHandler.removeCallbacksAndMessages(null)
         if (!ended) saveResume()
+        releaseMpv()
         secureRelay?.close(); secureRelay = null
         releasePlayer()
         super.onStop()
@@ -99,6 +116,7 @@ class VlcFallbackActivity : AppCompatActivity() {
     override fun onDestroy() {
         foreground = false
         mainHandler.removeCallbacksAndMessages(null)
+        releaseMpv()
         secureRelay?.close(); secureRelay = null
         releasePlayer()
         runCatching { libVlc?.release() }
@@ -174,7 +192,7 @@ class VlcFallbackActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             maxLines = 1
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(TextView(this).apply {
+        engineBadge = TextView(this).apply {
             text = "4K · VLC"
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -186,7 +204,8 @@ class VlcFallbackActivity : AppCompatActivity() {
                 setColor(0xB3321C49.toInt())
                 setStroke(dp(1), 0xFFB98AEF.toInt())
             }
-        })
+        }
+        top.addView(engineBadge)
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         notice = TextView(this).apply {
@@ -287,6 +306,8 @@ class VlcFallbackActivity : AppCompatActivity() {
     private fun startVlc(hardware: Boolean) {
         if (!foreground || isFinishing || playbackUrl.isBlank()) return
         releasePlayer()
+        engineBadge.text = "4K · VLC"
+        videoLayout.visibility = View.VISIBLE
         val engineUrl = if (BuildConfig.CODE_ONLY_LOGIN) {
             val relay = secureRelay ?: runCatching {
                 SecureVodEngineRelay.start(applicationContext,playbackUrl,contentKind)
@@ -296,16 +317,14 @@ class VlcFallbackActivity : AppCompatActivity() {
         } else playbackUrl
         resumeApplied = false
 
-        val vlc = runCatching { ensureLibVlc() }.getOrElse { showTerminalFailure(); return }
-        val next = runCatching { VlcMediaPlayer(vlc) }.getOrElse { showTerminalFailure(); return }
+        val vlc = runCatching { ensureLibVlc() }.getOrElse { startMpvOrFail(); return }
+        val next = runCatching { VlcMediaPlayer(vlc) }.getOrElse { startMpvOrFail(); return }
         player = next
         started = true
 
         runCatching { next.attachViews(videoLayout, null, true, false) }
             .onFailure {
-                releasePlayer()
-                secureRelay?.close(); secureRelay = null
-                showTerminalFailure()
+                startMpvOrFail()
                 return
             }
 
@@ -344,9 +363,8 @@ class VlcFallbackActivity : AppCompatActivity() {
                         notice.visibility = View.VISIBLE
                         mainHandler.post { if (foreground && !isFinishing && player === next) startVlc(hardware = false) }
                     } else {
-                        releasePlayer()
-                        secureRelay?.close(); secureRelay = null
-                        showTerminalFailure()
+                        resumeMs = maxOf(resumeMs, runCatching { next.time }.getOrDefault(0L))
+                        startMpvOrFail()
                     }
                 }
             }
@@ -364,10 +382,126 @@ class VlcFallbackActivity : AppCompatActivity() {
             else R.string.player_4k_compatibility_software
         )
         notice.visibility = View.VISIBLE
-        next.play()
+        runCatching { next.play() }.onFailure { startMpvOrFail() }
+    }
+
+    // Last-resort native fallback, restricted to authenticated single-file VOD.
+    // Never give MPV the original URL or authorization, and never enable it for live/HLS.
+    private fun startMpvOrFail() {
+        secureRelay?.close(); secureRelay = null
+        releasePlayer()
+        if (!foreground || isFinishing || mpvAttempted || !BuildConfig.CODE_ONLY_LOGIN ||
+            !BuildConfig.MPV_EXTENSION_BUNDLED || !SecureVodEngineRelay.eligible(playbackUrl, contentKind)) {
+            showTerminalFailure()
+            return
+        }
+        mpvAttempted = true
+        mpvLoaded = false
+        mpvPaused = false
+        val relay = runCatching {
+            SecureVodEngineRelay.start(applicationContext, playbackUrl, contentKind)
+        }.getOrNull()
+        if (relay == null) { showTerminalFailure(); return }
+        secureRelay = relay
+        val engine = MpvNativeBridge.createOrNull()
+        if (engine == null) { releaseMpv(); showTerminalFailure(); return }
+        mpv = engine
+        started = true
+        val generation = ++mpvGeneration
+        val surface = SurfaceView(this)
+        mpvView = surface
+        videoLayout.visibility = View.GONE
+        engineBadge.text = "4K · MPV"
+        notice.text = getString(R.string.player_4k_compatibility_starting)
+        notice.visibility = View.VISIBLE
+        mpvDeadline = SystemClock.elapsedRealtime() + 25_000L
+        fun current() = foreground && !isFinishing && mpv === engine && mpvGeneration == generation
+        mainHandler.postDelayed({
+            if (current() && !mpvLoaded) { releaseMpv(); showTerminalFailure() }
+        }, 25_000L)
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            private var opened = false
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (!current() || opened) return
+                opened = true
+                if (!engine.open(applicationContext, holder.surface, relay.engineUrl, true) { result ->
+                    mainHandler.post {
+                        if (current()) {
+                            if (result != 0) { releaseMpv(); showTerminalFailure() }
+                            else pollMpv(engine, generation)
+                        }
+                    }
+                }) { releaseMpv(); showTerminalFailure() }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (current()) { releaseMpv(); showTerminalFailure() }
+            }
+        })
+        rootFrame.addView(surface, 1, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun pollMpv(engine: MpvNativeBridge, generation: Int) {
+        if (!foreground || isFinishing || mpv !== engine || generation != mpvGeneration) return
+        if (!engine.poll { event, position ->
+            mainHandler.post {
+                if (!foreground || isFinishing || mpv !== engine || generation != mpvGeneration) return@post
+                when {
+                    event < 0 || (!mpvLoaded && SystemClock.elapsedRealtime() >= mpvDeadline) -> {
+                        releaseMpv(); showTerminalFailure(); return@post
+                    }
+                    event == 2 -> {
+                        ended = true
+                        if (position >= 0) resumeMs = position
+                        saveResume(completed = true)
+                        releaseMpv()
+                        finish()
+                        return@post
+                    }
+                    event == 1 && !mpvLoaded -> {
+                        mpvLoaded = true
+                        if (resumeMs > 0L) engine.seek(resumeMs)
+                        notice.visibility = View.GONE
+                    }
+                    mpvLoaded && position >= 0L -> {
+                        resumeMs = position
+                        progress.text = "${formatTime(position)} / --:--"
+                    }
+                }
+                mainHandler.postDelayed({ pollMpv(engine, generation) }, 250L)
+            }
+        }) { releaseMpv(); showTerminalFailure() }
+    }
+
+    private fun releaseMpv() {
+        val engine = mpv
+        val surface = mpvView
+        if (engine == null && surface == null && !mpvAttempted) return
+        ++mpvGeneration
+        mpv = null
+        mpvView = null
+        mpvLoaded = false
+        mpvPaused = false
+        secureRelay?.close(); secureRelay = null
+        // Close transport before the native player. Remove the view only once
+        // the native worker releases its Surface global reference.
+        if (engine != null) engine.closeWhenReleased {
+            mainHandler.post { surface?.let { (it.parent as? FrameLayout)?.removeView(it) } }
+        } else surface?.let { (it.parent as? FrameLayout)?.removeView(it) }
+        started = false
     }
 
     private fun togglePlayback() {
+        mpv?.let { active ->
+            if (!mpvLoaded) return
+            val paused = !mpvPaused
+            if (active.pause(paused)) {
+                mpvPaused = paused
+                notice.text = getString(R.string.player_4k_compatibility_paused)
+                notice.visibility = if (paused) View.VISIBLE else View.GONE
+            }
+            return
+        }
         val active = player ?: return
         if (active.isPlaying) {
             active.pause()
@@ -378,6 +512,10 @@ class VlcFallbackActivity : AppCompatActivity() {
     }
 
     private fun seekBy(deltaMs: Long) {
+        mpv?.let { active ->
+            if (mpvLoaded) active.seek((resumeMs + deltaMs).coerceAtLeast(0L))
+            return
+        }
         val active = player ?: return
         if (!active.isSeekable) {
             hint.text = if (java.util.Locale.getDefault().language == "ar")
@@ -432,7 +570,10 @@ class VlcFallbackActivity : AppCompatActivity() {
     }
 
     private fun showTerminalFailure() {
-        notice.text = getString(R.string.player_4k_compatibility_failed_vlc)
+        notice.text = if (mpvAttempted) {
+            if (java.util.Locale.getDefault().language == "ar") "تعذر التشغيل بمحركات التوافق"
+            else "Compatibility engines could not play this file"
+        } else getString(R.string.player_4k_compatibility_failed_vlc)
         notice.visibility = View.VISIBLE
         progress.text = getString(R.string.player_4k_compatibility_back)
     }
