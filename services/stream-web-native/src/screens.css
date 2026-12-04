@@ -104,3 +104,12 @@ html[dir=rtl] .catalog-body>*{direction:rtl}
  .catalog-pane .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
  .poster strong{font-size:12px}
 }
+
+/* Keep the conversation composer at the bottom of its own screen. */
+.shell[data-screen=ai] .main{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.screen-content[data-view=ai]{display:flex;flex-direction:column;flex:1;min-height:0}
+.screen-content[data-view=ai]>.action{align-self:flex-start}
+.screen-content[data-view=ai] .ai-history{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.screen-content[data-view=ai] .ai-composer{position:static;margin-top:auto;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.continue-slot .shelf-row .poster{width:clamp(110px,11vw,165px);flex:0 0 clamp(110px,11vw,165px)}
+.continue-slot .poster-art{max-height:235px}
