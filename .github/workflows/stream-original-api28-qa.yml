@@ -1,8 +1,8 @@
 name: STREAM original Android 9 core device QA
 on:
   push:
-    branches: [qa/stream-original-api28-20261204]
-    paths: ['.github/workflows/stream-original-api28-qa.yml']
+    branches: [qa/stream-original-api28-20261204, fix/stream-original-direct-login-4k-20261204]
+    paths: ['.github/workflows/stream-original-api28-qa.yml', 'app/src/main/java/tv/blofy/player/ui/login/**']
   workflow_dispatch:
 permissions:
   contents: read
