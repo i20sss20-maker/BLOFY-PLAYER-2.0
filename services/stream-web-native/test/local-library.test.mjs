@@ -32,13 +32,13 @@ test("offline access requires currently validated unexpired profile metadata",()
  assert.equal(localPlaybackAllowed({profileKey:"profile-alpha",active:true,expiresAt:100},100),false);
  assert.equal(localPlaybackAllowed({profileKey:"profile-alpha",active:false,expiresAt:200},100),false);
 });
-function fixture(bytes,expected){
+function fixture(bytes,expected,customFetcher){
  const files=new Map(),db=storage();
  const dir={async getFileHandle(k,{create=false}={}){if(!files.has(k)&&!create)throw Error("missing");if(!files.has(k))files.set(k,new Uint8Array());return {async createWritable(){let chunks=[];return {async write(c){chunks.push(...c);},async close(){files.set(k,Uint8Array.from(chunks));},async abort(){}};},async getFile(){return new File([files.get(k)],k);}};},async removeEntry(k){files.delete(k);}};
  const manager={getDirectory:async()=>({getDirectoryHandle:async()=>dir}),estimate:async()=>({quota:1000,usage:0})};
  const locks={request:async(_,options,cb)=>cb({})};
  const fetcher=async()=>new Response(Uint8Array.from(bytes),{headers:{"content-type":"video/mp4","content-length":String(expected)}});
- return {files,store:createDownloads({profile:"profile-alpha",storage:db,manager,locks,fetcher})};
+ return {files,store:createDownloads({profile:"profile-alpha",storage:db,manager,locks,fetcher:customFetcher||fetcher})};
 }
 test("complete download streams to file, opens only for matching profile and deletes",async()=>{
  const {files,store}=fixture([1,2,3],3);const row=await store.download(item);
@@ -50,4 +50,20 @@ test("complete download streams to file, opens only for matching profile and del
 test("truncated downloads never enter library and remove incomplete files",async()=>{
  const {files,store}=fixture([1,2],3);await assert.rejects(store.download(item),/download_size_mismatch/);
  assert.equal(store.list().length,0);assert.equal(files.size,0);
+});
+
+test("interrupted download resumes once without rewriting completed bytes",async()=>{
+ let calls=0;
+ const {store,files}=fixture([],5,async(path,options)=>{
+  if(++calls===1)return new Response(Uint8Array.from([1,2]),{headers:{"content-type":"application/octet-stream","content-length":"5",etag:'"same"'}});
+  assert.equal(options.headers.Range,"bytes=2-");assert.equal(options.headers["If-Range"],'"same"');assert.equal(options.headers["X-Blofy-Download-Size"],"5");
+  return new Response(Uint8Array.from([3,4,5]),{status:206,headers:{"content-type":"application/octet-stream","content-length":"3","content-range":"bytes 2-4/5",etag:'"same"'}});
+ });
+ assert.equal((await store.download(item)).bytes,5);assert.equal(calls,2);
+ assert.deepEqual([...files.values()][0],Uint8Array.from([1,2,3,4,5]));
+});
+test("resume refuses changed source and discards partial file",async()=>{
+ let calls=0;
+ const {store,files}=fixture([],5,async()=>++calls===1?new Response(Uint8Array.from([1,2]),{headers:{"content-type":"application/octet-stream","content-length":"5",etag:'"same"'}}):new Response(Uint8Array.from([3,4,5]),{status:206,headers:{"content-type":"application/octet-stream","content-length":"3","content-range":"bytes 2-4/5",etag:'"changed"'}}));
+ await assert.rejects(store.download(item),/download_size_mismatch/);assert.equal(files.size,0);assert.equal(store.list().length,0);
 });
