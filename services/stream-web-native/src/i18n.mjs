@@ -1,6 +1,10 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+"دقيقة": "min",
+"المواسم والحلقات": "Seasons and episodes",
+"طاقم العمل": "Cast",
+"لا توجد حلقات": "No episodes",
   "تبديل الاشتراك": "Switch subscription",
   "التصنيفات": "Categories",
   "معاينة القناة": "Channel preview",
