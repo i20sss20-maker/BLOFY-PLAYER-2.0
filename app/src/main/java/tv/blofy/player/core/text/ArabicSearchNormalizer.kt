@@ -47,13 +47,13 @@ object ArabicSearchNormalizer {
         .distinct()
         .joinToString(" ")
 
-    /** Prefix matching keeps results instant from the first meaningful character. */
+    /** FTS4 requires the prefix star inside the quotes (unlike FTS5). */
     fun ftsQuery(value: String): String {
         val tokens = normalize(value)
             .split(' ')
             .filter { it.length >= 1 }
             .take(8)
-        return tokens.joinToString(" AND ") { token -> "\"${token.replace("\"", "\"\"")}\"*" }
+        return tokens.joinToString(" AND ") { token -> "\"${token.replace("\"", "\"\"")}*\"" }
     }
 
     fun similarity(left: String?, right: String?): Double {
