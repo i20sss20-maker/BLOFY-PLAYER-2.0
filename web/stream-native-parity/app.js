@@ -1829,7 +1829,7 @@ function searchNow(q,token){
  // Never persist search data or reuse it after a session or catalog change.
  var scope=S.userVerified&&/^[a-f0-9]{24}$/.test(S.profileKey||'')?S.profileKey+':'+epoch+':'+generation:null;
  if(!scope||!S.searchPageMemo||S.searchPageMemo.scope!==scope)S.searchPageMemo={scope:scope,rows:[]};
- var memo=S.searchPageMemo;
+ var memo=S.searchPageMemo,queue=[],active=0;
  function memoKey(k,offset){return JSON.stringify([queryKey,k,offset])}
  function memoRead(key){
   if(!scope)return null;
@@ -1859,13 +1859,13 @@ function searchNow(q,token){
   }).join('');
   output.innerHTML=(count===0&&pending===0&&failed?'<div class="empty-state">تعذر البحث في بعض الأقسام، حاول مرة أخرى.</div>':'')+(html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':''));
   var buttons=output.querySelectorAll?output.querySelectorAll('[data-search-more]'):[];
-  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!current()||!offset)return;delete more[k];pending++;draw();load(k,offset)};
+  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!current()||!offset)return;delete more[k];pending++;draw();enqueue(k,offset)};
   var retries=output.querySelectorAll?output.querySelectorAll('[data-search-retry]'):[];
   for(var j=0;j<retries.length;j++)retries[j].onclick=function(){
    if(!current())return;
    var k=this.getAttribute('data-search-retry');
    if(!Object.prototype.hasOwnProperty.call(failedOffsets,k))return;
-   var offset=failedOffsets[k];delete failedOffsets[k];failed--;pending++;draw();load(k,offset)
+   var offset=failedOffsets[k];delete failedOffsets[k];failed--;pending++;draw();enqueue(k,offset)
   };
   status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • تعذر البحث في بعض الأقسام':'')
  }
@@ -1874,9 +1874,16 @@ function searchNow(q,token){
   names.forEach(function(name){if(name===query)best=Math.max(best,1000);else if(name.indexOf(query+' ')===0)best=Math.max(best,800);else if((' '+name+' ').indexOf(' '+query+' ')>=0)best=Math.max(best,650);else if(name.indexOf(query)>=0)best=Math.max(best,500);else if(words.every(function(w){return name.indexOf(w)>=0}))best=Math.max(best,300)});
   return best
  }
+ // The upstream catalog relay has a limited number of expensive reads.
+ // A three-kind search must not itself consume three simultaneous scans.
+ function pump(){
+  while(current()&&active<2&&queue.length){var job=queue.shift();active++;load(job.kind,job.offset)}
+ }
+ function enqueue(kind,offset){queue.push({kind:kind,offset:offset});pump()}
  function load(k,offset){
-  var key=memoKey(k,offset),hit=memoRead(key);
+  var key=memoKey(k,offset),hit=memoRead(key),settled=false;
   function received(st,p){
+   if(settled)return;settled=true;active--;
    if(!current())return;
    pending--;
    if(st===200&&p&&Array.isArray(p.items)){
@@ -1885,7 +1892,7 @@ function searchNow(q,token){
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
    }else{failed++;failedOffsets[k]=offset}
-   draw()
+   draw();pump()
   }
   if(hit){received(200,hit);return}
   var xhr=pageRequest(k,'all',offset,48,received,q);
@@ -1893,7 +1900,8 @@ function searchNow(q,token){
  }
  if(!queryKey){pending=0;draw();return}
  draw(); // Clear a prior query before any fresh results arrive.
- for(var i=0;i<kinds.length;i++)load(kinds[i],0)
+ for(var i=0;i<kinds.length;i++)queue.push({kind:kinds[i],offset:0});
+ pump()
 }
 function aiTitleKey(s){
  var name=String(s||'').toLowerCase();
