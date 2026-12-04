@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import {contextualQuery,commentaryCatalog,cleanInterpretation} from "../auxiliary-adapter.mjs";
+import {contextualQuery,commentaryCatalog,cleanInterpretation,createAuxiliaryAdapter} from "../auxiliary-adapter.mjs";
 import {createChatContext} from "../src/chat-context.mjs";
 import {sessionCodec} from "../activation-adapter.mjs";
 import {createServer} from "../server.mjs";
@@ -52,4 +52,14 @@ test("private AI and commentary work independently without old web API",async()=
   const chat=await post("/api/ai/interpret",{text:"أحدث",previous:["أفلام سفر"]});assert.equal(chat.status,200);assert.deepEqual((await chat.json()).suggestedTitles,["Film"]);
   const tr=await post("/api/ai/translate",{title:"Example film",overview:"English overview"});assert.equal(tr.status,200);assert.equal((await tr.json()).translatedOverview,"وصف مترجم");
  }finally{await close(server);await close(originServer);await close(aiServer);}
+});
+
+test("AI failure diagnosis keeps upstream status but never logs response text or credentials",async()=>{
+ const events=[];let response=()=>new Response("private upstream detail",{status:404});
+ const handle=createAuxiliaryAdapter({aiOrigin:"http://127.0.0.1:9000",tokenFromCookie:()=>"test-token",fetcher:async()=>response(),onDiagnostic:(...args)=>events.push(args)});
+ const args={url:new URL("http://localhost/api/ai/translate"),headers:{cookie:"opaque"},body:{title:"Film",overview:"Overview"},signal:new AbortController().signal};
+ assert.equal((await handle(args)).status,503);
+ response=()=>Response.json({ok:true,translatedOverview:"not Arabic"});
+ assert.equal((await handle(args)).status,503);
+ assert.deepEqual(events,[["translation","upstream_http",404],["translation","invalid_translation",503]]);
 });
