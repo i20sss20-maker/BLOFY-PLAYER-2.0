@@ -1,6 +1,6 @@
 FROM node:22-alpine
 WORKDIR /app
-COPY --chown=node:node index.html server.mjs account-vault.mjs offline-issuer.mjs activation-adapter.mjs catalog-adapter.mjs media-adapter.mjs sw.js manifest.webmanifest ./
+COPY --chown=node:node index.html server.mjs account-vault.mjs offline-issuer.mjs activation-adapter.mjs catalog-adapter.mjs media-adapter.mjs auxiliary-adapter.mjs sw.js manifest.webmanifest ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node assets ./assets
 USER node
