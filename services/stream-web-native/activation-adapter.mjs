@@ -53,13 +53,13 @@ export function createActivationAdapter({origin,key,origins="",fetcher=fetch}={}
  }
  async function validateCookie(value){
   const token=codec.unseal(value);if(!token)return null;
-  try{const r=await call("/api/v1/stream/app/session",{token});if(!r.ok)return null;const s=await r.json(),expiresAt=Number(s.expiresAt);if(s.active!==true||!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return null;return {ok:true,active:true,profileKey:codec.profile(token),expiresAt,daysRemaining:s.daysRemaining??null};}catch{return null;}
+  try{const r=await call("/api/v1/stream/app/session",{token});if([401,403].includes(r.status))return null;if(!r.ok)throw Error("session_unavailable");const s=await r.json(),expiresAt=Number(s.expiresAt);if(s.active!==true||!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return null;return {ok:true,active:true,profileKey:codec.profile(token),expiresAt,daysRemaining:s.daysRemaining??null};}catch{throw Error("session_unavailable");}
  }
  async function handle({path,method,headers,body}){
   if(path==="/api/login-modes"&&method==="GET")return output(200,{direct:approved.size>0,external:false,providerOrigins:[...approved]});
   if(path==="/api/logout"&&method==="POST")return output(200,{ok:true},sessionCookie("",0));
   if(path==="/api/session"&&method==="GET"){
-   const s=await validateCookie(cookieValue(headers.cookie,"bv_session"));return s?output(200,s):output(401,{ok:false,active:false});
+   try{const s=await validateCookie(cookieValue(headers.cookie,"bv_session"));return s?output(200,s):output(401,{ok:false,active:false});}catch{return output(503,{ok:false,error:"session_unavailable"});}
   }
   if(method!=="POST"||!["/api/redeem","/api/direct-login"].includes(path))return null;
   let endpoint,input;
