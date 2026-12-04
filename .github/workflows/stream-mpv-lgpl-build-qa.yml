@@ -2,7 +2,7 @@ name: STREAM MPV isolated LGPL build proof
 on:
   push:
     branches: [fix/stream-original-direct-login-4k-20261204]
-    paths: ['tools/build_stream_mpv_lgpl.sh', '.github/workflows/stream-mpv-lgpl-build-qa.yml']
+    paths: ['tools/build_stream_mpv_lgpl.sh', 'tools/stream-mpv/**', '.github/workflows/stream-mpv-lgpl-build-qa.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,5 +45,6 @@ jobs:
             build/mpv-lgpl/*/build-options.patch
             build/mpv-lgpl/*/dependencies.txt
             build/mpv-lgpl/*/mpv-symbols.txt
+            build/mpv-lgpl/*/jni-symbols.txt
           if-no-files-found: warn
           retention-days: 7
