@@ -138,6 +138,7 @@ jobs:
             --tests 'tv.blofy.player.core.identity.StreamCodeClientTest' \
             --tests 'tv.blofy.player.core.identity.StreamCodeSessionLogoutTest' \
             --tests 'tv.blofy.player.core.update.*' \
+            --tests 'tv.blofy.player.data.CatalogSectionRetryTest' \
             --tests 'tv.blofy.player.data.StreamCatalog*Test' \
             --tests 'tv.blofy.player.data.StreamDeltaPagePolicyTest'
       - name: Build original UI private QA
