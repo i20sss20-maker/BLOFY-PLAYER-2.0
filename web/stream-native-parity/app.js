@@ -3015,19 +3015,22 @@ function adaptLiveBuffer(record,engine,now,waiting,preview){
   a.lastWait=now;a.lastPressure=now;a.waits.push(now);
  }
  a.waits=a.waits.filter(function(t){return now-t<=60000});
- var next=a.level;
- if(waiting&&a.waits.length>=3&&now-a.lastChange>=15000)next=Math.min(2,a.level+1);
+ var ceiling=Number(engine.config.maxMaxBufferLength);
+ if(!Number.isFinite(ceiling)||ceiling<=0)ceiling=45;
+ var maxLevel=ceiling<=25?0:ceiling<=35?1:2;
+ var next=Math.min(a.level,maxLevel);
+ if(waiting&&a.waits.length>=3&&now-a.lastChange>=15000)next=Math.min(maxLevel,a.level+1);
  else if(!waiting&&a.level>0&&now-a.lastPressure>=180000&&now-a.lastChange>=180000)next=a.level-1;
  if(next===a.level)return null;
  a.level=next;a.lastChange=now;a.waits=[];
  var profile=[{buffer:25,sync:3,maxLatency:10},{buffer:35,sync:4,maxLatency:12},{buffer:45,sync:5,maxLatency:14}][next];
  // Update the existing engine's buffer and latency policy; do not seek or
  // mutate the source. HLS.js may apply some settings on later reloads.
- engine.config.maxBufferLength=Math.min(profile.buffer,Number(engine.config.maxMaxBufferLength)||profile.buffer);
+ engine.config.maxBufferLength=Math.min(profile.buffer,ceiling);
  // Adapt buffering without forcing a seek on an otherwise healthy stream.
  record.normalLiveMaxLatency=Infinity;
  engine.config.liveMaxLatencyDurationCount=Infinity;
- engine.config.liveSyncDurationCount=profile.sync;
+ engine.config.liveSyncDurationCount=ceiling<35?3:profile.sync;
  return next
 }
 function liveRecoveryAllowed(paused,hidden,offline,external){
