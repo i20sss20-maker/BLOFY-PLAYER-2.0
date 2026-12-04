@@ -24,7 +24,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: docker build -t blofy-native-web:qa .
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chrome
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: npm run test:browser
       - uses: actions/upload-artifact@v4
