@@ -30,36 +30,7 @@ class StreamIdentity {
     return fresh;
   }
   Future<void> importLegacySession(String? bearer,String? install) async {
-    if(install!=null && RegExp(r'^[a-f0-9]{64}(String raw) {
-    final value = raw.replaceAllMapped(RegExp('[٠-٩۰-۹]'), (m) {
-      final c = m.group(0)!.codeUnitAt(0);
-      return (c >= 0x6f0 ? c - 0x6f0 : c - 0x660).toString();
-    }).toUpperCase().replaceAll(RegExp(r'[\s-]+'), '');
-    if (!RegExp(r'^(?:[0-9]{8,12}|[A-F0-9]{24})$').hasMatch(value)) {
-      throw const FormatException('Invalid activation code');
-    }
-    return value;
-  }
-  Future<void> redeem(String raw) async {
-    final code = normalizeCode(raw);
-    final request = http.Request('POST', Uri.https('blofyplayer.com', '/api/v1/stream/app/redeem'))
-      ..followRedirects = false
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['Cache-Control'] = 'no-store'
-      ..body = jsonEncode({'code': code, 'deviceKey': await installationKey()});
-    final response = await client.send(request).timeout(const Duration(seconds: 40));
-    final body = await response.stream.bytesToString().timeout(const Duration(seconds: 30));
-    if (response.statusCode != 200) throw StateError('Activation HTTP '+response.statusCode.toString());
-    final json = jsonDecode(body);
-    if (json is! Map || json['ok'] != true || json['tokenType'] != 'Bearer' ||
-        json['accessToken'] is! String || !_tokenPattern.hasMatch(json['accessToken'] as String)) {
-      throw const FormatException('Invalid activation response');
-    }
-    await storage.write(key: _tokenKey, value: json['accessToken'] as String);
-  }
-  Future<void> signOut() => storage.delete(key: _tokenKey);
-}
-).hasMatch(install)) {
+    if(install!=null && RegExp(r'^[a-f0-9]{64}$').hasMatch(install)) {
       final current=await storage.read(key:'stream57.installation');
       if(current!=null && current!=install)throw StateError('Installation conflict');
       await storage.write(key:'stream57.installation',value:install);
