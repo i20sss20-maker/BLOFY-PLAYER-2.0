@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'library_tiles.dart';
 import '../catalog/catalog_item.dart';
 import '../catalog/catalog_store.dart';
 import '../catalog/catalog_sync.dart';
@@ -35,6 +37,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   String? account;
   String status = '';
   bool busy = false, loading = true, migrationBlocked=false;
+  bool cameraAvailable=false;
   CatalogKind kind = CatalogKind.live;
   List<Map<String,Object?>> rows = [];
   int request = 0;
@@ -68,6 +71,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
   Future<void> initialize() async {
     try {
+      try {
+        cameraAvailable=await const MethodChannel('blofy/stream57/scan')
+          .invokeMethod<bool>('available') ?? false;
+      }catch(_){}
       await LegacyMigration.run(widget.identity,widget.store);
       final saved = await widget.identity.account();
       if (!mounted) return;
@@ -102,8 +109,21 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       if (mounted && sequence == request) setState(() => status='تعذر قراءة المكتبة');
     }
   }
+  Future<void> scanCode()async{
+    if(busy || opening)return;
+    opening=true;
+    try{
+      final raw=await const MethodChannel('blofy/stream57/scan').invokeMethod<String>('scan');
+      if(raw==null || !mounted)return;
+      // Accept a plain valid subscription code only; never open a scanned URL
+      // or redeem automatically without the viewer's confirmation.
+      final value=StreamIdentity.normalizeCode(raw);
+      setState((){code.text=value;status='تم قراءة الكود، اضغط تفعيل للتأكيد';});
+    }catch(_){if(mounted)setState(()=>status='الرمز غير صالح أو الكاميرا غير متاحة');}
+    finally{opening=false;}
+  }
   Future<void> redeemCode() async {
-    if (busy) return;
+    if (busy || opening) return;
     setState(() { busy=true; status='جارٍ التفعيل'; });
     try {
       await widget.identity.redeem(code.text);
@@ -267,12 +287,20 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       body:SafeArea(child:Padding(padding:const EdgeInsets.all(16),
         child:account==null ? Center(child:ConstrainedBox(
           constraints:const BoxConstraints(maxWidth:440),
-          child:Column(mainAxisSize:MainAxisSize.min,children:[
+          child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+            const Icon(Icons.live_tv_rounded,size:64,color:Color(0xff38c9b4)),
+            const SizedBox(height:12),
+            const Text('BLOFY STREAM',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold)),
+            const SizedBox(height:16),
             const Text('نسخة اختبار مستقلة — لا تستخدم كود جهازك الحالي'),
             TextField(controller:code,obscureText:true,decoration:const InputDecoration(labelText:'كود اختبار')),
+            const SizedBox(height:12),
             FilledButton(onPressed:busy?null:redeemCode,child:const Text('تفعيل')),
+            if(cameraAvailable) OutlinedButton.icon(onPressed:busy?null:scanCode,
+              icon:const Icon(Icons.qr_code_scanner),label:const Text('مسح رمز الاشتراك')),
+            OutlinedButton(onPressed:busy?null:externalSources,child:const Text('Xtream / M3U')),
             Text(status),
-          ]))) : Column(children:[
+          ])))) : Column(children:[
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
@@ -299,29 +327,19 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
               onChanged:(_) {debounce?.cancel();++request;setState((){rows=[];offset=0;favoritesOnly=false;historyOnly=false;});debounce=Timer(const Duration(milliseconds:250),load);}),
-            Expanded(child:FocusTraversalGroup(policy:ReadingOrderTraversalPolicy(),child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
-              ListTile(
-                leading:rows[i]['icon'] is String && Uri.tryParse(rows[i]['icon'] as String)?.scheme=='https'
-                  ? Image.network(rows[i]['icon'] as String,width:48,height:64,fit:BoxFit.contain,
-                    cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.movie))
-                  : const Icon(Icons.movie),
-                title:Text(rows[i]['name'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
-                subtitle:Text(rows[i]['kind'] as String),
-                trailing:IconButton(tooltip:'المفضلة',
-                  icon:Icon(rows[i]['favorite']==1?Icons.favorite:Icons.favorite_border),
-                  onPressed:() async {
-                    final item=rows[i];
-                    final owner=account;
-                    if(owner==null)return;
-                    await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
-                    if(mounted && account==owner)await load();
-                  }),
-                onLongPress:rows[i]['kind']=='movie'?(){
-                  final r=rows[i];
-                  final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
-                  if(OfflineStore.formats.contains(ext)) downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
-                }:null,
-                onTap:()=>openItem(rows[i]))))),
+            Expanded(child:LibraryTiles(
+              rows:rows,live:kind==CatalogKind.live,
+              onOpen:openItem,
+              onFavorite:(item)async{
+                final owner=account;
+                if(owner==null)return;
+                await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
+                if(mounted && account==owner)await load();
+              },
+              onDownload:(r){
+                final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
+                if(OfflineStore.formats.contains(ext))downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
+              })),
             if(!favoritesOnly && !historyOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),

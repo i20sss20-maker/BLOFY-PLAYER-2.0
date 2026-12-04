@@ -1,11 +1,14 @@
 package tv.blofy.player.v2.stream
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import com.journeyapps.barcodescanner.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var scanResult: MethodChannel.Result? = null
     private var mediaResult: MethodChannel.Result? = null
     private val mediaRequestCode = 5702
     private var vlcResult: MethodChannel.Result? = null
@@ -13,6 +16,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        val scanned=IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
+        if(scanned!=null){
+            val result=scanResult
+            scanResult=null
+            result?.success(scanned.contents?.takeIf { it.length<=256 })
+            return
+        }
         if (requestCode == mediaRequestCode) {
             val result = mediaResult
             mediaResult = null
@@ -37,6 +47,28 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/scan")
+            .setMethodCallHandler { call,result ->
+                when(call.method){
+                    "available" -> result.success(packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+                    "scan" -> {
+                        if(scanResult!=null || !packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
+                            result.error("camera_unavailable","Camera unavailable",null)
+                        }else{
+                            scanResult=result
+                            try{
+                                IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                                    .setPrompt("امسح رمز الاشتراك").setBeepEnabled(false)
+                                    .setOrientationLocked(false).initiateScan()
+                            }catch(_:Exception){
+                                scanResult=null
+                                result.error("scan_failed","Cannot open scanner",null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/storage")
             .setMethodCallHandler { call,result ->
                 if(call.method=="freeBytes") {
