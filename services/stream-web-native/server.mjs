@@ -11,7 +11,7 @@ import {createAccountHandler,clearVaultCookie,cookieValue} from "./account-vault
 import {createOfflineIssuer} from "./offline-issuer.mjs";
 import {createActivationAdapter} from "./activation-adapter.mjs";
 import {createCatalogAdapter} from "./catalog-adapter.mjs";
-import {workerRoute,safeManifest,verifiedDownloadHeaders,MAX_DOWNLOAD_BYTES} from "./media-adapter.mjs";
+import {workerRoute,safeManifest,verifiedDownloadHeaders,MAX_DOWNLOAD_BYTES,strongDownloadTag,downloadResumeRequest,verifiedResumeHeaders} from "./media-adapter.mjs";
 import {Transform} from "node:stream";
 import {createAuxiliaryAdapter} from "./auxiliary-adapter.mjs";
 const root=path.dirname(fileURLToPath(import.meta.url));
@@ -51,7 +51,7 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
  const target=new URL(directMedia?directMedia.path:u.pathname+u.search,origin);
  const headers={};
  for(const k of ["accept","content-type","content-length","cookie","range","if-range","origin","referer","sec-fetch-site","sec-fetch-mode","sec-fetch-dest"])if(req.headers[k]!==undefined)headers[k]=req.headers[k];
- if(directMedia){delete headers.cookie;delete headers.origin;delete headers.referer;headers.authorization="Bearer "+directMedia.token;if(directMedia.secret)headers["x-compat-secret"]=directMedia.secret;if(directMedia.download||directMedia.worker||directMedia.audio){delete headers.range;delete headers["if-range"];if(directMedia.download&&directMedia.fullRange)headers.range="bytes=0-";}}
+ if(directMedia){delete headers.cookie;delete headers.origin;delete headers.referer;headers.authorization="Bearer "+directMedia.token;if(directMedia.secret)headers["x-compat-secret"]=directMedia.secret;if(directMedia.download||directMedia.worker||directMedia.audio){delete headers.range;delete headers["if-range"];if(directMedia.download&&directMedia.fullRange)headers.range="bytes=0-";if(directMedia.resume){headers.range="bytes="+directMedia.resume.start+"-";headers["if-range"]=directMedia.resume.tag;}}}
  headers["accept-encoding"]="identity";
  const client=origin.protocol==="https:"?https:http;
  const upstream=client.request(target,{method:req.method,headers},r=>{
@@ -85,7 +85,9 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":mime,"Accept-Ranges":"none"});return pipeline(r,res,()=>{});
    }
    if(directMedia?.download){
-    const length=verifiedDownloadHeaders(r.statusCode,r.headers,{allowFullRange:directMedia.fullRange===true});
+    const resume=directMedia.resume;
+    const length=resume?verifiedResumeHeaders(r.statusCode,r.headers,resume):verifiedDownloadHeaders(r.statusCode,r.headers,{allowFullRange:directMedia.fullRange===true});
+    if(resume&&!length){r.destroy();diagnostic("download","resume_contract",r.statusCode);return json(res,[401,403,429].includes(r.statusCode)?r.statusCode:409,"download_resume_unavailable");}
     if(!length){
       const mime=String(r.headers["content-type"]||"").split(";")[0].trim().toLowerCase();
       const retry=!directMedia.fullRange&&r.statusCode===200&&!r.headers["content-length"]&&!r.headers["content-range"]&&(mime.startsWith("video/")||mime==="application/octet-stream")&&(!r.headers["content-encoding"]||r.headers["content-encoding"]==="identity");
@@ -96,7 +98,8 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
       diagnostic("download",reason,r.statusCode);return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:reason==="file_over_32gib"?413:502,["file_over_32gib","missing_length","incomplete_range","mime_invalid","encoded_body"].includes(reason)?"download_"+reason:"download_source_unavailable");
     }
     let received=0;const verify=new Transform({transform(chunk,encoding,done){received+=chunk.length;done(received>length?Error("download_overrun"):null,chunk);},flush(done){if(received!==length)diagnostic("download","truncated",502);done(received===length?null:Error("download_truncated"));}});
-    res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":"application/octet-stream","Content-Length":length,"Content-Disposition":'attachment; filename="'+directMedia.download+'"',"Accept-Ranges":"none"});return pipeline(r,verify,res,()=>{});
+    const tag=strongDownloadTag(r.headers.etag);
+    res.writeHead(resume?206:200,{...security,"Cache-Control":"no-store","Content-Type":"application/octet-stream","Content-Length":length,"Content-Disposition":'attachment; filename="'+directMedia.download+'"',"Accept-Ranges":tag?"bytes":"none",...(tag?{ETag:tag}:{}),...(resume?{"Content-Range":"bytes "+resume.start+"-"+(resume.total-1)+"/"+resume.total}:{})});return pipeline(r,verify,res,()=>{});
    }
    const out={...security,"Cache-Control":"no-store"};
    for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","content-disposition","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
@@ -157,9 +160,10 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
    const token=activation.tokenFromCookie(req.headers.cookie);if(!token)return json(res,401,"activation_required");
    const checked=await validate(cookieValue(req.headers.cookie,"bv_session"));if(!checked?.active)return json(res,401,"activation_required");if(res.destroyed)return;
    if(req.method==="HEAD"){res.writeHead(200,{...security,"Cache-Control":"no-store","Accept-Ranges":"none"});return res.end();}
+   let resume;try{resume=downloadResumeRequest(req.headers);}catch{return json(res,400,"invalid_download_resume");}
    const key=checked.profileKey;if(!key||activeDownloads.has(key)||activeDownloads.size>=8)return json(res,429,"download_capacity_busy");
    activeDownloads.add(key);const release=()=>activeDownloads.delete(key);res.once("close",release);
-   return proxy(req,res,u,activationBase,false,{token,path:"/api/v1/stream/media/"+m[1]+"/"+m[2]+"."+m[3],download:m[1]+"-"+m[2]+"."+m[3]});
+   return proxy(req,res,u,activationBase,false,{token,path:"/api/v1/stream/media/"+m[1]+"/"+m[2]+"."+m[3],download:m[1]+"-"+m[2]+"."+m[3],resume});
   }
   if(auxiliary&&["/api/commentary","/api/ai/interpret","/api/ai/translate"].includes(u.pathname)){
    if(!permittedApi(req.method,u.pathname))return json(res,405,"method_not_allowed");
