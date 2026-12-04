@@ -1,0 +1,67 @@
+// Standalone clean frontend server. The operator supplies the existing private
+// authenticated API service; this server does not fetch external provider URLs.
+import http from "node:http";
+import https from "node:https";
+import {createReadStream} from "node:fs";
+import {stat} from "node:fs/promises";
+import {fileURLToPath} from "node:url";
+import {pipeline} from "node:stream";
+import path from "node:path";
+const root=path.dirname(fileURLToPath(import.meta.url));
+const types={".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
+const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
+export function permittedApi(method,p){
+ if(method==="GET"&&["/api/session","/api/login-modes","/api/page","/api/catalog","/vendor/hls.min.js"].includes(p))return true;
+ if(method==="POST"&&["/api/redeem","/api/direct-login","/api/logout"].includes(p))return true;
+ if(["GET","HEAD"].includes(method)&&/^\/api\/media\/(live|movie|series)\/[1-9][0-9]{0,14}\.(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(p))return true;
+ const hls=/^\/api\/hls\/live\/[1-9][0-9]{0,14}\/ts\/0\/sid-[0-9a-f]{32}\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
+ return !!hls&&(hls[1]==="stop"?method==="POST":method==="GET");
+}
+function apiOrigin(value){
+ if(!value)return null;
+ const u=new URL(value);
+ if(!["http:","https:"].includes(u.protocol)||u.username||u.password||u.pathname!=="/"||u.search||u.hash)throw Error("Invalid private API origin");
+ const host=u.hostname;
+ const octets=host.split(".").map(Number);
+ const privateIP=octets.length===4&&octets.every(n=>Number.isInteger(n)&&n>=0&&n<=255)&&(octets[0]===127||octets[0]===10||(octets[0]===172&&octets[1]>=16&&octets[1]<=31)||(octets[0]===192&&octets[1]===168));
+ if(!privateIP&&host!=="localhost"&&!/^blofy-[a-z0-9-]+$/.test(host))throw Error("API origin must be a private address or BLOFY Docker service");
+ return u;
+}
+function json(res,status,error){res.writeHead(status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({ok:false,error}));}
+function proxy(req,res,u,origin){
+ if(!origin)return json(res,503,"native_api_not_configured");
+ if(req.method==="POST"&&(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin"))return json(res,403,"cross_origin_request");
+ const target=new URL(u.pathname+u.search,origin);
+ const headers={};
+ for(const k of ["accept","content-type","content-length","cookie","range","if-range","origin","referer","sec-fetch-site","sec-fetch-mode","sec-fetch-dest"])if(req.headers[k]!==undefined)headers[k]=req.headers[k];
+ headers["accept-encoding"]="identity";
+ const client=origin.protocol==="https:"?https:http;
+ const upstream=client.request(target,{method:req.method,headers},r=>{
+   if(r.statusCode>=300&&r.statusCode<400){r.resume();return json(res,502,"unexpected_upstream_redirect");}
+   const out={...security,"Cache-Control":"no-store"};
+   for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
+   res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
+ });
+ upstream.setTimeout(120000,()=>upstream.destroy(Error("upstream timeout")));
+ upstream.on("error",()=>{if(!res.headersSent)json(res,502,"native_api_unavailable");else res.destroy();});
+ req.on("aborted",()=>upstream.destroy());res.on("close",()=>{if(!res.writableEnded)upstream.destroy();});
+ pipeline(req,upstream,()=>{});
+}
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||""}={}){
+ const origin=apiOrigin(upstream);
+ return http.createServer(async(req,res)=>{
+  let u;try{u=new URL(req.url,"http://localhost");}catch{return json(res,400,"invalid_url");}
+  if(u.pathname.startsWith("/api/")||u.pathname==="/vendor/hls.min.js"){
+   if(!permittedApi(req.method,u.pathname))return json(res,404,"not_found");
+   return proxy(req,res,u,origin);
+  }
+  if(req.method!=="GET"&&req.method!=="HEAD")return json(res,405,"method_not_allowed");
+  if(u.pathname==="/healthz"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true,apiConfigured:!!origin}));}
+  const p=u.pathname==="/"?"/index.html":u.pathname;
+  if(!/^\/(?:index\.html|src\/[a-z-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
+  const file=path.join(root,p);try{const info=await stat(file);if(!info.isFile())return json(res,404,"not_found");res.writeHead(200,{...security,"Content-Type":types[path.extname(file)]||"application/octet-stream","Content-Length":info.size,"Cache-Control":"no-cache"});if(req.method==="HEAD")return res.end();pipeline(createReadStream(file),res,()=>{});}catch{if(!res.headersSent)json(res,404,"not_found");else res.destroy();}
+ });
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ createServer().listen(Number(process.env.PORT||8080),process.env.HOST||"127.0.0.1",()=>console.info("BLOFY STREAM native web started"));
+}
