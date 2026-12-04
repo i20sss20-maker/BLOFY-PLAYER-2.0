@@ -27,10 +27,10 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
  async function download(item,options={}){if(!locks?.request)throw Error("offline_storage_unsupported");return locks.request(ns+"download",{ifAvailable:true},lock=>{if(!lock)throw Error("download_busy");return transfer(item,options);});}
  async function transfer(item,{signal,onProgress=()=>{}}={}){
   if(active)throw Error("download_busy");active=true;
-  let dir,writer,reader,temporary,committed=false,entry;
+  let dir,writer,reader,temporary,committed=false,entry,response;
   try{
    entry=downloadEntry(item);if(list().some(x=>x.key===entry.key))throw Error("already_downloaded");if(list().length>=500)throw Error("download_limit");
-   dir=await directory();temporary=entry.key;const response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
+   dir=await directory();temporary=entry.key;response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
    if(!response.ok){await response.body?.cancel();throw Error("download_http_"+response.status);}
    const expected=checkedDownloadLength(response);if(!response.body)throw Error("download_unverified");
    const estimate=await manager.estimate?.();if(estimate?.quota!=null&&estimate?.usage!=null&&estimate.quota-estimate.usage<expected)throw Error("storage_full");
@@ -41,7 +41,7 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
    await writer.close();writer=null;const file=await handle.getFile();if(file.size!==expected)throw Error("download_size_mismatch");
    save([{...entry,bytes:expected},...list()]);committed=true;return {...entry,bytes:expected};
   }finally{
-   try{await reader?.cancel();}catch{}try{await writer?.abort();}catch{}
+   try{if(reader)await reader.cancel();else await response?.body?.cancel();}catch{}try{await writer?.abort();}catch{}
    if(!committed&&dir&&temporary)try{await dir.removeEntry(temporary);}catch{}
    active=false;
   }
