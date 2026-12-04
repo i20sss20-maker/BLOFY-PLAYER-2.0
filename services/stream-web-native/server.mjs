@@ -15,6 +15,7 @@ export function permittedApi(method,p){
  if(method==="POST"&&["/api/redeem","/api/direct-login","/api/logout","/api/ai/translate","/api/ai/interpret"].includes(p))return true;
  if(["GET","HEAD"].includes(method)&&/^\/api\/media\/(live|movie|series)\/[1-9][0-9]{0,14}\.(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(p))return true;
  if(method==="GET"&&/^\/api\/commentary\/anis-[a-z0-9-]{1,54}$/.test(p))return true;
+ if(["GET","HEAD"].includes(method)&&/^\/api\/download\/(movie|series)\/[1-9][0-9]{0,14}\.(mp4|mkv|avi|mov|ts)$/.test(p))return true;
  const vod=/^\/api\/vodfull\/(movie|series)\/[1-9][0-9]{0,14}\/(mkv|mp4|avi|mov|ts)\/[0-3]\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
  if(vod&&Number(vod[3])>=120&&Number(vod[3])<=21600)return vod[4]==="stop"?method==="POST":method==="GET";
  const hls=/^\/api\/hls\/live\/[1-9][0-9]{0,14}\/ts\/0\/sid-[0-9a-f]{32}\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
@@ -48,7 +49,7 @@ function proxy(req,res,u,origin){
     if(r.statusCode!==206||!returned||Number(returned[1])!==Number(offset[1])){r.destroy();return json(res,416,"media_byte_seek_not_supported");}
    }
    const out={...security,"Cache-Control":"no-store"};
-   for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
+   for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","content-disposition","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
    res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
  });
  upstream.setTimeout(120000,()=>upstream.destroy(Error("upstream timeout")));
