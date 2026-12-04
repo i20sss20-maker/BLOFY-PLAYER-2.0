@@ -217,7 +217,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             })
         val connectButton = Button(this).apply {
             id = View.generateViewId()
-            text = "BLOFY CONNECT • Xtream Codes"
+            text = "BLOFY CONNECT • Xtream / M3U"
             isAllCaps = false
             isFocusable = true
             setTextColor(BlofyTvDesign.TextPrimary)
