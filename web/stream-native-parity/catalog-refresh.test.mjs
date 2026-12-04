@@ -39,3 +39,28 @@ test('new account is not blocked by an abandoned previous refresh',()=>{
  f.poll();assert.equal(f.polls.length,2);
  f.polls[1](200,{version:'account-two'});assert.equal(f.S.catalogVersion,'account-two');
 });
+
+test('failed refresh never publishes a partial catalog',()=>{
+ const f=fixture();f.S.loaded['live:all']={items:[3]};f.S.loaded['movie:4']={items:[4]};
+ f.poll();f.polls[0](200,{version:'new'});
+ f.calls[0].cb(200,{items:[10]});
+ assert.equal(f.S.loaded['live:all'].items[0],3);
+ f.calls[1].cb(503,null);f.calls[2].cb(200,{items:[30]});
+ assert.equal(f.S.loaded['live:all'].items[0],3);
+ assert.equal(f.S.loaded['movie:4'].items[0],4);
+ assert.equal(f.S.catalogVersion,'old');
+});
+test('unsupported revision endpoint falls back to bounded fresh pages',()=>{
+ const f=fixture();f.poll();f.polls[0](404,null);
+ assert.equal(f.calls[0].fresh,true);
+ for(let i=0;i<3;i++)f.calls[i].cb(200,{items:[i]});
+ assert.equal(f.S.catalogGeneration,1);
+ assert.equal(f.S.refreshing,false);
+});
+test('refresh started outside playback does not publish during playback',()=>{
+ const f=fixture();f.context.refreshCatalog(true,'new');
+ f.calls[0].cb(200,{items:[10]});f.S.route='player';
+ f.calls[1].cb(200,{items:[20]});f.calls[2].cb(200,{items:[30]});
+ assert.equal(f.S.catalogVersion,'old');
+ assert.equal(f.S.loaded['movie:all'].items[0],1);
+});
