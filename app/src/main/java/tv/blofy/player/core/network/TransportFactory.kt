@@ -35,11 +35,14 @@ object TransportFactory {
             TransportPreference.HTTP_FIRST -> createHttp(profile)
         }
         val upstream = DefaultDataSource.Factory(appContext, upstreamHttp)
-        return PlaybackCache.readOnly(appContext, upstream)
+        // Code-session routes are shared across subscriptions. A URL-only cache
+        // must not serve old bytes from another account or replay stale live TS.
+        return if (BuildConfig.CODE_ONLY_LOGIN) upstream else PlaybackCache.readOnly(appContext, upstream)
     }
 
     private fun secureStreamHttp(context: Context): HttpDataSource.Factory {
         val device = StreamDeviceCompatibility.current(context)
+        val authorizationAtStart = StreamCodeSession.authorization(context)
         val client=OkHttpClient.Builder()
             .followRedirects(true).followSslRedirects(false)
             .connectTimeout(device.connectTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
@@ -47,13 +50,14 @@ object TransportFactory {
             .addNetworkInterceptor { chain ->
                 val request=chain.request()
                 val url=request.url
-                val trusted=url.scheme=="https" && url.host=="blofyplayer.com" &&
-                    url.encodedPath.startsWith("/api/v1/stream/media/")
+                val original = chain.call().request().url
+                val trusted = StreamMediaOriginPolicy.trusted(url) && StreamMediaOriginPolicy.trusted(original)
                 val next=request.newBuilder().removeHeader("Authorization")
                 if (trusted) {
-                    StreamCodeSession.authorization(context)?.let {
-                        next.header("Authorization",it)
-                    }
+                    if (authorizationAtStart == null ||
+                        StreamCodeSession.authorization(context) != authorizationAtStart)
+                        throw java.io.IOException("Stream session changed")
+                    next.header("Authorization",authorizationAtStart)
                 }
                 chain.proceed(next.build())
             }.build()
@@ -88,4 +92,11 @@ object TransportFactory {
             .setReadTimeoutMs(profile.readTimeoutMs)
             .setAllowCrossProtocolRedirects(profile.allowCrossProtocolRedirects)
             .setDefaultRequestProperties(profile.headers)
+}
+
+internal object StreamMediaOriginPolicy {
+    fun trusted(url: okhttp3.HttpUrl): Boolean =
+        url.isHttps && url.host == "blofyplayer.com" && url.port == 443 &&
+        url.username.isEmpty() && url.password.isEmpty() &&
+        url.encodedPath.startsWith("/api/v1/stream/media/")
 }

@@ -56,6 +56,12 @@ class BlofyPlaybackSession(
     private var liveEndRecoveryPending = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
+    private var internalSeek = false
+    private fun restorePosition(positionMs: Long) {
+        if (positionMs <= 0L || contentKind.isLiveContent()) return
+        internalSeek = true
+        try { player.seekTo(positionMs) } finally { internalSeek = false }
+    }
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
     private val appContext = context.applicationContext
@@ -115,7 +121,7 @@ class BlofyPlaybackSession(
                     reason: Int
                 ) {
                     if (closing) return
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK && !contentKind.isLiveContent()) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK && !contentKind.isLiveContent() && !internalSeek) {
                         scheduleSeekRecovery(newPosition.positionMs.coerceAtLeast(0L))
                     }
                 }
@@ -165,7 +171,8 @@ class BlofyPlaybackSession(
                             .setMaxVideoSize(1920, 1080)
                             .build()
                         automaticRetries = MAX_AUTOMATIC_RETRIES
-                        retryHandler.post { retrySameUrl() }
+                        val generation = liveRecoveryGeneration
+                        retryHandler.post { if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl() }
                         return
                     }
                     val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
@@ -184,10 +191,16 @@ class BlofyPlaybackSession(
                     )
                     if (automaticRetries < MAX_AUTOMATIC_RETRIES && delay != null) {
                         automaticRetries++
-                        retryHandler.postDelayed({ if (!closing) retrySameUrl() }, delay)
+                        val generation = liveRecoveryGeneration
+                        val failedItem = currentMediaItem
+                        retryHandler.postDelayed({
+                            if (!closing && generation == liveRecoveryGeneration &&
+                                player.currentMediaItem == failedItem && player.playWhenReady) retrySameUrl()
+                        }, delay)
                     } else if (failedUrl.isNotBlank()) {
+                        val generation = liveRecoveryGeneration
                         retryHandler.post {
-                            if (closing) return@post
+                            if (closing || generation != liveRecoveryGeneration || !player.playWhenReady) return@post
                             // A configured provider-origin fallback exists specifically to escape an
                             // unreachable direct/hidden host. Try that route before changing .ts/.m3u8
                             // on the same failed origin; otherwise a dead hidden hostname costs another
@@ -244,7 +257,7 @@ class BlofyPlaybackSession(
         val item = mediaItem(preferredUrl)
         player.setMediaItem(item)
         player.prepare()
-        if (resumeMs > 0L) player.seekTo(resumeMs)
+        restorePosition(resumeMs)
         player.playWhenReady = true
         if (contentKind.isLiveContent()) retryHandler.postDelayed(liveStallWatchdog, LIVE_STALL_WATCHDOG_INTERVAL_MS)
     }
@@ -265,7 +278,7 @@ class BlofyPlaybackSession(
         player.stop()
         player.setMediaItem(item)
         player.prepare()
-        if (!contentKind.isLiveContent() && position > 0L) player.seekTo(position)
+        restorePosition(position)
         player.playWhenReady = true
     }
 
@@ -386,12 +399,22 @@ class BlofyPlaybackSession(
         metric = PlaybackDiagnostics.recovered(
             PlaybackDiagnostics.begin(profile.providerKey, contentKind, url)
         )
-        prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent())
+        val resumeMs = if (contentKind.isLiveContent()) 0L else player.currentPosition.coerceAtLeast(0L)
+        seekRecoveryGeneration++
+        player.stop()
+        player.setMediaItem(mediaItem(url))
+        player.prepare()
+        restorePosition(resumeMs)
+        player.playWhenReady = true
     }
 
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
         .setUri(url)
         .apply {
+            if (contentKind.isLiveContent()) {
+                setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+            }
             if (PlaybackMediaTypePolicy.shouldHintHls(contentKind, profile.liveFormat, url)) {
                 setMimeType(MimeTypes.APPLICATION_M3U8)
             }
