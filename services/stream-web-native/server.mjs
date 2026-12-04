@@ -7,6 +7,7 @@ import {stat} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {pipeline} from "node:stream";
 import path from "node:path";
+import {createAccountHandler,clearVaultCookie} from "./account-vault.mjs";
 const root=path.dirname(fileURLToPath(import.meta.url));
 const types={".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
 const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
@@ -32,7 +33,7 @@ function apiOrigin(value){
  return u;
 }
 function json(res,status,error){res.writeHead(status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({ok:false,error}));}
-function proxy(req,res,u,origin){
+function proxy(req,res,u,origin,accountsEnabled=false){
  if(!origin)return json(res,503,"native_api_not_configured");
  if(req.method==="POST"&&(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin"))return json(res,403,"cross_origin_request");
  const target=new URL(u.pathname+u.search,origin);
@@ -50,6 +51,7 @@ function proxy(req,res,u,origin){
    }
    const out={...security,"Cache-Control":"no-store"};
    for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","content-disposition","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
+   if(accountsEnabled&&u.pathname==="/api/logout"&&r.statusCode>=200&&r.statusCode<300)out["set-cookie"]=[...(Array.isArray(out["set-cookie"])?out["set-cookie"]:out["set-cookie"]?[out["set-cookie"]]:[]),clearVaultCookie()];
    res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
  });
  upstream.setTimeout(120000,()=>upstream.destroy(Error("upstream timeout")));
@@ -57,13 +59,26 @@ function proxy(req,res,u,origin){
  req.on("aborted",()=>upstream.destroy());res.on("close",()=>{if(!res.writableEnded)upstream.destroy();});
  pipeline(req,upstream,()=>{});
 }
-export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||""}={}){
+async function accountBody(req){
+ let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error("body_too_large");chunks.push(chunk);}
+ const value=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}");if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid_body");return value;
+}
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||""}={}){
  const origin=apiOrigin(upstream);
+ const accounts=origin?createAccountHandler({key:accountKey,publicOrigin,validate:async session=>{
+  try{const r=await fetch(new URL("/api/session",origin),{headers:{cookie:"bv_session="+session,accept:"application/json"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});if(!r.ok)return null;return await r.json();}catch{return null;}
+ }}):null;
  return http.createServer(async(req,res)=>{
   let u;try{u=new URL(req.url,"http://localhost");}catch{return json(res,400,"invalid_url");}
+  if(u.pathname==="/api/native-accounts"||u.pathname.startsWith("/api/native-accounts/")){
+   if(!accounts)return json(res,503,"account_vault_disabled");
+   if(u.search||!["/api/native-accounts","/api/native-accounts/save","/api/native-accounts/switch","/api/native-accounts/remove","/api/native-accounts/clear"].includes(u.pathname))return json(res,404,"not_found");
+   if(req.method==="POST"&&(req.headers.origin!==publicOrigin||!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]||"")||(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin")))return json(res,403,"invalid_origin");
+   try{const result=await accounts({method:req.method,path:u.pathname,headers:req.headers,body:req.method==="POST"?await accountBody(req):{}});res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store",...(result.cookies.length?{"Set-Cookie":result.cookies}:{})});return res.end(JSON.stringify(result.body));}catch{return json(res,400,"account_request_failed");}
+  }
   if(u.pathname.startsWith("/api/")||u.pathname==="/vendor/hls.min.js"){
    if(!permittedApi(req.method,u.pathname))return json(res,404,"not_found");
-   return proxy(req,res,u,origin);
+   return proxy(req,res,u,origin,!!accounts);
   }
   if(req.method!=="GET"&&req.method!=="HEAD")return json(res,405,"method_not_allowed");
   if(u.pathname==="/healthz"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true,apiConfigured:!!origin}));}
