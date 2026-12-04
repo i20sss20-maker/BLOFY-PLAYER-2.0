@@ -4,6 +4,7 @@ import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath
 import {commentaryTracks,trackOptions,selectTrack,createCommentary} from "./tracks.mjs";
 import {createLocalProfile,recordProgress} from "./local-profile.mjs";
 import {createDownloads,localPlaybackAllowed,downloadEntry} from "./downloads.mjs";
+import {createFocusPreview} from "./focus-preview.mjs";
 const app=document.querySelector("#app");
 let localProfile=null,downloads=null,activeDownload=null;
 let accountBusy=false;const accountChannel=typeof BroadcastChannel==="function"?new BroadcastChannel("blofy-native-account-v1"):null;
@@ -126,7 +127,7 @@ function flushStop(){
 }
 function disposePlayer(restoreFocus=true,skipRemoteStop=false){
  const p=player;player=null;
- if(p){p.saveProgress?.();p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);p.root.remove();if(p.stop&&!skipRemoteStop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
+ if(p){p.saveProgress?.();p.preview?.clear();p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);p.root.remove();if(p.stop&&!skipRemoteStop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
  if(skipRemoteStop){pendingStop=null;return Promise.resolve(true);}
  return flushStop();
 }
@@ -153,8 +154,9 @@ function attachLivePanel(p,initialRows){
  extra.append(button("المسارات الصوتية",()=>showTracks(p,"audio")),button("الترجمات",()=>showTracks(p,"subtitle")),button("دليل البرامج",()=>showEpg(p)),button("معلومات البث",()=>{status.textContent=(p.video.videoWidth||0)+" × "+(p.video.videoHeight||0)+" • HLS";}),button("إعادة الاتصال",()=>play(p.item,{panel:true,rows,budget:new RecoveryBudget()})));
  panel.append(heading,searchBar,list,more,controls,extra,status);p.root.append(panel);
  let rows=initialRows.some(row=>row.id===p.item.id)?[...initialRows]:[p.item,...initialRows],offset=0,revision=0,loading=false,hasMore=true,queried=false,loadedInitial=false;
- const render=()=>{list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
-  for(const row of unique){const b=button(row.title,()=>play(row,{panel:true,rows:unique}),"channel");b.dataset.channelId=row.id;if(row.id===p.item.id)b.setAttribute("aria-current","true");list.append(b);}
+ const preview=createFocusPreview({enabled:()=>!!localProfile?.preferences().autoPreview,canPlay:row=>player===p&&!panel.hidden&&!document.hidden&&!p.terminal&&p.ready&&row.id!==p.item.id&&!activeDownload&&!p.root.querySelector(".track-dialog"),play:row=>void play(row,{panel:true,rows})});p.preview=preview;
+ const render=()=>{preview.clear();list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
+  for(const row of unique){const b=button(row.title,()=>{preview.clear();play(row,{panel:true,rows:unique});},"channel");b.addEventListener("focus",()=>preview.focus(row));b.addEventListener("blur",()=>preview.clear());b.dataset.channelId=row.id;if(row.id===p.item.id)b.setAttribute("aria-current","true");list.append(b);}
   more.hidden=!hasMore;};
  async function load(reset){
   if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;queried=true;rows=[];}
@@ -164,7 +166,7 @@ function attachLivePanel(p,initialRows){
   }catch(e){if(player===p&&rev===revision)status.textContent=message(e);}
   finally{if(rev===revision){loading=false;more.disabled=false;}}
  }
- function toggle(show=panel.hidden){panel.hidden=!show;if(show){render();const index=initialChannelIndex(rows,null,p.item.id);list.children[index]?.focus();if(!loadedInitial&&!queried&&!initialRows.length)void load(true);}else p.video.focus();}
+ function toggle(show=panel.hidden){preview.clear();panel.hidden=!show;if(show){render();const index=initialChannelIndex(rows,null,p.item.id);list.children[index]?.focus();if(!loadedInitial&&!queried&&!initialRows.length)void load(true);}else p.video.focus();}
  searchBar.onsubmit=e=>{e.preventDefault();void load(true);};
  render();p.panel=panel;p.togglePanel=toggle;return toggle;
 }
@@ -243,7 +245,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  }catch{if(alive())fail("محرك التشغيل غير متاح أو صيغة الفيديو غير مدعومة");}
 }
 function choicePanel(p,title){
- p.root.querySelector(".track-dialog")?.remove();
+ p.preview?.clear();p.root.querySelector(".track-dialog")?.remove();
  const dialog=node("section","surface track-dialog"),heading=node("div","panel-heading"),list=node("div","track-list");
  dialog.setAttribute("role","dialog");dialog.setAttribute("aria-label",title);
  const previous=document.activeElement;
@@ -319,7 +321,7 @@ async function savedAccounts(container,{loginMode=false}={}){
 accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;activeDownload?.controller.abort();++playEpoch;void disposePlayer(false,true);screenController?.abort();try{await enter();}catch{login();}});
 function preferencesPanel(view){
  const store=localProfile;if(!store)return;const panel=node("section","surface preferences");panel.append(node("h2","","إعدادات المشاهدة"));
- for(const [key,label] of [["autoResume","استئناف المشاهدة تلقائيًا"],["showContinue","إظهار متابعة المشاهدة"],["showRecent","إظهار آخر القنوات"]]){
+ for(const [key,label] of [["autoResume","استئناف المشاهدة تلقائيًا"],["autoPreview","تشغيل القناة بالصوت عند الوقوف عليها في القائمة"],["showContinue","إظهار متابعة المشاهدة"],["showRecent","إظهار آخر القنوات"]]){
   const line=node("label","preference-row"),input=node("input");input.type="checkbox";input.checked=store.preferences()[key];input.onchange=()=>{if(!store.savePreferences({...store.preferences(),[key]:input.checked}))input.checked=!input.checked;};line.append(node("span","",label),input);panel.append(line);
  }
  panel.append(button("مسح سجل المشاهدة",()=>{if(confirm("مسح سجل المشاهدة لهذا الاشتراك؟"))store.clearHistory();}));
