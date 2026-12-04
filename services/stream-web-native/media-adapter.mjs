@@ -47,3 +47,26 @@ export function verifiedDownloadHeaders(status,headers,{allowFullRange=false}={}
  if(!m||!valid(m[2])||Number(m[1])+1!==Number(m[2])||(length!==undefined&&(!valid(length)||Number(length)!==Number(m[2]))))return null;
  return Number(m[2]);
 }
+
+ // A resumed download is accepted only for the identical complete file.
+ export function strongDownloadTag(value){
+  return typeof value==="string"&&/^"[A-Za-z0-9._:-]{1,128}"$/.test(value)?value:null;
+ }
+ export function downloadResumeRequest(headers){
+  const total=headers["x-blofy-download-size"];
+  if(total===undefined)return null;
+  const m=/^bytes=([1-9][0-9]{0,14})-$/.exec(String(headers.range||""));
+  const tag=strongDownloadTag(headers["if-range"]);
+  const size=Number(total),start=Number(m?.[1]);
+  if(!m||!tag||!/^[1-9][0-9]{0,14}$/.test(String(total))||!Number.isSafeInteger(size)||size>MAX_DOWNLOAD_BYTES||start>=size)throw Error("invalid_resume");
+  return {start,total:size,tag};
+ }
+ export function verifiedResumeHeaders(status,headers,resume){
+  if(status!==206||strongDownloadTag(headers.etag)!==resume.tag)return null;
+  const mime=String(headers["content-type"]||"").split(";")[0].trim().toLowerCase();
+  if(!(mime.startsWith("video/")||mime==="application/octet-stream")||(headers["content-encoding"]&&headers["content-encoding"]!=="identity"))return null;
+  const length=resume.total-resume.start;
+  if(headers["content-range"]!=="bytes "+resume.start+"-"+(resume.total-1)+"/"+resume.total)return null;
+  if(String(headers["content-length"])!==String(length))return null;
+  return length;
+ }
