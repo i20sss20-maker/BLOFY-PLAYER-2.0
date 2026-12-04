@@ -113,3 +113,5 @@ html[dir=rtl] .catalog-body>*{direction:rtl}
 .screen-content[data-view=ai] .ai-composer{position:static;margin-top:auto;padding-bottom:max(10px,env(safe-area-inset-bottom))}
 .continue-slot .shelf-row .poster{width:clamp(110px,11vw,165px);flex:0 0 clamp(110px,11vw,165px)}
 .continue-slot .poster-art{max-height:235px}
+
+.cast-photo{display:block;width:64px;height:80px;object-fit:cover;border-radius:8px;margin:0 auto 8px}.cast-photo.artwork-placeholder{display:none}.cast-card>span{display:block;overflow-wrap:anywhere}
