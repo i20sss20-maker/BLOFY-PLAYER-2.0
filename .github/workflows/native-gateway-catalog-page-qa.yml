@@ -32,9 +32,35 @@ jobs:
         working-directory: services/activation
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: node --check src/xtream-gateway-hook.mjs && node --check src/xtream-native-catalog-page.mjs && node --check src/xtream-gateway-query.mjs
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: node --test test/xtream-native-catalog-page.test.mjs test/xtream-catalog-low-memory-query.test.mjs test/xtream-native-catalog-postgres.test.mjs
+
+      - name: Package checked catalog patch (no production credentials or deployment)
+        working-directory: .
+        run: |
+          set -eu
+          base=a4ca4e6a584f8ba2da9bca21f807afadb6783d2d
+          git cat-file -e "$base^{commit}"
+          mkdir -p native-catalog-release
+          git diff --binary "$base" HEAD -- services/activation/src/xtream-gateway-query.mjs services/activation/src/xtream-catalog-low-memory-query.mjs services/activation/src/xtream-native-catalog-page.mjs services/activation/src/xtream-gateway-hook.mjs > native-catalog-release/native-catalog.patch
+          test -s native-catalog-release/native-catalog.patch
+          git worktree add --detach "$RUNNER_TEMP/catalog-baseline" "$base"
+          git -C "$RUNNER_TEMP/catalog-baseline" apply --check "$GITHUB_WORKSPACE/native-catalog-release/native-catalog.patch"
+          git -C "$RUNNER_TEMP/catalog-baseline" apply "$GITHUB_WORKSPACE/native-catalog-release/native-catalog.patch"
+          for file in xtream-gateway-query.mjs xtream-catalog-low-memory-query.mjs xtream-native-catalog-page.mjs xtream-gateway-hook.mjs; do
+            cmp "services/activation/src/$file" "$RUNNER_TEMP/catalog-baseline/services/activation/src/$file"
+            node --check "$RUNNER_TEMP/catalog-baseline/services/activation/src/$file"
+          done
+          printf 'base=%s\nrevision=%s\nfeature=BLOFY_NATIVE_CATALOG_PAGE_ENABLED\ndefault=disabled\n' "$base" "$GITHUB_SHA" > native-catalog-release/revision.txt
+          (cd native-catalog-release && sha256sum native-catalog.patch revision.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-catalog-verified-patch
+          path: native-catalog-release/
+          if-no-files-found: error
