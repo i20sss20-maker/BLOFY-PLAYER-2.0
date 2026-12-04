@@ -1,0 +1,9 @@
+FROM node:22-alpine
+WORKDIR /app
+COPY --chown=node:node index.html server.mjs ./
+COPY --chown=node:node src ./src
+COPY --chown=node:node assets ./assets
+USER node
+ENV HOST=0.0.0.0 PORT=8080
+EXPOSE 8080
+CMD ["node","server.mjs"]
