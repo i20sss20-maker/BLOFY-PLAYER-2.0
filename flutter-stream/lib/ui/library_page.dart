@@ -15,6 +15,7 @@ import '../player/playback_outcome.dart';
 import '../ai/stream_ai.dart';
 import 'ai_search_page.dart';
 import 'movie_details.dart';
+import 'episode_picker.dart';
 import '../offline/offline_store.dart';
 import '../offline/downloads_page.dart';
 
@@ -117,7 +118,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
   Future<void> refresh({bool force = true}) async {
     final id=account;
-    if (id==null || busy) return;
+    if (id==null || busy || opening) return;
     setState(() { busy=true; status='جارٍ تحديث المحتوى'; });
     try {
       await widget.sync.refresh(id,force:force);
@@ -214,14 +215,18 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             parameters:{'series_id':mediaId});
         final episodes = Episode.parse(details);
         if (!mounted) return;
-        final selected = await showDialog<Episode>(context:context,builder:(context) =>
-          AlertDialog(title:Text(row['name'] as String),content:SizedBox(width:560,height:440,
-            child:ListView.builder(itemCount:episodes.length,itemBuilder:(context,i) {
-              final e=episodes[i];
-              return ListTile(title:Text(e.name),subtitle:Text('S${e.season} / E${e.number}'),
-                onTap:()=>Navigator.pop(context,e));
-            }))));
-        if (selected != null) await openMedia(id,selected.id,'series',selected.extension);
+        final selected=await showDialog<EpisodeChoice>(context:context,
+          builder:(_)=>EpisodePicker(title:row['name'] as String,episodes:episodes));
+        if(selected!=null && mounted && account==id){
+          final e=selected.episode;
+          if(selected.download){
+            await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>DownloadsPage(
+              store:OfflineStore(widget.identity),account:id,requested:OfflineItem(
+                'series',e.id,e.extension.toLowerCase(),e.name))));
+          }else{
+            await openMedia(id,e.id,'series',e.extension);
+          }
+        }
       } else {
         if(type=='movie' && !await movieDetails(id,row))return;
         await openMedia(id,mediaId,type,
@@ -260,7 +265,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
-                  selected:kind==k,onSelected:(_) {setState((){kind=k;categoryId=null;historyOnly=false;}); load();}),
+                  selected:kind==k,onSelected:(_) {debounce?.cancel(); setState((){kind=k;categoryId=null;historyOnly=false;rows=[];offset=0;}); load();}),
               FilterChip(label:const Text('المفضلة'),selected:favoritesOnly,
                 onSelected:(v){setState((){favoritesOnly=v;historyOnly=false;});load();}),
               if(kind==CatalogKind.movie) FilterChip(label:const Text('المشاهدة السابقة'),
@@ -272,7 +277,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               items:[const DropdownMenuItem<String>(value:'',child:Text('كل التصنيفات')),
                 for(final c in categories) DropdownMenuItem<String>(
                   value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
-              onChanged:(value){setState(()=>categoryId=value==''?null:value);load();}),
+              onChanged:(value){debounce?.cancel();setState((){categoryId=value==''?null:value;rows=[];offset=0;});load();}),
             if(kind!=CatalogKind.live) DropdownButton<String>(
               value:vodChoice,isExpanded:true,
               items:[const DropdownMenuItem(value:'auto',child:Text('المحرك: تلقائي')),
@@ -282,8 +287,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
-              onChanged:(_) {debounce?.cancel(); debounce=Timer(const Duration(milliseconds:250),load);}),
-            Expanded(child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
+              onChanged:(_) {debounce?.cancel();++request;setState((){rows=[];offset=0;favoritesOnly=false;historyOnly=false;});debounce=Timer(const Duration(milliseconds:250),load);}),
+            Expanded(child:FocusTraversalGroup(policy:ReadingOrderTraversalPolicy(),child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
               ListTile(
                 leading:rows[i]['icon'] is String && Uri.tryParse(rows[i]['icon'] as String)?.scheme=='https'
                   ? Image.network(rows[i]['icon'] as String,width:48,height:64,fit:BoxFit.contain,
@@ -291,7 +296,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   : const Icon(Icons.movie),
                 title:Text(rows[i]['name'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
                 subtitle:Text(rows[i]['kind'] as String),
-                trailing:IconButton(
+                trailing:IconButton(tooltip:'المفضلة',
                   icon:Icon(rows[i]['favorite']==1?Icons.favorite:Icons.favorite_border),
                   onPressed:() async {
                     final item=rows[i];
@@ -305,7 +310,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
                   if(OfflineStore.formats.contains(ext)) downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
                 }:null,
-                onTap:()=>openItem(rows[i])))),
+                onTap:()=>openItem(rows[i]))))),
             if(!favoritesOnly && !historyOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),

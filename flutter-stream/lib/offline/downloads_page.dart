@@ -12,13 +12,17 @@ class DownloadsPage extends StatefulWidget{
   @override
   State<DownloadsPage> createState()=>_DownloadsPageState();
 }
-class _DownloadsPageState extends State<DownloadsPage>{
+class _DownloadsPageState extends State<DownloadsPage> with WidgetsBindingObserver{
   List<OfflineItem> rows=[];
   String status='';
   bool busy=false;
   double progress=0;
   @override
-  void initState(){super.initState();load();}
+  void initState(){super.initState();WidgetsBinding.instance.addObserver(this);load();}
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.paused || state==AppLifecycleState.detached)widget.store.cancel();
+  }
   Future<void> load()async{
     try{
       final values=await widget.store.list(widget.account);
@@ -26,12 +30,13 @@ class _DownloadsPageState extends State<DownloadsPage>{
     }catch(_){if(mounted)setState(()=>status='تعذر قراءة التنزيلات');}
   }
   Future<void> download(OfflineItem item)async{
+    if(busy)return;
     final allowed=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
       title:const Text('تنزيل للمشاهدة دون إنترنت'),
       content:const Text('أكد أن لديك إذنًا بتنزيل هذا الفيديو. لا يتم تنزيل البث المباشر أو المحتوى المحمي. أبقِ هذه الصفحة مفتوحة حتى اكتمال التنزيل.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('إلغاء')),
         FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('لدي إذن بالتنزيل'))]));
-    if(allowed!=true || !mounted)return;
+    if(allowed!=true || !mounted || busy)return;
     setState((){busy=true;progress=0;status='جارٍ التنزيل';});
     try{
       await widget.store.download(widget.account,item,(n,total){
@@ -48,7 +53,7 @@ class _DownloadsPageState extends State<DownloadsPage>{
     await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>LocalVideoPage(filePath:file.path)));
   }
   @override
-  void dispose(){widget.store.cancel();super.dispose();}
+  void dispose(){WidgetsBinding.instance.removeObserver(this);widget.store.cancel();super.dispose();}
   @override
   Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:const Text('التنزيلات')),
