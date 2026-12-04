@@ -176,7 +176,12 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
    if(req.method==="POST"&&(req.headers.origin!==publicOrigin||!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]||"")||(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin")))return json(res,403,"invalid_origin");
    try{const result=await accounts({method:req.method,path:u.pathname,headers:req.headers,body:req.method==="POST"?await accountBody(req):{}});res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store",...(result.cookies.length?{"Set-Cookie":result.cookies}:{})});return res.end(JSON.stringify(result.body));}catch{return json(res,400,"account_request_failed");}
   }
-  if(u.pathname.startsWith("/api/")||u.pathname==="/vendor/hls.min.js"){
+  if(u.pathname==="/vendor/hls.min.js"){
+   if(req.method!=="GET"&&req.method!=="HEAD")return json(res,405,"method_not_allowed");
+   const file=path.join(root,"node_modules/hls.js/dist/hls.min.js");
+   try{const info=await stat(file);if(!info.isFile())throw Error("missing_player");res.writeHead(200,{...security,"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-cache","Content-Length":info.size});if(req.method==="HEAD")return res.end();return pipeline(createReadStream(file),res,()=>{});}catch{return json(res,503,"native_hls_not_installed");}
+  }
+  if(u.pathname.startsWith("/api/")){
    if(!permittedApi(req.method,u.pathname))return json(res,404,"not_found");
    return proxy(req,res,u,origin,!!accounts);
   }
