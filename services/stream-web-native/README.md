@@ -7,10 +7,11 @@ Clean front-end rebuild, independent of the former web interface. Native referen
 ## Run checks
 ```sh
 node --check src/app.mjs
-node --test test/native.test.mjs
+npm test
 ```
 ## Release blockers
 - Verify current local deployment API, remove dependence on retired upstreams in the server integration, and test real code, movie, episode and live playback.
 - M3U/external provider support depends on an approved backend; the old contract does not establish arbitrary provider support. Saved-account switching requires a new secure backend contract.
-- Native assets and font files, precise mobile home controls, EPG/commentary, track selection, offline downloads, AI, full settings and live channel overlay need further porting and device acceptance.
+- Original assets and typography, mobile navigation, joined live panel, EPG, commentary, audio/subtitle selection and separate AI search/description translation are implemented in the candidate UI. Verify actual private API availability and audio/video alignment on devices. AI suggestions are separately checked against authenticated catalog results; the existing interpretation API is single-turn, not a verified conversational backend.
+- Offline downloads, secure multi-account switching, full settings and detailed native screen parity still need implementation and device acceptance. No automatic channel preview has been enabled.
 - Preserve subscriptions, IDs and production services. No TimeShift. No Railway. Do not remove production rollback copies before acceptance.
