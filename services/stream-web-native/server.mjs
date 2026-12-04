@@ -7,9 +7,10 @@ import {stat} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {pipeline} from "node:stream";
 import path from "node:path";
-import {createAccountHandler,clearVaultCookie} from "./account-vault.mjs";
+import {createAccountHandler,clearVaultCookie,cookieValue} from "./account-vault.mjs";
+import {createOfflineIssuer} from "./offline-issuer.mjs";
 const root=path.dirname(fileURLToPath(import.meta.url));
-const types={".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
+const types={".js":"text/javascript; charset=utf-8",".webmanifest":"application/manifest+json",".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
 const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
 export function permittedApi(method,p){
  if(method==="GET"&&["/api/session","/api/login-modes","/api/page","/api/catalog","/api/commentary","/vendor/hls.min.js"].includes(p))return true;
@@ -63,13 +64,28 @@ async function accountBody(req){
  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error("body_too_large");chunks.push(chunk);}
  const value=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}");if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid_body");return value;
 }
-export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||""}={}){
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||""}={}){
  const origin=apiOrigin(upstream);
- const accounts=origin?createAccountHandler({key:accountKey,publicOrigin,validate:async session=>{
+ const validate=async session=>{
+  if(!origin||! /^[A-Za-z0-9_-]{30,680}$/.test(session||""))return null;
   try{const r=await fetch(new URL("/api/session",origin),{headers:{cookie:"bv_session="+session,accept:"application/json"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});if(!r.ok)return null;return await r.json();}catch{return null;}
- }}):null;
+ };
+ const accounts=origin?createAccountHandler({key:accountKey,publicOrigin,validate}):null;
+ const offline=origin?createOfflineIssuer(offlineKey):null;
  return http.createServer(async(req,res)=>{
   let u;try{u=new URL(req.url,"http://localhost");}catch{return json(res,400,"invalid_url");}
+  if(u.pathname==="/offline-key.json"&&req.method==="GET"&&!u.search){
+   res.writeHead(200,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});
+   return res.end(JSON.stringify({enabled:!!offline,key:offline?.publicKey||null}));
+  }
+  if(u.pathname==="/api/native-offline/permit"){
+   if(req.method!=="GET"||u.search)return json(res,405,"method_not_allowed");
+   if(!offline)return json(res,503,"offline_permits_disabled");
+   const checked=await validate(cookieValue(req.headers.cookie,"bv_session")),permit=offline.issue(checked);
+   if(!permit)return json(res,401,"activation_required");
+   res.writeHead(200,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});
+   return res.end(JSON.stringify(permit));
+  }
   if(u.pathname==="/api/native-accounts"||u.pathname.startsWith("/api/native-accounts/")){
    if(!accounts)return json(res,503,"account_vault_disabled");
    if(u.search||!["/api/native-accounts","/api/native-accounts/save","/api/native-accounts/switch","/api/native-accounts/remove","/api/native-accounts/clear"].includes(u.pathname))return json(res,404,"not_found");
@@ -83,7 +99,7 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
   if(req.method!=="GET"&&req.method!=="HEAD")return json(res,405,"method_not_allowed");
   if(u.pathname==="/healthz"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true,apiConfigured:!!origin}));}
   const p=u.pathname==="/"?"/index.html":u.pathname;
-  if(!/^\/(?:index\.html|src\/[a-z-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
+  if(!/^\/(?:index\.html|sw\.js|manifest\.webmanifest|src\/[a-z-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
   const file=path.join(root,p);try{const info=await stat(file);if(!info.isFile())return json(res,404,"not_found");res.writeHead(200,{...security,"Content-Type":types[path.extname(file)]||"application/octet-stream","Content-Length":info.size,"Cache-Control":"no-cache"});if(req.method==="HEAD")return res.end();pipeline(createReadStream(file),res,()=>{});}catch{if(!res.headersSent)json(res,404,"not_found");else res.destroy();}
  });
 }
