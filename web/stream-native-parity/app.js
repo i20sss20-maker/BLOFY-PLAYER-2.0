@@ -1805,12 +1805,14 @@ function searchScreen(){
  };
  setSearchKind(S.searchKind);
  renderRecent();
- document.getElementById('search-input').oninput=function(e){if(e&&e.isComposing)return;var q=this.value.trim().slice(0,75);cancelSearch();
+ var searchInput=document.getElementById('search-input');
+ searchInput.oninput=function(e){if(e&&e.isComposing)return;var q=this.value.trim().slice(0,75);cancelSearch();
  if(q.length<2){document.getElementById('search-result').innerHTML='';document.getElementById('search-status').textContent='اكتب حرفين على الأقل';return}
  var token=++S.searchToken;document.getElementById('search-status').textContent='جار البحث في المكتبة…';
  S.searchTimer=setTimeout(function(){S.searchTimer=null;searchNow(q,token)},650)
  };
- document.getElementById('search-input').focus();
+ searchInput.oncompositionend=function(){searchInput.oninput()};
+ searchInput.focus();
  if(S.aiSearchTitle){
   var text=S.aiSearchTitle;S.aiSearchTitle=null;
   var input=document.getElementById('search-input');input.value=text;
@@ -2018,6 +2020,8 @@ function resetCatalogRefresh(){
 }
 function refreshCatalog(manual,version){
  if(S.refreshing||!S.userVerified)return;
+ if(version)S.catalogVersionPending=version;
+ if(S.route==='player'||S.route==='live'&&S.play)return;
  S.refreshing=true;
  var epoch=S.accountEpoch,kinds=['live','movie','series'],errors=[],done=0,staged={};
  var button=document.getElementById('refresh-content');
@@ -2066,7 +2070,7 @@ function refreshCatalog(manual,version){
  next()
 }
 function checkCatalogVersion(){
- if(!S.userVerified||S.refreshing||S.catalogVersionChecking||S.route==='player'||document.hidden)return;
+ if(!S.userVerified||S.refreshing||S.catalogVersionChecking||S.route==='player'||S.route==='live'&&S.play||document.hidden)return;
  var now=Date.now();if(now-S.lastCatalogCheck<10*60*1000)return;S.lastCatalogCheck=now;
  var epoch=S.accountEpoch;
  S.catalogVersionChecking=true;
@@ -2081,7 +2085,7 @@ function checkCatalogVersion(){
   if(S.catalogVersion!==version){
    S.catalogVersionPending=version;
    // A playback session may have started while the version request was pending.
-   if(S.route!=='player'&&!document.hidden&&!S.refreshing)refreshCatalog(false,version)
+   if(S.route!=='player'&&!(S.route==='live'&&S.play)&&!document.hidden&&!S.refreshing)refreshCatalog(false,version)
   }else S.catalogVersionPending=null
  })
 }
