@@ -8,6 +8,11 @@ test("only approved API paths and methods are forwarded",()=>{
  assert.equal(permittedApi("GET","/api/page"),true);
  assert.equal(permittedApi("POST","/api/page"),false);
  assert.equal(permittedApi("GET","/api/admin"),false);
+ assert.equal(permittedApi("GET","/api/commentary"),true);
+ assert.equal(permittedApi("GET","/api/commentary/anis-arabic"),true);
+ assert.equal(permittedApi("GET","/api/commentary/other"),false);
+ assert.equal(permittedApi("POST","/api/ai/interpret"),true);
+ assert.equal(permittedApi("GET","/api/ai/translate"),false);
  assert.equal(permittedApi("GET","/api/vodfull/movie/123/mkv/0/5400/index.m3u8"),true);
  assert.equal(permittedApi("GET","/api/vodfull/movie/123/mkv/0/5400/stop"),false);
  assert.equal(permittedApi("POST","/api/vodfull/movie/123/mkv/0/5400/stop"),true);
