@@ -29,3 +29,5 @@ test("full VOD path needs duration and isolated session",()=>{
  assert.equal(compatibleVodPath(input).manifest,"/api/vodfull/movie/123/mkv/0/5400/index.m3u8?sid="+sid+"&at=0");
  assert.equal(compatibleVodPath({...input,duration:0}),null);assert.throws(()=>compatibleVodPath({...input,id:"../x"}));
 });
+
+test("expired live segments allow bounded restart but not VOD or denied access",()=>{assert.equal(retryAllowed({status:410,type:"network",live:true}),true);assert.equal(retryAllowed({status:410,type:"network"}),false);for(const status of [401,403,429])assert.equal(retryAllowed({status,type:"network",live:true}),false);});
