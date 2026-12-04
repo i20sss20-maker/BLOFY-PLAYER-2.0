@@ -298,13 +298,14 @@ open class PlayerActivity : ContentAccessActivity() {
             if (pendingNetworkRecovery && disconnectedAtElapsedMs == 0L) {
                 disconnectedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
             }
-            if (!BuildConfig.CODE_ONLY_LOGIN &&
+            val safeNativeFallback = !BuildConfig.CODE_ONLY_LOGIN ||
+                tv.blofy.player.core.playback.SecureVodEngineRelay.eligible(failedUrl,kind)
+            if (safeNativeFallback &&
                 !pendingNetworkRecovery &&
                 kind != KIND_LIVE &&
                 session.usedUltraHdCompatibilityFallback()
             ) {
-                // Only non-session media may enter VLC: the independent VLC client cannot
-                // attach our secured STREAM bearer without risking cross-origin leaks.
+                // STREAM VOD uses a session-bound loopback bridge, never a bearer in VLC.
                 launchVlcCompatibilityFallback(failedUrl)
             } else {
                 val cause = session.player.playerError?.let(StreamConnectionDiagnostics::classify)
