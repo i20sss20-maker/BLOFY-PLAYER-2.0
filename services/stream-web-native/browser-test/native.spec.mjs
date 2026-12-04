@@ -1,5 +1,9 @@
 import {test,expect} from "@playwright/test";
 import {createServer} from "../server.mjs";
+import {generateKeyPairSync} from "node:crypto";
+import {createOfflineIssuer} from "../offline-issuer.mjs";
+const offlineKey=Buffer.from(generateKeyPairSync("ec",{namedCurve:"prime256v1"}).privateKey.export({type:"pkcs8",format:"pem"})).toString("base64");
+const issuer=createOfflineIssuer(offlineKey);
 import {readFile} from "node:fs/promises";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
@@ -8,7 +12,7 @@ import path from "node:path";
 let mediaDir;
 let server,base;
 const session={active:true,profileKey:"a".repeat(24),expiresAt:Date.now()+86400000,daysRemaining:1};
-test.beforeAll(async()=>{mediaDir=mkdtempSync(path.join(tmpdir(),"blofy-fixture-"));execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=320x180:rate=25","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","16","-c:v","libx264","-pix_fmt","yuv420p","-g","50","-sc_threshold","0","-c:a","aac","-movflags","+faststart",path.join(mediaDir,"fixture.mp4")]);execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",path.join(mediaDir,"fixture.mp4"),"-c","copy","-f","hls","-hls_time","2","-hls_list_size","0","-hls_segment_filename",path.join(mediaDir,"seg-%06d.ts"),path.join(mediaDir,"index.m3u8")]);server=createServer({upstream:""});await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));base="http://127.0.0.1:"+server.address().port;});
+test.beforeAll(async()=>{mediaDir=mkdtempSync(path.join(tmpdir(),"blofy-fixture-"));execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=320x180:rate=25","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","16","-c:v","libx264","-pix_fmt","yuv420p","-g","50","-sc_threshold","0","-c:a","aac","-movflags","+faststart",path.join(mediaDir,"fixture.mp4")]);execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",path.join(mediaDir,"fixture.mp4"),"-c","copy","-f","hls","-hls_time","2","-hls_list_size","0","-hls_segment_filename",path.join(mediaDir,"seg-%06d.ts"),path.join(mediaDir,"index.m3u8")]);server=createServer({upstream:"http://127.0.0.1:1",offlineKey});await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));base="http://127.0.0.1:"+server.address().port;});
 test.afterAll(async()=>{if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});if(mediaDir)rmSync(mediaDir,{recursive:true,force:true});});
 async function assertDecoded(page,video){
  try{
@@ -25,6 +29,8 @@ async function fixture(page,loggedIn=true){
  await page.route("**/api/**",async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   let data={},status=200;
+  if(/^\/api\/download\/(movie|series)\/\d+\.mp4$/.test(p)){const file=await readFile(path.join(mediaDir,"fixture.mp4"));return route.fulfill({status:200,contentType:"video/mp4",headers:{"Content-Length":String(file.length)},body:file});}
+  if(p==="/api/native-offline/permit")return route.fulfill({json:issuer.issue(session)});
   if(/^\/api\/media\/(movie|series)\/\d+\.mp4$/.test(p)){
    const file=await readFile(path.join(mediaDir,"fixture.mp4"));const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range||"");
    if(range){const start=Number(range[1]),end=Math.min(file.length-1,range[2]?Number(range[2]):file.length-1);if(start>=file.length||end<start)return route.fulfill({status:416,headers:{"Content-Range":"bytes */"+file.length}});return route.fulfill({status:206,contentType:"video/mp4",headers:{"Content-Range":"bytes "+start+"-"+end+"/"+file.length,"Accept-Ranges":"bytes","Content-Length":String(end-start+1)},body:file.subarray(start,end+1)});}
@@ -139,4 +145,27 @@ test("language can be changed from login and persists across authenticated navig
  await page.getByRole("button",{name:"Language • English / العربية",exact:true}).click();
  await expect(page.getByRole("heading",{name:"أحدث الأفلام",exact:true})).toBeVisible();
  await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+});
+
+test.describe("installed offline shell",()=>{
+ test.use({serviceWorkers:"allow"});
+ test("download a movie, reopen with no network and decode the local file",async({page,context},info)=>{
+  test.setTimeout(60000);
+  await fixture(page);
+  await expect(page.getByRole("heading",{name:"أحدث الأفلام",exact:true})).toBeVisible();
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+  await expect.poll(()=>page.evaluate(()=>!!navigator.serviceWorker.controller),{timeout:10000}).toBe(true);
+  await expect.poll(()=>page.evaluate(()=>!!localStorage.getItem("blofy_native_offline_permit_v1")),{timeout:10000}).toBe(true);
+  await page.locator(".shelf").filter({has:page.getByRole("heading",{name:"أحدث الأفلام",exact:true})}).getByRole("button",{name:"فيلم الاختبار"}).click();
+  await page.getByRole("button",{name:"تنزيل",exact:true}).click();
+  await expect(page.getByRole("button",{name:"تم التنزيل",exact:true})).toBeVisible({timeout:15000});
+  await page.unrouteAll({behavior:"wait"});await context.setOffline(true);
+  await page.reload({waitUntil:"domcontentloaded"});
+  await expect(page.getByRole("heading",{name:"وضع المشاهدة دون اتصال",exact:true})).toBeVisible({timeout:15000});
+  await expect(page.getByText("فيلم الاختبار",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"مشاهدة",exact:true}).click();
+  await assertDecoded(page,page.locator(".player video"));
+  await page.screenshot({path:info.outputPath("offline-local-movie.png")});
+  expect(await page.evaluate(async()=>{const names=await caches.keys();for(const name of names){const entries=await (await caches.open(name)).keys();if(entries.some(r=>new URL(r.url).pathname.startsWith("/api/")))return false;}return true;})).toBe(true);
+ });
 });
