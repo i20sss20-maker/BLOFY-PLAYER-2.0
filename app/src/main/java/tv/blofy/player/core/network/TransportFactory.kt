@@ -27,7 +27,7 @@ object TransportFactory {
     fun create(context: Context, profile: ProviderProfile): DataSource.Factory {
         val appContext = context.applicationContext
         val upstreamHttp: HttpDataSource.Factory =
-            if (BuildConfig.CODE_ONLY_LOGIN) secureStreamHttp(appContext)
+            if (BuildConfig.CODE_ONLY_LOGIN) secureStreamHttp(appContext, profile.providerKey)
             else when (profile.transport) {
             TransportPreference.CRONET_FIRST -> createCronet(appContext, profile)?.let { cronet ->
                 if (profile.allowHttpFallback) HttpOpenFallbackFactory(cronet, createHttp(profile)) else cronet
@@ -40,7 +40,7 @@ object TransportFactory {
         return if (BuildConfig.CODE_ONLY_LOGIN) upstream else PlaybackCache.readOnly(appContext, upstream)
     }
 
-    private fun secureStreamHttp(context: Context): HttpDataSource.Factory {
+    private fun secureStreamHttp(context: Context, providerId: String): HttpDataSource.Factory {
         val device = StreamDeviceCompatibility.current(context)
         val authorizationAtStart = StreamCodeSession.authorization(context)
         val client=OkHttpClient.Builder()
@@ -51,7 +51,8 @@ object TransportFactory {
                 val request=chain.request()
                 val url=request.url
                 val original = chain.call().request().url
-                val trusted = StreamMediaOriginPolicy.trusted(url) && StreamMediaOriginPolicy.trusted(original)
+                val trusted = providerId == StreamCodeSession.providerId &&
+                    StreamMediaOriginPolicy.trusted(url) && StreamMediaOriginPolicy.trusted(original)
                 val next=request.newBuilder().removeHeader("Authorization")
                 if (trusted) {
                     if (authorizationAtStart == null ||
@@ -63,6 +64,8 @@ object TransportFactory {
             }.build()
         return OkHttpDataSource.Factory(client).setUserAgent("BLOFY STREAM/${BuildConfig.VERSION_NAME}")
     }
+
+    internal fun isCodeMediaRequest(url: okhttp3.HttpUrl): Boolean = StreamMediaOriginPolicy.trusted(url)
 
     private fun createCronet(context: Context, profile: ProviderProfile): HttpDataSource.Factory? {
         return runCatching {

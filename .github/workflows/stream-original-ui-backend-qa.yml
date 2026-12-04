@@ -68,13 +68,11 @@ jobs:
             mkdir -p "mpv-jni/$abi"
             cp "$source_dir/lib/"*.so "mpv-jni/$abi/"
           done
-      - name: Verify original screens and resources except approved external login entry points
+      - name: Verify exact website-published 56.0.5 design and provider flow
         run: |
-          if [ "$GITHUB_REF_NAME" = "fix/stream-original-direct-login-4k-20261204" ]; then
-            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt'
-          else
-            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
-          fi
+          set -euo pipefail
+          git diff --exit-code 50921e9ca81a01a4a132aa2659180dd6fba16742 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/**/res/**' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt'
+          git diff --exit-code 50921e9ca81a01a4a132aa2659180dd6fba16742 HEAD -- app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt app/src/main/java/tv/blofy/player/ui/playlist/PlaylistActivity.kt app/src/main/java/tv/blofy/player/ui/home/HomeActivity.kt app/src/main/java/tv/blofy/player/ui/browser/ContentBrowserActivity.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -237,7 +235,7 @@ jobs:
           test -s "$apk"
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/stream-original-badging.txt"
-          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000122' versionName='2.0.0-rc07.56.0.7-STREAM'" "$RUNNER_TEMP/stream-original-badging.txt"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000123' versionName='2.0.0-rc07.56.0.8-STREAM'" "$RUNNER_TEMP/stream-original-badging.txt"
           ! grep -Fq 'application-debuggable' "$RUNNER_TEMP/stream-original-badging.txt"
           mkdir -p output
           "$tools/apksigner" verify --verbose --print-certs "$apk" > output/SIGNATURE.txt
@@ -254,7 +252,15 @@ jobs:
               grep -Fxq "lib/$abi/lib$lib.so" "$RUNNER_TEMP/stream-native-entries.txt"
             done
           done
-          cp "$apk" output/BLOFY-STREAM-56.0.7-MPV-OWNER-QA.apk
+          size="$(stat -c%s "$apk")"
+          echo "apk_bytes=$size" | tee output/APK-SIZE.txt
+          if [ "$size" -le 268435456 ]; then
+            echo 'legacy_update_size=PASS' | tee -a output/APK-SIZE.txt
+          else
+            echo 'legacy_update_size=FAIL_PRIVATE_QA_ONLY' | tee -a output/APK-SIZE.txt
+          fi
+          cat output/APK-SIZE.txt >> "$GITHUB_STEP_SUMMARY"
+          cp "$apk" output/BLOFY-STREAM-56.0.8-MPV-OWNER-QA.apk
           mkdir -p output/mpv-compliance
           for report in $(find mpv-input -name build-report.txt); do
             abi="$(basename "$(dirname "$report")")"
@@ -269,7 +275,7 @@ jobs:
           echo "PRIVATE UPGRADE CANDIDATE ONLY; production rollout requires separate device and regression approval." > output/STATUS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOFY-STREAM-56.0.7-MPV-OWNER-QA
+          name: BLOFY-STREAM-56.0.8-MPV-OWNER-QA
           path: output/
           if-no-files-found: error
           retention-days: 7

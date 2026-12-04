@@ -42,7 +42,7 @@ import tv.blofy.player.ui.home.HomeActivity
 /**
  * Dedicated BLOFY STREAM ocean/cyan identity with readable mobile layout,
  * bundled Arabic font and TV D-pad access; no PLAYER sign-in options.
- * Only a numeric code is shown. Host, M3U, usernames and passwords are hidden.
+ * BLOFY codes stay on their dedicated activation path. External Xtream opens the existing local provider form.
  */
 class CodeOnlyLoginActivity : AppCompatActivity() {
     private lateinit var codeInput: EditText
@@ -54,21 +54,34 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         buildPremiumScreen()
-        if (StreamCodeSession.isClaimed(this)) restoreSession() else focusFirst()
+        val external = tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(this)
+        if (external != null && !intent.getBooleanExtra("choose_source", false)) {
+            lifecycleScope.launch {
+                val active = withContext(Dispatchers.IO) {
+                    BlofyDatabase.get(applicationContext).dao().activeProviderId()
+                }
+                if (active == external && !isFinishing && !isDestroyed) {
+                    startActivity(Intent(this@CodeOnlyLoginActivity, CatalogLoadingActivity::class.java)
+                        .putExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID, external))
+                    finish()
+                } else {
+                    tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
+                    focusFirst()
+                }
+            }
+        } else if (StreamCodeSession.isClaimed(this) && !intent.getBooleanExtra("choose_source", false)) restoreSession() else focusFirst()
     }
 
     private fun buildPremiumScreen() {
         val isTv = DeviceClass.isTv(this)
         val narrow = resources.configuration.screenWidthDp < 510
         val widthDp = resources.configuration.screenWidthDp
-        val compact = resources.configuration.screenHeightDp < 650
-        val arabic = ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar"
         val horizontalPad = if (narrow) 18 else if (isTv) 45 else 25
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             layoutDirection = resources.configuration.layoutDirection
-            setPadding(dp(horizontalPad), dp(if (compact) 8 else 24), dp(horizontalPad), dp(if (compact) 8 else 24))
+            setPadding(dp(horizontalPad), dp(32), dp(horizontalPad), dp(32))
         }
         val baseDrawable = AppCompatResources.getDrawable(this, R.drawable.blofy_home_background)
         val scroll = ScrollView(this).apply {
@@ -88,23 +101,23 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 cornerRadius = dp(26).toFloat()
                 setStroke(dp(1), 0xFF327F89.toInt())
             }
-            setPadding(dp(if (narrow) 18 else 30), dp(if (compact) 12 else 24),
-                dp(if (narrow) 18 else 30), dp(if (compact) 12 else 24))
+            setPadding(dp(if (narrow) 22 else 38), dp(26),
+                dp(if (narrow) 22 else 38), dp(30))
         }
         val maxWidth = (widthDp - 2 * horizontalPad).coerceAtLeast(260)
         container.addView(panel, LinearLayout.LayoutParams(
-            if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(if (isTv) 680 else 620, maxWidth)),
+            if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(620, maxWidth)),
             LinearLayout.LayoutParams.WRAP_CONTENT))
 
         panel.addView(ImageView(this).apply {
             setImageResource(R.drawable.stream_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = getString(R.string.stream_ui_brand_description)
-        }, LinearLayout.LayoutParams(dp(if (compact) 100 else 172), dp(if (compact) 55 else 108)).apply { bottomMargin = dp(6) })
+        }, LinearLayout.LayoutParams(dp(172), dp(108)).apply { bottomMargin = dp(6) })
 
         panel.addView(TextView(this).apply {
             text = "BLOFY STREAM"
-            textSize = if (compact) 25f else if (isTv) 34f else 28f
+            textSize = if (isTv) 34f else 28f
             letterSpacing = 0.045f
             setTextColor(Color.WHITE)
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
@@ -117,13 +130,13 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             setTextColor(BlofyTvDesign.PurpleSoft)
             typeface = BlofyTvDesign.preferredTypeface(this)
             gravity = Gravity.CENTER
-            setPadding(0, dp(if (compact) 5 else 12), 0, dp(if (compact) 4 else 10))
+            setPadding(0, dp(12), 0, dp(10))
         })
         panel.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0x0046E4D0, 0xFF46E4D0.toInt(), 0x0046E4D0)
             )
-        }, LinearLayout.LayoutParams(dp(215), dp(1)).apply { bottomMargin = dp(if (compact) 10 else 23) })
+        }, LinearLayout.LayoutParams(dp(215), dp(1)).apply { bottomMargin = dp(23) })
 
         panel.addView(TextView(this).apply {
             text = getString(R.string.stream_ui_code_title)
@@ -131,7 +144,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             setTextColor(BlofyTvDesign.TextPrimary)
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(if (compact) 6 else 12))
+            setPadding(0, 0, 0, dp(12))
         })
         codeInput = EditText(this).apply {
             id = View.generateViewId()
@@ -154,7 +167,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             contentDescription = getString(R.string.stream_ui_code_description)
         }
         panel.addView(codeInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (compact) 48 else if (isTv) 75 else 68)))
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 75 else 68)))
 
         submitButton = Button(this).apply {
             id = View.generateViewId()
@@ -176,7 +189,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             setOnClickListener { activate() }
         }
         panel.addView(submitButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (compact) 46 else 64)).apply { topMargin = dp(if (compact) 8 else 17) })
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(17) })
 
         statusText = TextView(this).apply {
             text = getString(R.string.stream_ui_subscription_notice)
@@ -184,7 +197,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             setTextColor(BlofyTvDesign.TextMuted)
             typeface = BlofyTvDesign.preferredTypeface(this)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(if (compact) 7 else 19), dp(8), dp(4))
+            setPadding(dp(8), dp(19), dp(8), dp(7))
         }
         panel.addView(statusText)
         panel.addView(TextView(this).apply {
@@ -214,53 +227,68 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             setOnClickListener { chooseStreamLanguage() }
         }
         panel.addView(languageButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (compact) 40 else if (isTv) 50 else 46)).apply {
-                topMargin = dp(if (compact) 8 else 18)
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 50 else 46)).apply {
+                topMargin = dp(18)
             })
-        // Keep the original production layout: visible direct sign-in choices,
-        // no mandatory CONNECT screen before Xtream or M3U.
-        fun externalOption(label: String, mode: String) = Button(this).apply {
+        val externalButton = Button(this).apply {
             id = View.generateViewId()
-            text = label
-            textSize = if (compact) 13f else 15f
+            text = "Xtream Codes"
             isAllCaps = false
-            isFocusable = true
             setTextColor(BlofyTvDesign.TextPrimary)
             backgroundTintList = null
             background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
-            stateListAnimator = null
             setOnFocusChangeListener { view, focused ->
                 view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
             }
             setOnClickListener {
                 if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
-                    ExternalStreamConnectActivity::class.java)
-                    .putExtra(ExternalStreamConnectActivity.EXTRA_ENTRY_MODE, mode))
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true))
             }
         }
-        val xtreamButton = externalOption("Xtream Codes", "xtream")
-        val m3uButton = externalOption("M3U / M3U8", "m3u")
-        val savedButton = externalOption(if (arabic) "الاشتراكات المحفوظة" else "Saved subscriptions", "saved")
-        val connectButton = externalOption(if (arabic) "ربط CONNECT" else "CONNECT code", "connect")
-        val rows = listOf(listOf(xtreamButton, m3uButton), listOf(savedButton, connectButton))
-        for (buttons in rows) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            panel.addView(row, LinearLayout.LayoutParams(-1, dp(if (compact) 40 else 48)).apply { topMargin = dp(7) })
-            buttons.forEachIndexed { index, button ->
-                row.addView(button, LinearLayout.LayoutParams(0, -1, 1f).apply {
-                    if (index == 0) marginEnd = dp(7)
-                })
-            }
-        }
+        panel.addView(externalButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
-        languageButton.nextFocusDownId = xtreamButton.id
-        xtreamButton.nextFocusUpId = languageButton.id
-        m3uButton.nextFocusUpId = languageButton.id
-        xtreamButton.nextFocusDownId = savedButton.id
-        m3uButton.nextFocusDownId = connectButton.id
-        savedButton.nextFocusUpId = xtreamButton.id
-        connectButton.nextFocusUpId = m3uButton.id
+        languageButton.nextFocusDownId = externalButton.id
+        externalButton.nextFocusUpId = languageButton.id
+        val m3uButton = Button(this).apply {
+            id = View.generateViewId()
+            text = "M3U"
+            isAllCaps = false
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
+            }
+        }
+        panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        externalButton.nextFocusDownId = m3uButton.id
+        m3uButton.nextFocusUpId = externalButton.id
+        if (intent.getBooleanExtra("choose_source", false) && StreamCodeSession.isClaimed(this)) {
+            val savedCode = Button(this).apply {
+                id = View.generateViewId()
+                text = if (ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar")
+                    "العودة لاشتراك BLOFY المحفوظ" else "Use saved BLOFY subscription"
+                isAllCaps = false
+                setTextColor(BlofyTvDesign.TextPrimary)
+                backgroundTintList = null
+                background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+                setOnFocusChangeListener { view, focused ->
+                    view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+                }
+                setOnClickListener { if (!busy) restoreSession() }
+            }
+            panel.addView(savedCode, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+            m3uButton.nextFocusDownId = savedCode.id
+            savedCode.nextFocusUpId = m3uButton.id
+        }
 
         codeInput.nextFocusDownId = submitButton.id
         submitButton.nextFocusUpId = codeInput.id
@@ -355,6 +383,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                     ))
                     dao.disableAllProviders()
                     dao.activateProvider(StreamCodeSession.providerId)
+                    tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
                     StreamCodeSession.save(applicationContext,result.accessToken,
                         result.activatedAt,result.expiresAt)
                     CatalogSyncState.markPending(applicationContext,StreamCodeSession.providerId)
@@ -409,6 +438,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         withContext(Dispatchers.IO) {
                             dao.disableAllProviders()
                             dao.activateProvider(StreamCodeSession.providerId)
+                            tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
                         }
                         val ready=withContext(Dispatchers.IO) {
                             CatalogSyncState.isReady(applicationContext,StreamCodeSession.providerId) &&

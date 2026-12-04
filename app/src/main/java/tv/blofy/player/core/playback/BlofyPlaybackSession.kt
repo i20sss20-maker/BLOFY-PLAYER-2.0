@@ -49,6 +49,8 @@ class BlofyPlaybackSession(
     private var liveStallStartedAtMs = 0L
     private var lastLiveStallRecoveryAtMs = 0L
     private var liveStallRecoveries = 0
+    private var liveStallTerminalReported = false
+    private var liveWindowRecoveryAttempted = false
     private var noFirstFrameRecoveries = 0
     // HTTP 200 live relays can close cleanly after ~1 minute; this reaches
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
@@ -56,14 +58,6 @@ class BlofyPlaybackSession(
     private var liveEndRecoveryPending = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
-    private fun prepareAt(item: MediaItem, positionMs: Long) {
-        if (!contentKind.isLiveContent() && positionMs > 0L) {
-            player.setMediaItem(item, positionMs)
-        } else {
-            player.setMediaItem(item)
-        }
-        player.prepare()
-    }
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
     private val appContext = context.applicationContext
@@ -107,12 +101,10 @@ class BlofyPlaybackSession(
                             val generation = liveRecoveryGeneration
                             val item = currentMediaItem
                             retryHandler.postDelayed({
-                                if (!closing && generation == liveRecoveryGeneration) {
-                                    // Always release the pending flag for this generation, even
-                                    // when the viewer paused during backoff.
+                                if (!closing && generation == liveRecoveryGeneration &&
+                                    currentMediaItem == item && playWhenReady) {
                                     liveEndRecoveryPending = false
-                                    if (currentMediaItem == item && playWhenReady &&
-                                        player.playbackState == Player.STATE_ENDED) retrySameUrl()
+                                    retrySameUrl()
                                 }
                             }, plan.delayMs)
                         }
@@ -165,6 +157,23 @@ class BlofyPlaybackSession(
                         metric = updated
                         PlaybackDiagnosticsUploader.enqueue(appContext, updated)
                     }
+                    if (contentKind.isLiveContent() &&
+                        error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                        !liveWindowRecoveryAttempted && playWhenReady) {
+                        liveWindowRecoveryAttempted = true
+                        val generation = liveRecoveryGeneration
+                        val item = currentMediaItem
+                        retryHandler.post {
+                            if (!closing && generation == liveRecoveryGeneration &&
+                                player.currentMediaItem == item && player.playWhenReady) {
+                                resetLiveStallTimer(keepPosition = false)
+                                playStartedAtMs = SystemClock.elapsedRealtime()
+                                player.seekToDefaultPosition()
+                                player.prepare()
+                            }
+                        }
+                        return
+                    }
                     if (!contentKind.isLiveContent() &&
                         !ultraHdCompatibilityFallbackAttempted &&
                         PlaybackFailureDetails.isUltraHdDecoderFailure(error, videoFormat)
@@ -176,7 +185,9 @@ class BlofyPlaybackSession(
                             .build()
                         automaticRetries = MAX_AUTOMATIC_RETRIES
                         val generation = liveRecoveryGeneration
-                        retryHandler.post { if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl() }
+                        retryHandler.post {
+                            if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl()
+                        }
                         return
                     }
                     val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
@@ -196,10 +207,8 @@ class BlofyPlaybackSession(
                     if (automaticRetries < MAX_AUTOMATIC_RETRIES && delay != null) {
                         automaticRetries++
                         val generation = liveRecoveryGeneration
-                        val failedItem = currentMediaItem
                         retryHandler.postDelayed({
-                            if (!closing && generation == liveRecoveryGeneration &&
-                                player.currentMediaItem == failedItem && player.playWhenReady) retrySameUrl()
+                            if (!closing && generation == liveRecoveryGeneration && player.playWhenReady) retrySameUrl()
                         }, delay)
                     } else if (failedUrl.isNotBlank()) {
                         val generation = liveRecoveryGeneration
@@ -249,6 +258,8 @@ class BlofyPlaybackSession(
         alternateLiveFormatAttempted = false
         ultraHdCompatibilityFallbackAttempted = false
         liveStallRecoveries = 0
+        liveStallTerminalReported = false
+        liveWindowRecoveryAttempted = false
         noFirstFrameRecoveries = 0
         lastLiveStallRecoveryAtMs = 0L
         resetLiveStallTimer(keepPosition = false)
@@ -259,7 +270,9 @@ class BlofyPlaybackSession(
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric = PlaybackDiagnostics.begin(profile.providerKey, contentKind, preferredUrl)
         val item = mediaItem(preferredUrl)
-        prepareAt(item, resumeMs)
+        player.setMediaItem(item)
+        player.prepare()
+        if (!contentKind.isLiveContent() && resumeMs > 0L) player.seekTo(resumeMs)
         player.playWhenReady = true
         if (contentKind.isLiveContent()) retryHandler.postDelayed(liveStallWatchdog, LIVE_STALL_WATCHDOG_INTERVAL_MS)
     }
@@ -276,9 +289,12 @@ class BlofyPlaybackSession(
         seekRecoveryGeneration++
         resetLiveStallTimer(keepPosition = false)
         playStartedAtMs = SystemClock.elapsedRealtime()
+        liveStallTerminalReported = false
         metric?.let { metric = PlaybackDiagnostics.recovered(it) }
         player.stop()
-        prepareAt(item, position)
+        player.setMediaItem(item)
+        player.prepare()
+        if (!contentKind.isLiveContent() && position > 0L) player.seekTo(position)
         player.playWhenReady = true
     }
 
@@ -360,6 +376,15 @@ class BlofyPlaybackSession(
         val stalledForMs = now - liveStallStartedAtMs
         val recoveryCooldownPassed = now - lastLiveStallRecoveryAtMs >= LIVE_STALL_RECOVERY_COOLDOWN_MS
         if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS &&
+            liveStallRecoveries >= MAX_LIVE_STALL_RECOVERIES_PER_ITEM &&
+            !liveStallTerminalReported
+        ) {
+            liveStallTerminalReported = true
+            val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+            if (failedUrl.isNotBlank()) onTerminalError?.invoke(failedUrl)
+            return
+        }
+        if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS &&
             recoveryCooldownPassed &&
             liveStallRecoveries < MAX_LIVE_STALL_RECOVERIES_PER_ITEM
         ) {
@@ -399,19 +424,17 @@ class BlofyPlaybackSession(
         metric = PlaybackDiagnostics.recovered(
             PlaybackDiagnostics.begin(profile.providerKey, contentKind, url)
         )
-        val resumeMs = if (contentKind.isLiveContent()) 0L else player.currentPosition.coerceAtLeast(0L)
-        seekRecoveryGeneration++
-        player.stop()
-        prepareAt(mediaItem(url), resumeMs)
-        player.playWhenReady = true
+        prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent())
     }
 
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
         .setUri(url)
         .apply {
-            if (contentKind.isLiveContent()) {
+            if (BuildConfig.CODE_ONLY_LOGIN && contentKind.isLiveContent()) {
+                // Do not speed up or slow down live audio to catch up. Keep the
+                // provider's default live offset and recover an expired window explicitly.
                 setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
-                    .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+                    .setMinPlaybackSpeed(1.0f).setMaxPlaybackSpeed(1.0f).build())
             }
             if (PlaybackMediaTypePolicy.shouldHintHls(contentKind, profile.liveFormat, url)) {
                 setMimeType(MimeTypes.APPLICATION_M3U8)

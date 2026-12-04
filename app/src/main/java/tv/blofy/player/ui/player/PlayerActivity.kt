@@ -305,7 +305,7 @@ open class PlayerActivity : ContentAccessActivity() {
                 kind != KIND_LIVE &&
                 session.usedUltraHdCompatibilityFallback()
             ) {
-                // STREAM VOD uses a session-bound loopback bridge, never a bearer in VLC.
+                // STREAM native fallback uses a session-bound loopback relay, never a raw bearer.
                 launchVlcCompatibilityFallback(failedUrl)
             } else {
                 val cause = session.player.playerError?.let(StreamConnectionDiagnostics::classify)
@@ -368,7 +368,7 @@ open class PlayerActivity : ContentAccessActivity() {
     // Diagnostic only: never retry a working video session just because
     // audio is missing, and never include the Xtream URL or code in logs.
     private fun reportStreamAudioHealth() {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             arabicAudioSession?.isActive == true) return
         val status = StreamAudioHealth.inspect(
             session.player.currentTracks,
@@ -1605,6 +1605,8 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun showTrackDialog(trackType: Int) {
+        if (sessionReleased || isFinishing || isDestroyed) return
+        val mediaItem = session.player.currentMediaItem
         val groups = session.player.currentTracks.groups.filter {
             it.type == trackType && it.length > 0
         }
@@ -1624,7 +1626,7 @@ open class PlayerActivity : ContentAccessActivity() {
         val isText = trackType == C.TRACK_TYPE_TEXT
         val isAudio = trackType == C.TRACK_TYPE_AUDIO
         val englishStreamUi = BuildConfig.CODE_ONLY_LOGIN && !streamUiLanguage().startsWith("ar", ignoreCase = true)
-        val allowArabicSidecar = isAudio && BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE
+        val allowArabicSidecar = isAudio && ownsBlofyAudio() && kind == KIND_LIVE
         val labels = buildList {
             if (isText && entries.isNotEmpty()) add(if (englishStreamUi) "Subtitles off" else "إيقاف الترجمة")
             if (isAudio && entries.isNotEmpty()) add(if (englishStreamUi) "Automatic audio" else "الصوت التلقائي")
@@ -1634,7 +1636,7 @@ open class PlayerActivity : ContentAccessActivity() {
             val dialog = AlertDialog.Builder(this)
                 .setMessage(
                     if (isText) {
-                        if (englishStreamUi) "No subtitles available" else "لا توجد ترجمات متاحة"
+                        if (englishStreamUi) "No supported source subtitles detected yet" else "لم تظهر مسارات ترجمة مدعومة من المصدر حتى الآن"
                     } else if (BuildConfig.CODE_ONLY_LOGIN) {
                         if (englishStreamUi) "No additional audio available"
                         else "لا توجد أصوات إضافية متاحة"
@@ -1643,6 +1645,11 @@ open class PlayerActivity : ContentAccessActivity() {
                     }
                 )
                 .setPositiveButton(if (englishStreamUi) "OK" else "حسنًا", null)
+            if (isText) {
+                dialog.setNeutralButton(if (englishStreamUi) "Check again" else "إعادة الفحص") { _, _ ->
+                    if (!sessionReleased && session.player.currentMediaItem == mediaItem) showTrackDialog(trackType)
+                }
+            }
             // A channel with zero supported embedded audio still permits
             // curated Arabic sidecar audio from the BLOFY server.
             if (allowArabicSidecar) {
@@ -1663,13 +1670,31 @@ open class PlayerActivity : ContentAccessActivity() {
                 }
             )
             .setItems(labels.toTypedArray()) { dialog, which ->
+                if (sessionReleased || isFinishing || isDestroyed || session.player.currentMediaItem != mediaItem) {
+                    dialog.dismiss()
+                    return@setItems
+                }
+                val choice = AudioTrackChoicePolicy.choice(isAudio, isText, which, entries.size)
+                if (choice == AudioTrackChoicePolicy.Choice.TRACK) {
+                    val index = AudioTrackChoicePolicy.trackIndex(isAudio, isText, which, entries.size) ?: return@setItems
+                    val selected = entries[index]
+                    val stillAvailable = session.player.currentTracks.groups.any { group ->
+                        group.type == trackType && group.mediaTrackGroup == selected.group.mediaTrackGroup &&
+                            selected.index in 0 until group.length && group.isTrackSupported(selected.index)
+                    }
+                    if (!stillAvailable) {
+                        dialog.dismiss()
+                        showTrackDialog(trackType)
+                        return@setItems
+                    }
+                }
                 if (isText) subtitlePolicy.manual = true
                 // Selecting embedded/original audio deactivates Arabic sidecar.
                 if (isAudio) {
                     arabicAudioSession?.stop()
                     arabicAudioSession = null
                 }
-                when (AudioTrackChoicePolicy.choice(isAudio, isText, which, entries.size)) {
+                when (choice) {
                     AudioTrackChoicePolicy.Choice.OFF -> {
                         session.player.trackSelectionParameters = session.player.trackSelectionParameters
                             .buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
@@ -1720,8 +1745,11 @@ open class PlayerActivity : ContentAccessActivity() {
      * no customer file import, Xtream host entry or separate admin page.
      * The server returns safe names and first-party media IDs only.
      */
+    private fun ownsBlofyAudio(): Boolean = BuildConfig.CODE_ONLY_LOGIN &&
+        providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId
+
     private fun showArabicAudioMenu(chooseAnother: Boolean = false) {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             currentStreamId.isBlank()) return
         val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
         if (arabicAudioSession?.isActive == true && !chooseAnother) {
@@ -1772,7 +1800,7 @@ open class PlayerActivity : ContentAccessActivity() {
      * stays attached, and the sidecar uses the protected existing session.
      */
     internal suspend fun inlineArabicAudioTracks(): StreamArabicAudioCatalog.Lookup? {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             isFinishing || currentStreamId.isBlank()) return null
         val channel = currentStreamId
         val response = StreamArabicAudioCatalog.lookup(applicationContext, channel)
@@ -1812,7 +1840,7 @@ open class PlayerActivity : ContentAccessActivity() {
         choice: StreamArabicAudioCatalog.Track,
         onPlaybackState: (Boolean) -> Unit
     ): Boolean {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!ownsBlofyAudio() || kind != KIND_LIVE || sessionReleased ||
             isFinishing || isDestroyed ||
             !StreamArabicAudioCatalog.trustedAudioUrl(choice.playbackUrl)) return false
         activateArabicTrack(choice,
@@ -1878,7 +1906,7 @@ open class PlayerActivity : ContentAccessActivity() {
         showControls: Boolean = true,
         onPlaybackState: ((Boolean) -> Unit)? = null
     ) {
-        if (!BuildConfig.CODE_ONLY_LOGIN || sessionReleased || kind != KIND_LIVE ||
+        if (!ownsBlofyAudio() || sessionReleased || kind != KIND_LIVE ||
             !StreamArabicAudioCatalog.trustedAudioUrl(choice.playbackUrl)) return
         val controller = StreamArabicAudioSession(
             this, session.player, profileFromIntent(),

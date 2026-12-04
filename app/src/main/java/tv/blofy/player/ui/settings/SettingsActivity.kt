@@ -184,11 +184,18 @@ class SettingsActivity : AppCompatActivity() {
         }.apply { tag = "stream_language_picker" })
 
         addSection(page, copy("اشتراكي والمكتبة", "Subscription & library"))
+        addCard(actionCard(copy("تبديل الاشتراك", "Switch subscription"),
+            copy("الكود أو Xtream", "Code or Xtream")) {
+            startActivity(Intent(this, CodeOnlyLoginActivity::class.java)
+                .putExtra("choose_source", true))
+        })
         addCard(actionCard(copy("اشتراكي", "My subscription"),
             copy("حالة الكود وتاريخ انتهاء الاشتراك", "Status and subscription expiry")) { showStreamSubscription() })
-        addCard(actionCard("BLOFY CONNECT",
-            copy("ربط اشتراك خارجي دون تغيير اشتراك BLOFY", "Connect an external subscription without changing BLOFY")) {
-            startActivity(Intent(this, tv.blofy.player.ui.login.ExternalStreamConnectActivity::class.java))
+        // Preserve access to encrypted profiles created in the private CONNECT candidates.
+        addCard(actionCard(copy("الحسابات الخارجية المحفوظة", "Saved external accounts"),
+            copy("إدارة حسابات CONNECT المحفوظة", "Manage saved CONNECT profiles")) {
+            startActivity(Intent(this, tv.blofy.player.ui.login.ExternalStreamConnectActivity::class.java)
+                .putExtra(tv.blofy.player.ui.login.ExternalStreamConnectActivity.EXTRA_ENTRY_MODE, "saved"))
         })
         refreshCard = actionCard(copy("تحديث المحتوى", "Refresh content"),
             copy("تحديث تلقائي في الخلفية • اضغط للفحص الآن",
@@ -261,6 +268,27 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton(copy("تسجيل الخروج", "Sign out")) { _, _ ->
                 // Keep installationKey intact: a redeemed code can be rebound to its
                 // original installation; removing it would incorrectly create a new device.
+                val external = tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(applicationContext)
+                if (external != null) {
+                    lifecycleScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val dao = BlofyDatabase.get(applicationContext).dao()
+                                if (dao.activeProviderId() == external) dao.deactivateProvider(external)
+                                tv.blofy.player.core.identity.StreamSourceSelection.clear(applicationContext)
+                                StartupEntryState.clear(applicationContext)
+                            }
+                            startActivity(Intent(this@SettingsActivity, CodeOnlyLoginActivity::class.java)
+                                .putExtra("choose_source", true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            finish()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            android.widget.Toast.makeText(this@SettingsActivity, copy("تعذر تسجيل الخروج", "Could not sign out"), android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return@setPositiveButton
+                }
                 try {
                     // Invalidate only local readiness markers, not the installation binding.
                     // Otherwise a different redeemed code might re-open the previous code's
@@ -583,6 +611,13 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showStreamSubscription() {
+        if (tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(applicationContext) != null) {
+            AlertDialog.Builder(this)
+                .setTitle(copy("اشتراك خارجي", "External subscription"))
+                .setMessage(copy("حالة الاشتراك وتاريخ انتهائه لدى المزود الخارجي.", "Subscription status and expiry are managed by the external provider."))
+                .setPositiveButton(copy("حسنًا", "OK"), null).show()
+            return
+        }
         val token = StreamCodeSession.token(applicationContext)
         if (token == null) {
             AlertDialog.Builder(this)
@@ -726,6 +761,15 @@ class SettingsActivity : AppCompatActivity() {
                 "Finish the first playlist setup, then refresh content here."
             )
             updateSyncStatus()
+            return
+        }
+        if (BuildConfig.CODE_ONLY_LOGIN && active.id != StreamCodeSession.providerId) {
+            // External catalogs have no BLOFY delta endpoint. Reuse the staged source
+            // importer; it retains the previous committed catalog on a failed refresh.
+            startActivity(Intent(this, tv.blofy.player.ui.login.CatalogLoadingActivity::class.java)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_PROVIDER_ID, active.id)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_FORCE_REFRESH, true))
+            finish()
             return
         }
         if (BuildConfig.CODE_ONLY_LOGIN) {

@@ -44,4 +44,49 @@ class PlaybackRecoveryPolicyTest {
         assertEquals(65_000L to 1,PlaybackRecoveryPolicy.failureWindowCount(65_000,5000,4))
         assertEquals(42L to 1,PlaybackRecoveryPolicy.failureWindowCount(42,5000,4))
     }
+
+    @Test fun previewIntentRejectsDelayedSelectionAfterNewFocusAndCategoryChange() {
+        val intent = tv.blofy.player.ui.browser.PreviewIntent()
+        intent.resume()
+        val initial = intent.snapshot()
+        val first = intent.invalidate()
+        val latest = intent.invalidate()
+        assertFalse(intent.accepts(initial))
+        assertFalse(intent.accepts(first))
+        assertTrue(intent.accepts(latest))
+        intent.invalidate()
+        assertFalse(intent.accepts(latest))
+    }
+
+    @Test fun previewIntentRejectsOldRequestsAfterPauseAndResume() {
+        val intent = tv.blofy.player.ui.browser.PreviewIntent()
+        assertFalse(intent.accepts(intent.snapshot()))
+        intent.resume()
+        val pending = intent.invalidate()
+        intent.pause()
+        assertFalse(intent.accepts(pending))
+        assertFalse(intent.accepts(intent.snapshot()))
+        intent.resume()
+        assertFalse(intent.accepts(pending))
+        assertTrue(intent.accepts(intent.snapshot()))
+    }
+
+    @Test fun sourceSelectionNeverTreatsCodeAsExternal() {
+        val selection = tv.blofy.player.core.identity.StreamSourceSelection
+        assertNull(selection.externalId(null, "code"))
+        assertNull(selection.externalId("", "code"))
+        assertNull(selection.externalId("code", "code"))
+        assertEquals("external", selection.externalId("external", "code"))
+    }
+
+    @Test fun explicitHlsVodDoesNotDependOnLiveFormatPreference() {
+        val ts = tv.blofy.player.core.provider.LiveFormat.TS
+        val hls = tv.blofy.player.core.provider.LiveFormat.HLS
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("movie", ts, "https://source.example/movie/index.m3u8?token=fixture"))
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("episode", ts, "https://source.example/series/index.M3U8"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("movie", hls, "https://source.example/movie/7.mp4"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("movie", hls, "https://source.example/movie/7"))
+        assertFalse(PlaybackMediaTypePolicy.shouldHintHls("live", hls, "https://source.example/live/7.ts"))
+        assertTrue(PlaybackMediaTypePolicy.shouldHintHls("live", hls, "https://source.example/live/7"))
+    }
 }

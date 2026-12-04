@@ -27,6 +27,7 @@ object ContentUrlResolver {
     fun liveRoute(provider: ProviderEntity, profile: ProviderProfile, stream: StreamEntity): LiveRoute {
         recentRoutes[provider.id] = RouteContext(provider, profile)
         if (codeEdition(provider)) return LiveRoute(codeMedia("live",stream.remoteId,"ts"),null)
+        if (m3uProvider(provider)) return LiveRoute(requireM3uUrl(stream.directSource), null)
         val primary = primaryDirectSource(provider.baseUrl, stream.directSource) ?: canonicalLive(provider, profile, stream)
         val fallback = liveFallbackForPrimary(provider, profile, stream, primary)
         return LiveRoute(primary, fallback, recoveryUrls(provider, profile, stream).filterNot { it == primary })
@@ -34,6 +35,7 @@ object ContentUrlResolver {
 
     /** Ordered routes for one item. Preserve signed paths/queries; never invent a CDN path. */
     fun recoveryUrls(provider: ProviderEntity, profile: ProviderProfile, stream: StreamEntity): List<String> {
+        if (m3uProvider(provider)) return listOfNotNull(stream.directSource.safeContextFreeFallback())
         if (codeEdition(provider)) return listOfNotNull(when (stream.kind) {
             "live" -> codeMedia("live",stream.remoteId,"ts")
             "movie" -> codeMedia("movie",stream.remoteId,stream.extension?:"mp4")
@@ -53,7 +55,8 @@ object ContentUrlResolver {
     }
 
     fun recoveryUrls(provider: ProviderEntity, episode: EpisodeEntity): List<String> =
-        if (codeEdition(provider)) listOf(codeMedia("series",episode.remoteId,episode.extension))
+        if (m3uProvider(provider)) listOfNotNull(episode.directSource.safeContextFreeFallback())
+        else if (codeEdition(provider)) listOf(codeMedia("series",episode.remoteId,episode.extension))
         else listOfNotNull(
         primaryDirectSource(provider.baseUrl, episode.directSource),
         ProviderHostResolver.providerOriginFallback(provider.baseUrl, episode.directSource),
@@ -61,17 +64,24 @@ object ContentUrlResolver {
     ).distinct()
 
     fun recoveryUrls(stream: StreamEntity): List<String> {
-        if (BuildConfig.CODE_ONLY_LOGIN) return listOf(codeMedia(
-            if (stream.kind=="live") "live" else "movie",stream.remoteId,
-            if (stream.kind=="live") "ts" else stream.extension?:"mp4"))
-        val context = recentRoutes[stream.providerId] ?: return listOfNotNull(stream.directSource.safeContextFreeFallback())
+        val context = recentRoutes[stream.providerId]
+        if (context == null) {
+            if (BuildConfig.CODE_ONLY_LOGIN && stream.providerId == StreamCodeSession.providerId)
+                return listOf(codeMedia(if (stream.kind=="live") "live" else "movie",stream.remoteId,
+                    if (stream.kind=="live") "ts" else stream.extension?:"mp4"))
+            return listOfNotNull(stream.directSource.safeContextFreeFallback())
+        }
         val profile = context.liveProfile ?: ProviderProfile(providerKey = context.provider.id)
         return recoveryUrls(context.provider, profile, stream)
     }
 
     fun recoveryUrls(episode: EpisodeEntity): List<String> {
-        if (BuildConfig.CODE_ONLY_LOGIN) return listOf(codeMedia("series",episode.remoteId,episode.extension))
-        val context = recentRoutes[episode.providerId] ?: return listOfNotNull(episode.directSource.safeContextFreeFallback())
+        val context = recentRoutes[episode.providerId]
+        if (context == null) {
+            if (BuildConfig.CODE_ONLY_LOGIN && episode.providerId == StreamCodeSession.providerId)
+                return listOf(codeMedia("series",episode.remoteId,episode.extension))
+            return listOfNotNull(episode.directSource.safeContextFreeFallback())
+        }
         return recoveryUrls(context.provider, episode)
     }
 
@@ -80,12 +90,14 @@ object ContentUrlResolver {
 
     fun movie(provider: ProviderEntity, stream: StreamEntity): String {
         recentRoutes[provider.id] = RouteContext(provider, recentRoutes[provider.id]?.liveProfile)
+        if (m3uProvider(provider)) return requireM3uUrl(stream.directSource)
         if (codeEdition(provider)) return codeMedia("movie",stream.remoteId,stream.extension?:"mp4")
         return primaryDirectSource(provider.baseUrl, stream.directSource) ?: canonicalMovie(provider, stream)
     }
 
     fun episode(provider: ProviderEntity, episode: EpisodeEntity): String {
         recentRoutes[provider.id] = RouteContext(provider, recentRoutes[provider.id]?.liveProfile)
+        if (m3uProvider(provider)) return requireM3uUrl(episode.directSource)
         if (codeEdition(provider)) return codeMedia("series",episode.remoteId,episode.extension)
         return primaryDirectSource(provider.baseUrl, episode.directSource) ?: canonicalEpisode(provider, episode)
     }
@@ -97,7 +109,7 @@ object ContentUrlResolver {
      * route is not applicable, fall back to the canonical Xtream URL.
      */
     fun liveFallback(provider: ProviderEntity, profile: ProviderProfile, stream: StreamEntity): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
+        if (codeEdition(provider) || m3uProvider(provider)) return null
         recentRoutes[provider.id] = RouteContext(provider, profile)
         val primary = primaryDirectSource(provider.baseUrl, stream.directSource) ?: canonicalLive(provider, profile, stream)
         return liveFallbackForPrimary(provider, profile, stream, primary)
@@ -109,7 +121,7 @@ object ContentUrlResolver {
         stream: StreamEntity,
         primary: String,
     ): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
+        if (codeEdition(provider) || m3uProvider(provider)) return null
         val source = stream.directSource
         if (source.validHttpUrl() == null) return null
         val canonical = canonicalLive(provider, profile, stream).takeUnless { it == primary }
@@ -119,7 +131,7 @@ object ContentUrlResolver {
     }
 
     fun movieFallback(provider: ProviderEntity, stream: StreamEntity): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
+        if (codeEdition(provider) || m3uProvider(provider)) return null
         val primary = primaryDirectSource(provider.baseUrl, stream.directSource) ?: return null
         val canonical = canonicalMovie(provider, stream).takeUnless { it == primary }
         if (canonical != null) return canonical
@@ -128,7 +140,7 @@ object ContentUrlResolver {
     }
 
     fun episodeFallback(provider: ProviderEntity, episode: EpisodeEntity): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
+        if (codeEdition(provider) || m3uProvider(provider)) return null
         val primary = primaryDirectSource(provider.baseUrl, episode.directSource) ?: return null
         val canonical = canonicalEpisode(provider, episode).takeUnless { it == primary }
         if (canonical != null) return canonical
@@ -137,18 +149,19 @@ object ContentUrlResolver {
     }
 
     fun directFallback(provider: ProviderEntity, stream: StreamEntity): String? =
-        if (BuildConfig.CODE_ONLY_LOGIN) null else when (stream.kind) {
+        if (codeEdition(provider) || m3uProvider(provider)) null else when (stream.kind) {
         "live" -> recentRoutes[provider.id]?.liveProfile?.let { liveFallback(provider, it, stream) }
         "movie" -> movieFallback(provider, stream)
         else -> null
     }
 
     fun directFallback(provider: ProviderEntity, episode: EpisodeEntity): String? =
-        if (BuildConfig.CODE_ONLY_LOGIN) null else episodeFallback(provider, episode)
+        if (codeEdition(provider) || m3uProvider(provider)) null else episodeFallback(provider, episode)
 
     fun directFallback(stream: StreamEntity): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
-        val route = recentRoutes[stream.providerId] ?: return stream.directSource.safeContextFreeFallback()
+        val route = recentRoutes[stream.providerId]
+        if (route == null) return if (BuildConfig.CODE_ONLY_LOGIN && stream.providerId == StreamCodeSession.providerId) null else stream.directSource.safeContextFreeFallback()
+        if (codeEdition(route.provider) || m3uProvider(route.provider)) return null
         val primary = primaryDirectSource(route.provider.baseUrl, stream.directSource) ?: return null
         val origin = ProviderHostResolver.providerOriginFallback(route.provider.baseUrl, stream.directSource)
             ?.takeUnless { it == primary }
@@ -163,8 +176,9 @@ object ContentUrlResolver {
     }
 
     fun directFallback(episode: EpisodeEntity): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN) return null
-        val route = recentRoutes[episode.providerId] ?: return episode.directSource.safeContextFreeFallback()
+        val route = recentRoutes[episode.providerId]
+        if (route == null) return if (BuildConfig.CODE_ONLY_LOGIN && episode.providerId == StreamCodeSession.providerId) null else episode.directSource.safeContextFreeFallback()
+        if (codeEdition(route.provider) || m3uProvider(route.provider)) return null
         val primary = primaryDirectSource(route.provider.baseUrl, episode.directSource) ?: return null
         val origin = ProviderHostResolver.providerOriginFallback(route.provider.baseUrl, episode.directSource)
             ?.takeUnless { it == primary }
@@ -172,7 +186,8 @@ object ContentUrlResolver {
     }
 
     fun alternateLiveFormat(url: String, profile: ProviderProfile): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN || profile.providerKind != ProviderKind.XTREAM) return null
+        if (profile.providerKind != ProviderKind.XTREAM) return null
+        // BLOFY code media paths do not match the Xtream /live/user/pass/id shape below.
 
         val suffixStart = listOf(url.indexOf('?'), url.indexOf('#'))
             .filter { it >= 0 }
@@ -188,8 +203,14 @@ object ContentUrlResolver {
         return alternatePath + suffix
     }
 
+    private fun m3uProvider(provider: ProviderEntity) = provider.providerType.equals("m3u", true)
+
+    private fun requireM3uUrl(value: String?): String =
+        requireNotNull(value.safeContextFreeFallback()) { "Invalid M3U media URL" }
+
     private fun codeEdition(provider: ProviderEntity) =
-        BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST
+        BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST &&
+            provider.username.isEmpty() && provider.password.isEmpty()
 
     private fun codeMedia(kind:String,id:String,extension:String):String {
         require(id.matches(Regex("[0-9]{1,15}"))) { "Invalid stream ID" }

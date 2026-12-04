@@ -65,8 +65,10 @@ class SplashActivity : AppCompatActivity() {
                 // Warm start uses only two local SharedPreferences flags, no Room
                 // queries, server fetch or backend sorting. Home asynchronously
                 // revalidates the bearer; invalid/expired sessions still redirect.
-                if (StreamCodeSession.isClaimed(this@SplashActivity) &&
-                    CatalogSyncState.isReady(this@SplashActivity, StreamCodeSession.providerId))
+                val external = tv.blofy.player.core.identity.StreamSourceSelection.selectedExternal(this@SplashActivity)
+                if ((external != null && CatalogSyncState.isReady(this@SplashActivity, external)) ||
+                    (external == null && StreamCodeSession.isClaimed(this@SplashActivity) &&
+                    CatalogSyncState.isReady(this@SplashActivity, StreamCodeSession.providerId)))
                     HomeActivity::class.java else CodeOnlyLoginActivity::class.java
             } else if (StartupEntryState.shouldOpenHome(this@SplashActivity)) {
                 HomeActivity::class.java

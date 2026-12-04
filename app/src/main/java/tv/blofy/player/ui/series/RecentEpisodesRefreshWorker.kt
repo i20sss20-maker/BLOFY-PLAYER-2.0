@@ -41,6 +41,7 @@ class RecentEpisodesRefreshWorker(appContext: Context, params: WorkerParameters)
         val activeId = dao.activeProviderId()
         if (activeId != providerId) return Result.success()
         val provider = dao.provider(providerId) ?: return Result.success()
+        if (!provider.providerType.equals("xtream", true)) return Result.success()
         val recentlyWatched = dao.recentWatchStates(providerId, 50)
         val seriesIds = linkedSetOf<String>()
         for (item in recentlyWatched) {

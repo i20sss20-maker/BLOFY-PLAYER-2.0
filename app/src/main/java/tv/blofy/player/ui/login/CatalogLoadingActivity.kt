@@ -179,7 +179,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         // STREAM always enters from the saved server catalogue immediately.
                         if (!BuildConfig.CODE_ONLY_LOGIN) awaitEntryReadyCache(providerId)
                         openHome(providerId)
-                    } else if (BuildConfig.CODE_ONLY_LOGIN && forceRefresh && hasCachedCatalog) {
+                    } else if (BuildConfig.CODE_ONLY_LOGIN && providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId && forceRefresh && hasCachedCatalog) {
                         // STREAM 56 refresh from Settings uses the same login
                         // loader UI, but NOT the obsolete 95% full-catalog Room
                         // replacement. Server-side delta pages commit quietly.
@@ -462,7 +462,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 !CatalogSyncState.isReady(applicationContext, providerId) || !dao.hasStreamsForProvider(providerId)
             }
         }
-        val pendingSource = if (firstLoad) null else withContext(Dispatchers.IO) {
+        val pendingSource = if (firstLoad || BuildConfig.CODE_ONLY_LOGIN) null else withContext(Dispatchers.IO) {
             PortalPlaylistClient.pendingSource(applicationContext, dao, providerId)
         }
         val source = pendingSource ?: target
@@ -679,6 +679,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
         progressPulseJob?.cancel()
         withContext(Dispatchers.IO) {
             BlofyDatabase.get(applicationContext).dao().activateExistingProvider(providerId)
+            if (BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.core.identity.StreamSourceSelection.rememberCommitted(applicationContext, providerId)
         }
         // The durable worker owns deep metadata/episode/artwork enrichment. It survives process
         // death and resumes from a disk checkpoint without blocking entry into Home.
