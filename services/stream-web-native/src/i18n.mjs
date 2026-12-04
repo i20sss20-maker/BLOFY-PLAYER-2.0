@@ -1,6 +1,9 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+"المصدر لا يرسل حجمًا موثوقًا للملف": "Source does not provide a verifiable file size",
+"انقطع الملف قبل اكتماله": "File transfer ended before completion",
+"تعذر التحميل من المصدر • HTTP ": "Source download failed • HTTP ",
   "رجوع للرئيسية": "Back to home",
 "دقيقة": "min",
 "المواسم والحلقات": "Seasons and episodes",
