@@ -22,3 +22,25 @@ export function attachmentFilename(kind,id,ext){
  if(!path)throw Error('invalid_download_asset');
  return 'BLOFY-STREAM-'+kind+'-'+id+'.'+ext;
 }
+
+// Resume only an open-ended byte range with a strong representation validator.
+// Never append bytes from a different or unverified representation.
+export function strongDownloadTag(value){
+ return typeof value==='string'&&/^"[A-Za-z0-9_.:-]{1,128}"$/.test(value)?value:null;
+}
+export function parseDownloadResume(range,ifRange){
+ if(range===null||range===undefined)return {ok:true,offset:0,tag:null};
+ const m=/^bytes=([1-9][0-9]{0,14})-$/.exec(String(range));
+ const tag=strongDownloadTag(ifRange);
+ if(!m||!tag)return {ok:false};
+ const offset=Number(m[1]);
+ return Number.isSafeInteger(offset)?{ok:true,offset,tag}:{ok:false};
+}
+export function verifiedDownloadResume(status,mime,range,length,tag,resume){
+ if(!resume||!resume.ok||!resume.offset||status!==206||strongDownloadTag(tag)!==resume.tag)return false;
+ if(!downloadableResponse(200,mime))return false;
+ const m=/^bytes ([1-9][0-9]{0,14})-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(String(range||''));
+ if(!m||!/^[1-9][0-9]{0,14}$/.test(String(length||'')))return false;
+ const start=Number(m[1]),end=Number(m[2]),total=Number(m[3]),size=Number(length);
+ return [start,end,total,size].every(Number.isSafeInteger)&&start===resume.offset&&end===total-1&&end>=start&&size===total-start;
+}
