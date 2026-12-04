@@ -117,7 +117,7 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
  const origin=apiOrigin(upstream),activationBase=apiOrigin(activationOrigin),activation=createActivationAdapter({origin:activationBase,key:sessionKey,origins:providerOrigins,connectEnabled});
  const mediaBase=apiOrigin(mediaOrigin);if(mediaBase&&!/^[a-f0-9]{64}$/i.test(mediaSecret))throw Error("Media worker key required");
  const activeDownloads=new Set();
- const auxiliary=activation?createAuxiliaryAdapter({activationOrigin:activationBase,aiOrigin:apiOrigin(aiOrigin),tokenFromCookie:activation.tokenFromCookie}):null;
+ const auxiliary=activation?createAuxiliaryAdapter({activationOrigin:activationBase,aiOrigin:apiOrigin(aiOrigin),tokenFromCookie:activation.tokenFromCookie,onDiagnostic:(area,reason,status)=>diagnostic(area,reason,status)}):null;
  const catalog=activation?createCatalogAdapter({origin:activationBase,tokenFromCookie:activation.tokenFromCookie}):null;
  const validate=async session=>{
   if(activation){try{return await activation.validateCookie(session);}catch{return null;}}
