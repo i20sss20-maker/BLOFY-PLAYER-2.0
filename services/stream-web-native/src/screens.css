@@ -30,10 +30,16 @@ html[dir=ltr] .hero:before{background:linear-gradient(to right,#090b10fa,#090b10
 .login-fields{display:grid;gap:11px;width:100%}
 .login-field{display:grid;gap:5px;text-align:start;min-width:0}
 .login-field-label{font-size:14px;color:var(--text-primary);font-weight:600}
-.login-fields .field{height:52px;border-radius:16px;background:#0a2633;padding:10px 14px}
-.login-fields .code{height:68px;text-align:center;font-size:24px;letter-spacing:.21em}
-.login-fields .field::placeholder{color:#8cb7bd}
+.login-fields .login-input{height:68px;min-height:68px;border-radius:16px;background:#09242e;border:1px solid #327f89;padding:10px 16px;text-align:center;font-size:20px;letter-spacing:normal;color:var(--text-primary)}
+.login-fields .login-input:focus{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:1px}
+.login-fields .login-input::placeholder{color:#aacbd0;font-size:15px;letter-spacing:normal}
+.login-fields .code{font-size:24px;letter-spacing:.21em}
+.login-field-label{text-align:center;font-size:15px}
+.login-fields .login-input[type=url]{font-size:16px}
+.login-fields .login-input[type=password]{letter-spacing:.12em}
 .login-panel>.login-submit{width:100%;margin-top:5px}
 .login-panel>.status{min-height:1.5em}
 @media(max-width:380px){.login-methods{gap:3px;padding:4px}.login-methods>.login-method{font-size:13px;padding-inline:3px}}
-@media(max-height:649px){.login-methods{margin:2px 0;padding:3px;gap:5px}.login-methods>.login-method{min-height:36px;font-size:13px}.login-fields{gap:6px}.login-field{gap:3px}.login-field-label{font-size:12px}.login-fields .field{height:40px;padding-block:5px}.login-fields .code{height:48px}.login-panel>.login-submit{margin-top:0}}
+@media(max-height:649px){.login-methods{margin:2px 0;padding:3px;gap:5px}.login-methods>.login-method{min-height:36px;font-size:13px}.login-fields{gap:6px}.login-field{gap:3px}.login-field-label{font-size:12px}.login-fields .login-input{height:48px;min-height:48px;padding-block:5px;font-size:16px}.login-fields .code{font-size:20px}.login-panel>.login-submit{margin-top:0}}
+
+@media(max-width:599px){.login-fields .login-input{font-size:16px}.login-fields .code{font-size:22px}.login-fields .login-input::placeholder{font-size:14px}}
