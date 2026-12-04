@@ -1,0 +1,43 @@
+// Fixed private worker route mapping. No browser-controlled hosts or credentials.
+export function workerRoute(url,method){
+ const p=url.pathname,params=url.searchParams;
+ const live=/^\/api\/hls\/live\/[1-9][0-9]{0,14}\/ts\/0\/sid-[a-f0-9]{32}\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
+ const vod=/^\/api\/vodfull\/(movie|series)\/[1-9][0-9]{0,14}\/(mkv|mp4|avi|mov|ts)\/[0-3]\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
+ if(!live&&!vod)return null;
+ const part=live?live[1]:vod[4];
+ if(method!==(part==="stop"?"POST":"GET"))throw Error("invalid_method");
+ const clean=new URLSearchParams();
+ if(live&&url.search)throw Error("invalid_query");
+ if(vod){
+  const duration=Number(vod[3]);if(duration<120||duration>21600)throw Error("invalid_duration");
+  const seen=new Set();for(const [key] of params){if(!["sid","at"].includes(key)||seen.has(key))throw Error("invalid_query");seen.add(key);}
+  const sid=params.get("sid");if(!/^[a-f0-9]{32}$/.test(sid||""))throw Error("invalid_sid");clean.set("sid",sid);
+  const at=params.get("at");
+  if(at!==null){if(part!=="index.m3u8"||!/^\d{1,5}$/.test(at)||Number(at)>duration-2)throw Error("invalid_position");clean.set("at",at);}
+ }
+ return {path:p.slice(4)+(clean.size?"?"+clean:""),part,live:!!live,sid:clean.get("sid")};
+}
+// Only accept relative media segments from this exact worker session.
+// This deliberately supports the existing single rendition MPEG-TS manifest,
+// not arbitrary master playlists, encryption keys, external URLs or init maps.
+export function safeManifest(text,route){
+ if(typeof text!=="string"||text.length>1024*1024||!text.startsWith("#EXTM3U"))throw Error("invalid_manifest");
+ const lines=text.split(/\r?\n/),out=[];
+ for(const line of lines){
+  const value=line.trim();
+  if(!value){out.push("");continue;}
+  if(value.startsWith("#")){
+   if(/URI\s*=|^#EXT-X-(?:STREAM-INF|MEDIA:|KEY:|SESSION-KEY|MAP:|I-FRAME-STREAM-INF|PART:|PRELOAD-HINT|RENDITION-REPORT|DEFINE)/i.test(value))throw Error("unsupported_manifest");
+   out.push(value);continue;
+  }
+  const m=/^(seg-[0-9]{6}\.ts)(?:\?sid=([a-f0-9]{32}))?$/.exec(value);
+  if(!m||route.live&&m[2]||!route.live&&m[2]&&m[2]!==route.sid)throw Error("invalid_segment");
+  out.push(m[1]+(route.live?"":"?sid="+route.sid));
+ }
+ return out.join("\n");
+}
+export function verifiedDownloadHeaders(status,headers){
+ const length=headers["content-length"],mime=String(headers["content-type"]||"").split(";")[0].trim().toLowerCase(),encoding=headers["content-encoding"];
+ if(status!==200||headers["content-range"]||! /^[1-9][0-9]{0,14}$/.test(length||"")||Number(length)>8*1024**3||encoding&&encoding!=="identity"||!(mime.startsWith("video/")||mime==="application/octet-stream"))return null;
+ return Number(length);
+}
