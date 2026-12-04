@@ -1716,40 +1716,50 @@ function searchNow(q,token){
  var old=S.searchRequests||[];S.searchRequests=[];
  for(var j=0;j<old.length;j++)try{old[j].abort()}catch(e){}
  var kinds=S.searchKind==='all'?['live','movie','series']:[S.searchKind],
- responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={};
+ responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={},failedOffsets=Object.create(null),generation=S.catalogGeneration||0,queryKey=aiTitleKey(q);
+ function current(){return token===S.searchToken&&S.route==='search'&&generation===(S.catalogGeneration||0)}
+ function label(k){return k==='movie'?'الأفلام':k==='series'?'المسلسلات':'القنوات'}
  // Keep only the current search results, not every result ever browsed.
  ['live','movie','series'].forEach(function(k){delete S.loaded[keyOf(k,'search')]});
  function draw(){
-  if(token!==S.searchToken||S.route!=='search')return;
+  if(!current())return;
   var output=document.getElementById('search-result'),status=document.getElementById('search-status');
   if(!output||!status)return;
   var count=0,html=kinds.map(function(kind){
    var cards=responses[kind];count+=cards.length;
-   return cards.map(function(item){return posterCard(item,kind)}).join('')+(more[kind]?'<button class="btn secondary search-more" data-search-more="'+kind+'">المزيد من '+(kind==='movie'?'الأفلام':kind==='series'?'المسلسلات':'القنوات')+'</button>':'')
+   return cards.map(function(item){return posterCard(item,kind)}).join('')+(more[kind]?'<button class="btn secondary search-more" data-search-more="'+kind+'">المزيد من '+label(kind)+'</button>':'')+(Object.prototype.hasOwnProperty.call(failedOffsets,kind)?'<button class="btn secondary search-more" data-search-retry="'+kind+'">إعادة البحث في '+label(kind)+'</button>':'')
   }).join('');
-  output.innerHTML=html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':'');
+  output.innerHTML=(count===0&&pending===0&&failed?'<div class="empty-state">تعذر البحث في بعض الأقسام، حاول مرة أخرى.</div>':'')+(html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':''));
   var buttons=output.querySelectorAll?output.querySelectorAll('[data-search-more]'):[];
-  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!offset)return;delete more[k];pending++;draw();load(k,offset)};
+  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!current()||!offset)return;delete more[k];pending++;draw();load(k,offset)};
+  var retries=output.querySelectorAll?output.querySelectorAll('[data-search-retry]'):[];
+  for(var j=0;j<retries.length;j++)retries[j].onclick=function(){
+   if(!current())return;
+   var k=this.getAttribute('data-search-retry');
+   if(!Object.prototype.hasOwnProperty.call(failedOffsets,k))return;
+   var offset=failedOffsets[k];delete failedOffsets[k];failed--;pending++;draw();load(k,offset)
+  };
   status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • تعذر البحث في بعض الأقسام':'')
  }
  function score(item){
-  var query=aiTitleKey(q),words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
+  var query=queryKey,words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
   names.forEach(function(name){if(name===query)best=Math.max(best,1000);else if(name.indexOf(query+' ')===0)best=Math.max(best,800);else if((' '+name+' ').indexOf(' '+query+' ')>=0)best=Math.max(best,650);else if(name.indexOf(query)>=0)best=Math.max(best,500);else if(words.every(function(w){return name.indexOf(w)>=0}))best=Math.max(best,300)});
   return best
  }
  function load(k,offset){
   var xhr=pageRequest(k,'all',offset,48,function(st,p){
-   if(token!==S.searchToken||S.route!=='search')return;
+   if(!current())return;
    pending--;
-   if(st===200&&p){
+   if(st===200&&p&&Array.isArray(p.items)){
     var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return true;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
-   }else failed++;
+   }else{failed++;failedOffsets[k]=offset}
    draw()
   },q);
   if(xhr)S.searchRequests.push(xhr)
  }
+ if(!queryKey){pending=0;draw();return}
  for(var i=0;i<kinds.length;i++)load(kinds[i],0)
 }
 function aiTitleKey(s){
