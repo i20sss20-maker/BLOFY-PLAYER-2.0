@@ -90,6 +90,36 @@ class CatalogSectionRetryTest {
         assertFalse(CatalogSectionRetry.canSplitCatalog(IllegalStateException("database write failed"), true))
     }
 
+    private fun codePage(items: List<Any?>, next: Any?, complete: Boolean): Map<String, Any?> =
+        mapOf("ok" to true, "kind" to "movie", "part" to "items", "revision" to 7.0,
+            "items" to items, "nextCursor" to next, "complete" to complete)
+
+    @Test fun codeRecoveryAcceptsOnlyBoundedAdvancingPages() {
+        val first = CodeCatalogPagePolicy.validate(codePage(listOf(mapOf("stream_id" to 11.0)), 12.0, false),
+            "movie", 7, 10)
+        assertEquals(12L, first.next)
+        assertEquals(1, first.rows.size)
+        val hidden = CodeCatalogPagePolicy.validate(codePage(emptyList(), 20.0, false), "movie", 7, 12)
+        assertTrue(hidden.rows.isEmpty())
+        assertEquals(20L, hidden.next)
+        assertTrue(CodeCatalogPagePolicy.validate(codePage(emptyList(), null, true), "movie", 7, 20).complete)
+    }
+
+    @Test fun codeRecoveryRejectsWrongRevisionDuplicateRowsAndCursorLoops() {
+        val invalid = listOf(
+            codePage(emptyList(), 10.0, false),
+            codePage(emptyList(), 11.0, true),
+            codePage(listOf(mapOf("stream_id" to 11), mapOf("stream_id" to 11)), 12, false),
+            codePage(listOf(mapOf("stream_id" to 13)), 12, false),
+            codePage(List(121) { mapOf("stream_id" to it + 11) }, 200, false),
+            codePage(emptyList(), null, true) + ("revision" to 8),
+            codePage(emptyList(), null, true) + ("kind" to "series")
+        )
+        invalid.forEach { page ->
+            assertTrue(runCatching { CodeCatalogPagePolicy.validate(page, "movie", 7, 10) }.isFailure)
+        }
+    }
+
     @Test fun onlyExhaustedSectionCanRecoverAndReportSuccess() = runBlocking {
         var fullAttempts = 0
         var fallbackCalls = 0
