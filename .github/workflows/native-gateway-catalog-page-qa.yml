@@ -8,13 +8,25 @@ on:
       - 'services/activation/src/xtream-native-catalog-page.mjs'
       - 'services/activation/src/xtream-gateway-hook.mjs'
       - 'services/activation/test/xtream-native-catalog-page.test.mjs'
+      - 'services/activation/test/xtream-native-catalog-postgres.test.mjs'
       - '.github/workflows/native-gateway-catalog-page-qa.yml'
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: catalog_qa
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      BLOFY_NATIVE_CATALOG_TEST_DB: postgresql://qa:fixture-only@127.0.0.1:5432/catalog_qa
     defaults:
       run:
         working-directory: services/activation
@@ -24,4 +36,5 @@ jobs:
         with:
           node-version: '22'
       - run: node --check src/xtream-gateway-hook.mjs && node --check src/xtream-native-catalog-page.mjs && node --check src/xtream-gateway-query.mjs
-      - run: node --test test/xtream-native-catalog-page.test.mjs test/xtream-catalog-low-memory-query.test.mjs
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: node --test test/xtream-native-catalog-page.test.mjs test/xtream-catalog-low-memory-query.test.mjs test/xtream-native-catalog-postgres.test.mjs
