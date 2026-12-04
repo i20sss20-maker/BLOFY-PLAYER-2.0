@@ -64,7 +64,7 @@ async function aiChat(view,signal){
 }
 function downloadButton(item){
  const b=button("تنزيل",()=>{if(!downloads?.supported){b.textContent="التخزين المحلي غير مدعوم";return;}try{downloadEntry(item);}catch{b.textContent="صيغة غير مدعومة للتنزيل";return;}void startDownload(item,b);});
- if(!downloads?.supported)b.disabled=true;
+ try{downloadEntry(item);if(!downloads?.supported)b.disabled=true;}catch{b.disabled=true;}
  return b;
 }
 async function startDownload(item,trigger){
@@ -123,7 +123,7 @@ function flushStop(){
 }
 function disposePlayer(restoreFocus=true){
  const p=player;player=null;
- if(p){p.saveProgress?.();p.controller.abort();p.commentary?.stop();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();p.root.remove();if(p.stop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
+ if(p){p.saveProgress?.();p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);p.root.remove();if(p.stop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
  return flushStop();
 }
 function closePlayer(){++playEpoch;void disposePlayer();}
@@ -193,7 +193,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  video.addEventListener("ended",()=>current.saveProgress(true));
  video.addEventListener("loadedmetadata",()=>{if(isLive||resumeApplied||!prefs?.autoResume||!saved?.position)return;resumeApplied=true;if(Number.isFinite(video.duration)&&saved.position<video.duration-10)try{video.currentTime=saved.position;}catch{}});
  const fail=text=>{if(alive()){current.terminal=true;current.commentary?.stop();try{current.hls?.stopLoad();}catch{}clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
- if(!released){fail("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية.");return;}
+ if(!released&&!offline){fail("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية.");return;}
  const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal)status.textContent="اضغط تشغيل للمتابعة";});};
  video.addEventListener("playing",()=>{if(!alive()||current.terminal)return;current.ready=true;status.textContent="";if(isLive)current.saveProgress();});
  video.addEventListener("error",()=>{if(alive()&&!current.terminal)status.textContent="تعذر تشغيل الوسائط • رمز "+(video.error?.code||"غير معروف")+(!isLive&&vodPath&&!compatible?" — جرّب HLS متوافق":"");});
