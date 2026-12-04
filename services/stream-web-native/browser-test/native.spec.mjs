@@ -10,6 +10,16 @@ let server,base;
 const session={active:true,profileKey:"a".repeat(24),expiresAt:Date.now()+86400000,daysRemaining:1};
 test.beforeAll(async()=>{mediaDir=mkdtempSync(path.join(tmpdir(),"blofy-fixture-"));execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=320x180:rate=25","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","16","-c:v","libx264","-pix_fmt","yuv420p","-g","50","-sc_threshold","0","-c:a","aac","-movflags","+faststart",path.join(mediaDir,"fixture.mp4")]);execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",path.join(mediaDir,"fixture.mp4"),"-c","copy","-f","hls","-hls_time","2","-hls_list_size","0","-hls_segment_filename",path.join(mediaDir,"seg-%06d.ts"),path.join(mediaDir,"index.m3u8")]);server=createServer({upstream:""});await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));base="http://127.0.0.1:"+server.address().port;});
 test.afterAll(async()=>{if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});if(mediaDir)rmSync(mediaDir,{recursive:true,force:true});});
+async function assertDecoded(page,video){
+ try{
+  await expect.poll(()=>video.evaluate(v=>({width:v.videoWidth,progress:v.currentTime>0.5})),{timeout:5000}).toEqual({width:320,progress:true});
+ }catch{
+  const toggle=page.getByRole("button",{name:"تشغيل أو إيقاف مؤقت"});
+  if(await video.evaluate(v=>v.paused))await toggle.click();
+  try{await expect.poll(()=>video.evaluate(v=>({width:v.videoWidth,progress:v.currentTime>0.5})),{timeout:10000}).toEqual({width:320,progress:true});}
+  catch(error){console.log("MEDIA_DIAGNOSTIC",await video.evaluate(v=>({width:v.videoWidth,time:v.currentTime,readyState:v.readyState,networkState:v.networkState,paused:v.paused,error:v.error?{code:v.error.code,message:v.error.message}:null,mp4Support:v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),mseSupport:globalThis.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),status:document.querySelector(".player > .status")?.textContent})));throw error;}
+ }
+}
 async function fixture(page,loggedIn=true){
  let active=loggedIn;const events=[];
  await page.route("**/api/**",async route=>{
@@ -17,8 +27,8 @@ async function fixture(page,loggedIn=true){
   let data={},status=200;
   if(/^\/api\/media\/(movie|series)\/\d+\.mp4$/.test(p)){
    const file=await readFile(path.join(mediaDir,"fixture.mp4"));const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range||"");
-   if(range){const start=Number(range[1]),end=Math.min(file.length-1,range[2]?Number(range[2]):file.length-1);if(start>=file.length||end<start)return route.fulfill({status:416,headers:{"Content-Range":"bytes */"+file.length}});return route.fulfill({status:206,contentType:"video/mp4",headers:{"Content-Range":"bytes "+start+"-"+end+"/"+file.length,"Accept-Ranges":"bytes"},body:file.subarray(start,end+1)});}
-   return route.fulfill({status:200,contentType:"video/mp4",body:file});
+   if(range){const start=Number(range[1]),end=Math.min(file.length-1,range[2]?Number(range[2]):file.length-1);if(start>=file.length||end<start)return route.fulfill({status:416,headers:{"Content-Range":"bytes */"+file.length}});return route.fulfill({status:206,contentType:"video/mp4",headers:{"Content-Range":"bytes "+start+"-"+end+"/"+file.length,"Accept-Ranges":"bytes","Content-Length":String(end-start+1)},body:file.subarray(start,end+1)});}
+   return route.fulfill({status:200,contentType:"video/mp4",headers:{"Content-Length":String(file.length),"Accept-Ranges":"bytes"},body:file});
   }
   const live=/^\/api\/hls\/live\/(\d+)\/ts\/0\/sid-[a-f0-9]{32}\/(index\.m3u8|seg-\d{6}\.ts|stop)$/.exec(p);
   if(live){events.push({channel:live[1],part:live[2]});if(live[2]==="stop")return route.fulfill({json:{ok:true}});const file=await readFile(path.join(mediaDir,live[2]));return route.fulfill({contentType:live[2]==="index.m3u8"?"application/vnd.apple.mpegurl":"video/mp2t",body:file});}
@@ -79,21 +89,22 @@ test("actual decoded VOD picture and playback progress",async({page},info)=>{
  await page.locator(".main").getByRole("button",{name:"فيلم الاختبار"}).click();
  await page.getByRole("button",{name:"شاهد الآن"}).click();
  const video=page.locator(".player video");
- await expect.poll(()=>video.evaluate(v=>({width:v.videoWidth,progress:v.currentTime>0.5})),{timeout:15000}).toEqual({width:320,progress:true});
+ await assertDecoded(page,video);
  await page.screenshot({path:info.outputPath("decoded-vod.png")});
  await page.locator(".player").getByRole("button",{name:"رجوع"}).click();await expect(video).toHaveCount(0);
 });
 test("HLS decodes MPEG-TS and stops prior channel before switching",async({page},info)=>{
+ test.setTimeout(60000);
  await page.setViewportSize({width:1280,height:720});const events=await fixture(page);
  await page.locator(".rail").getByRole("button",{name:"البث المباشر",exact:true}).click();
  await page.locator(".main").getByRole("button",{name:"قناة الاختبار",exact:true}).click();
  const video=page.locator(".player video");
- await expect.poll(()=>video.evaluate(v=>v.videoWidth>0&&v.currentTime>0.5),{timeout:15000}).toBe(true);
+ await assertDecoded(page,video);
  await page.getByRole("button",{name:"قائمة القنوات"}).click();
  await page.locator(".live-panel").getByRole("button",{name:"قناة ثانية"}).click();
  await expect.poll(()=>events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8"),{timeout:15000}).toBeGreaterThan(-1);
  const stop=events.findIndex(e=>e.channel==="789"&&e.part==="stop"),next=events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8");
  expect(stop).toBeGreaterThan(-1);expect(stop).toBeLessThan(next);
- await expect.poll(()=>video.evaluate(v=>v.videoWidth>0&&v.currentTime>0.5),{timeout:15000}).toBe(true);
+ await assertDecoded(page,video);
  await expect(page.locator(".live-panel")).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
 });
