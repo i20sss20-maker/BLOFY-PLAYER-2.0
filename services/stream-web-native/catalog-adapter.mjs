@@ -46,9 +46,9 @@ export function pageQuery(url){
  const integer=(name,fallback,max)=>{const raw=url.searchParams.get(name);if(raw===null)return fallback;if(!/^\d{1,8}$/.test(raw)||Number(raw)>max)throw Error("invalid_page");return Number(raw);};
  const offset=integer("offset",0,10000),limit=integer("limit",30,48);if(limit<1)throw Error("invalid_page");
  const params=new URLSearchParams({action});if(cat)params.set("category_id",cat);
- return {kind,params,offset,limit,match:row=>(!cat||String(row.category_id||"")===cat)&&(!query||normalizeSearch(row.name||row.title).includes(query))};
+ return {kind,params,offset,limit,cat,query,match:row=>(!cat||String(row.category_id||"")===cat)&&(!query||normalizeSearch(row.name||row.title).includes(query))};
 }
-export function createCatalogAdapter({origin,tokenFromCookie,fetcher=fetch,maxConcurrent=8}){
+export function createCatalogAdapter({origin,tokenFromCookie,fetcher=fetch,maxConcurrent=8,nativePages=false}){
  let active=0;
  return async function catalog({url,headers,signal}){
   const token=tokenFromCookie(headers.cookie);if(!token)return {status:401,body:{error:"activation_required"}};
@@ -56,14 +56,23 @@ export function createCatalogAdapter({origin,tokenFromCookie,fetcher=fetch,maxCo
   if(active>=maxConcurrent)return {status:429,body:{error:"catalog_busy"}};
   active++;let reader;
   try{
-   const target=new URL("/player_api.php",origin);target.search=query.params.toString();
+   const target=new URL("/player_api.php",origin);
+   if(nativePages&&query.kind){const params=new URLSearchParams({action:"get_blofy_web_page",kind:query.kind,offset:String(query.offset),limit:String(query.limit)});if(query.cat)params.set("category_id",query.cat);if(query.query)params.set("query",query.query);target.search=params.toString();}
+   else target.search=query.params.toString();
    const r=await fetcher(target,{headers:{Authorization:"Bearer "+token,Accept:"application/json","accept-encoding":"gzip"},redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
    if(!r.ok){await r.body?.cancel();return {status:[401,403,429].includes(r.status)?r.status:502,body:{error:"catalog_unavailable"}};}
    reader=r.body?.getReader();if(!reader)throw Error("missing_body");
-   if(query.kind)return {status:200,body:{...await readPage(reader,query),kind:query.kind}};
+   if(query.kind&&!nativePages)return {status:200,body:{...await readPage(reader,query),kind:query.kind}};
    const decoder=new TextDecoder("utf-8",{fatal:true});let size=0,text="";
    for(;;){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>8*1024*1024)throw Error("catalog_details_too_large");text+=decoder.decode(p.value,{stream:true});}
-   return {status:200,body:JSON.parse(text+decoder.decode())};
+   const data=JSON.parse(text+decoder.decode());
+   if(query.kind){
+    if(data?.user_info?.auth===0)return {status:401,body:{error:"activation_required"}};
+    if(data?.ok!==true||data.kind!==query.kind||!Array.isArray(data.items)||data.items.length>query.limit||data.nextOffset!==query.offset+data.items.length||typeof data.hasMore!=="boolean"||(data.hasMore&&data.items.length!==query.limit))throw Error("invalid_native_page");
+    return {status:200,body:{kind:data.kind,items:data.items,nextOffset:data.nextOffset,hasMore:data.hasMore}};
+   }
+   if(data?.user_info?.auth===0)return {status:401,body:{error:"activation_required"}};
+   return {status:200,body:data};
   }catch{return {status:502,body:{error:"catalog_unavailable"}};}
   finally{try{await reader?.cancel();}catch{}active--;}
  };
