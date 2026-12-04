@@ -1,8 +1,8 @@
 // Cache only immutable-in-release, public UI resources. Never cache API,
 // media, cookies, account responses, AI, artwork or provider URLs.
-const CACHE="blofy-native-shell-20261204-r1";
+const CACHE="blofy-native-shell-20261204-r2";
 const STATIC=["/index.html","/manifest.webmanifest","/offline-key.json",
- "/src/app.mjs","/src/api.mjs","/src/design.css","/src/screens.css","/src/downloads.mjs","/src/focus-preview.mjs","/src/local-profile.mjs","/src/native-layout.mjs","/src/playback-policy.mjs","/src/tracks.mjs","/src/offline-access.mjs",
+ "/src/app.mjs","/src/api.mjs","/src/design.css","/src/screens.css","/src/downloads.mjs","/src/focus-preview.mjs","/src/local-profile.mjs","/src/native-layout.mjs","/src/playback-policy.mjs","/src/tracks.mjs","/src/offline-access.mjs","/src/chat-context.mjs",
  "/assets/logo.svg","/assets/home.svg","/assets/live.svg","/assets/movie.svg","/assets/series.svg","/assets/collections.svg","/assets/downloads.svg","/assets/search.svg","/assets/ai.svg","/assets/settings.svg",
  "/assets/fonts/IBMPlexSansArabic-Regular.ttf","/assets/fonts/IBMPlexSansArabic-SemiBold.ttf"];
 const allowed=new Set(STATIC);
