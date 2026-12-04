@@ -70,8 +70,8 @@ internal class SecureVodEngineRelay private constructor(
             if (code != 200 && code != 206) return failure(if (code == 401 || code == 403) 403 else 502)
             if (response.header("Content-Encoding")?.equals("identity",true) == false) return failure(502)
             val contentRange = response.header("Content-Range")
-            if (code == 206 && !validContentRange(contentRange)) return failure(502)
-            if (range != null && code == 200 && !range.startsWith("bytes=0-")) return failure(502)
+            if (code == 206 && !matchesRequestedRange(range,contentRange)) return failure(502)
+            if (range != null && code == 200 && range != "bytes=0-") return failure(502)
             val mime = response.header("Content-Type")?.substringBefore(';')?.trim()
                 ?: "application/octet-stream"
             if (mime.contains("mpegurl",true) || mime.contains("html",true) ||
@@ -80,9 +80,13 @@ internal class SecureVodEngineRelay private constructor(
             val length = response.header("Content-Length")?.toLongOrNull()?.takeIf { it >= 0 }
                 ?: body.contentLength()
             val status = Response.Status.lookup(code) ?: return failure(502)
+            if (code == 206) {
+                val parsed = parseContentRange(contentRange) ?: return failure(502)
+                if (length >= 0 && length != parsed.end - parsed.start + 1) return failure(502)
+            }
             if (session.method == Method.HEAD) {
-                return newFixedLengthResponse(status,mime,"").apply {
-                    if (length >= 0) addHeader("Content-Length",length.toString())
+                // NanoHTTPD suppresses the response body for HEAD; keep the correct advertised size.
+                return newFixedLengthResponse(status,mime,java.io.ByteArrayInputStream(ByteArray(0)),length.coerceAtLeast(0)).apply {
                     contentRange?.let { addHeader("Content-Range",it) }
                     addHeader("Accept-Ranges","bytes")
                     addHeader("Cache-Control","no-store")
@@ -139,14 +143,42 @@ internal class SecureVodEngineRelay private constructor(
         internal fun eligible(raw: String, kind: String): Boolean {
             if (kind !in setOf("movie","episode","series","vod")) return false
             val url = raw.toHttpUrlOrNull() ?: return false
-            return StreamMediaOriginPolicy.trusted(url) && url.fragment == null &&
-                url.pathSegments.lastOrNull()?.substringAfterLast('.')?.lowercase() in
-                setOf("mp4","mkv","avi","mov","webm","m4v","ts","mpg","mpeg")
+            return StreamMediaOriginPolicy.trusted(url) && url.fragment == null && url.query == null &&
+                url.encodedPath.matches(Regex("/api/v1/stream/media/(movie|series)/[0-9]{1,15}\\.(mp4|mkv|avi|mov|webm|m4v|ts|mpg|mpeg)", RegexOption.IGNORE_CASE))
         }
-        internal fun validRange(value: String): Boolean =
-            value.length <= 48 && Regex("bytes=(?:[0-9]{1,15}-[0-9]{0,15}|-[0-9]{1,15})").matches(value)
-        internal fun validContentRange(value: String?): Boolean =
-            value != null && Regex("bytes [0-9]{1,15}-[0-9]{1,15}/(?:[0-9]{1,15}|\\*)").matches(value)
+        private val requestPattern = Regex("bytes=([0-9]{0,15})-([0-9]{0,15})")
+        private val responsePattern = Regex("bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\\*)")
+        private data class ContentRange(val start: Long,val end: Long,val total: Long?)
+        private fun parseContentRange(value: String?): ContentRange? {
+            val m = value?.let { responsePattern.matchEntire(it) } ?: return null
+            val start = m.groupValues[1].toLong()
+            val end = m.groupValues[2].toLong()
+            val total = m.groupValues[3].toLongOrNull()
+            if (end < start || (total != null && end >= total)) return null
+            return ContentRange(start,end,total)
+        }
+        internal fun validRange(value: String): Boolean {
+            if (value.length > 48) return false
+            val m = requestPattern.matchEntire(value) ?: return false
+            val start = m.groupValues[1].toLongOrNull()
+            val end = m.groupValues[2].toLongOrNull()
+            return if (start == null) end != null && end > 0 else end == null || end >= start
+        }
+        internal fun validContentRange(value: String?): Boolean = parseContentRange(value) != null
+        internal fun matchesRequestedRange(request: String?, response: String?): Boolean {
+            if (request == null || !validRange(request)) return false
+            val actual = parseContentRange(response) ?: return false
+            val m = requestPattern.matchEntire(request) ?: return false
+            val start = m.groupValues[1].toLongOrNull()
+            val end = m.groupValues[2].toLongOrNull()
+            if (start != null) {
+                val requestedEnd = end?.let { wanted -> actual.total?.let { minOf(wanted,it-1) } ?: wanted }
+                return actual.start == start && (requestedEnd == null || actual.end == requestedEnd) &&
+                    (end != null || actual.total == null || actual.end == actual.total-1)
+            }
+            val total = actual.total ?: return false
+            return end != null && actual.start == maxOf(0,total-end) && actual.end == total-1
+        }
 
         fun start(context: Context, source: String, kind: String): SecureVodEngineRelay {
             require(eligible(source,kind))
