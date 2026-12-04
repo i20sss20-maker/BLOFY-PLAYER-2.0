@@ -27,7 +27,12 @@ class MainActivity : FlutterActivity() {
             val result = vlcResult
             vlcResult = null
             PendingVlc.take()
-            result?.success(resultCode == RESULT_OK)
+            result?.success(mapOf(
+                "positionMs" to (data?.getLongExtra("positionMs", -1L) ?: -1L),
+                "durationMs" to (data?.getLongExtra("durationMs", -1L) ?: -1L),
+                "completed" to (data?.getBooleanExtra("completed", false) ?: false),
+                "fallback" to (data?.getBooleanExtra("fallback", false) ?: false)
+            ))
         }
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -37,7 +42,8 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "openVlc") {
                     val url = call.argument<String>("url").orEmpty()
                     if (!url.matches(Regex("http://127\\.0\\.0\\.1:[0-9]{1,5}/[a-f0-9]{64}/video")) ||
-                        vlcResult != null || !PendingVlc.set(url)) {
+                        mediaResult != null || vlcResult != null || !PendingVlc.set(VlcRequest(url,
+                            (call.argument<Number>("resumeMs")?.toLong() ?: 0L).coerceAtLeast(0L)))) {
                         result.error("invalid_vlc", "Invalid or busy VLC session", null)
                         return@setMethodCallHandler
                     }

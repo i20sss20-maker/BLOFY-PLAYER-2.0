@@ -1,6 +1,7 @@
 package tv.blofy.player.v2.stream
 
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
@@ -12,14 +13,15 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
+internal data class VlcRequest(val url:String,val resumeMs:Long)
 internal object PendingVlc {
-    private var value: String? = null
-    @Synchronized fun set(url: String): Boolean {
+    private var value: VlcRequest? = null
+    @Synchronized fun set(url: VlcRequest): Boolean {
         if (value != null) return false
         value = url
         return true
     }
-    @Synchronized fun take(): String? = value.also { value = null }
+    @Synchronized fun take(): VlcRequest? = value.also { value = null }
 }
 
 /** QA progressive VOD only. The bearer never enters VLC, Intent or logs. */
@@ -31,11 +33,17 @@ class StreamVlcActivity : Activity() {
     private var resume = 0L
     private var software = false
     private var started = false
+    private var lastPosition = -1L
+    private var lastDuration = -1L
+    private var completed = false
+    private var fallback = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        url = PendingVlc.take()
-        if (url == null) { setResult(RESULT_OK); finish(); return }
+        val request=PendingVlc.take()
+        url=request?.url
+        resume=request?.resumeMs ?: 0L
+        if (url == null) { fallback=true; finish(); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         video = VLCVideoLayout(this)
@@ -48,7 +56,7 @@ class StreamVlcActivity : Activity() {
         button("−10s") { seek(-10000L) }
         button("▶ / ❚❚") { player?.let { if (it.isPlaying) it.pause() else it.play() } }
         button("+10s") { seek(10000L) }
-        button("Media3") { setResult(RESULT_OK); finish() }
+        button("Media3") { fallback=true; finish() }
         root.addView(buttons)
         setContentView(root)
         buttons.getChildAt(1).requestFocus()
@@ -81,7 +89,7 @@ class StreamVlcActivity : Activity() {
                             started=true
                             if (resume>0L && p.isSeekable) p.setTime(resume)
                         }
-                        MediaPlayer.Event.EndReached -> finish()
+                        MediaPlayer.Event.EndReached -> { completed=true; finish() }
                         MediaPlayer.Event.EncounteredError -> {
                             if (!software) {
                                 resume=p.time.coerceAtLeast(0L)
@@ -89,7 +97,7 @@ class StreamVlcActivity : Activity() {
                                 video.post { if (!isFinishing && player === p) start() }
                             } else {
                                 Toast.makeText(this,"تعذر تشغيل VLC، الانتقال إلى Media3",Toast.LENGTH_SHORT).show()
-                                setResult(RESULT_OK)
+                                fallback=true
                                 finish()
                             }
                         }
@@ -104,7 +112,7 @@ class StreamVlcActivity : Activity() {
             } finally { media.release() }
             p.play()
         } catch (_: Exception) {
-            setResult(RESULT_OK)
+            fallback=true
             finish()
         }
     }
@@ -122,8 +130,22 @@ class StreamVlcActivity : Activity() {
         lib=null
     }
 
+    private fun captureProgress() {
+        val p=player ?: return
+        if (!started || p.length<=0L || p.time<0L) return
+        lastPosition=p.time
+        lastDuration=p.length
+    }
+    override fun finish() {
+        captureProgress()
+        setResult(RESULT_OK,Intent().putExtra("positionMs",lastPosition)
+            .putExtra("durationMs",lastDuration).putExtra("completed",completed)
+            .putExtra("fallback",fallback))
+        super.finish()
+    }
     override fun onStop() {
-        player?.let { resume=it.time.coerceAtLeast(0L) }
+        captureProgress()
+        if (lastPosition>=0L) resume=lastPosition
         releasePlayer()
         super.onStop()
     }

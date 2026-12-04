@@ -10,6 +10,7 @@ import '../player/mpv_vod_page.dart';
 import '../player/secure_vlc.dart';
 import '../player/engine_contract.dart';
 import '../player/engine_policy.dart';
+import '../player/playback_outcome.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -121,32 +122,39 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     }
   }
   Future<void> openMedia(String account,String id,String kind,String extension) async {
-    final vodEngine = chooseEngine(kind,extension,override:vodChoice=='auto' ? null :
+    final engine=chooseEngine(kind,extension,override:vodChoice=='auto'?null:
       PlaybackEngine.values.byName(vodChoice));
-    if (vodEngine==PlaybackEngine.mpv && kind!='live' && mounted) {
-      final fallback=await Navigator.push<bool>(context,MaterialPageRoute(
-        builder:(_)=>MpvVodPage(identity:widget.identity,account:account,id:id,
-          kind:kind,extension:extension)));
-      if (fallback!=true || !mounted) return;
-    }
-    if (vodEngine==PlaybackEngine.vlc && kind!='live') {
-      try {
-        final fallback=await SecureVlc(widget.identity).open(account,id,kind,extension);
-        if (!fallback) return;
-      } catch (_) {
-        // Incompatible route or unavailable library: safe Media3 path.
+    final key=kind=='series'?'episode':kind;
+    var resume=kind=='live'?0:await widget.store.progress(account,key,id);
+    Future<void> record(PlaybackOutcome result) async {
+      final position=result.savedPosition;
+      if(kind!='live' && position!=null && await widget.identity.account()==account) {
+        await widget.store.saveProgress(account,key,id,position);
+        resume=position;
       }
-      if (!mounted) return;
     }
-    final key = kind=='series' ? 'episode' : kind;
-    final resume = kind=='live' ? 0 : await widget.store.progress(account,key,id);
-    final result = await SecureMedia3(widget.identity).open(account:account,id:id,kind:kind,
-      extension:extension,resumeMs:resume);
-    final position = result['positionMs'];
-    if (kind!='live' && position is int && position>=0 && await widget.identity.account()==account) {
-      await widget.store.saveProgress(account,key,id,result['completed']==true?0:position);
+    if (engine==PlaybackEngine.mpv && kind!='live' && mounted) {
+      final result=await Navigator.push<PlaybackOutcome>(context,MaterialPageRoute(
+        builder:(_)=>MpvVodPage(identity:widget.identity,account:account,id:id,
+          kind:kind,extension:extension,resumeMs:resume)));
+      if(result==null) return;
+      await record(result);
+      if(!result.fallback || !mounted) { if(mounted)await load(); return; }
     }
-    if(mounted) await load();
+    if (engine==PlaybackEngine.vlc && kind!='live') {
+      try {
+        final result=await SecureVlc(widget.identity).open(account,id,kind,extension,resumeMs:resume);
+        await record(result);
+        if(!result.fallback) { if(mounted)await load(); return; }
+      } catch (_) {
+        // Incompatible route or unavailable native engine: Media3 fallback.
+      }
+      if(!mounted) return;
+    }
+    final result=PlaybackOutcome.fromMap(await SecureMedia3(widget.identity).open(
+      account:account,id:id,kind:kind,extension:extension,resumeMs:resume));
+    await record(result);
+    if(mounted)await load();
   }
   Future<void> openItem(Map<String,Object?> row) async {
     final id = account;
