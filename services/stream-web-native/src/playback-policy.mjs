@@ -9,7 +9,9 @@ export function liveRate({current,end,bufferedAhead,paused=false}){
  if(paused||![current,end,bufferedAhead].every(Number.isFinite)||bufferedAhead<2)return 1;
  return end-current>8&&end-current<=12?1.05:1;
 }
-export function retryAllowed({status=0,type=""}={}){
+export function retryAllowed({status=0,type="",live=false}={}){
+ // A gone live segment is recoverable only by a fresh authenticated session.
+ if(Number(status)===410)return live&&type==="network";
  if([400,401,403,404,405,410,416,422,429].includes(Number(status)))return false;
  return Number(status)>=500||Number(status)===408||Number(status)===0&&["network","media","stall"].includes(type);
 }
