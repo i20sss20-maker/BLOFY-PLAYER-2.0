@@ -14,7 +14,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   final db = await openDatabase(path.join(await getDatabasesPath(), 'stream57.db'),
-    version: 2, onCreate: CatalogStore.create, onUpgrade: CatalogStore.upgrade);
+    version: 3, onCreate: CatalogStore.create, onUpgrade: CatalogStore.upgrade);
   final identity = StreamIdentity(const FlutterSecureStorage(), http.Client());
   final store = CatalogStore(db);
   final sync = CatalogSync(store, XtreamCatalogClient(identity.client, identity.token), identity.account);

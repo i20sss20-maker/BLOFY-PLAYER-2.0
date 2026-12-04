@@ -51,9 +51,21 @@ class CatalogStore {
     final rows = await db.query('snapshots', where: 'account=?', whereArgs: [account]);
     return rows.isEmpty ? null : rows.single['generation'] as String;
   }
-  Future<void> publish(String account, String generation) => db.transaction((tx) async {
+  Future<Map<String,Object?>?> snapshotMeta(String account) async {
+    final rows=await db.rawQuery('SELECT m.* FROM snapshot_meta m JOIN snapshots s ON s.account=m.account AND s.generation=m.generation WHERE m.account=?',[account]);
+    return rows.isEmpty?null:rows.single;
+  }
+  Future<void> pruneInactive(String account) => db.transaction((tx) async {
+    for(final table in ['items','categories']) {
+      await tx.rawDelete('DELETE FROM $table WHERE account=? AND NOT EXISTS(SELECT 1 FROM snapshots s WHERE s.account=$table.account AND s.generation=$table.generation)',[account]);
+    }
+  });
+  Future<void> publish(String account, String generation,{int? revision}) => db.transaction((tx) async {
     await tx.insert('snapshots', {'account':account, 'generation':generation},
       conflictAlgorithm: ConflictAlgorithm.replace);
+    await tx.insert('snapshot_meta',{'account':account,'generation':generation,
+      'revision':revision,'checkedAt':DateTime.now().millisecondsSinceEpoch},
+      conflictAlgorithm:ConflictAlgorithm.replace);
   });
   Future<void> discard(String account, String generation) => db.transaction((tx) async {
     final active = await tx.query('snapshots', where: 'account=? AND generation=?',
@@ -68,6 +80,11 @@ class CatalogStore {
   static Future<void> upgrade(Database db,int oldVersion,int newVersion) async {
     if (oldVersion<2) {
       await db.execute('CREATE TABLE IF NOT EXISTS progress (account TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, positionMs INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(account,kind,id))');
+    }
+    if (oldVersion<3) {
+      await db.execute('CREATE TABLE IF NOT EXISTS snapshot_meta (account TEXT PRIMARY KEY,generation TEXT NOT NULL,revision INTEGER,checkedAt INTEGER NOT NULL)');
+      await db.execute('CREATE INDEX IF NOT EXISTS items_browse ON items(account,generation,kind,name,id)');
+      await db.execute('CREATE INDEX IF NOT EXISTS items_category_browse ON items(account,generation,kind,categoryId,name,id)');
     }
   }
   Future<int> progress(String account,String kind,String id) async {

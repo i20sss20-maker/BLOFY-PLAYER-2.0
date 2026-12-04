@@ -69,11 +69,11 @@ class _MpvVodPageState extends State<MpvVodPage> with WidgetsBindingObserver {
     if (exiting) return;
     exiting=true;
     final state=player?.state;
-    final valid=opened && state!=null && state.duration>Duration.zero;
+    final snapshot=opened && state!=null && state.duration>Duration.zero ? state : null;
     final result=PlaybackOutcome(
-      positionMs:valid && state!=null ? state.position.inMilliseconds : -1,
-      durationMs:valid && state!=null ? state.duration.inMilliseconds : -1,
-      completed:valid && state!=null && state.completed,fallback:fallback);
+      positionMs:snapshot?.position.inMilliseconds ?? -1,
+      durationMs:snapshot?.duration.inMilliseconds ?? -1,
+      completed:snapshot?.completed ?? false,fallback:fallback);
     await release();
     if (!mounted) return;
     setState(()=>allowPop=true);

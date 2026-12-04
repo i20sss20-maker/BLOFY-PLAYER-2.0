@@ -10,8 +10,6 @@ class CatalogSync {
   final XtreamCatalogClient client;
   final Future<String?> Function() activeAccount;
   final Map<String, Future<void>> _running = {};
-  final Map<String, int> _revision = {};
-  final Map<String, DateTime> _lastFull = {};
   CatalogSync(this.store, this.client, this.activeAccount);
 
   Future<void> refresh(String account, {bool force = true}) => _running.putIfAbsent(account, () =>
@@ -54,10 +52,17 @@ class CatalogSync {
     final previous = await store.current(account);
     final revisionBefore = await client.revision(token);
     await checkSession();
-    final last = _lastFull[account];
-    if (!force && previous != null && last != null &&
-        DateTime.now().difference(last) < const Duration(hours: 6) &&
-        (revisionBefore == null || _revision[account] == revisionBefore)) return;
+    final metadata=await store.snapshotMeta(account);
+    final checkedAt=metadata?['checkedAt'];
+    final age=checkedAt is int ? DateTime.now().difference(
+      DateTime.fromMillisecondsSinceEpoch(checkedAt)) : null;
+    if (!force && previous!=null && age!=null && !age.isNegative) {
+      if (revisionBefore!=null && revisionBefore==metadata?['revision'] &&
+          age<const Duration(hours:6)) return;
+      if (revisionBefore==null && metadata?['revision']==null &&
+          age<const Duration(minutes:30)) return;
+    }
+    await store.pruneInactive(account);
     var total = 0;
     try {
       for (final kind in CatalogKind.values) {
@@ -91,10 +96,8 @@ class CatalogSync {
         throw StateError('Source changed during import');
       }
       await checkSession();
-      await store.publish(account, generation);
-      _lastFull[account] = DateTime.now();
-      if (revisionAfter != null) _revision[account] = revisionAfter;
-      else _revision.remove(account);
+      await store.publish(account, generation,
+        revision: revisionBefore==revisionAfter ? revisionAfter : null);
     } catch (_) {
       await store.discard(account, generation);
       rethrow;

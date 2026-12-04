@@ -75,8 +75,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final q = search.text.trim();
     try {
       final currentKind = kind;
-      final currentCategory = categoryId;
       final groups = await widget.store.categories(id,currentKind);
+      final currentCategory = groups.any((c)=>c['id']==categoryId)?categoryId:null;
       final nextOffset = append ? offset + 100 : 0;
       final result = historyOnly ? await widget.store.history(id,currentKind) : favoritesOnly ? await widget.store.favorites(id,currentKind) :
         q.isEmpty ? await widget.store.browse(id,currentKind,
@@ -84,6 +84,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         await widget.store.search(id,q,kind:currentKind,categoryId:currentCategory);
       if (mounted && sequence == request && account == id) setState(() {
         categories = groups;
+        categoryId = currentCategory;
         offset = nextOffset;
         rows = append ? [...rows,...result] : result;
       });
