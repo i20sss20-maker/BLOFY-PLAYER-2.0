@@ -69,7 +69,8 @@ internal class StreamPreviewController {
                 }.build()
             client=c
             val context=surface.context
-            val p=ExoPlayer.Builder(context,DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            val p=ExoPlayer.Builder(context,DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
                 .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(4000,12000,1200,2000)
                     .setTargetBufferBytes(8*1024*1024).build())
                 .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(c)))

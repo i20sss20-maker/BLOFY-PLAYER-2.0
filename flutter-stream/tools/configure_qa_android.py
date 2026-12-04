@@ -17,6 +17,7 @@ for pattern, replacement in [
     assert n == 1, pattern
 s += """
 dependencies {
+    implementation(files("libs/media3-decoder-ffmpeg-1.8.0.aar"))
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")

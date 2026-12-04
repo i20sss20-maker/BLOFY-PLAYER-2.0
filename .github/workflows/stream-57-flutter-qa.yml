@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: flutter-stream
@@ -29,11 +29,26 @@ jobs:
           test -x "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Install pinned native build tools
+        run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)"
+          "$sdkmanager" 'platforms;android-35' 'ndk;28.0.13004108' 'cmake;3.22.1'
+          command -v nasm
+          command -v ninja
+      - name: Build Media3 FFmpeg 1.8.0 from pinned sources
+        run: |
+          NDK_PATH="$ANDROID_HOME/ndk/28.0.13004108" WORK_ROOT="$RUNNER_TEMP/stream57-ffmpeg-src" OUT_DIR="$PWD/build/ffmpeg-native" bash tools/build_media3_ffmpeg.sh
+          (cd build/ffmpeg-native/compliance && sha256sum -c SHA256SUMS)
       - name: Create isolated Android host
         run: |
           flutter create --no-pub --platforms=android --org tv.blofy.player.v2 --project-name stream "$RUNNER_TEMP/flutter-host"
           cp -a "$RUNNER_TEMP/flutter-host/android" .
           python3 tools/configure_qa_android.py
+          mkdir -p android/app/libs
+          cp build/ffmpeg-native/media3-decoder-ffmpeg-1.8.0.aar android/app/libs/
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
@@ -42,6 +57,15 @@ jobs:
       - name: Verify isolated package
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -F "name='tv.blofy.player.v2.stream.flutterqa'"
+      - name: Check native decoders in final APK
+        run: |
+          python3 tools/verify_native_apk.py build/app/outputs/flutter-apk/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream57-ffmpeg-compliance
+          path: flutter-stream/build/ffmpeg-native/compliance/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: stream57-qa-build-input
@@ -68,6 +92,10 @@ jobs:
         with:
           name: stream57-qa-build-input
           path: input
+      - uses: actions/download-artifact@v4
+        with:
+          name: stream57-ffmpeg-compliance
+          path: compliance
       - name: Verify and use original STREAM owner certificate
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
@@ -88,6 +116,8 @@ jobs:
           "$tools/aapt" dump badging "$apk" | grep -F "name='tv.blofy.player.v2.stream.flutterqa'"
           "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/aligned.apk"
           mkdir -p output
+          (cd compliance && sha256sum -c SHA256SUMS)
+          cp -a compliance output/
           out="output/BLOFY-STREAM-57.0.0-FLUTTER-OWNER-QA.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/stream57.p12" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "$out" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --verbose --print-certs "$out" > output/SIGNATURE.txt

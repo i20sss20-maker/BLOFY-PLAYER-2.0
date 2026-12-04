@@ -348,7 +348,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
-                  selected:kind==k,onSelected:(_) {unawaited(stopPreview());previewReady=false;debounce?.cancel(); setState((){kind=k;categoryId=null;historyOnly=false;rows=[];offset=0;}); load();}),
+                  selected:kind==k,onSelected:(_) {if(kind==k)return;unawaited(stopPreview());previewReady=false;debounce?.cancel(); setState((){kind=k;categoryId=null;historyOnly=false;rows=[];offset=0;}); load();}),
               FilterChip(label:const Text('المفضلة'),selected:favoritesOnly,
                 onSelected:(v){setState((){favoritesOnly=v;historyOnly=false;});load();}),
               if(kind==CatalogKind.movie) FilterChip(label:const Text('المشاهدة السابقة'),

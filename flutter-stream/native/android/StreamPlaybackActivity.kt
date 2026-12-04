@@ -135,7 +135,8 @@ class StreamPlaybackActivity : Activity() {
             .setTargetBufferBytes(if (lowMemory) 16*1024*1024 else 32*1024*1024)
             .build()
         val p = ExoPlayer.Builder(this, DefaultRenderersFactory(this)
-            .setEnableDecoderFallback(true))
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource)).build()
         player = p
