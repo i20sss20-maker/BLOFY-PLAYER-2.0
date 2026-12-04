@@ -32,7 +32,7 @@ export function catalogPath(kind,{offset=0,limit=30,category="",query=""}={}) {
 }
 export function artworkCandidates(row){
  const result=[];
- for(const value of [row?.stream_icon,row?.cover,row?.cover_big,row?.movie_image,row?.icon_url,row?.logo,row?.poster,row?.tvg_logo]){
+ for(const value of [row?.stream_icon,row?.cover,row?.cover_big,row?.movie_image,row?.icon_url,row?.logo,row?.poster,row?.tvg_logo,...(Array.isArray(row?.backdrop_path)?row.backdrop_path.slice(0,4):[]),...(Array.isArray(row?.backdropPath)?row.backdropPath.slice(0,4):[])]){
   if(typeof value!=="string"||!value.trim()||value.length>2048)continue;
   let url;try{url=new URL(value.trim().startsWith("//")?"https:"+value.trim():value.trim());}catch{continue;}
   if(!["http:","https:"].includes(url.protocol)||url.username||url.password)continue;
@@ -45,7 +45,8 @@ export function normalizeItem(kind,row) {
   if(!row||typeof row!=="object")return null;
   const id=String(kind==="series"?row.series_id:row.stream_id);
   if(!kinds.has(kind)||!numeric(id))return null;
-  return {kind,id,title:String(row.name||row.title||""),poster:artworkCandidates(row)[0]||"",artwork:artworkCandidates(row),rating:String(row.rating||""),categoryId:String(row.category_id||""),genre:String(row.genre||"").slice(0,160),extension:String(row.container_extension||"")};
+  const artwork=artworkCandidates(row);
+  return {kind,id,title:String(row.name||row.title||""),poster:artwork[0]||"",artwork,rating:String(row.rating||""),categoryId:String(row.category_id||""),genre:String(row.genre||"").slice(0,160),extension:String(row.container_extension||"")};
 }
 export function mediaPath(kind,id,ext) {
   if(!kinds.has(kind)||!numeric(id)||!/^(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(ext))throw Error("Invalid media");
