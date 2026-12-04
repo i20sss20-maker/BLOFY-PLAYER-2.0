@@ -1,0 +1,44 @@
+name: STREAM MPV isolated LGPL build proof
+on:
+  push:
+    branches: [fix/stream-original-direct-login-4k-20261204]
+    paths: ['tools/build_stream_mpv_lgpl.sh', '.github/workflows/stream-mpv-lgpl-build-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stream-mpv-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, armv7l, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install native compiler support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config nasm ninja-build meson gettext curl unzip xz-utils python3 python3-pip
+      - name: Build and audit native MPV libraries
+        run: bash tools/build_stream_mpv_lgpl.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpv-build-proof-${{ matrix.arch }}
+          path: |
+            build/mpv-lgpl/*/build-report.txt
+            build/mpv-lgpl/*/build-options.patch
+            build/mpv-lgpl/*/dependencies.txt
+            build/mpv-lgpl/*/mpv-symbols.txt
+          if-no-files-found: warn
+          retention-days: 7
