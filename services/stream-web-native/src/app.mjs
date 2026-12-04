@@ -2,12 +2,13 @@ import {api,normalizeItem,mediaPath,request,ApiError} from "./api.mjs";
 import {homeLayout,livePanelDimensions,initialChannelIndex} from "./native-layout.mjs";
 import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath,durationSeconds} from "./playback-policy.mjs";
 import {commentaryTracks,trackOptions,selectTrack,createCommentary} from "./tracks.mjs";
-import {createLocalProfile,recordProgress} from "./local-profile.mjs";
+import {createLocalProfile,recordProgress,toggleFavorite} from "./local-profile.mjs";
 import {createDownloads,localPlaybackAllowed,downloadEntry} from "./downloads.mjs";
 import {createFocusPreview} from "./focus-preview.mjs";
 import {verifyOfflinePermit,readOfflinePermit,storeOfflinePermit,clearOfflinePermit} from "./offline-access.mjs";
 import {createChatContext} from "./chat-context.mjs";
 const chatContext=createChatContext();
+import {nativeHomeRows} from "./home-rows.mjs";
 const app=document.querySelector("#app");
 let installPrompt=null;
 let localProfile=null,downloads=null,activeDownload=null;
@@ -149,7 +150,24 @@ function downloadScreen(view){
 function unavailable(view,key){view.append(node("p","empty",key==="downloads"?"التنزيلات دون اتصال تحتاج تكامل التخزين الآمن ولم تُفعّل في هذه النسخة.":"المساعد الذكي لم يُربط بعد."));}
 function poster(item){const b=button("",()=>openItem(item),"poster");b.append(artwork(item),node("strong","",item.title||"بدون اسم"));if(item.rating)b.append(node("small","kicker",item.rating));return b;}
 function shelf(view,title,items){if(!items.length)return;const s=node("section","shelf"),row=node("div","shelf-row");s.append(node("h2","",title),row);row.append(...items.map(poster));view.append(s);}
-async function home(view,signal){const hero=node("section","hero"),copy=node("div","hero-copy");hero.append(copy);copy.append(node("div","kicker","BLOFY STREAM"),node("h2","","كل المحتوى في مكان واحد"),node("p","","الأفلام والمسلسلات والقنوات المباشرة"));const actions=node("div","actions");actions.append(button("شاهد الآن",()=>navigate("live"),"action primary"),button("استكشف الأفلام",()=>navigate("movie")));copy.append(actions);view.append(hero);const prefs=localProfile?.preferences(),history=localProfile?.history()||[];if(prefs?.showContinue)shelf(view,"متابعة المشاهدة",history.filter(x=>x.kind!=="live").slice(0,12).map(x=>({...x,resumeEntry:true})));if(prefs?.showRecent)shelf(view,"آخر القنوات",history.filter(x=>x.kind==="live").slice(0,12));const result=await Promise.allSettled(["movie","series"].map(k=>api.page(k,{limit:18},signal)));if(signal.aborted)return;let featured=null;result.forEach((r,i)=>{if(r.status==="fulfilled"){const items=(r.value.items||[]).map(x=>normalizeItem(["movie","series"][i],x)).filter(Boolean);featured??=items[0];shelf(view,i===0?"أحدث الأفلام":"أحدث المسلسلات",items);}else if(r.reason?.status===401)throw r.reason;else view.append(note("تعذر تحميل "+(i===0?"الأفلام":"المسلسلات"),true));});if(featured){hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button("شاهد الآن",()=>openItem(featured),"action primary"));}}
+async function home(view,signal){
+ const hero=node("section","hero"),copy=node("div","hero-copy");hero.append(copy);
+ copy.append(node("div","kicker","BLOFY STREAM"),node("h2","","كل المحتوى في مكان واحد"),node("p","","الأفلام والمسلسلات والقنوات المباشرة"));
+ const actions=node("div","actions");actions.append(button("شاهد الآن",()=>navigate("live"),"action primary"),button("استكشف الأفلام",()=>navigate("movie")));copy.append(actions);view.append(hero);
+ const prefs=localProfile?.preferences(),history=localProfile?.history()||[];
+ if(prefs?.showContinue)shelf(view,"متابعة المشاهدة",history.filter(x=>x.kind!=="live").slice(0,12).map(x=>({...x,resumeEntry:true})));
+ const results=await Promise.allSettled([api.page("movie",{limit:22},signal),api.page("series",{limit:22},signal),api.categories("movie")]);if(signal.aborted)return;
+ const [movies,series]=results.slice(0,2).map((r,i)=>{if(r.status==="fulfilled")return (r.value.items||[]).map(x=>normalizeItem(["movie","series"][i],x)).filter(Boolean);if(r.reason?.status===401)throw r.reason;return [];});
+ const categories=results[2].status==="fulfilled"&&Array.isArray(results[2].value)?results[2].value:[];
+ const featured=movies[0]||series[0],rows=nativeHomeRows(movies,series,categories,history);
+ shelf(view,"لك خصيصًا",rows.recommended);
+ shelf(view,"أحدث الأفلام",movies);shelf(view,"أحدث المسلسلات",series);
+ shelf(view,"أفلام الأكشن",rows.action);shelf(view,"أفلام الكوميديا",rows.comedy);shelf(view,"أفلام الدراما",rows.drama);
+ if(prefs?.showRecent)shelf(view,"آخر القنوات",history.filter(x=>x.kind==="live").slice(0,12));
+ shelf(view,"الأعلى تقييمًا من المحتوى المعروض",rows.rated);shelf(view,"4K • UHD (حسب تسمية المصدر)",rows.uhd);
+ if(featured){hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button("شاهد الآن",()=>openItem(featured),"action primary"));}
+ results.slice(0,2).forEach((r,i)=>{if(r.status==="rejected")view.append(note("تعذر تحميل "+(i===0?"الأفلام":"المسلسلات"),true));});
+}
 async function listing(view,kind,signal){const toolbar=node("div","toolbar"),select=node("select","field"),all=node("option","","جميع التصنيفات");all.value="";select.append(all);const input=field("بحث في القسم",{type:"search"}),go=button("بحث",()=>load(true));toolbar.append(select,input,go);const results=node("div",kind==="live"?"channels":"grid"),status=note(),more=button("عرض المزيد",()=>load(false),"action load-more");more.hidden=true;view.append(toolbar,results,status,more);let offset=0,revision=0,loading=false;
 async function load(reset){if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;results.replaceChildren();if(kind==="live")liveItems=[];}status.textContent="جارٍ التحميل…";try{const p=await api.page(kind,{offset,limit:30,category:select.value,query:input.value},signal);if(signal.aborted||rev!==revision)return;const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);if(kind==="live")liveItems=[...liveItems,...rows].filter((row,index,all)=>all.findIndex(x=>x.id===row.id)===index);for(const item of rows)results.append(kind==="live"?button(item.title,()=>openItem(item),"channel"):poster(item));status.textContent=results.children.length?"":"لا توجد نتائج";offset=Number(p.nextOffset)||offset+rows.length;more.hidden=!p.hasMore||!rows.length||offset>10000;}catch(e){if(!signal.aborted&&rev===revision){if(e.status===401){login("انتهت جلسة الاشتراك");return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}}
 select.onchange=()=>load(true);input.onkeydown=e=>{if(e.key==="Enter")load(true);};const categories=await api.categories(kind);if(signal.aborted)return;for(const c of Array.isArray(categories)?categories:[]){if(!/^[1-9][0-9]{0,14}$/.test(String(c.category_id)))continue;const o=node("option","",String(c.category_name||""));o.value=c.category_id;select.append(o);}await load(true);}
@@ -194,12 +212,18 @@ function attachLivePanel(p,initialRows){
  const controls=node("div","actions");controls.append(button("المعلقين",()=>showCommentary(p)),button("المزيد",()=>{extra.hidden=!extra.hidden;}));
  const extra=node("div","actions");extra.hidden=true;
  extra.append(button("المسارات الصوتية",()=>showTracks(p,"audio")),button("الترجمات",()=>showTracks(p,"subtitle")),button("دليل البرامج",()=>showEpg(p)),button("معلومات البث",()=>{status.textContent=(p.video.videoWidth||0)+" × "+(p.video.videoHeight||0)+" • HLS";}),button("إعادة الاتصال",()=>play(p.item,{panel:true,rows,budget:new RecoveryBudget()})));
- panel.append(heading,searchBar,list,more,controls,extra,status);p.root.append(panel);
+ const tabs=node("div","actions channel-tabs");
+ let mode="all";const tabButtons=[];for(const [key,label] of [["all","الكل"],["favorite","المفضلة"],["recent","الأخيرة"]]){const tab=button(label,()=>{mode=key;render();});tab.dataset.mode=key;tabButtons.push(tab);tabs.append(tab);}
+ const favorite=button("المفضلة",()=>{const store=localProfile;if(store){store.saveFavorites(toggleFavorite(store.favorites(),p.item));render();}});extra.prepend(favorite);
+ panel.append(heading,tabs,searchBar,list,more,controls,extra,status);p.root.append(panel);
  let rows=initialRows.some(row=>row.id===p.item.id)?[...initialRows]:[p.item,...initialRows],offset=0,revision=0,loading=false,hasMore=true,queried=false,loadedInitial=false;
  const preview=createFocusPreview({enabled:()=>!!localProfile?.preferences().autoPreview,canPlay:row=>player===p&&!panel.hidden&&!document.hidden&&!p.terminal&&p.ready&&row.id!==p.item.id&&!activeDownload&&!p.root.querySelector(".track-dialog"),play:row=>void play(row,{panel:true,rows})});p.preview=preview;
  const render=()=>{preview.clear();list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
-  for(const row of unique){const b=button(row.title,()=>{preview.clear();play(row,{panel:true,rows:unique});},"channel");b.addEventListener("focus",()=>preview.focus(row));b.addEventListener("blur",()=>preview.clear());b.dataset.channelId=row.id;if(row.id===p.item.id)b.setAttribute("aria-current","true");list.append(b);}
-  more.hidden=!hasMore;};
+  const favorites=localProfile?.favorites()||[];favorite.textContent=favorites.some(x=>x.id===p.item.id)?"إزالة من المفضلة":"إضافة للمفضلة";
+  for(const tab of tabButtons)tab.setAttribute("aria-pressed",String(tab.dataset.mode===mode));
+  const visible=mode==="favorite"?favorites:mode==="recent"?(localProfile?.history()||[]).filter(x=>x.kind==="live"):unique;
+  for(const row of visible){const b=button(row.title,()=>{preview.clear();play(row,{panel:true,rows:unique});},"channel");b.addEventListener("focus",()=>preview.focus(row));b.addEventListener("blur",()=>preview.clear());b.dataset.channelId=row.id;if(row.id===p.item.id)b.setAttribute("aria-current","true");list.append(b);}
+  if(!visible.length)list.append(note("لا توجد قنوات في هذه القائمة"));more.hidden=mode!=="all"||!hasMore;};
  async function load(reset){
   if(loading&&!reset)return;const rev=++revision;loading=true;more.disabled=true;if(reset){offset=0;queried=true;rows=[];}
   status.textContent="جارٍ تحميل القنوات…";
@@ -209,7 +233,7 @@ function attachLivePanel(p,initialRows){
   finally{if(rev===revision){loading=false;more.disabled=false;}}
  }
  function toggle(show=panel.hidden){preview.clear();panel.hidden=!show;if(show){render();const index=initialChannelIndex(rows,null,p.item.id);list.children[index]?.focus();if(!loadedInitial&&!queried&&!initialRows.length)void load(true);}else p.video.focus();}
- searchBar.onsubmit=e=>{e.preventDefault();void load(true);};
+ searchBar.onsubmit=e=>{e.preventDefault();mode="all";void load(true);};
  render();p.panel=panel;p.togglePanel=toggle;return toggle;
 }
 async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget(),compatible=false,offline=false}={}){
