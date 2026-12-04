@@ -112,7 +112,7 @@ jobs:
 
   owner-signed-candidate:
     needs: verify
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/fix/stream-original-ui-20261204'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.ref == 'refs/heads/fix/stream-original-ui-20261204' || github.ref == 'refs/heads/fix/stream-original-direct-login-4k-20261204')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production
