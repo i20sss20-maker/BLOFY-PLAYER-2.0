@@ -1,12 +1,12 @@
 // Stream just the requested page, but never accept an incomplete or invalid
 // upstream document as an authoritative empty/partial catalog.
-export async function readCatalogPage(reader,{offset,limit,match=()=>true,rank=null,maxBytes=100*1024*1024}){
+export async function readCatalogPage(reader,{offset,limit,match=()=>true,rank=null,requireComplete=false,maxBytes=100*1024*1024}){
  const decoder=new TextDecoder('utf-8',{fatal:true}),items=[];
  const ranked=typeof rank==='function',buckets=ranked?Array.from({length:6},()=>[]):null;
  const keep=offset+limit;
  if(ranked&&(!Number.isSafeInteger(keep)||keep<1||keep>1050))throw Error('catalog_rank_limit');
  function result(){
-  if(!ranked)return {items,hasMore:false,nextOffset:offset+items.length};
+  if(!ranked)return {items,hasMore:matched>offset+items.length,nextOffset:offset+items.length};
   const ordered=[];for(let i=5;i>=1;i--)ordered.push(...buckets[i]);
   const page=ordered.slice(offset,keep);return {items:page,hasMore:matched>offset+page.length,nextOffset:offset+page.length};
  }
@@ -27,8 +27,8 @@ export async function readCatalogPage(reader,{offset,limit,match=()=>true,rank=n
      if(ranked){const n=rank(item);if(Number.isInteger(n)&&n>=1&&n<=5){matched++;if(buckets[n].length<keep)buckets[n].push(item)}}
      else {
      if(matched>=offset){
-      if(items.length>=limit)return true;
-      items.push(item);
+      if(items.length>=limit){if(!requireComplete)return true}
+      else items.push(item);
      }
      matched++;
      }

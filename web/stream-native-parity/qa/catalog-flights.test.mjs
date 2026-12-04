@@ -22,3 +22,23 @@ test('bounded waiters and deadline release resources even if loader hangs',async
  const a=f.run('a',s=>{source=s;return new Promise(()=>{})});
  assert.equal((await f.run('a',()=>{})).status,429);assert.equal((await a).status,504);assert.equal(source.aborted,true);assert.equal(f.snapshot().active,0);
 });
+
+test('full scans have bounded admission and do not monopolize browsing',async()=>{
+ const f=createCatalogFlights({maxFlights:4,maxFullScans:2});
+ const a=new AbortController(),b=new AbortController();
+ const wait=()=>new Promise(()=>{});
+ const x=f.run('a',wait,a.signal,{fullScan:true}),y=f.run('b',wait,b.signal,{fullScan:true});
+ assert.equal((await f.run('c',wait,null,{fullScan:true})).status,429);
+ assert.equal((await f.run('browse',()=>({status:200}))).status,200);
+ assert.equal(f.snapshot().fullScans,2);
+ a.abort();b.abort();assert.equal((await x).status,499);assert.equal((await y).status,499);
+ assert.equal(f.snapshot().fullScans,0);
+});
+test('full scan deadline is separate from ordinary browse deadline',async()=>{
+ const f=createCatalogFlights({timeoutMs:10,fullScanTimeoutMs:200});
+ let finish;
+ const full=f.run('full',()=>new Promise(r=>finish=r),null,{fullScan:true});
+ const short=f.run('short',()=>new Promise(()=>{}));
+ assert.equal((await short).status,504);assert.equal(f.snapshot().fullScans,1);
+ finish({status:200});assert.equal((await full).status,200);assert.equal(f.snapshot().active,0);
+});

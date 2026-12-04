@@ -1,0 +1,55 @@
+name: QA web PostgreSQL catalog index
+on:
+  pull_request:
+    paths:
+      - 'web/stream-native-parity/qa/postgres-*'
+      - 'web/stream-native-parity/qa/catalog-index/**'
+      - 'web/stream-native-parity/smart-catalog-search.mjs'
+      - '.github/workflows/web-postgres-index-qa.yml'
+permissions:
+  contents: read
+concurrency:
+  group: web-postgres-index-qa-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  disposable-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: blofy_qa
+          POSTGRES_PASSWORD: local-fixture-only
+          POSTGRES_DB: blofy_web_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U blofy_qa -d blofy_web_qa"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: web/stream-native-parity
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only database client
+        run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund pg@8.13.1
+      - name: Verify transaction and authorization boundaries
+        run: node --test qa/postgres-catalog-index.test.mjs
+      - name: Exercise actual isolated PostgreSQL index
+        env:
+          BLOFY_QA_DISPOSABLE_DB: '1'
+          BLOFY_QA_POSTGRES_URL: postgresql://blofy_qa:local-fixture-only@127.0.0.1:5432/blofy_web_qa
+        run: node qa/postgres-index.integration.mjs
+      - name: Verify atomic multi-kind catalog regression cases
+        run: node --test qa/catalog-index/index.test.mjs
+      - name: Exercise 185000 synthetic films and atomic deletion
+        env:
+          BLOFY_QA_DISPOSABLE_DB: '1'
+          BLOFY_QA_POSTGRES_URL: postgresql://blofy_qa:local-fixture-only@127.0.0.1:5432/blofy_web_qa
+        run: node qa/catalog-index/integration.mjs

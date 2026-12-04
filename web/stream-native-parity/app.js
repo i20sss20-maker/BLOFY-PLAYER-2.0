@@ -174,12 +174,12 @@ function kindName(k){return k==='live'?'البث المباشر':k==='movie'?'ا
 function itemId(x,k){return String(x?(k==='series'?(x.series_id||x.id):(x.stream_id||x.id))||'':'')}
 function findItem(k,id){var sets=[];var keys=Object.keys(S.loaded);for(var i=0;i<keys.length;i++)if(keys[i].indexOf(k+':')===0)sets.push(S.loaded[keys[i]].items||[]);for(var a=0;a<sets.length;a++)for(var b=0;b<sets[a].length;b++)if(itemId(sets[a][b],k)===id)return sets[a][b];return S.favoriteItems[k+':'+id]||null}
 var pendingMediaStops=0;
-function api(method,endpoint,payload,cb){
+function api(method,endpoint,payload,cb,timeoutMs){
  var mediaStop=method==='POST'&&/\/stop(?:\?|$)/.test(endpoint);
  if(mediaStop)pendingMediaStops++;
  function finishMediaStop(){if(mediaStop){mediaStop=false;pendingMediaStops=Math.max(0,pendingMediaStops-1)}}
  var xhr=new XMLHttpRequest(),done=false,epoch=S.accountEpoch;
- try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=mediaStop?6500:40000;
+ try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=mediaStop?6500:(timeoutMs===100000?100000:40000);
  xhr.setRequestHeader('Accept','application/json');if(method==='POST')xhr.setRequestHeader('Content-Type','application/json');
  xhr.onreadystatechange=function(){if(xhr.readyState===4&&!done){done=true;finishMediaStop();
    if(epoch!==S.accountEpoch)return;
@@ -461,26 +461,41 @@ window.addEventListener('popstate',function(event){
   }else back()
  }finally{handlingBrowserPop=false}
 });
+function categoryRefreshResult(status,result){
+ if(status!==200||!Array.isArray(result))return {ok:false,items:[]};
+ var seen=Object.create(null),items=[];
+ for(var i=0;i<result.length;i++){
+  var row=result[i],id=row&&String(row.category_id||'');
+  if(!row||!/^[0-9]{1,18}$/.test(id)||typeof row.category_name!=='string')return {ok:false,items:[]};
+  if(!seen[id]){seen[id]=true;items.push(row)}
+ }
+ return {ok:true,items:items}
+}
 function categories(kind,done){
- if(S.cats[kind]){done(S.cats[kind]);return}
+ if(S.cats[kind]){done(S.cats[kind],true);return}
  if(S.catsInflight[kind]){S.catsInflight[kind].push(done);return}
- S.catsInflight[kind]=[done];
+ var generation=S.catalogGeneration||0,epoch=S.accountEpoch,waiting=[done];S.catsInflight[kind]=waiting;
  api('GET','/api/catalog?action=get_'+(kind==='movie'?'vod':kind)+'_categories',null,function(st,result){
-  var waiting=S.catsInflight[kind]||[];delete S.catsInflight[kind];
+  if(epoch!==S.accountEpoch)return;
+  if(S.catsInflight[kind]===waiting)delete S.catsInflight[kind];
+  if(generation!==(S.catalogGeneration||0)){waiting.forEach(function(cb){categories(kind,cb)});return}
   if(st===401){login('انتهت جلسة الاشتراك');return}
-  if(st===200&&Array.isArray(result))S.cats[kind]=result;
-  for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
+  var checked=categoryRefreshResult(st,result);
+  var errors=S.categoryErrors||(S.categoryErrors={});
+  if(checked.ok){S.cats[kind]=checked.items;delete errors[kind]}else errors[kind]=true;
+  for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[],checked.ok)
  })
 }
 function pageRequest(kind,cat,offset,limit,cb,query,fresh){
  var endpoint='/api/page?kind='+enc(kind)+'&offset='+enc(offset||0)+'&limit='+enc(limit||30);
  if(cat&&cat!=='all')endpoint+='&category_id='+enc(cat);
  if(query)endpoint+='&query='+enc(query);
+ endpoint+='&catalog_generation='+enc(S.catalogGeneration||0);
  if(fresh)endpoint+='&fresh=1';
  return api('GET',endpoint,null,function(st,result){
   if(st===401){login('انتهت جلسة الاشتراك');return}
   cb(st,result&&Array.isArray(result.items)?result:null)
- })
+ },query||fresh?100000:undefined)
 }
 function keyOf(kind,cat){return kind+':'+(cat||'all')}
 var listingAccessSeq=0;
@@ -504,10 +519,11 @@ function getListing(kind,cat,cb,force){
  var key=keyOf(kind,cat);
  if(!force&&S.loaded[key]){var hit=touchListing(S.loaded[key]);pruneInactiveListings();cb(200,hit);return}
  if(!force&&S.listingInflight[key]){S.listingInflight[key].push(cb);return}
- if(!force)S.listingInflight[key]=[cb];
+ var generation=S.catalogGeneration||0,waiting=[cb];
+ if(!force)S.listingInflight[key]=waiting;
  pageRequest(kind,cat,0,36,function(st,r){
-  var waiting=force?[cb]:(S.listingInflight[key]||[cb]);
-  if(!force)delete S.listingInflight[key];
+  if(!force&&S.listingInflight[key]===waiting)delete S.listingInflight[key];
+  if(generation!==(S.catalogGeneration||0)){waiting.forEach(function(callback){getListing(kind,cat,callback)});return}
   if(st===200&&r){S.loaded[key]=touchListing(r);pruneInactiveListings()}
   for(var i=0;i<waiting.length;i++)waiting[i](st,st===200?r:null)
  },null,!!force)
@@ -644,8 +660,11 @@ function catalog(kind){
   }
   buildCatalog(kind,listing)
  });
- categories(kind,function(){
+ categories(kind,function(rows,ok){
   if(S.route!==kind||(S.cat[kind]||'all')!==cat)return;
+  if(ok&&cat!=='all'&&!rows.some(function(row){return String(row.category_id)===cat})&&!(kind==='live'&&S.play)){
+   S.cat[kind]='all';catalog(kind);return
+  }
   refreshPosterCategories(kind);
   var panel=document.querySelector('#catalog-root .cat-rail');if(!panel)return;
   var oldScroll=panel.querySelector('.pane-scroll'),y=oldScroll?oldScroll.scrollTop:0;
@@ -658,10 +677,11 @@ function catalog(kind){
  })
 }
 function categoryRail(kind){
- var data=S.cats[kind]||[],cat=S.cat[kind]||'all';
- return '<aside class="cat-rail"><div class="pane-head"><strong>الفئات</strong><small>'+data.length+' تصنيف</small></div>'+
+ var data=S.cats[kind]||[],cat=S.cat[kind]||'all',failed=!!(S.categoryErrors&&S.categoryErrors[kind]);
+ return '<aside class="cat-rail"><div class="pane-head"><strong>الفئات</strong><small>'+(failed?'تعذر التحميل':data.length+' تصنيف')+'</small></div>'+
  '<div class="pane-scroll"><button class="cat-item '+(cat==='all'?'selected':'')+'" data-cat="'+kind+':all">الكل</button>'+
  data.map(function(x){var id=String(x.category_id);return '<button class="cat-item '+(id===cat?'selected':'')+'" data-cat="'+kind+':'+esc(id)+'">'+esc(arabicCategory(x.category_name)||'تصنيف')+'</button>'}).join('')+
+ (failed?'<button class="btn secondary cat-retry" data-category-retry="'+kind+'">إعادة تحميل الفئات</button>':'')+
  '</div></aside>'
 }
 function currentListing(){return S.loaded[keyOf(S.kind,S.cat[S.kind]||'all')]||{items:[],hasMore:false,nextOffset:0}}
@@ -1535,6 +1555,21 @@ function offerDeviceDownload(kind,id,ext,name){
  var el=document.getElementById('offline-status')||document.getElementById('web-download-message');
  if(!el)return;var button=document.createElement('button');button.type='button';button.className='btn secondary';button.textContent='حفظ على الجهاز';button.onclick=function(){button.disabled=true;requestWebDownload(kind,id,ext,name)};el.appendChild(button)
 }
+function offlineResumeTag(response){
+ var tag=response&&response.headers&&response.headers.get('etag');
+ return typeof tag==='string'&&/^"[A-Za-z0-9_.:-]{1,128}"$/.test(tag)&&String(response.headers.get('accept-ranges')||'').toLowerCase()==='bytes'?tag:null
+}
+function offlineResumeMatches(response,tag,written,total){
+ if(!response||response.status!==206||!response.body||!tag||offlineResumeTag(response)!==tag)return false;
+ var range=/^bytes ([1-9][0-9]{0,14})-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(response.headers.get('content-range')||'');
+ if(!range||!Number.isSafeInteger(written)||!Number.isSafeInteger(total)||written<=0||written>=total)return false;
+ return Number(range[1])===written&&Number(range[2])===total-1&&Number(range[3])===total&&Number(response.headers.get('content-length'))===total-written&&/^attachment;/i.test(response.headers.get('content-disposition')||'')
+}
+function offlineTransferProgress(task,written,total,elapsedMs){
+ task.pct=Math.floor(written/total*100);
+ var rate=elapsedMs>=1000?written/1048576/(elapsedMs/1000):0;
+ return 'جار تنزيل '+task.name+' • '+task.pct+'٪ • '+Math.floor(written/1048576)+' / '+Math.ceil(total/1048576)+' MB'+(rate>0?' • '+rate.toFixed(1)+' MB/s':'')
+}
 async function saveOfflineDownload(kind,id,ext,name){
  if(!S.userVerified){offlineMessage('فعّل اشتراكك أولًا.');return}
  if(!webDownloadPath(kind,id,ext)){offlineMessage('صيغة الملف غير مدعومة.');return}
@@ -1563,8 +1598,32 @@ async function saveOfflineDownload(kind,id,ext,name){
   if(!Number.isSafeInteger(total)||total<1||total>OFFLINE_MAX_BYTES)throw Error('size');
   if(navigator.storage.estimate){var estimate=await navigator.storage.estimate();if(Number.isFinite(estimate.quota)&&Number.isFinite(estimate.usage)&&estimate.quota-estimate.usage<total+1048576)throw Error('quota')}
   writer=await handle.createWritable();reader=response.body.getReader();
-  var written=0,last=-1;
-  while(true){check();var chunk=await reader.read();if(chunk.done)break;written+=chunk.value.byteLength;if(written>total)throw Error('size');await writer.write(chunk.value);var pct=Math.floor(written/total*100);if(pct!==last){last=pct;task.pct=pct;if(current())offlineMessage('جار تنزيل '+task.name+' • '+pct+'٪ • '+Math.floor(written/1048576)+' / '+Math.ceil(total/1048576)+' MB')}}
+  var written=0,last=-1,startedAt=Date.now(),attempts=0,tag=offlineResumeTag(response);
+  while(true){
+   check();
+   var chunk=null,interrupted=false;
+   try{chunk=await reader.read()}catch(e){interrupted=true}
+   check();
+   if(!interrupted&&!chunk.done){
+    if(written+chunk.value.byteLength>total)throw Error('size');
+    await writer.write(chunk.value);written+=chunk.value.byteLength;
+    var pct=Math.floor(written/total*100);
+    if(pct!==last){last=pct;if(current())offlineMessage(offlineTransferProgress(task,written,total,Date.now()-startedAt))}
+    continue
+   }
+   if(written===total&&!interrupted)break;
+   // Preserve only this active, uncommitted file; never append an unverified
+   // range. A full response or a changed ETag cannot be appended.
+   if(!tag||written<=0||written>=total||attempts>=2||navigator.onLine===false)throw Error('size');
+   attempts++;
+   try{await reader.cancel()}catch(e){}
+   reader=null;check();
+   offlineMessage('انقطع التنزيل؛ جار استكماله من '+Math.floor(written/1048576)+' MB…');
+   await new Promise(function(resolve){setTimeout(resolve,attempts*1500)});check();
+   var resumed=await fetch(webDownloadPath(kind,id,ext),{credentials:'same-origin',cache:'no-store',signal:ctrl.signal,headers:{Range:'bytes='+written+'-','If-Range':tag}});
+   if(!current()||!offlineResumeMatches(resumed,tag,written,total)){try{if(resumed.body)await resumed.body.cancel()}catch(e){}check();throw Error('size')}
+   reader=resumed.body.getReader()
+  }
   check();if(written!==total)throw Error('size');await writer.close();writer=null;
   var saved=await handle.getFile();check();if(saved.size!==total)throw Error('size');
   var rows=offlineRows(profile);rows.unshift({file:fileName,size:total,name:String(name||'فيديو').slice(0,160)});
@@ -1640,7 +1699,39 @@ function collectionsScreen(){
  '<button class="story" data-go="live"><strong>القنوات</strong><small>البث المباشر</small></button></div>'+
  '<div class="info" style="margin-top:25px">يعرض هذا القسم تصنيفات المصدر نفسها، دون إنشاء مجموعات وهمية.</div>')
 }
+function voiceSearchLanguage(value){return value==='en-US'?'en-US':'ar-SA'}
+function startVoiceSearch(Recognition,language,active,submit,status){
+ if(typeof Recognition!=='function')return null;
+ var recognition,finished=false;
+ function valid(){return !finished&&active()}
+ function finish(){if(finished)return false;finished=true;return true}
+ try{
+  recognition=new Recognition();
+  recognition.lang=voiceSearchLanguage(language);recognition.continuous=false;recognition.interimResults=false;recognition.maxAlternatives=1;
+  recognition.onresult=function(event){
+   if(!valid())return;
+   var results=event&&event.results,entry=results&&results[event.resultIndex||0];
+   if(!entry||entry.isFinal===false||!entry[0])return;
+   var query=String(entry[0].transcript||'').trim().slice(0,75);
+   if(!finish())return;
+   if(query.length>=2)submit(query);else status('لم يتم التقاط اسم واضح؛ جرّب الكتابة.');
+  };
+  recognition.onerror=function(event){
+   if(!valid()||!finish())return;
+   status(event&&event.error==='not-allowed'?'لم يُسمح باستخدام الميكروفون.':event&&event.error==='no-speech'?'لم يُلتقط صوت؛ حاول مرة أخرى.':'تعذر البحث الصوتي؛ يمكنك الكتابة.');
+  };
+  recognition.onend=function(){if(valid()&&finish())status('انتهى الاستماع؛ يمكنك إعادة المحاولة أو الكتابة.')};
+  status('جار الاستماع… قد يعالج المتصفح الصوت عبر خدمته.');
+  recognition.start();
+  return function(){if(finish())try{recognition.abort()}catch(e){}};
+ }catch(e){if(valid()&&finish())status('البحث الصوتي غير متاح الآن؛ يمكنك الكتابة.');return null}
+}
+function cancelVoiceSearch(){
+ var stop=S.voiceSearchStop;S.voiceSearchStop=null;
+ if(stop)stop()
+}
 function cancelSearch(){
+ cancelVoiceSearch();
  ++S.searchToken;
  if(S.searchTimer){clearTimeout(S.searchTimer);S.searchTimer=null}
  var old=S.searchRequests||[];S.searchRequests=[];
@@ -1650,6 +1741,7 @@ function searchScreen(){
  S.route='search';
  shell('البحث','<section class="search-screen"><div class="search-compose"><input id="search-input" class="input" placeholder="ابحث عن فيلم أو مسلسل أو قناة…" autofocus>'+
  '<button class="btn" id="search-submit">بحث ⌕</button></div>'+
+ '<div id="voice-search-controls" class="row" hidden><button class="btn secondary" id="search-voice">بحث صوتي</button><select id="voice-search-language" class="input" aria-label="لغة البحث الصوتي"><option value="ar-SA">العربية</option><option value="en-US">English</option></select></div>'+
  '<div class="search-tabs" id="search-filters">'+
  '<button class="chip" data-search-kind="all">الكل</button><button class="chip" data-search-kind="live">القنوات</button>'+
  '<button class="chip" data-search-kind="movie">الأفلام</button><button class="chip" data-search-kind="series">المسلسلات</button></div>'+
@@ -1670,6 +1762,7 @@ function searchScreen(){
   }
  }
  function setSearchKind(kind){
+  cancelVoiceSearch();
   if(['all','live','movie','series'].indexOf(kind)<0)return;
   S.searchKind=kind;
   var filters=document.querySelectorAll('[data-search-kind]');
@@ -1682,6 +1775,7 @@ function searchScreen(){
  var filters=document.querySelectorAll('[data-search-kind]');
  for(var i=0;i<filters.length;i++)filters[i].onclick=function(){setSearchKind(this.getAttribute('data-search-kind'))};
  function commitSearch(){
+  cancelVoiceSearch();
   if(S.searchTimer){clearTimeout(S.searchTimer);S.searchTimer=null}
   var q=document.getElementById('search-input').value.trim().slice(0,75);
   if(q.length<2)return;
@@ -1690,18 +1784,35 @@ function searchScreen(){
   renderRecent();
   var token=++S.searchToken;searchNow(q,token)
  }
+ var voiceControls=document.getElementById('voice-search-controls'),voiceButton=document.getElementById('search-voice'),voiceLanguage=document.getElementById('voice-search-language'),Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(voiceControls&&voiceButton&&voiceLanguage&&typeof Recognition==='function'){
+  voiceControls.hidden=false;
+  voiceLanguage.value=voiceSearchLanguage(readJson(profileStorageKey('voiceSearchLanguage'),'ar-SA'));
+  voiceLanguage.onchange=function(){cancelVoiceSearch();profileSave('voiceSearchLanguage',voiceSearchLanguage(voiceLanguage.value))};
+  voiceButton.onclick=function(){
+   cancelSearch();var epoch=S.accountEpoch,token=S.searchToken;
+   function active(){return S.route==='search'&&S.accountEpoch===epoch&&S.searchToken===token&&voiceButton.isConnected}
+   function status(message){if(active())document.getElementById('search-status').textContent=message}
+   S.voiceSearchStop=startVoiceSearch(Recognition,voiceLanguage.value,active,function(query){
+    if(!active())return;
+    document.getElementById('search-input').value=query;commitSearch()
+   },status)
+  }
+ }
  document.getElementById('search-submit').onclick=commitSearch;
  document.getElementById('search-input').onkeydown=function(e){
   if((e.keyCode||e.which)===13){e.preventDefault();commitSearch()}
  };
  setSearchKind(S.searchKind);
  renderRecent();
- document.getElementById('search-input').oninput=function(e){if(e&&e.isComposing)return;var q=this.value.trim().slice(0,75);cancelSearch();
+ var searchInput=document.getElementById('search-input');
+ searchInput.oninput=function(e){if(e&&e.isComposing)return;var q=this.value.trim().slice(0,75);cancelSearch();
  if(q.length<2){document.getElementById('search-result').innerHTML='';document.getElementById('search-status').textContent='اكتب حرفين على الأقل';return}
  var token=++S.searchToken;document.getElementById('search-status').textContent='جار البحث في المكتبة…';
  S.searchTimer=setTimeout(function(){S.searchTimer=null;searchNow(q,token)},650)
  };
- document.getElementById('search-input').focus();
+ searchInput.oncompositionend=function(){searchInput.oninput()};
+ searchInput.focus();
  if(S.aiSearchTitle){
   var text=S.aiSearchTitle;S.aiSearchTitle=null;
   var input=document.getElementById('search-input');input.value=text;
@@ -1713,41 +1824,84 @@ function searchNow(q,token){
  var old=S.searchRequests||[];S.searchRequests=[];
  for(var j=0;j<old.length;j++)try{old[j].abort()}catch(e){}
  var kinds=S.searchKind==='all'?['live','movie','series']:[S.searchKind],
- responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={};
+ responses={live:[],movie:[],series:[]},pending=kinds.length,failed=0,more={},failedOffsets=Object.create(null),generation=S.catalogGeneration||0,queryKey=aiTitleKey(q),epoch=S.accountEpoch;
+ // Short-lived, in-memory reuse of results already delivered to this account.
+ // Never persist search data or reuse it after a session or catalog change.
+ var scope=S.userVerified&&/^[a-f0-9]{24}$/.test(S.profileKey||'')?S.profileKey+':'+epoch+':'+generation:null;
+ if(!scope||!S.searchPageMemo||S.searchPageMemo.scope!==scope)S.searchPageMemo={scope:scope,rows:[]};
+ var memo=S.searchPageMemo,queue=[],active=0;
+ function memoKey(k,offset){return JSON.stringify([queryKey,k,offset])}
+ function memoRead(key){
+  if(!scope)return null;
+  var now=Date.now();memo.rows=memo.rows.filter(function(x){return x.until>now&&x.until<=now+15000});
+  for(var i=0;i<memo.rows.length;i++)if(memo.rows[i].key===key)return memo.rows[i].page;
+  return null
+ }
+ function memoWrite(key,page){
+  if(!scope||!current()||!page.items.length)return;
+  var clean={items:page.items.slice(0,48),hasMore:page.hasMore===true,nextOffset:page.nextOffset};
+  // Bound both the number of entries and approximate string length.
+  try{if(JSON.stringify(clean).length>80000)return}catch(e){return}
+  memo.rows=memo.rows.filter(function(x){return x.key!==key&&x.until>Date.now()});
+  memo.rows.unshift({key:key,page:clean,until:Date.now()+15000});memo.rows=memo.rows.slice(0,9)
+ }
+ function current(){return token===S.searchToken&&S.route==='search'&&epoch===S.accountEpoch&&generation===(S.catalogGeneration||0)}
+ function label(k){return k==='movie'?'الأفلام':k==='series'?'المسلسلات':'القنوات'}
  // Keep only the current search results, not every result ever browsed.
  ['live','movie','series'].forEach(function(k){delete S.loaded[keyOf(k,'search')]});
  function draw(){
-  if(token!==S.searchToken||S.route!=='search')return;
+  if(!current())return;
   var output=document.getElementById('search-result'),status=document.getElementById('search-status');
   if(!output||!status)return;
   var count=0,html=kinds.map(function(kind){
    var cards=responses[kind];count+=cards.length;
-   return cards.map(function(item){return posterCard(item,kind)}).join('')+(more[kind]?'<button class="btn secondary search-more" data-search-more="'+kind+'">المزيد من '+(kind==='movie'?'الأفلام':kind==='series'?'المسلسلات':'القنوات')+'</button>':'')
+   return cards.map(function(item){return posterCard(item,kind)}).join('')+(more[kind]?'<button class="btn secondary search-more" data-search-more="'+kind+'">المزيد من '+label(kind)+'</button>':'')+(Object.prototype.hasOwnProperty.call(failedOffsets,kind)?'<button class="btn secondary search-more" data-search-retry="'+kind+'">إعادة البحث في '+label(kind)+'</button>':'')
   }).join('');
-  output.innerHTML=html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':'');
+  output.innerHTML=(count===0&&pending===0&&failed?'<div class="empty-state">تعذر البحث في بعض الأقسام، حاول مرة أخرى.</div>':'')+(html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':''));
   var buttons=output.querySelectorAll?output.querySelectorAll('[data-search-more]'):[];
-  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!offset)return;delete more[k];pending++;draw();load(k,offset)};
+  for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!current()||!offset)return;delete more[k];pending++;draw();enqueue(k,offset)};
+  var retries=output.querySelectorAll?output.querySelectorAll('[data-search-retry]'):[];
+  for(var j=0;j<retries.length;j++)retries[j].onclick=function(){
+   if(!current())return;
+   var k=this.getAttribute('data-search-retry');
+   if(!Object.prototype.hasOwnProperty.call(failedOffsets,k))return;
+   var offset=failedOffsets[k];delete failedOffsets[k];failed--;pending++;draw();enqueue(k,offset)
+  };
   status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • تعذر البحث في بعض الأقسام':'')
  }
  function score(item){
-  var query=aiTitleKey(q),words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
+  var query=queryKey,words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
   names.forEach(function(name){if(name===query)best=Math.max(best,1000);else if(name.indexOf(query+' ')===0)best=Math.max(best,800);else if((' '+name+' ').indexOf(' '+query+' ')>=0)best=Math.max(best,650);else if(name.indexOf(query)>=0)best=Math.max(best,500);else if(words.every(function(w){return name.indexOf(w)>=0}))best=Math.max(best,300)});
   return best
  }
+ // The upstream catalog relay has a limited number of expensive reads.
+ // A three-kind search must not itself consume three simultaneous scans.
+ function pump(){
+  while(current()&&active<2&&queue.length){var job=queue.shift();active++;load(job.kind,job.offset)}
+ }
+ function enqueue(kind,offset){queue.push({kind:kind,offset:offset});pump()}
  function load(k,offset){
-  var xhr=pageRequest(k,'all',offset,48,function(st,p){
-   if(token!==S.searchToken||S.route!=='search')return;
+  var key=memoKey(k,offset),hit=memoRead(key),settled=false;
+  function received(st,p){
+   if(settled)return;settled=true;active--;
+   if(!current())return;
    pending--;
-   if(st===200&&p){
+   if(st===200&&p&&Array.isArray(p.items)){
+    if(!hit)memoWrite(key,p);
     var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return true;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
-   }else failed++;
-   draw()
-  },q);
+   }else{failed++;failedOffsets[k]=offset}
+   draw();pump()
+  }
+  if(hit){received(200,hit);return}
+  var xhr=pageRequest(k,'all',offset,48,received,q);
   if(xhr)S.searchRequests.push(xhr)
  }
- for(var i=0;i<kinds.length;i++)load(kinds[i],0)
+ if(!queryKey){pending=0;draw();return}
+ draw(); // Clear a prior query before any fresh results arrive.
+ for(var i=0;i<kinds.length;i++)queue.push({kind:kinds[i],offset:0});
+ pump()
 }
 function aiTitleKey(s){
  var name=String(s||'').toLowerCase();
@@ -1868,84 +2022,162 @@ function aiScreen(){
  };
 }
 function resetCatalogRefresh(){
+ S.categoryErrors={};S.searchPageMemo=null;
  S.refreshing=false;S.catalogVersion=null;S.lastCatalogCheck=0;
  S.catalogVersionPending=null;S.catalogVersionChecking=false;
 }
 function refreshCatalog(manual,version){
  if(S.refreshing||!S.userVerified)return;
+ if(version)S.catalogVersionPending=version;
+ if(S.route==='player'||S.route==='live'&&S.play)return;
  S.refreshing=true;
- var epoch=S.accountEpoch,kinds=['live','movie','series'],errors=[],done=0;
+ var epoch=S.accountEpoch,kinds=['live','movie','series'],errors=[],done=0,staged={};
  var button=document.getElementById('refresh-content');
  if(button)button.disabled=true;
  function current(){return epoch===S.accountEpoch}
- function notify(message){
-  if(!current())return;
-  var box=document.getElementById('refresh-progress');
-  if(box)box.textContent=message
- }
+ function notify(message){if(!current())return;var box=document.getElementById('refresh-progress');if(box)box.textContent=message}
  notify('جار تحديث المحتوى • 0٪');
  function finish(){
   if(!current())return;
   S.refreshing=false;if(button)button.disabled=false;
-  if(manual&&S.route==='home'&&button&&button.isConnected){rememberView();home()}
-  if(!errors.length){
-   if(version)S.catalogVersion=version;
-   if(S.catalogVersionPending===version)S.catalogVersionPending=null;
-   notify('✓ اكتمل تحديث القنوات والأفلام والمسلسلات — 100٪');
-  }else{
-   // A partially failed refresh must not acknowledge a new revision.
-   // Recheck on the next scheduled poll, while keeping the last good lists.
-   notify('تم تحديث '+(3-errors.length)+' من 3 أقسام. تعذر: '+errors.join('، ')+' — حاول مرة أخرى')
+  if(errors.length){
+   notify('لم يتم استبدال المكتبة. تعذر تحديث: '+errors.join('، ')+' — حاول مرة أخرى');
+   return;
   }
+  // Commit all three first pages together, never publish a mixed revision.
+  // Keep the current playback UI untouched and retry later.
+  if(S.route==='player'||S.route==='live'&&S.play){
+   notify('تم تأجيل تحديث المكتبة إلى ما بعد المشاهدة');return;
+  }
+  var next={};
+  kinds.forEach(function(kind){next[keyOf(kind,'all')]=staged[kind]});
+  S.catalogGeneration=(S.catalogGeneration||0)+1;S.searchPageMemo=null;
+  S.loaded=next;S.cats={};S.categoryErrors={};S.pages={};S.catsInflight={};S.listingInflight={};
+  if(version)S.catalogVersion=version;
+  if(S.catalogVersionPending===version)S.catalogVersionPending=null;
+  if(S.route==='home'&&typeof home==='function'){if(typeof rememberView==='function')rememberView();home()}
+  else if((S.route==='movie'||S.route==='series'||S.route==='live')&&typeof catalog==='function')catalog(S.route);
+  else if(S.route==='search'&&typeof searchNow==='function'){
+   var input=document.getElementById('search-input'),query=input&&input.value.trim();
+   if(query&&query.length>=2){if(typeof cancelSearch==='function')cancelSearch();searchNow(query,++S.searchToken)}
+  }
+  notify(version?'✓ تم تحديث الصفحات الرئيسية بعد التحقق من إصدار المصدر — 100٪':'✓ تم تحديث الصفحات الرئيسية؛ المصدر لا يؤكد إصدارًا موحدًا — 100٪');
  }
  function next(){
   if(!current())return;
-  if(done===kinds.length){finish();return}
+  if(done===kinds.length){
+   if(errors.length||!version||S.route==='player'||S.route==='live'&&S.play){finish();return}
+   // Recheck the authoritative revision after all three full reads. A change
+   // during the scan must not publish pages from different source revisions.
+   notify('جار التحقق من إصدار المكتبة…');
+   api('GET','/api/catalog?action=get_blofy_catalog_version',null,function(st,v){
+    if(!current())return;
+    var confirmed=catalogRevisionValue(st,v);
+    if(confirmed!==version){
+     if(confirmed)S.catalogVersionPending=confirmed;
+     S.refreshing=false;if(button)button.disabled=false;
+     // Permit the next ordinary version poll to retry; do not loop here.
+     S.lastCatalogCheck=Date.now()-10*60*1000+15000;
+     notify('تغير إصدار المكتبة أو تعذر التحقق منه. تم الاحتفاظ بالمحتوى السابق.');return
+    }
+    finish()
+   });return
+  }
   var kind=kinds[done],label=kindName(kind);
   notify('جار تحديث '+label+' • '+Math.round(done/3*100)+'٪');
   pageRequest(kind,'all',0,36,function(st,result){
    if(!current())return;
-   if(st===200&&result){
-    S.loaded[keyOf(kind,'all')]=result;
-    var keys=Object.keys(S.loaded);
-    for(var i=0;i<keys.length;i++)if(keys[i].indexOf(kind+':')===0&&keys[i]!==kind+':all')delete S.loaded[keys[i]];
-    delete S.cats[kind];
-    // Do not clear unrelated in-flight callbacks; their callers still need completion.
-   }else errors.push(label);
+   if(st===200&&result&&Array.isArray(result.items))staged[kind]=result;
+   else errors.push(label);
    done++;next()
   },null,true)
  }
  next()
 }
+function catalogRevisionValue(st,v){
+ if(st!==200||!v||typeof v!=='object'||Array.isArray(v))return null;
+ var raw=v.version||v.epoch||v.catalogVersion||v.revision||v.lastModified;
+ if(typeof raw!=='string'&&typeof raw!=='number')return null;
+ var value=String(raw).trim();return value&&value.length<=128?value:null
+}
 function checkCatalogVersion(){
- if(!S.userVerified||S.refreshing||S.catalogVersionChecking||S.route==='player'||document.hidden)return;
+ if(!S.userVerified||S.refreshing||S.catalogVersionChecking||S.route==='player'||S.route==='live'&&S.play||document.hidden)return;
  var now=Date.now();if(now-S.lastCatalogCheck<10*60*1000)return;S.lastCatalogCheck=now;
  var epoch=S.accountEpoch;
  S.catalogVersionChecking=true;
  api('GET','/api/catalog?action=get_blofy_catalog_version',null,function(st,v){
   if(epoch!==S.accountEpoch)return;
   S.catalogVersionChecking=false;
-  if(st!==200||!v)return;
-  var raw=v.version||v.epoch||v.catalogVersion||v.revision||v.lastModified;
-  if(!raw||typeof raw!=='string'&&typeof raw!=='number')return;
-  var version=String(raw);
+  if(st!==200||!v){if([400,404,405,501].indexOf(st)>=0&&S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
+  var version=catalogRevisionValue(st,v);
+  if(!version){if(S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
   if(!S.catalogVersion){S.catalogVersion=version;return}
   if(S.catalogVersion!==version){
    S.catalogVersionPending=version;
    // A playback session may have started while the version request was pending.
-   if(S.route!=='player'&&!document.hidden&&!S.refreshing)refreshCatalog(false,version)
+   if(S.route!=='player'&&!(S.route==='live'&&S.play)&&!document.hidden&&!S.refreshing)refreshCatalog(false,version)
   }else S.catalogVersionPending=null
  })
 }
 function pictureFitMode(value){return value==='zoom'?'cover':value==='fill'?'fill':'contain'}
+function webDoctorSummary(diag,caps,online,session){
+ var lines=[];
+ lines.push(online===false?'الشبكة: الجهاز غير متصل بالإنترنت':'الشبكة: لم يُرصد انقطاع محلي؛ سرعة المصدر غير مقاسة');
+ if(session==='active')lines.push('الاشتراك: تم التحقق من جلسة نشطة');
+ else if(session==='inactive')lines.push('الاشتراك: الجلسة غير نشطة');
+ else if(session==='unavailable')lines.push('الاشتراك: تعذر التحقق من الخادم؛ لا يعني ذلك انتهاء الاشتراك');
+ else lines.push('الاشتراك: لم يتم التحقق بعد');
+ lines.push('توافق الجهاز: HLS أصلي '+(caps.nativeHls?'مدعوم':'غير معلن')+' • MSE/H.264 '+(caps.avc?'مدعوم':'غير معلن')+' • MSE/HEVC '+(caps.hevc?'مدعوم':'غير معلن'));
+ if(!diag||typeof diag!=='object'){lines.push('لا توجد قياسات محفوظة لجلسة مشاهدة سابقة.');return lines}
+ var modes={hls:'HLS',mpegts:'MPEG-TS',direct:'مباشر',vodhls:'VOD HLS',fullvod:'VOD HLS كامل'};
+ var num=function(n,max){return typeof n==='number'&&isFinite(n)?Math.max(0,Math.min(max,Math.round(n))):null};
+ var startup=num(diag.startupMs,120000),events=num(diag.bufferingEvents,999),wait=num(diag.bufferingMs,3600000),errors=num(diag.errors,99),seek=num(diag.seekTimeouts,999);
+ lines.push('المحرك السابق: '+(Object.prototype.hasOwnProperty.call(modes,diag.mode)?modes[diag.mode]:'غير معروف'));
+ if(startup!==null)lines.push('بدء الصورة: '+(startup/1000).toFixed(1)+' ثانية');
+ if(events!==null&&wait!==null)lines.push('التخزين المؤقت: '+events+' مرة • '+Math.round(wait/1000)+' ثانية');
+ if(errors!==null)lines.push('أخطاء التشغيل المرصودة: '+errors);
+ if(seek!==null&&seek>0)lines.push('مهل الانتقال داخل الفيديو: '+seek);
+ if(errors>0||events>=3||startup>=12000||seek>0)lines.push('توجد مؤشرات عدم استقرار؛ يلزم مقارنة قياسات المصدر والمحرك لتحديد السبب.');
+ else lines.push('هذه قياسات الجلسة السابقة فقط؛ لا تثبت سلامة المصدر الحالي.');
+ return lines
+}
+function webDoctorCapabilities(){
+ var v=document.createElement('video'),mse=window.MediaSource;
+ function supported(mime){try{return !!(mse&&mse.isTypeSupported&&mse.isTypeSupported(mime))}catch(e){return false}}
+ var nativeHls=false;try{nativeHls=!!v.canPlayType('application/vnd.apple.mpegurl')}catch(e){}
+ return {nativeHls:nativeHls,avc:supported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),hevc:supported('video/mp4; codecs="hvc1.1.6.L93.B0"')}
+}
 function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
- '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
+ '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="transport-preference">محرك التشغيل <span id="transport-preference-label"></span></button><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
+ '<section class="customer-setting-group"><h3>فحص التشغيل</h3><button class="customer-setting-row" id="playback-doctor">BLOFY Playback Doctor <span>‹</span></button><div id="playback-doctor-result" class="customer-setting-feedback" role="status" aria-live="polite"></div></section>'+ 
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1-r2</p></div>');
+ var doctor=document.getElementById('playback-doctor'),report=document.getElementById('playback-doctor-result');
+ if(doctor&&report)doctor.onclick=function(){
+  var epoch=S.accountEpoch,caps=webDoctorCapabilities(),online=navigator.onLine!==false;
+  function render(session){
+   if(epoch!==S.accountEpoch||S.route!=='settings'||!report.isConnected)return;
+   report.textContent='';
+   webDoctorSummary(S.lastPlaybackDiag,caps,online,session).forEach(function(line){var p=document.createElement('p');p.textContent=line;report.appendChild(p)});
+   doctor.disabled=false
+  }
+  render(null);
+  if(!online)return;
+  doctor.disabled=true;
+  api('GET','/api/session',null,function(st,data){
+   render(st===200&&data&&data.active===true&&data.profileKey===S.profileKey?'active':st===401||st===403||st===200&&data&&data.active===false?'inactive':'unavailable')
+  })
+ };
+ var transportButton=document.getElementById('transport-preference'),transportLabel=document.getElementById('transport-preference-label');
+ if(transportButton&&transportLabel){
+  function renderTransportPreference(){transportLabel.textContent=readJson(profileStorageKey('transportPreference'),'auto')==='hls'?'HLS متوافق':'تلقائي'}
+  renderTransportPreference();
+  transportButton.onclick=function(){profileSave('transportPreference',readJson(profileStorageKey('transportPreference'),'auto')==='hls'?'auto':'hls');renderTransportPreference()}
+ }
  var switchButton=document.getElementById('switch-saved-login');
  api('GET','/api/login-modes',null,function(st,data){
   if(st!==200||!data||data.savedLogins!==true||!switchButton.isConnected)return;
@@ -2556,6 +2788,20 @@ function preferDirectLiveForDevice(family,ua,win,standalone){
   /iPhone|iPad|iPod|Macintosh/i.test(String(ua||''))&&
   !/CriOS|FxiOS|EdgiOS/i.test(String(ua||''))
 }
+// Choose a single transport, never open competing players for the same item.
+function smartInitialTransport(kind,extension,capabilities,preference){
+ var c=capabilities||{};
+ if(kind==='live'){
+  if(preference==='hls'||c.nativePreferred===true||c.directEligible!==true)return 'hls';
+  return 'mpegts'
+ }
+ if(kind!=='movie'&&kind!=='series')return 'unsupported';
+ if(preference==='hls'||String(extension||'').toLowerCase()!=='mp4'||c.mp4===false)return 'vodhls';
+ return 'direct'
+}
+function webMp4Supported(video){
+ try{return !video||typeof video.canPlayType!=='function'?null:!!video.canPlayType('video/mp4')}catch(e){return null}
+}
 function resumeSelectedLiveTransport(state,video,statusElement){
  if(!state||state.directStopPending)return;
  if(installedLiveResume&&installedLiveResume.state===state&&installedLiveResume.stopKey){
@@ -2870,19 +3116,22 @@ function adaptLiveBuffer(record,engine,now,waiting,preview){
   a.lastWait=now;a.lastPressure=now;a.waits.push(now);
  }
  a.waits=a.waits.filter(function(t){return now-t<=60000});
- var next=a.level;
- if(waiting&&a.waits.length>=3&&now-a.lastChange>=15000)next=Math.min(2,a.level+1);
+ var ceiling=Number(engine.config.maxMaxBufferLength);
+ if(!Number.isFinite(ceiling)||ceiling<=0)ceiling=45;
+ var maxLevel=ceiling<=25?0:ceiling<=35?1:2;
+ var next=Math.min(a.level,maxLevel);
+ if(waiting&&a.waits.length>=3&&now-a.lastChange>=15000)next=Math.min(maxLevel,a.level+1);
  else if(!waiting&&a.level>0&&now-a.lastPressure>=180000&&now-a.lastChange>=180000)next=a.level-1;
  if(next===a.level)return null;
  a.level=next;a.lastChange=now;a.waits=[];
  var profile=[{buffer:25,sync:3,maxLatency:10},{buffer:35,sync:4,maxLatency:12},{buffer:45,sync:5,maxLatency:14}][next];
  // Update the existing engine's buffer and latency policy; do not seek or
  // mutate the source. HLS.js may apply some settings on later reloads.
- engine.config.maxBufferLength=Math.min(profile.buffer,Number(engine.config.maxMaxBufferLength)||profile.buffer);
+ engine.config.maxBufferLength=Math.min(profile.buffer,ceiling);
  // Adapt buffering without forcing a seek on an otherwise healthy stream.
  record.normalLiveMaxLatency=Infinity;
  engine.config.liveMaxLatencyDurationCount=Infinity;
- engine.config.liveSyncDurationCount=profile.sync;
+ engine.config.liveSyncDurationCount=ceiling<35?3:profile.sync;
  return next
 }
 function liveRecoveryAllowed(paused,hidden,offline,external){
@@ -5591,11 +5840,12 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  S.playerView=state;
  if(isLive){
   var family=document.documentElement.getAttribute('data-blofy-device');
-  if(!appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)&&!installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video)&&preferDirectLiveForDevice(family,navigator.userAgent,window,installedWebApp()))
-   playDirectMpegts(video,String(id),document.getElementById('player-status'));
+  var nativePreferred=appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)||installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video);
+  var initialTransport=smartInitialTransport(kind,ext,{nativePreferred:!!nativePreferred,directEligible:!nativePreferred&&preferDirectLiveForDevice(family,navigator.userAgent,window,installedWebApp())},readJson(profileStorageKey('transportPreference'),'auto'));
+  if(initialTransport==='mpegts')playDirectMpegts(video,String(id),document.getElementById('player-status'));
   else playHls(video,kind,id,'ts',0,document.getElementById('player-status'),false)
  }
- else if(ext==='mp4'){startDirect()}
+ else if(smartInitialTransport(kind,ext,{mp4:webMp4Supported(video)},readJson(profileStorageKey('transportPreference'),'auto'))==='direct'){startDirect()}
  else{startWithMetadata(Math.round(resume))}
  if(isLive){
   function liveItems(){
@@ -5752,10 +6002,20 @@ window.addEventListener('error',function(e){
 },true);
 
 function clickHandler(event){
- var node=event.target;while(node&&node!==document.body&&!node.hasAttribute('data-back')&&!node.getAttribute('data-go')&&!node.getAttribute('data-cat')&&!node.getAttribute('data-details')&&!node.getAttribute('data-channel')&&!node.getAttribute('data-more')&&!node.getAttribute('data-sort')&&!node.getAttribute('data-watch')&&!node.getAttribute('data-episodes')&&!node.getAttribute('data-season')&&!node.getAttribute('data-favorite')&&!node.hasAttribute('data-preview-play')&&!node.hasAttribute('data-preview-audio')&&!node.hasAttribute('data-preview-full')&&!node.getAttribute('data-reload')&&!node.getAttribute('data-download'))node=node.parentNode;
+ var node=event.target;while(node&&node!==document.body&&!node.hasAttribute('data-back')&&!node.getAttribute('data-go')&&!node.getAttribute('data-cat')&&!node.getAttribute('data-details')&&!node.getAttribute('data-channel')&&!node.getAttribute('data-more')&&!node.getAttribute('data-sort')&&!node.getAttribute('data-watch')&&!node.getAttribute('data-episodes')&&!node.getAttribute('data-season')&&!node.getAttribute('data-favorite')&&!node.hasAttribute('data-preview-play')&&!node.hasAttribute('data-preview-audio')&&!node.hasAttribute('data-preview-full')&&!node.getAttribute('data-reload')&&!node.getAttribute('data-category-retry')&&!node.getAttribute('data-download'))node=node.parentNode;
  if(!node||node===document.body)return;
  var go=node.getAttribute('data-go'),cat=node.getAttribute('data-cat'),det=node.getAttribute('data-details'),ch=node.getAttribute('data-channel'),more=node.getAttribute('data-more'),season=node.getAttribute('data-season'),watch=node.getAttribute('data-watch'),ep=node.getAttribute('data-episodes'),fav=node.getAttribute('data-favorite');
  var download=node.getAttribute('data-download');if(download){var parts=download.split(':');saveOfflineDownload(parts[0],parts[1],node.getAttribute('data-ext'),node.getAttribute('data-name'));return}
+ var retryCategory=node.getAttribute('data-category-retry');
+ if(retryCategory&&retryCategory===S.route){
+  node.disabled=true;
+  categories(retryCategory,function(rows,ok){
+   if(S.route!==retryCategory)return;
+   var panel=document.querySelector('#catalog-root .cat-rail');
+   if(panel){panel.outerHTML=categoryRail(retryCategory);var focus=document.querySelector('.cat-item.selected');if(S.keyboardMode&&focus)focus.focus()}
+   if(ok)refreshPosterCategories(retryCategory)
+  });return
+ }
  if(node.hasAttribute('data-back')){back();return}
  if(go){if(go!==S.route)navigate(go);return}
  if(cat){var parts=cat.split(':'),kind=parts[0];

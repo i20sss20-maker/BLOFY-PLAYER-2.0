@@ -1,7 +1,7 @@
 import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {vodDownloadPath,downloadableResponse,attachmentFilename} from '../vod-download-policy.mjs';
+import {vodDownloadPath,downloadableResponse,attachmentFilename,strongDownloadTag,parseDownloadResume,verifiedDownloadResume} from '../vod-download-policy.mjs';
 test('only complete single-file VOD transfers are accepted',()=>{
  assert.equal(vodDownloadPath('movie','123','mp4'),'/api/download/movie/123.mp4');
  assert.equal(vodDownloadPath('series','123','mkv'),'/api/download/series/123.mkv');
@@ -27,16 +27,16 @@ test('download cancellation, per-account guard and file size validation are enfo
  assert.ok(server.includes("ctrl.signal.addEventListener('abort',cancelReader"));
  assert.ok(server.includes('headerTimer=setTimeout(cancel,20000)'));
  assert.ok(server.includes('received!==expected'));
- assert.ok(server.includes("upstream.headers.has('content-range')"));
+ assert.ok(server.includes("upstream.headers.get('content-range'),upstream.headers.get('content-length')"));
  assert.ok(server.includes("if(download)download.abort()"));
 });
 
 function fixtureRoute(fetchImpl,enabled=true){
  const server=readFileSync('server.ts','utf8'),a=server.indexOf("if(p.startsWith('/api/download/')"),b=server.indexOf("if(p.indexOf('/api/media/')",a);
  assert.ok(a>=0&&b>a);
- const init=new Function('Bun','fetch','vodDownloadPath','downloadableResponse','attachmentFilename','externalAccountKey','downloadAccountKey','ORIGIN','json','noCache',
+ const init=new Function('Bun','fetch','vodDownloadPath','downloadableResponse','attachmentFilename','strongDownloadTag','parseDownloadResume','verifiedDownloadResume','externalAccountKey','downloadAccountKey','ORIGIN','json','noCache',
  'let activeVodDownloads=0;const MAX_VOD_DOWNLOADS=2,activeVodDownloadAccounts=new Map(),activeVodDownloadTokens=new Map();return {count:()=>activeVodDownloads,cancel:owner=>activeVodDownloadTokens.get(owner)?.abort(),handle:async(req,h)=>{const p=new URL(req.url).pathname,method=req.method;'+server.slice(a,b)+'return new Response(null,{status:404})}}');
- return init({env:{BLOFY_WEB_VOD_DOWNLOAD_ENABLED:enabled?'1':'0'}},fetchImpl,vodDownloadPath,downloadableResponse,attachmentFilename,x=>x,x=>x.replace(/-rotated$/,''),'https://fixture.invalid',(status,body,headers)=>new Response(JSON.stringify(body),{status,headers}),x=>x);
+ return init({env:{BLOFY_WEB_VOD_DOWNLOAD_ENABLED:enabled?'1':'0'}},fetchImpl,vodDownloadPath,downloadableResponse,attachmentFilename,strongDownloadTag,parseDownloadResume,verifiedDownloadResume,x=>x,x=>x.replace(/-rotated$/,''),'https://fixture.invalid',(status,body,headers)=>new Response(JSON.stringify(body),{status,headers}),x=>x);
 }
 const fixtureRequest=(kind='movie',method='GET',signal)=>new Request('https://web.invalid/api/download/'+kind+'/123.mp4',{method,signal});
 const auth={Authorization:'Bearer fixture-one'};
@@ -126,4 +126,35 @@ test('offline playback lease is limited to verified profile, 24 hours and subscr
  assert.match(app,/if\(!committed&&folder&&fileName\)/);
  assert.match(app,/navigator.onLine===false&&offlineOnlyScreen\(\)/);
  assert.match(app,/URL.createObjectURL\(file.slice/);
+});
+
+test('complete 206 becomes verified 200 attachment, incomplete 206 is rejected',async()=>{
+ const bytes=new Uint8Array([1,2,3]);
+ const complete=fixtureRoute(async()=>new Response(bytes,{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 0-2/3'}}));
+ const res=await complete.handle(fixtureRequest(),auth);
+ assert.equal(res.status,200);assert.equal(res.headers.get('Content-Range'),null);
+ assert.deepEqual(new Uint8Array(await res.arrayBuffer()),bytes);assert.equal(complete.count(),0);
+ const partial=fixtureRoute(async()=>new Response(bytes,{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 0-2/9'}}));
+ assert.equal((await partial.handle(fixtureRequest(),auth)).status,502);assert.equal(partial.count(),0);
+});
+
+test('resuming a browser download verifies the same file and exact remaining bytes',async()=>{
+ const rangeReq=(tag='"v1"')=>new Request('https://web.invalid/api/download/movie/123.mp4',{headers:{Range:'bytes=3-','If-Range':tag}});
+ let calls=0;
+ const route=fixtureRoute(async(_url,opts)=>{
+  calls++;assert.equal(opts.headers.Range,'bytes=3-');assert.equal(opts.headers['If-Range'],'"v1"');
+  return new Response(new Uint8Array([4,5,6]),{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 3-5/6',etag:'"v1"'}});
+ });
+ const result=await route.handle(rangeReq(),auth);
+ assert.equal(result.status,206);assert.equal(result.headers.get('Content-Range'),'bytes 3-5/6');
+ assert.equal(result.headers.get('Accept-Ranges'),'bytes');
+ assert.deepEqual(new Uint8Array(await result.arrayBuffer()),new Uint8Array([4,5,6]));
+ assert.equal(route.count(),0);assert.equal(calls,1);
+ assert.equal((await route.handle(rangeReq('W/"v1"'),auth)).status,412);assert.equal(calls,1);
+ const changed=fixtureRoute(async()=>new Response(new Uint8Array([4,5,6]),{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 3-5/6',etag:'"v2"'}}));
+ assert.equal((await changed.handle(rangeReq(),auth)).status,502);assert.equal(changed.count(),0);
+ const restart=fixtureRoute(async()=>new Response(new Uint8Array([1,2,3,4,5,6]),{status:200,headers:{'content-type':'video/mp4','content-length':'6',etag:'"v2"','accept-ranges':'bytes'}}));
+ const full=await restart.handle(rangeReq(),auth);
+ assert.equal(full.status,200);assert.equal(full.headers.get('Content-Range'),null);
+ assert.equal((await full.arrayBuffer()).byteLength,6);
 });

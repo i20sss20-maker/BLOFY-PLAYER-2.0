@@ -1,3 +1,4 @@
+import {normalizeSearch,compileCatalogSearch} from './smart-catalog-search.mjs';
 // Fixed vocabulary and bounded fields; never expose worker-provided text.
 const HLS_FAILURE_REASONS=new Set(['hls_worker_failure','live_source_channel_limit','hls_storage_unavailable','hls_source_probe_timeout','shared_source_unavailable','sharing_disabled','shared_source_stopped','shared_source_failed','hls_origin_backoff','hls_session_closed','hls_session_retired','hls_source_finished','hls_live_segment_not_ready','hls_source_stalled','hls_segment_unavailable','hls_file_empty','hls_capacity','ultra_capacity','shared_viewers_capacity','hls_start_cancelled','hls_start_failed','forbidden','authorization_missing','hls_invalid_resource','hls_session_missing','hls_segment_evicted','hls_request_cancelled','hls_read_failed','hls_segment_timeout','source_session_expired','upstream_source_unavailable','upstream_redirect_rejected']);
 function hlsFailureEvidence(kind:string,filename:string,status:number,error:unknown,retrySeconds:number){
@@ -9,7 +10,7 @@ function hlsFailureEvidence(kind:string,filename:string,status:number,error:unkn
 }
 import {normalizeDirectEntry} from './direct-provider-entry.mjs';
 import {externalPlaylistOrigins} from './external-playlist-policy.mjs';
-import {vodDownloadPath,downloadableResponse,attachmentFilename} from './vod-download-policy.mjs';
+import {vodDownloadPath,downloadableResponse,attachmentFilename,strongDownloadTag,parseDownloadResume,verifiedDownloadResume} from './vod-download-policy.mjs';
 let activeVodDownloads=0;
 const activeVodDownloadAccounts=new Map();
 const activeVodDownloadTokens=new Map();
@@ -23,7 +24,10 @@ import {createCatalogFlights} from './catalog-flights.mjs';
 import {audioWorkerHost} from './audio-worker-policy.mjs';
 import {createAdmission,readBoundedJson,sessionFailure,createPlaybackMetrics} from './web-security-controls.mjs';
 const HTML=await Bun.file(new URL('./index.html',import.meta.url)).text()
-const ORIGIN='https://blofyplayer.com';
+import {webServiceTopology} from './web-service-topology.mjs';
+const TOPOLOGY=webServiceTopology(Bun.env);
+const ORIGIN=TOPOLOGY.origin;
+const resolveAudioHost=(mode:string)=>TOPOLOGY.mode==='selfhost'?(mode==='isolated'?TOPOLOGY.audio:mode===''||mode==='shared'?TOPOLOGY.media:null):audioWorkerHost(mode);
 const SYNTHETIC_PROJECT=Bun.env.RAILWAY_PROJECT_ID==='9501c37d-dd0c-44b5-90c6-5cb170d4e689';
 const PLAYLIST_ORIGINS=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'?externalPlaylistOrigins(Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_ORIGINS||''):[];
 const USER_PLAYLIST_ORIGIN=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'&&Bun.env.BLOFY_WEB_USER_ORIGIN_QA==='1';
@@ -78,28 +82,6 @@ function verifiedWorkerRetryHeaders(headers){
   {'Retry-After':String(seconds)}:{}
 }
 function noCache(extra={}){return {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',...extra}}
-function normalizeSearch(text){
- return String(text||'').toLowerCase().normalize('NFKD')
-  .replace(/[\u0300-\u036f\u064b-\u065f\u0670\u0640]/g,'')
-  .replace(/[\u0622\u0623\u0625\u0671]/g,'ا')
-  .replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776))
-  .replace(/\u0649/g,'ي').replace(/\u0624/g,'و').replace(/\u0626/g,'ي').replace(/\u0629/g,'ه')
-  .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ')
-}
-function searchCatalogRank(item,query){
- const q=normalizeSearch(query),words=q.split(' ').filter(Boolean),compact=q.replace(/ /g,'');
- if(!words.length)return 0;
- const names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].filter(x=>typeof x==='string'&&x).map(normalizeSearch);
- let best=0;
- for(const name of names){
-  if(name===q||name.replace(/ /g,'')===compact)best=Math.max(best,5);
-  else if(name.startsWith(q+' '))best=Math.max(best,4);
-  else if((' '+name+' ').includes(' '+q+' '))best=Math.max(best,3);
-  else if(words.every(word=>name.split(' ').some(part=>part.startsWith(word))))best=Math.max(best,2);
-  else if(q.length>=3&&(name.includes(q)||name.replace(/ /g,'').includes(compact)||words.every(word=>word.length>=3&&name.includes(word))))best=Math.max(best,1);
- }
- return best
-}
 const catalogPageCache=createCatalogPageCache();
 const catalogFlights=createCatalogFlights();
 const allowed=new Set(['get_live_categories','get_live_streams','get_vod_categories','get_vod_streams','get_series_categories','get_series','get_vod_info','get_series_info','get_short_epg','get_blofy_catalog_version']);
@@ -170,7 +152,7 @@ if(p==='/internal/ops'){
 // use production subscriptions, origins, catalog requests, or media sessions.
 if(SYNTHETIC_PROJECT||Bun.env.BLOFY_WEB_SYNTHETIC_ONLY==='1'||Bun.env.RAILWAY_ENVIRONMENT_NAME==='staging'){
  if(p==='/health'&&method==='GET'){
-  const host=audioWorkerHost('isolated');let audioReady=false;
+  const host=resolveAudioHost('isolated');let audioReady=false;
   try{const r=await fetch(host+'/health',{redirect:'manual',signal:AbortSignal.timeout(3000)});const v=await r.json();audioReady=r.ok&&v.ok===true&&v.service==='blofy-stream-web-audio'}catch{}
   return json(KEY&&audioReady?200:503,{ok:Boolean(KEY&&audioReady),mode:'synthetic-only',audioReady});
  }
@@ -363,7 +345,7 @@ if(p==='/api/ai/translate'&&method==='POST'){
  const overview=typeof input.value?.overview==='string'?input.value.overview.trim():'';
  if(!overview||overview.length>3900)return json(400,{ok:false,error:'invalid_overview'});
  try{
-  const response=await fetch('https://blofy-ai-gateway-production.up.railway.app/v1/translate',{
+  const response=await fetch(TOPOLOGY.ai+'/v1/translate',{
    method:'POST',redirect:'manual',headers:{'Content-Type':CT,'Authorization':h.Authorization,'Accept':'application/json','Cache-Control':'no-store'},
    body:JSON.stringify({title:'',overview,locale:'ar'}),signal:AbortSignal.timeout(24000)
   });
@@ -379,7 +361,7 @@ if(p==='/api/ai/chat'&&method==='POST'){
  const turns=input.value?.messages;
  if(!Array.isArray(turns)||!turns.length||turns.length>9||turns.at(-1)?.role!=='user'||turns.some(x=>!x||!['user','assistant'].includes(x.role)||typeof x.content!=='string'||!x.content.trim()||x.content.length>1600))return json(400,{ok:false,error:'invalid_chat'});
  try{
-  const response=await fetch('https://blofy-ai-gateway-production.up.railway.app/v1/chat',{
+  const response=await fetch(TOPOLOGY.ai+'/v1/chat',{
    method:'POST',redirect:'manual',headers:{'Content-Type':CT,'Authorization':h.Authorization,'Accept':'application/json','Cache-Control':'no-store'},
    body:JSON.stringify({messages:turns.map(x=>({role:x.role,content:x.content})),locale:input.value.locale==='en'?'en':'ar'}),signal:AbortSignal.timeout(30000)
   });
@@ -399,7 +381,7 @@ if(p==='/api/ai/interpret'&&method==='POST'){
  const text=String(payload.text||'').trim().slice(0,160),locale=payload.locale==='en'?'en':'ar';
  if(text.length<3||text.length>160)return json(400,{ok:false,error:'invalid_ai_query'});
  try{
-  const endpoint='https://blofy-ai-gateway-production.up.railway.app/v1/search/interpret';
+  const endpoint=TOPOLOGY.ai+'/v1/search/interpret';
   const response=await fetch(endpoint,{method:'POST',redirect:'manual',headers:{
    'Content-Type':'application/json; charset=utf-8','Authorization':h.Authorization,'Accept':'application/json',
    'Cache-Control':'no-store'},body:JSON.stringify({text,locale}),signal:AbortSignal.timeout(24000)});
@@ -424,7 +406,7 @@ if(p==='/api/health/media'&&method==='GET'){
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
  if(!/^[a-f0-9]{64}$/i.test(secret))return json(503,{ok:false,player:'unconfigured'});
  try{
-  const res=await fetch('http://blofy-stream-web-media.railway.internal:8080/health',
+  const res=await fetch(TOPOLOGY.media+'/health',
    {headers:{'X-Compat-Secret':secret},redirect:'manual',signal:AbortSignal.timeout(12000)});
   if(!res.ok)return json(503,{ok:false,player:'unavailable'});
   const info=await res.json();
@@ -467,23 +449,50 @@ if(p==='/api/session'&&method==='GET'){
 if(p==='/api/page'&&method==='GET'){
  const k=u.searchParams.get('kind'),action=k==='live'?'get_live_streams':k==='movie'?'get_vod_streams':k==='series'?'get_series':null;
  if(!action)return json(400,{error:'invalid_kind'});
- const cat=u.searchParams.get('category_id')||'',query=normalizeSearch((u.searchParams.get('query')||'').trim().slice(0,75));
+ const cat=u.searchParams.get('category_id')||'',rawQuery=(u.searchParams.get('query')||'').trim().slice(0,75),query=normalizeSearch(rawQuery);
  if(cat&&!/^[0-9]{1,18}$/.test(cat))return json(400,{error:'invalid_category'});
  const offset=Math.max(0,Math.min(query?1000:10000,parseInt(u.searchParams.get('offset')||'0',10)||0));
  const limit=Math.max(1,Math.min(48,parseInt(u.searchParams.get('limit')||'30',10)||30));
+ if(rawQuery&&!query)return json(200,{kind:k,items:[],hasMore:false,nextOffset:offset});
  // Only bounded browsing pages are eligible. Searches/credentials/media are
  // never cached. A manual refresh explicitly bypasses this 45s cache.
- const fresh=u.searchParams.get('fresh')==='1';
+ const fresh=u.searchParams.get('fresh')==='1',fullScan=!!query||fresh;
+ const generation=u.searchParams.get('catalog_generation')||'0';
+ if(!/^[0-9]{1,12}$/.test(generation))return json(400,{error:'invalid_catalog_generation'});
  const pageCacheable=!query&&offset<=108&&!req.signal.aborted;
  const pageCacheKey=pageCacheable?createHmac('sha256',KEY).update(
-  'blofy-web-catalog-page-v1\0'+h.Authorization+'\0'+k+'\0'+cat+'\0'+offset+'\0'+limit
+  'blofy-web-catalog-page-v1\0'+h.Authorization+'\0'+k+'\0'+cat+'\0'+offset+'\0'+limit+'\0'+generation
  ).digest('hex'):null;
  if(pageCacheKey&&!fresh){
   const pageHit=catalogPageCache.get(pageCacheKey);
   if(pageHit)return json(200,pageHit,{'X-Blofy-Catalog-Cache':'HIT'})
  }
- const flightKey=createHmac('sha256',KEY).update(JSON.stringify(['catalog-flight-v1',h.Authorization,k,cat,query,offset,limit])).digest('hex');
+ const flightKey=createHmac('sha256',KEY).update(JSON.stringify(['catalog-flight-v2',h.Authorization,k,cat,query,offset,limit,generation,fresh])).digest('hex');
  const result=await catalogFlights.run(flightKey,async signal=>{
+  // Opt-in only after the central bearer-scoped route is installed and verified.
+  // Do not silently treat a failed or malformed response as an empty library.
+  if(query&&!fresh&&Bun.env.BLOFY_WEB_CENTRAL_PAGE_QA==='1'){
+   const indexed=new URL(ORIGIN+'/player_api.php');
+   indexed.searchParams.set('action','get_blofy_web_catalog_page');
+   indexed.searchParams.set('kind',k);
+   indexed.searchParams.set('query',rawQuery);
+   indexed.searchParams.set('offset',String(offset));
+   indexed.searchParams.set('limit',String(limit));
+   if(cat)indexed.searchParams.set('category_id',cat);
+   try{
+    const response=await fetch(indexed,{headers:{...h,'accept-encoding':'identity'},redirect:'manual',signal});
+    if(!response.ok){try{await response.body?.cancel()}catch{};return {status:[401,403,409,429].includes(response.status)?response.status:503,error:'central_catalog_unavailable'}}
+    const decoded=await readBoundedJson(response,2*1024*1024,10000);
+    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
+    const page=decoded.ok?decoded.value:null;
+    if(page?.user_info?.auth===0||page?.user_info?.auth==='0')return {status:401,error:'activation_required'};
+    if(!page||page.contract!=='blofy-web-catalog-page-v1'||page.kind!==k||!Array.isArray(page.items)||page.items.length>limit||
+       page.items.some(item=>!item||typeof item!=='object'||Array.isArray(item))||
+       typeof page.hasMore!=='boolean'||page.nextOffset!==offset+page.items.length||
+       page.hasMore&&page.items.length!==limit)return {status:503,error:'central_catalog_invalid_response'};
+    return {status:200,payload:{kind:k,items:page.items,hasMore:page.hasMore,nextOffset:page.nextOffset}};
+   }catch{return {status:signal.aborted?499:503,error:'central_catalog_unavailable'}}
+  }
   const target=new URL(ORIGIN+'/player_api.php');target.searchParams.set('action',action);
   if(cat)target.searchParams.set('category_id',cat);
   let upstream=null,reader=null;
@@ -492,14 +501,20 @@ if(p==='/api/page'&&method==='GET'){
    if(!upstream.ok||!upstream.body)return {status:upstream.status>=400?upstream.status:502,error:'catalog_unavailable'};
    reader=upstream.body.getReader();
    const page=await readCatalogPage(reader,{offset,limit,match:item=>
-    (!cat||String(item.category_id||'')===cat),rank:query?item=>searchCatalogRank(item,query):null});
+    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null,requireComplete:fresh,maxBytes:fullScan?256*1024*1024:100*1024*1024});
    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
    const payload={...page,kind:k};
    if(pageCacheKey)catalogPageCache.put(pageCacheKey,payload);
    return {status:200,payload};
-  }catch{return {status:502,error:'catalog_page_failed'}}
+  }catch(error){
+   if(signal.aborted)return {status:499,error:'catalog_cancelled'};
+   const reason=error instanceof Error?error.message:'';
+   if(reason==='catalog_byte_limit')return {status:413,error:'catalog_scan_too_large'};
+   if(['catalog_truncated','catalog_invalid_array','catalog_item_too_large'].includes(reason))return {status:502,error:'catalog_invalid_source'};
+   return {status:502,error:'catalog_page_failed'}
+  }
   finally{try{void (reader?reader.cancel():upstream?.body?.cancel())?.catch(()=>{})}catch{}}
- },req.signal);
+ },req.signal,{fullScan});
  if(result.status!==200)return json(result.status,{error:result.error},result.status===429?{'Retry-After':'2'}:{});
  return json(200,result.payload,{'X-Blofy-Catalog-Cache':'MISS'});
 }
@@ -529,7 +544,7 @@ if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
  const params=new URLSearchParams();
  if(sid)params.set('sid',sid);
  if(match[6]==='index.m3u8')params.set('at',String(prefetch));
- const target='http://blofy-stream-web-media.railway.internal:8080/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
+ const target=TOPOLOGY.media+'/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
  try{
   const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:req.signal});
   if(response.status>=300&&response.status<400)return json(502,{error:'vod_worker_redirect_rejected'});
@@ -544,7 +559,7 @@ if(p.startsWith('/api/vod/')&&(method==='GET'||method==='POST')){
  if(method==='POST'&&match[6]!=='stop')return json(405,{error:'invalid_method'});
  if(method==='GET'&&match[6]==='stop')return json(405,{error:'invalid_method'});
  const start=Number(match[5]);if(!Number.isSafeInteger(start)||start>172800)return json(400,{error:'invalid_vod_start'});
- const host='http://blofy-stream-web-media.railway.internal:8080';
+ const host=TOPOLOGY.media;
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
  if(!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'vod_worker_not_configured'});
  const target=host+'/vod/'+match[1]+'/'+match[2]+'/'+match[3]+'/'+match[4]+'/'+match[5]+'/'+match[6];
@@ -559,8 +574,8 @@ if(p.startsWith('/api/hls/')&&method==='POST'){
  if(!h)return json(401,{error:'activation_required'});
  const m=p.match(/^\/api\/hls\/(live|movie|series)\/([1-9][0-9]{0,14})\/(ts|mkv|mp4|avi|mov)\/([0-3])\/(?:sid-([a-f0-9]{32})\/)?(?:(compat|ultra)\/)?stop$/);
  if(!m)return json(400,{error:'invalid_hls_stop'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||''),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
+ const host=String(Bun.env.VIDAA_COMPAT_URL||(TOPOLOGY.mode==='selfhost'?TOPOLOGY.media:'')),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
+ if(!TOPOLOGY.compatAllowed(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
  try{
   const r=await fetch(host+'/hls/'+m[1]+'/'+m[2]+'/'+m[3]+'/'+m[4]+'/'+(m[5]?'sid-'+m[5]+'/':'')+(m[6]?m[6]+'/':'')+'stop',{method:'POST',headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:AbortSignal.timeout(3000)});
   return json(r.ok||r.status===404?200:502,{ok:r.ok||r.status===404});
@@ -570,8 +585,8 @@ if(p.startsWith('/api/hls/')&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  const match=p.match(/^\/api\/hls\/(live|movie|series)\/([1-9][0-9]{0,14})\/(ts|mkv|mp4|avi|mov)\/([0-3])\/(?:sid-([a-f0-9]{32})\/)?(?:(compat|ultra)\/)?(index\.m3u8|seg-[0-9]{6}\.ts)$/);
  if(!match)return json(400,{error:'invalid_hls_path'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||''),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
+ const host=String(Bun.env.VIDAA_COMPAT_URL||(TOPOLOGY.mode==='selfhost'?TOPOLOGY.media:'')),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
+ if(!TOPOLOGY.compatAllowed(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
  const target=host+'/hls/'+match[1]+'/'+match[2]+'/'+match[3]+'/'+match[4]+'/'+(match[5]?'sid-'+match[5]+'/':'')+(match[6]?match[6]+'/':'')+match[7];
  try{
   const response=await fetch(target,{method:'GET',headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret,'Accept':match[7]==='index.m3u8'?'application/vnd.apple.mpegurl':'video/mp2t'},redirect:'manual',signal:req.signal});
@@ -607,8 +622,8 @@ if(p.startsWith('/api/hls/')&&method==='GET'){
 if(p==='/api/compatible/health'&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  try{
-  const host=String(Bun.env.VIDAA_COMPAT_URL||'');
-  if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host))return json(503,{error:'compat_not_configured'});
+  const host=String(Bun.env.VIDAA_COMPAT_URL||(TOPOLOGY.mode==='selfhost'?TOPOLOGY.media:''));
+  if(!TOPOLOGY.compatAllowed(host))return json(503,{error:'compat_not_configured'});
   const r=await fetch(host+'/health',{redirect:'manual',signal:AbortSignal.timeout(5000)});
   if(!r.ok)return json(503,{error:'compat_worker_unavailable'});
   const data=await r.json();return json(data.ok?200:503,{ok:!!data.ok,ffmpegAvailable:!!data.ffmpegAvailable,activeJobs:data.activeJobs,capacity:data.limit,
@@ -632,9 +647,9 @@ if(p.indexOf('/api/compatible/')===0&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  const match=p.match(/^\/api\/compatible\/(live|movie|series)\/([1-9][0-9]{0,14})\.(ts|mkv|mp4|avi|mov)$/);
  if(!match)return json(400,{error:'invalid_compat_media'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||'');
+ const host=String(Bun.env.VIDAA_COMPAT_URL||(TOPOLOGY.mode==='selfhost'?TOPOLOGY.media:''));
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'compat_unavailable'});
+ if(!TOPOLOGY.compatAllowed(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'compat_unavailable'});
  const mode=u.searchParams.get('mode')==='video'?'video':'audio';
  const track=u.searchParams.get('track')||'0';
  if(!/^[0-3]$/.test(track))return json(400,{error:'invalid_audio_track'});
@@ -670,7 +685,7 @@ if(p.startsWith('/api/commentary/')&&method==='GET'){
   // only known containers, without accepting generic binary/HTML/JSON.
   if(r.ok&&r.body&&['video/mp2t','audio/ogg','audio/flac'].includes(mime)){
    try{await r.body.cancel()}catch{}
-   const mode=String(Bun.env.VIDAA_AUDIO_WORKER_MODE||''),host=audioWorkerHost(mode);
+   const mode=String(Bun.env.VIDAA_AUDIO_WORKER_MODE||''),host=resolveAudioHost(mode);
    const secret=String(mode==='isolated'?Bun.env.VIDAA_AUDIO_KEY||'':Bun.env.VIDAA_COMPAT_KEY||'');
    if(!host||!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'audio_converter_unavailable'});
    // Default remains the deployed shared worker. Isolation is an explicit staging opt-in; no fallback opens a second source.
@@ -703,6 +718,8 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
  // the authenticated, local feature gate; do not claim this proves that
  // the remote movie file is available or complete.
  if(method==='HEAD')return new Response(null,{status:200,headers:noCache({'Accept-Ranges':'none'})});
+ const resume=parseDownloadResume(req.headers.get('range'),req.headers.get('if-range'));
+ if(!resume.ok)return json(412,{error:'download_resume_validator_required'});
  const target=ORIGIN+'/api/v1/stream/media/'+match[1]+'/'+match[2]+'.'+match[3];
  const ctrl=new AbortController();
  let released=false,reader=null,headerTimer=null,deadline=null;
@@ -716,12 +733,17 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
  if(req.signal.aborted){cancel();return json(499,{error:'download_cancelled'})}
  try{
   const upstream=await fetch(target,{
-   method,headers:{Authorization:h.Authorization,Accept:'application/octet-stream,video/*;q=0.9','accept-encoding':'identity'},
+   method,headers:{Authorization:h.Authorization,Accept:'application/octet-stream,video/*;q=0.9','accept-encoding':'identity',...(resume.offset?{Range:'bytes='+resume.offset+'-','If-Range':resume.tag}:{})},
    redirect:'manual',signal:ctrl.signal
   });
   clearTimeout(headerTimer);
   if(ctrl.signal.aborted){try{await upstream.body?.cancel()}catch{}release();return json(499,{error:'download_cancelled'})}
-  if(!downloadableResponse(upstream.status,upstream.headers.get('content-type'))||!upstream.body||upstream.headers.has('content-range')){
+  const tag=strongDownloadTag(upstream.headers.get('etag'));
+  const partial=verifiedDownloadResume(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'),tag,resume);
+  const complete=downloadableResponse(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'));
+  // If an origin ignores Range or changes the representation, a validated
+  // full response is a restart, never a partial append.
+  if((!complete&&!partial)||!upstream.body){
    try{await upstream.body?.cancel()}catch{}
    release();
    return json(upstream.status===401||upstream.status===403?403:upstream.status===404?404:502,
@@ -737,6 +759,9 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
    try{await upstream.body.cancel()}catch{}release();return json(502,{error:'download_size_unverified'});
   }
   out['Content-Length']=length;
+  if(tag)out['ETag']=tag;
+  if(partial||tag&&String(upstream.headers.get('accept-ranges')||'').toLowerCase()==='bytes')out['Accept-Ranges']='bytes';
+  if(partial)out['Content-Range']=upstream.headers.get('content-range');
   reader=upstream.body.getReader();
   const expected=out['Content-Length']?Number(out['Content-Length']):null;
   let received=0;
@@ -753,7 +778,7 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
    },
    async cancel(){cancel();release()}
   });
-  return new Response(stream,{status:200,headers:out});
+  return new Response(stream,{status:partial?206:200,headers:out});
  }catch{release();return json(502,{error:'download_source_unreachable'})}
 }
 if(p.indexOf('/api/media/')===0&&(method==='GET'||method==='HEAD')){

@@ -93,3 +93,14 @@ test('page exit releases only its own live SID, never hidden/bfcache, VOD or leg
  }
  assert.equal(stopped,1);
 });
+
+test('only full catalog requests get extended timeout; STOP stays at 6500ms',()=>{
+ const {context,requests}=setup();
+ context.api('GET','/api/page',null,()=>{},100000);
+ context.api('GET','/api/session',null,()=>{});
+ context.api('GET','/api/session',null,()=>{},999999);
+ context.api('POST','/api/hls/live/31/ts/0/stop',{},()=>{},100000);
+ assert.deepEqual(requests.map(x=>x.timeout),[100000,40000,40000,6500]);
+ assert.equal(context.pendingMediaStops,1);
+ requests[3].onabort();assert.equal(context.pendingMediaStops,0);
+});

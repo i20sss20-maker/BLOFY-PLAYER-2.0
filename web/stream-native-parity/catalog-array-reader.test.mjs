@@ -32,3 +32,18 @@ test('ranked search finds late exact matches before early partial matches and pa
  assert.deepEqual(second,{items:[rows[4],rows[1]],hasMore:true,nextOffset:4});
  await assert.rejects(readCatalogPage(reader('[{"r":5},{"r":5}'),{...opts,offset:0}),/catalog_truncated/);
 });
+
+test('authoritative refresh validates the entire source while storing only one page',async()=>{
+ const rows=Array.from({length:100},(_,i)=>({id:i+1,name:'عنوان '+i}));
+ const page=await readCatalogPage(reader(JSON.stringify(rows),13),{offset:10,limit:3,requireComplete:true});
+ assert.deepEqual(page,{items:rows.slice(10,13),hasMore:true,nextOffset:13});
+ const last=await readCatalogPage(reader(JSON.stringify(rows),11),{offset:98,limit:3,requireComplete:true});
+ assert.deepEqual(last,{items:rows.slice(98),hasMore:false,nextOffset:100});
+});
+test('authoritative refresh rejects broken tails even when the first page is full',async()=>{
+ for(const raw of ['[{"id":1},{"id":2},{"id":3}', '[{"id":1},{"id":2},]', '[{"id":1},{"id":2}]junk']){
+  await assert.rejects(readCatalogPage(reader(raw,2),{offset:0,limit:1,requireComplete:true}));
+ }
+ const ok=await readCatalogPage(reader('[{"id":1},{"id":2}]',2),{offset:0,limit:1});
+ assert.equal(ok.hasMore,true);
+});
