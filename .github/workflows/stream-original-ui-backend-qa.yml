@@ -71,8 +71,22 @@ jobs:
       - name: Verify exact website-published 56.0.5 design and provider flow
         run: |
           set -euo pipefail
-          git diff --exit-code 50921e9ca81a01a4a132aa2659180dd6fba16742 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/**/res/**' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt'
-          git diff --exit-code 50921e9ca81a01a4a132aa2659180dd6fba16742 HEAD -- app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt app/src/main/java/tv/blofy/player/ui/playlist/PlaylistActivity.kt app/src/main/java/tv/blofy/player/ui/home/HomeActivity.kt app/src/main/java/tv/blofy/player/ui/browser/ContentBrowserActivity.kt
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          excluded = ["app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt","app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt","app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt","app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt"]
+          expected = Path("tools/stream-website-5605-ui.git-blobs").read_text().splitlines()
+          rows = []
+          for record in subprocess.check_output(["git","ls-tree","-r","-z","HEAD","app/src"]).decode().split("\0"):
+              if not record:
+                  continue
+              info, path = record.split("\t",1)
+              mode, kind, sha = info.split()
+              if kind == "blob" and ((path.startswith("app/src/main/") and "/ui/" in path) or (path.startswith("app/src/") and "/res/" in path)) and path not in excluded:
+                  rows.append(f"{sha}  {path}")
+          assert sorted(rows) == expected, "Website UI/resources differ from pinned published 56.0.5 manifest"
+          print(f"Verified {len(rows)} exact published UI/resource blobs")
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
