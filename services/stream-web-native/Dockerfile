@@ -1,6 +1,6 @@
 FROM node:22-alpine
 WORKDIR /app
-COPY --chown=node:node index.html server.mjs ./
+COPY --chown=node:node index.html server.mjs account-vault.mjs ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node assets ./assets
 USER node
