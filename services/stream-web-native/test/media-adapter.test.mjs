@@ -21,6 +21,8 @@ test("manifest only includes relative segments belonging to the exact session",(
 test("download validates exact length and rejects partial, compressed and HTML responses",()=>{
  const h={"content-length":"3","content-type":"video/mp4"};
  assert.equal(verifiedDownloadHeaders(200,h),3);
+ assert.equal(verifiedDownloadHeaders(200,{...h,"content-length":String(16*1024**3)}),16*1024**3);
+ assert.equal(verifiedDownloadHeaders(200,{...h,"content-length":String(32*1024**3+1)}),null);
  assert.equal(verifiedDownloadHeaders(206,h),null);
  assert.equal(verifiedDownloadHeaders(206,{...h,"content-range":"bytes 0-2/3"},{allowFullRange:true}),3);
  assert.equal(verifiedDownloadHeaders(206,{...h,"content-range":"bytes 1-3/4"},{allowFullRange:true}),null);
@@ -38,7 +40,8 @@ test("independent private media and download routing do not require legacy web A
   else if(req.url==="/api/v1/stream/media/series/456.mp4"){
    if(req.headers.range==="bytes=0-"){res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/3","Content-Length":3});res.end("xyz");}
    else {res.writeHead(200,{"Content-Type":"video/mp4"});res.write("x");res.end("yz");}
-  }else{res.statusCode=404;res.end();}
+  }else if(req.url==="/api/v1/stream/media/movie/789.mp4"){res.writeHead(200,{"Content-Type":"video/mp4"});res.write("x");res.end("yz");}
+  else{res.statusCode=404;res.end();}
  });
  const worker=http.createServer((req,res)=>{
   assert.equal(req.headers.authorization,"Bearer "+token);assert.equal(req.headers["x-compat-secret"],secret);assert.equal(req.headers.cookie,undefined);
@@ -55,5 +58,6 @@ test("independent private media and download routing do not require legacy web A
   const stopped=await fetch(base+live.replace("/123/","/124/")+"stop",{method:"POST",headers:{cookie}});assert.equal(stopped.status,200);assert.deepEqual(await stopped.json(),{ok:true});
   const dl=await fetch(base+"/api/download/movie/123.mp4",{headers:{cookie,Range:"bytes=1-2"}});assert.equal(dl.status,200);assert.match(dl.headers.get("content-disposition"),/attachment/);assert.equal(await dl.text(),"abc");
   const ranged=await fetch(base+"/api/download/series/456.mp4",{headers:{cookie}});assert.equal(ranged.status,200);assert.equal(ranged.headers.get("content-length"),"3");assert.equal(await ranged.text(),"xyz");
+  const unknown=await fetch(base+"/api/download/movie/789.mp4",{headers:{cookie}});assert.equal(unknown.status,502);assert.equal((await unknown.json()).error,"download_missing_length");
  }finally{await close(server);await close(upstream);await close(worker);}
 });
