@@ -31,6 +31,7 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
   try{
    entry=downloadEntry(item);if(list().some(x=>x.key===entry.key))throw Error("already_downloaded");if(list().length>=500)throw Error("download_limit");
    dir=await directory();temporary=entry.key;const response=await fetcher("/api/download/"+entry.kind+"/"+entry.id+"."+entry.extension,{credentials:"same-origin",cache:"no-store",redirect:"error",signal});
+   if(!response.ok){await response.body?.cancel();throw Error("download_http_"+response.status);}
    const expected=checkedDownloadLength(response);if(!response.body)throw Error("download_unverified");
    const estimate=await manager.estimate?.();if(estimate?.quota!=null&&estimate?.usage!=null&&estimate.quota-estimate.usage<expected)throw Error("storage_full");
    if(signal?.aborted)throw Error("download_cancelled");
