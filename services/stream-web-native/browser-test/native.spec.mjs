@@ -126,19 +126,23 @@ test("unified code, Xtream and M3U login share the same card at TV and mobile si
  await expect(tabs.getByRole("button",{name:"M3U",exact:true})).toBeVisible();
  expect(await page.locator(".login .brand-logo").evaluate(e=>Math.round(e.getBoundingClientRect().height))).toBe(55);
  const original=await card.elementHandle();
+ const boxStyle=el=>{const c=getComputedStyle(el);return [c.height,c.borderRadius,c.backgroundColor,c.borderColor,c.textAlign];};
+ const codeStyle=await card.locator(".login-input").evaluate(boxStyle);
  await page.screenshot({path:info.outputPath("compact-login.png")});
  await page.getByRole("button",{name:"Xtream",exact:true}).click();
- await expect(card.getByRole("textbox",{name:"Host",exact:true})).toBeVisible();
- await expect(card.getByRole("textbox",{name:"Username",exact:true})).toBeVisible();
+ await expect(card.getByRole("textbox",{name:"عنوان السيرفر (Host)",exact:true})).toBeVisible();
+ await expect(card.getByRole("textbox",{name:"اسم المستخدم",exact:true})).toBeVisible();
  await expect(card.locator('input[type="password"]')).toBeVisible();
+ for(const input of await card.locator(".login-input").all())expect(await input.evaluate(boxStyle)).toEqual(codeStyle);
  await expect(card.getByRole("button",{name:"ابدأ المشاهدة",exact:true})).toBeEnabled();
  await expect(tabs.getByRole("button",{name:"Xtream",exact:true})).toHaveAttribute("aria-pressed","true");
  await page.screenshot({path:info.outputPath("xtream-login.png")});
- await card.getByRole("textbox",{name:"Username",exact:true}).fill("fixture-user");
+ await card.getByRole("textbox",{name:"اسم المستخدم",exact:true}).fill("fixture-user");
  await tabs.getByRole("button",{name:"M3U",exact:true}).click();
  await expect(card.getByRole("textbox",{name:"رابط القائمة",exact:true})).toBeVisible();
- await expect(card.getByRole("textbox",{name:"Username",exact:true})).toHaveCount(0);
+ await expect(card.getByRole("textbox",{name:"اسم المستخدم",exact:true})).toHaveCount(0);
  expect(await original.evaluate(e=>e.isConnected)).toBe(true);
+ expect(await card.locator(".login-input").evaluate(boxStyle)).toEqual(codeStyle);
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  await page.screenshot({path:info.outputPath("m3u-phone-login.png")});
@@ -192,8 +196,8 @@ for(const mode of ["Xtream","M3U"])test("unified "+mode+" form submits only its 
  const submit=page.getByRole("button",{name:"ابدأ المشاهدة",exact:true});
  await expect(submit).toBeEnabled();
  if(mode==="Xtream"){
-  await page.getByRole("textbox",{name:"Host",exact:true}).fill("https://provider.example.test");
-  await page.getByRole("textbox",{name:"Username",exact:true}).fill("fixture");
+  await page.getByRole("textbox",{name:"عنوان السيرفر (Host)",exact:true}).fill("https://provider.example.test");
+  await page.getByRole("textbox",{name:"اسم المستخدم",exact:true}).fill("fixture");
   await page.locator('input[type="password"]').fill("fixture-pass");
  }else await page.getByRole("textbox",{name:"رابط القائمة",exact:true}).fill("https://provider.example.test/get.php?username=fixture&password=fixture-pass");
  await submit.click();
