@@ -118,11 +118,11 @@ class StreamPlaybackActivity : Activity() {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
-            .followRedirects(true).followSslRedirects(false)
+            .followRedirects(item.token.isNotEmpty()).followSslRedirects(false)
             .addNetworkInterceptor { chain ->
                 val current = chain.request()
                 val next = current.newBuilder().removeHeader("Authorization")
-                if (trusted(chain.call().request().url) && trusted(current.url)) {
+                if (item.token.isNotEmpty() && trusted(chain.call().request().url) && trusted(current.url)) {
                     next.header("Authorization", "Bearer " + item.token)
                 }
                 chain.proceed(next.build())

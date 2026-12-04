@@ -18,6 +18,8 @@ import 'movie_details.dart';
 import 'episode_picker.dart';
 import '../offline/offline_store.dart';
 import '../offline/downloads_page.dart';
+import '../identity/external_profile.dart';
+import '../external/external_sources_page.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -165,6 +167,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     await record(result);
     if(mounted)await load();
   }
+  Future<void> externalSources()async{
+    if(opening || busy)return;
+    opening=true;
+    try{
+      await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>ExternalSourcesPage(
+        profiles:ExternalProfiles(widget.identity.storage),store:widget.store)));
+    }finally{opening=false;}
+  }
   Future<void> downloads([OfflineItem? requested]) async {
     final owner=account;
     if(owner==null || opening || busy)return;
@@ -250,7 +260,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     ])));
     return Scaffold(
       appBar:AppBar(title:const Text('BLOFY STREAM 57 • QA'),
-        actions:[if(account!=null)IconButton(tooltip:'التنزيلات',onPressed:busy?null:()=>downloads(),icon:const Icon(Icons.download)),
+        actions:[IconButton(tooltip:'الحسابات الخارجية',onPressed:busy?null:externalSources,icon:const Icon(Icons.manage_accounts)),
+          if(account!=null)IconButton(tooltip:'التنزيلات',onPressed:busy?null:()=>downloads(),icon:const Icon(Icons.download)),
           if(account!=null)IconButton(tooltip:'مساعد بلوفي',onPressed:busy?null:aiSearch,
           icon:const Icon(Icons.auto_awesome))]),
       body:SafeArea(child:Padding(padding:const EdgeInsets.all(16),

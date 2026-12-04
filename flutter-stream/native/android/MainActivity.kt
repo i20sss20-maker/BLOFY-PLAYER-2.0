@@ -79,6 +79,26 @@ class MainActivity : FlutterActivity() {
                     }
                     return@setMethodCallHandler
                 }
+                if (call.method == "openExternal") {
+                    val raw=call.argument<String>("url").orEmpty()
+                    val uri=android.net.Uri.parse(raw)
+                    if(raw.length>8192 || uri.scheme!="https" || uri.host.isNullOrBlank() ||
+                        uri.userInfo!=null || uri.fragment!=null || mediaResult!=null || vlcResult!=null ||
+                        !PendingPlayback.set(StreamPlaybackRequest(raw,"",call.argument<Boolean>("live")==true,
+                            (call.argument<Number>("resumeMs")?.toLong() ?: 0L).coerceAtLeast(0L)))) {
+                        result.error("invalid_external","Invalid or busy external source",null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        mediaResult=result
+                        startActivityForResult(Intent(this,StreamPlaybackActivity::class.java),mediaRequestCode)
+                    } catch (_:Exception) {
+                        PendingPlayback.take()
+                        mediaResult=null
+                        result.error("open_failed","Unable to open playback",null)
+                    }
+                    return@setMethodCallHandler
+                }
                 if (call.method != "open") {
                     result.notImplemented()
                     return@setMethodCallHandler
