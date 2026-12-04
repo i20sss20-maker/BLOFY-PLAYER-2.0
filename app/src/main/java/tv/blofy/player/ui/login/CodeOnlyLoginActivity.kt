@@ -12,7 +12,6 @@ import android.view.View
 import android.view.WindowManager
 import androidx.appcompat.app.AlertDialog
 import kotlinx.coroutines.NonCancellable
-import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.url.PlaylistUrlPolicy
 import tv.blofy.player.data.ExternalM3uCatalog
 import tv.blofy.player.data.PlaylistManager
@@ -367,15 +366,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                     val cacheReady = hasCatalog && CatalogSyncState.isReady(applicationContext, id)
                     val sourceChanged = existing != null && (existing.baseUrl != next.baseUrl || existing.username != next.username || existing.password != next.password || existing.providerType != next.providerType)
 
-                    if (BuildConfig.CODE_ONLY_LOGIN && !cacheReady) {
+                    if (!cacheReady) {
                         // Do not replace the active BLOFY account before the external import commits.
                         CatalogSyncState.markPending(applicationContext, id)
                         dao.upsertProvider(next.copy(enabled = existing?.enabled == true))
-                    } else if (!cacheReady) {
-                        // Do not perform a huge first import inside this form. Persist the provider and
-                        // let CatalogLoadingActivity own progress, cancellation and section checkpoints.
-                        CatalogSyncState.markPending(applicationContext, id)
-                        dao.saveAndActivateProvider(next)
                     } else if (sourceChanged) {
                         // Existing healthy libraries keep the staged replacement path so a failed edit
                         // cannot destroy the last known-good catalog.
@@ -391,13 +385,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         } finally { if (!promoted) withContext(NonCancellable) { dao.discardStagedCatalog(staging.id) } }
                         CatalogSyncState.markReady(applicationContext, id)
                     } else {
-                        if (BuildConfig.CODE_ONLY_LOGIN) dao.upsertProvider(next.copy(enabled = existing?.enabled == true))
-                        else dao.saveAndActivateProvider(next)
+                        dao.upsertProvider(next.copy(enabled = existing?.enabled == true))
                         CatalogSyncState.markReady(applicationContext, id)
                     }
                     // STREAM external sources remain device-local; do not send Xtream credentials to BLOFY activation.
-                    val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim()
-                    if (!BuildConfig.CODE_ONLY_LOGIN && endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }
                     next
                 }
 
