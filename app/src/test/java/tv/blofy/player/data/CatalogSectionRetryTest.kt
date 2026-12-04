@@ -78,6 +78,18 @@ class CatalogSectionRetryTest {
             IllegalStateException("database write failed")))
     }
 
+    @Test fun firstPartyGatewayErrorsCanUseVerifiedCategoryRecovery() {
+        for (status in listOf(502, 503, 504)) {
+            assertTrue(CatalogSectionRetry.canSplitCatalog(http(status), true))
+            assertFalse(CatalogSectionRetry.canSplitCatalog(http(status), false))
+        }
+        for (status in listOf(400, 401, 403, 404, 429)) {
+            assertFalse(CatalogSectionRetry.canSplitCatalog(http(status), true))
+        }
+        assertFalse(CatalogSectionRetry.canSplitCatalog(SSLHandshakeException("untrusted certificate"), true))
+        assertFalse(CatalogSectionRetry.canSplitCatalog(IllegalStateException("database write failed"), true))
+    }
+
     @Test fun onlyExhaustedSectionCanRecoverAndReportSuccess() = runBlocking {
         var fullAttempts = 0
         var fallbackCalls = 0
