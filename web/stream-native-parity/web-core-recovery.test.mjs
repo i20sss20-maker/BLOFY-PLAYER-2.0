@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileCatalogSearch} from './smart-catalog-search.mjs';
+import {downloadableResponse} from './vod-download-policy.mjs';
+
+const searches=[
+ ['Matrix',{name:'The Matrix'},3],
+ ['The Matrix',{name:'The Matrix'},5],
+ ['matrix',{name:'Matrix Reloaded'},4],
+ ['رحلة',{name:'الرِّحْلَة'},2],
+ ['أفلام',{name:'افلام'},5],
+ ['٢٠١٠',{name:'Inception (2010)'},3],
+ ['2010 Inception',{name:'Inception (2010)'},2],
+ ['matirx',{name:'Matrix'},1],
+ ['matrix',{name:'Matrx'},1],
+ ['Keanu Reeves',{name:'The Matrix',cast:['Keanu Reeves']},2],
+ ['Nolan 2010',{name:'Inception',director:'Christopher Nolan',year:2010},2],
+ ['completely absent',{name:'Matrix'},0],
+ ['',{name:'Matrix'},0],
+ ['test',null,0],
+ ['arabic title',{name:'اسم',title_en:'Arabic Title'},5]
+];
+for(const [query,item,expected] of searches)test('search: '+query,()=>assert.equal(compileCatalogSearch(query)(item),expected));
+const downloads=[
+ [200,'video/mp4',null,null,true],
+ [200,'video/mp4','bytes 0-99/100','100',false],
+ [206,'video/x-matroska','bytes 0-99/100','100',true],
+ [206,'video/mp4','bytes 0-49/100','50',false],
+ [206,'video/mp4','bytes 50-99/100','50',false],
+ [206,'video/mp4','bytes 0-99/100','99',false],
+ [206,'video/mp4','bytes 0-99/*','100',false],
+ [206,'text/html','bytes 0-99/100','100',false],
+ [302,'video/mp4',null,null,false]
+];
+downloads.forEach(([status,mime,range,length,expected],i)=>test('download: '+i,()=>assert.equal(downloadableResponse(status,mime,range,length),expected)));
