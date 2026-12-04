@@ -30,7 +30,7 @@ function field(label,opts={}){const i=node("input","field");i.placeholder=label;
 function note(text="",error=false){return node("p","status"+(error?" error":""),text);}
 function message(e){return e instanceof ApiError?tr("تعذر إكمال الطلب • HTTP ")+e.status:tr("تعذر الاتصال بالخدمة");}
 function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.protocol==="https:"&&!u.username&&!u.password)return u.href;}catch{}return "";}
-function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);if(!url)return node("div",cls);const image=node("img",cls);image.alt="";image.loading="lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(node("div",cls)),{once:true});return image;}
+function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);const fallback=()=>{const el=node("div",cls+" artwork-placeholder");if(cls==="channel-logo")el.append(icon("live"));else if(cls==="poster-art")el.append(icon(item.kind==="series"?"series":item.kind==="live"?"live":"movie"));return el;};if(!url)return fallback();const image=node("img",cls);image.alt="";image.loading=cls==="hero-art"?"eager":"lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(fallback()),{once:true});return image;}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
 function login(reason="",returnToAccount=false){
@@ -145,8 +145,8 @@ window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installProm
 window.addEventListener("appinstalled",()=>{installPrompt=null;});
 function buildNav(cls){const rail=node("nav",cls);rail.setAttribute("aria-label",tr("أقسام بلوفي"));if(cls==="rail"){rail.append(logo());const account=button(tr("تبديل الاشتراك"),()=>navigate("settings"),"action quick-account");rail.append(account);}const visible=cls==="bottom-nav"?sections.filter(([key])=>["home","live","downloads","collections"].includes(key)):sections;for(const [key,label] of visible){const b=button("",()=>navigate(key),"nav");b.dataset.section=key;b.append(icon(key),node("span","",label));rail.append(b);}return rail;}
 function buildShell(){if(session?.offlineOnly){main=node("section","main offline-shell");app.replaceChildren(main);return;}const shell=node("div","shell"),top=node("header","compact-header"),tabs=node("nav","compact-tabs");top.append(logo(),node("span","brand","BLOFY STREAM"),button(tr("تبديل الاشتراك"),()=>navigate("settings"),"action quick-account"));for(const key of ["search","ai","settings"]){const b=button("",()=>navigate(key),"compact-icon");b.setAttribute("aria-label",labels[key]);b.append(icon(key));top.append(b);}for(const key of ["live","movie","series"]){const b=button(labels[key],()=>navigate(key));b.dataset.section=key;tabs.append(b);}main=node("section","main");shell.append(buildNav("rail"),top,tabs,main,buildNav("bottom-nav"));app.replaceChildren(shell);}
-function navigate(key){if(!session||!labels[key])return;if(session.offlineOnly)key="downloads";closePlayer();section=key;screenController?.abort();const ctrl=new AbortController();screenController=ctrl;for(const el of document.querySelectorAll("[data-section]")){if(el.dataset.section===key)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");}
-const h=node("header","header"),welcome=node("div");welcome.append(node("div","kicker","BLOFY STREAM"),node("h1","",key==="home"?tr("ماذا تشاهد اليوم؟"):labels[key]));h.append(welcome);main.replaceChildren(h);const view=node("div");main.append(view);
+function navigate(key){if(!session||!labels[key])return;if(session.offlineOnly)key="downloads";closePlayer();section=key;const shell=main.closest(".shell");if(shell)shell.dataset.screen=key;main.scrollTop=0;screenController?.abort();const ctrl=new AbortController();screenController=ctrl;for(const el of document.querySelectorAll("[data-section]")){if(el.dataset.section===key)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");}
+const h=node("header","header"),welcome=node("div");welcome.append(node("div","kicker","BLOFY STREAM"),node("h1","",key==="home"?tr("ماذا تشاهد اليوم؟"):labels[key]));h.append(welcome);if(key!=="home"&&!session.offlineOnly){const back=button(tr("رجوع للرئيسية"),()=>navigate("home"),"action screen-back");back.prepend(icon("home"));h.append(back);}main.replaceChildren(h);const view=node("div","screen-content");view.dataset.view=key;main.append(view);
 const work=key==="home"?home(view,ctrl.signal):kinds.includes(key)?listing(view,key,ctrl.signal):key==="search"?search(view,ctrl.signal):key==="settings"?settings(view):key==="collections"?collections(view,ctrl.signal):key==="ai"?aiChat(view,ctrl.signal):key==="downloads"?downloadScreen(view):unavailable(view,key);
 Promise.resolve(work).catch(e=>{if(ctrl.signal.aborted)return;if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return;}view.append(note(message(e),true),button(tr("إعادة المحاولة"),()=>navigate(key)));});}
 async function aiChat(view,signal){
@@ -226,17 +226,14 @@ async function home(view,signal){
  const actions=node("div","actions");actions.append(button(tr("شاهد الآن"),()=>navigate("live"),"action primary"),button(tr("استكشف الأفلام"),()=>navigate("movie")));copy.append(actions);view.append(hero);
  const prefs=localProfile?.preferences(),history=localProfile?.history()||[];
  if(prefs?.showContinue)shelf(view,tr("متابعة المشاهدة"),history.filter(x=>x.kind!=="live").slice(0,12).map(x=>({...x,resumeEntry:true})));
- const results=await Promise.allSettled([api.page("movie",{limit:22},signal),api.page("series",{limit:22},signal),api.categories("movie")]);if(signal.aborted)return;
- const [movies,series]=results.slice(0,2).map((r,i)=>{if(r.status==="fulfilled")return (r.value.items||[]).map(x=>normalizeItem(["movie","series"][i],x)).filter(Boolean);if(r.reason?.status===401)throw r.reason;return [];});
- const categories=results[2].status==="fulfilled"&&Array.isArray(results[2].value)?results[2].value:[];
- const featured=movies[0]||series[0],rows=nativeHomeRows(movies,series,categories,history);
- shelf(view,tr("لك خصيصًا"),rows.recommended);
- shelf(view,tr("أحدث الأفلام"),movies);shelf(view,tr("أحدث المسلسلات"),series);
- shelf(view,tr("أفلام الأكشن"),rows.action);shelf(view,tr("أفلام الكوميديا"),rows.comedy);shelf(view,tr("أفلام الدراما"),rows.drama);
- if(prefs?.showRecent)shelf(view,tr("آخر القنوات"),history.filter(x=>x.kind==="live").slice(0,12));
- shelf(view,tr("الأعلى تقييمًا من المحتوى المعروض"),rows.rated);shelf(view,tr("4K • UHD (حسب تسمية المصدر)"),rows.uhd);
- if(featured){hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button(tr("شاهد الآن"),()=>openItem(featured),"action primary"));}
- results.slice(0,2).forEach((r,i)=>{if(r.status==="rejected")view.append(note(tr("تعذر تحميل ")+(i===0?tr("الأفلام"):tr("المسلسلات")),true));});
+ const movieSlot=node("div"),seriesSlot=node("div"),extraSlot=node("div");view.append(movieSlot,seriesSlot,extraSlot);
+ let featured=null;
+ const fetchKind=async(kind,slot)=>{const loading=note(tr("جارٍ التحميل…"));slot.append(loading);try{const result=await api.page(kind,{limit:22},signal);if(signal.aborted)return [];const items=(result.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);slot.replaceChildren();shelf(slot,kind==="movie"?tr("أحدث الأفلام"):tr("أحدث المسلسلات"),items);if(!items.length)slot.append(note(tr("لا توجد نتائج")));if(items.length&&!featured){featured=items.find(x=>safeArtwork(x.poster))||items[0];hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button(tr("شاهد الآن"),()=>openItem(featured),"action primary"));}return items;}catch(e){if(signal.aborted)return [];if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return [];}slot.replaceChildren(note(message(e),true),button(tr("إعادة المحاولة"),()=>navigate("home")));return [];}};
+ const [movies,series,categories]=await Promise.all([fetchKind("movie",movieSlot),fetchKind("series",seriesSlot),api.categories("movie").catch(()=>[])]);if(signal.aborted)return;
+ const rows=nativeHomeRows(movies,series,Array.isArray(categories)?categories:[],history);
+ shelf(extraSlot,tr("لك خصيصًا"),rows.recommended);shelf(extraSlot,tr("أفلام الأكشن"),rows.action);shelf(extraSlot,tr("أفلام الكوميديا"),rows.comedy);shelf(extraSlot,tr("أفلام الدراما"),rows.drama);
+ if(prefs?.showRecent)shelf(extraSlot,tr("آخر القنوات"),history.filter(x=>x.kind==="live").slice(0,12));
+ shelf(extraSlot,tr("الأعلى تقييمًا من المحتوى المعروض"),rows.rated);shelf(extraSlot,tr("4K • UHD (حسب تسمية المصدر)"),rows.uhd);
 }
 async function listing(view,kind,signal){
  const live=kind==="live",toolbar=node("form","toolbar catalog-search"),input=field(tr("بحث في القسم"),{type:"search"}),go=node("button","action primary",tr("بحث"));go.type="submit";toolbar.append(input,go);
@@ -256,7 +253,7 @@ async function listing(view,kind,signal){
   status.textContent=tr("جارٍ التحميل…");
   try{const p=await api.page(kind,{offset,limit:30,category,query:input.value},activeSignal);if(activeSignal.aborted||rev!==revision)return;
    const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);if(live)liveItems=[...new Map([...liveItems,...rows].map(x=>[x.id,x])).values()];
-   for(const item of rows){if(!live){results.append(poster(item));continue;}const btn=button("",()=>{preview.clear();openItem(item);},"channel");btn.setAttribute("aria-label",item.title);if(item.poster)btn.append(artwork(item,"channel-logo"));btn.append(node("span","",item.title));btn.addEventListener("focus",()=>preview.focus(item));btn.addEventListener("pointerenter",()=>preview.focus(item));btn.addEventListener("blur",()=>preview.clear());btn.addEventListener("pointerleave",()=>preview.clear());results.append(btn);}
+   for(const item of rows){if(!live){results.append(poster(item));continue;}const btn=button("",()=>{preview.clear();openItem(item);},"channel");btn.setAttribute("aria-label",item.title);btn.append(artwork(item,"channel-logo"));btn.append(node("span","",item.title));btn.addEventListener("focus",()=>preview.focus(item));btn.addEventListener("pointerenter",()=>preview.focus(item));btn.addEventListener("blur",()=>preview.clear());btn.addEventListener("pointerleave",()=>preview.clear());results.append(btn);}
    status.textContent=results.children.length?"":tr("لا توجد نتائج");offset=Number(p.nextOffset)||offset+rows.length;more.hidden=!p.hasMore||!rows.length||offset>10000;
    if(live&&reset&&rows.length&&!matchMedia("(max-width:599px)").matches)preview.focus(rows[0]);
   }catch(e){if(!activeSignal.aborted&&rev===revision){if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}
@@ -275,7 +272,7 @@ async function search(view,signal){
 async function openItem(item){
  if(item.resumeEntry||item.kind==="live"){play(item);return;}
  screenController?.abort();const ctrl=new AbortController();screenController=ctrl;
- main.replaceChildren(button(tr("رجوع"),()=>navigate(section),"action detail-back"));
+ const shell=main.closest(".shell");if(shell)shell.dataset.screen="details";main.scrollTop=0;main.replaceChildren(button(tr("رجوع"),()=>navigate(section),"action detail-back"));
  const panel=node("section","surface detail native-detail"),copy=node("div","detail-copy");
  panel.append(artwork(item),copy);copy.append(node("h2","",item.title),note(tr("جارٍ تحميل التفاصيل…")));main.append(panel);
  try{
