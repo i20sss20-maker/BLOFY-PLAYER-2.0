@@ -186,6 +186,12 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
    return proxy(req,res,u,origin,!!accounts);
   }
   if(req.method!=="GET"&&req.method!=="HEAD")return json(res,405,"method_not_allowed");
+  if(u.pathname==="/readyz"){
+   const configured={activation:!!activation,media:!!mediaBase,legacyFallback:!!origin,accounts:!!accounts,offline:!!offline};
+   const ready=configured.activation&&configured.media&&!configured.legacyFallback;
+   res.writeHead(ready?200:503,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});
+   return res.end(JSON.stringify({ok:ready,scope:"configuration_only",...configured}));
+  }
   if(u.pathname==="/healthz"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true,apiConfigured:!!origin}));}
   const p=u.pathname==="/"?"/index.html":u.pathname;
   if(!/^\/(?:index\.html|sw\.js|manifest\.webmanifest|src\/[a-z-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
