@@ -49,3 +49,12 @@ test("isolated server preserves range, cookie and failure status using a synthet
   assert.equal(calls,before);
  }finally{await close(server);await close(upstream);}
 });
+
+test("readiness is configuration-only and refuses legacy dependency",async()=>{
+ const opts={activationOrigin:"http://127.0.0.1:12345",sessionKey:"a".repeat(64),mediaOrigin:"http://127.0.0.1:12346",mediaSecret:"b".repeat(64)};
+ for(const [config,expected] of [[{},503],[opts,200],[{...opts,upstream:"http://127.0.0.1:12347"},503]]){
+  const server=createServer(config),base=await listen(server);
+  try{const r=await fetch(base+"/readyz");assert.equal(r.status,expected);const data=await r.json();assert.equal(data.scope,"configuration_only");assert.equal(data.ok,expected===200);assert.equal(JSON.stringify(data).includes(opts.sessionKey),false);}
+  finally{await close(server);}
+ }
+});
