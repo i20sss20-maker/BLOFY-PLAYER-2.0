@@ -1,4 +1,4 @@
-import {api,normalizeItem,mediaPath,request,ApiError} from "./api.mjs";
+import {api,normalizeItem,mediaPath,request,ApiError,resetCatalogCache} from "./api.mjs";
 import {homeLayout,livePanelDimensions,initialChannelIndex} from "./native-layout.mjs";
 import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath,durationSeconds} from "./playback-policy.mjs";
 import {commentaryTracks,trackOptions,selectTrack,createCommentary} from "./tracks.mjs";
@@ -31,10 +31,18 @@ function field(label,opts={}){const i=node("input","field");i.placeholder=label;
 function note(text="",error=false){return node("p","status"+(error?" error":""),text);}
 function message(e){return e instanceof ApiError?tr("تعذر إكمال الطلب • HTTP ")+e.status:tr("تعذر الاتصال بالخدمة");}
 function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.protocol==="https:"&&!u.username&&!u.password)return u.href;}catch{}return "";}
-function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);const fallback=()=>{const el=node("div",cls+" artwork-placeholder");if(cls==="channel-logo")el.append(icon("live"));else if(cls==="poster-art")el.append(icon(item.kind==="series"?"series":item.kind==="live"?"live":"movie"));return el;};if(!url)return fallback();const image=node("img",cls);image.alt="";image.loading=cls==="hero-art"?"eager":"lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(fallback()),{once:true});return image;}
+function artwork(item,cls="poster-art"){
+ const urls=[...new Set([item.poster,...(item.artwork||[])].map(safeArtwork).filter(Boolean))];
+ const fallback=()=>{const el=node("div",cls+" artwork-placeholder");if(cls==="channel-logo")el.append(icon("live"));else if(cls==="poster-art")el.append(icon(item.kind==="series"?"series":item.kind==="live"?"live":"movie"));return el;};
+ if(!urls.length)return fallback();
+ const image=node("img",cls);image.alt="";image.loading=cls==="hero-art"||cls==="channel-logo"?"eager":"lazy";image.decoding="async";image.referrerPolicy="no-referrer";
+ if(cls==="hero-art")image.fetchPriority="high";
+ let index=0;image.addEventListener("error",()=>{if(++index<urls.length)image.src=urls[index];else image.replaceWith(fallback());});image.src=urls[index];return image;
+}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
 function login(reason="",returnToAccount=false){
+ resetCatalogCache();
  chatContext.select(null);chatContext.clear();clearOfflinePermit();activeDownload?.controller.abort();closePlayer();localProfile=null;downloads=null;screenController?.abort();session=null;liveItems=[];
  const wrap=node("section","login"),form=node("form","login-panel");
  const tabs=node("div","login-methods");tabs.setAttribute("role","group");tabs.setAttribute("aria-label",tr("طريقة تسجيل الدخول"));
@@ -106,7 +114,7 @@ async function pairConnect(form){
   form.append(code,submit);code.focus();
  }catch(e){if(form.isConnected)status.textContent=message(e);}
 }
-function useSession(s){chatContext.select(s.profileKey);if(catalogProfile!==s.profileKey){catalogMemory.clear();catalogProfile=s.profileKey;}
+function useSession(s){resetCatalogCache();chatContext.select(s.profileKey);if(catalogProfile!==s.profileKey){catalogMemory.clear();catalogProfile=s.profileKey;}
  if(pendingStop&&pendingStop.profile!==s.profileKey)pendingStop=null;
  session=s;localProfile=createLocalProfile(s.profileKey,localStorage);try{downloads=createDownloads({profile:s.profileKey});}catch{downloads=null;}
  buildShell();navigate(s.offlineOnly?"downloads":"home");
@@ -230,7 +238,7 @@ async function home(view,signal){
  const movieSlot=node("div"),seriesSlot=node("div"),extraSlot=node("div");view.append(movieSlot,seriesSlot,extraSlot);
  let featured=null;
  const fetchKind=async(kind,slot)=>{const loading=note(tr("جارٍ التحميل…"));slot.append(loading);try{const result=await api.page(kind,{limit:22},signal);if(signal.aborted)return [];const items=(result.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);slot.replaceChildren();shelf(slot,kind==="movie"?tr("أحدث الأفلام"):tr("أحدث المسلسلات"),items);if(!items.length)slot.append(note(tr("لا توجد نتائج")));if(items.length&&!featured){featured=items.find(x=>safeArtwork(x.poster))||items[0];hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button(tr("شاهد الآن"),()=>openItem(featured),"action primary"));}return items;}catch(e){if(signal.aborted)return [];if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return [];}slot.replaceChildren(note(message(e),true),button(tr("إعادة المحاولة"),()=>navigate("home")));return [];}};
- const [movies,series,categories]=await Promise.all([fetchKind("movie",movieSlot),fetchKind("series",seriesSlot),api.categories("movie").catch(()=>[])]);if(signal.aborted)return;
+ const [movies,series,categories]=await Promise.all([fetchKind("movie",movieSlot),fetchKind("series",seriesSlot),api.categories("movie",signal).catch(()=>[])]);if(signal.aborted)return;
  const rows=nativeHomeRows(movies,series,Array.isArray(categories)?categories:[],history);
  shelf(extraSlot,tr("لك خصيصًا"),rows.recommended);shelf(extraSlot,tr("أفلام الأكشن"),rows.action);shelf(extraSlot,tr("أفلام الكوميديا"),rows.comedy);shelf(extraSlot,tr("أفلام الدراما"),rows.drama);
  if(prefs?.showRecent)shelf(extraSlot,tr("آخر القنوات"),history.filter(x=>x.kind==="live").slice(0,12));
@@ -260,8 +268,8 @@ async function listing(view,kind,signal){
    if(live&&reset&&rows.length&&!matchMedia("(max-width:599px)").matches)preview.focus(rows[0]);
   }catch(e){if(!activeSignal.aborted&&rev===revision){if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}
  }
- toolbar.onsubmit=e=>{e.preventDefault();clearTimeout(timer);void load(true);};input.addEventListener("input",()=>{clearTimeout(timer);timer=setTimeout(()=>void load(true),450);});
- void api.categories(kind).then(data=>{if(signal.aborted)return;for(const c of Array.isArray(data)?data:[]){const id=String(c.category_id);if(/^[1-9][0-9]{0,14}$/.test(id))categoryButton(id,String(c.category_name||id));}if(category&&!Array.from(categories.children).some(b=>b.dataset.category===category)){category="";categories.firstElementChild?.setAttribute("aria-pressed","true");void load(true);}}).catch(()=>{if(!signal.aborted)rail.append(note(tr("تعذر تحميل التصنيفات"),true));});
+ toolbar.onsubmit=e=>{e.preventDefault();clearTimeout(timer);void load(true);};input.addEventListener("input",()=>{clearTimeout(timer);requestController?.abort();timer=setTimeout(()=>void load(true),750);});
+ void api.categories(kind,signal).then(data=>{if(signal.aborted)return;for(const c of Array.isArray(data)?data:[]){const id=String(c.category_id);if(/^[1-9][0-9]{0,14}$/.test(id))categoryButton(id,String(c.category_name||id));}if(category&&!Array.from(categories.children).some(b=>b.dataset.category===category)){category="";categories.firstElementChild?.setAttribute("aria-pressed","true");void load(true);}}).catch(()=>{if(!signal.aborted)rail.append(note(tr("تعذر تحميل التصنيفات"),true));});
  await load(true);
 }
 async function collections(view,signal){const p=await api.page("movie",{limit:48},signal);if(signal.aborted)return;const rows=(p.items||[]).map(x=>normalizeItem("movie",x)).filter(Boolean).sort((a,b)=>(Number(b.rating)||0)-(Number(a.rating)||0));shelf(view,tr("الأعلى تقييمًا ضمن الصفحة المحملة"),rows);}
@@ -269,7 +277,7 @@ async function search(view,signal){
  const bar=node("form","toolbar"),q=field(tr("ابحث عن قناة أو فيلم أو مسلسل"),{type:"search"}),submit=node("button","action primary",tr("بحث")),results=node("div");submit.type="submit";bar.append(q,submit);view.append(bar,results);let version=0,controller=null,timer=null;
  signal.addEventListener("abort",()=>{clearTimeout(timer);controller?.abort();},{once:true});
  async function find(){const text=q.value.trim(),v=++version;controller?.abort();results.replaceChildren();if(!text)return;controller=new AbortController();const active=AbortSignal.any([signal,controller.signal]);for(const kind of kinds){const group=node("section","search-group");group.append(node("h2","",labels[kind]),note(tr("جارٍ البحث…")));results.append(group);void api.page(kind,{query:text,limit:30},active).then(p=>{if(active.aborted||v!==version)return;const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);group.replaceChildren();if(rows.length)shelf(group,labels[kind],rows);else group.append(node("h2","",labels[kind]),note(tr("لا توجد نتائج")));}).catch(()=>{if(!active.aborted&&v===version)group.replaceChildren(node("h2","",labels[kind]),note(tr("تعذر البحث في ")+labels[kind],true));});}}
- bar.onsubmit=e=>{e.preventDefault();clearTimeout(timer);void find();};q.addEventListener("input",()=>{clearTimeout(timer);timer=setTimeout(()=>void find(),450);});
+ bar.onsubmit=e=>{e.preventDefault();clearTimeout(timer);void find();};q.addEventListener("input",()=>{clearTimeout(timer);controller?.abort();timer=setTimeout(()=>void find(),750);});
 }
 async function openItem(item){
  if(item.resumeEntry||item.kind==="live"){play(item);return;}
@@ -349,7 +357,7 @@ function attachLivePanel(p,initialRows){
  let rows=initialRows.some(row=>row.id===p.item.id)?[...initialRows]:[p.item,...initialRows],offset=initialRows.length,revision=0,loading=false,hasMore=true,queried=false,loadedInitial=false;
  let category=p.item.categoryId||"";
  if(category){const selected=node("option","",tr("التصنيفات"));selected.value=category;categorySelect.append(selected);categorySelect.value=category;}
- void api.categories("live").then(data=>{if(player!==p)return;for(const c of Array.isArray(data)?data:[]){const id=String(c.category_id);if(!/^[1-9][0-9]{0,14}$/.test(id))continue;const existing=Array.from(categorySelect.options).find(o=>o.value===id);if(existing)existing.textContent=String(c.category_name||id);else{const option=node("option","",String(c.category_name||id));option.value=id;categorySelect.append(option);}}}).catch(()=>{});
+ void api.categories("live",p.controller.signal).then(data=>{if(player!==p)return;for(const c of Array.isArray(data)?data:[]){const id=String(c.category_id);if(!/^[1-9][0-9]{0,14}$/.test(id))continue;const existing=Array.from(categorySelect.options).find(o=>o.value===id);if(existing)existing.textContent=String(c.category_name||id);else{const option=node("option","",String(c.category_name||id));option.value=id;categorySelect.append(option);}}}).catch(()=>{});
  categorySelect.onchange=()=>{category=categorySelect.value;mode="all";void load(true);};
  const preview=createFocusPreview({enabled:()=>!!localProfile?.preferences().autoPreview,canPlay:row=>player===p&&!panel.hidden&&!document.hidden&&!p.terminal&&p.ready&&row.id!==p.item.id&&!activeDownload&&!p.root.querySelector(".track-dialog"),play:row=>void play(row,{panel:true,rows})});p.preview=preview;
  const render=()=>{preview.clear();list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
@@ -415,7 +423,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  video.addEventListener("error",()=>{if(!alive()||current.terminal)return;if(isLive&&recover){recover("media");return;}if(!offline&&!compatible&&vodPath&&[3,4].includes(video.error?.code)){void play(item,{compatible:true,budget:current.budget});return;}status.textContent=tr("تعذر تشغيل الوسائط • رمز ")+(video.error?.code||tr("غير معروف"))+(!isLive&&vodPath&&!compatible?tr(" — جرّب HLS متوافق"):"");});
  recover=(type,httpStatus=0)=>{
   if(!alive()||current.terminal||current.retryTimer)return;
-  if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+tr(" — استخدم إعادة الاتصال"));return;}
+  if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+(current.errorDetail?" • "+current.errorDetail:"")+tr(" — استخدم إعادة الاتصال"));return;}
   current.commentary?.stop();status.textContent=tr("انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…");
   current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
    if(type==="media"&&current.hls&&video.error?.code!==4){try{current.hls.recoverMediaError();return;}catch{}}
@@ -428,10 +436,10 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
   if(video.canPlayType("application/vnd.apple.mpegurl")&&(!globalThis.Hls||!globalThis.Hls.isSupported())){current.stop=stop;video.src=url;startVideo();return;}
   await loadHls();if(!alive())return;
   if(!globalThis.Hls?.isSupported())throw Error("HLS unsupported");
-  const hls=new globalThis.Hls(live?{liveSyncDurationCount:3,liveMaxLatencyDurationCount:6,maxBufferLength:15,maxMaxBufferLength:24,backBufferLength:0,maxLiveSyncPlaybackRate:1.05}:{maxBufferLength:24,maxMaxBufferLength:48,backBufferLength:12});
+  const hls=new globalThis.Hls(live?{liveSyncDurationCount:3,liveMaxLatencyDurationCount:8,maxBufferLength:20,maxMaxBufferLength:32,backBufferLength:0,maxLiveSyncPlaybackRate:1.03}:{maxBufferLength:24,maxMaxBufferLength:48,backBufferLength:12});
   current.hls=hls;
   hls.on(globalThis.Hls.Events.MANIFEST_PARSED,startVideo);
-  hls.on(globalThis.Hls.Events.ERROR,(_,data)=>{if(!alive()||!data.fatal)return;const code=Number(data.response?.code||data.networkDetails?.status||0),type=data.type===globalThis.Hls.ErrorTypes.MEDIA_ERROR?"media":"network";recover(type,code);});
+  hls.on(globalThis.Hls.Events.ERROR,(_,data)=>{if(!alive()||!data.fatal)return;const code=Number(data.response?.code||data.networkDetails?.status||0),type=data.type===globalThis.Hls.ErrorTypes.MEDIA_ERROR?"media":"network";current.errorDetail=String(data.details||type).replace(/[^a-zA-Z0-9_-]/g,"").slice(0,64);recover(type,code);});
   current.stop=stop;hls.attachMedia(video);hls.loadSource(url);
  };
  try{
