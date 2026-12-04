@@ -1682,7 +1682,39 @@ function collectionsScreen(){
  '<button class="story" data-go="live"><strong>القنوات</strong><small>البث المباشر</small></button></div>'+
  '<div class="info" style="margin-top:25px">يعرض هذا القسم تصنيفات المصدر نفسها، دون إنشاء مجموعات وهمية.</div>')
 }
+function voiceSearchLanguage(value){return value==='en-US'?'en-US':'ar-SA'}
+function startVoiceSearch(Recognition,language,active,submit,status){
+ if(typeof Recognition!=='function')return null;
+ var recognition,finished=false;
+ function valid(){return !finished&&active()}
+ function finish(){if(finished)return false;finished=true;return true}
+ try{
+  recognition=new Recognition();
+  recognition.lang=voiceSearchLanguage(language);recognition.continuous=false;recognition.interimResults=false;recognition.maxAlternatives=1;
+  recognition.onresult=function(event){
+   if(!valid())return;
+   var results=event&&event.results,entry=results&&results[event.resultIndex||0];
+   if(!entry||entry.isFinal===false||!entry[0])return;
+   var query=String(entry[0].transcript||'').trim().slice(0,75);
+   if(!finish())return;
+   if(query.length>=2)submit(query);else status('لم يتم التقاط اسم واضح؛ جرّب الكتابة.');
+  };
+  recognition.onerror=function(event){
+   if(!valid()||!finish())return;
+   status(event&&event.error==='not-allowed'?'لم يُسمح باستخدام الميكروفون.':event&&event.error==='no-speech'?'لم يُلتقط صوت؛ حاول مرة أخرى.':'تعذر البحث الصوتي؛ يمكنك الكتابة.');
+  };
+  recognition.onend=function(){if(valid()&&finish())status('انتهى الاستماع؛ يمكنك إعادة المحاولة أو الكتابة.')};
+  status('جار الاستماع… قد يعالج المتصفح الصوت عبر خدمته.');
+  recognition.start();
+  return function(){if(finish())try{recognition.abort()}catch(e){}};
+ }catch(e){if(valid()&&finish())status('البحث الصوتي غير متاح الآن؛ يمكنك الكتابة.');return null}
+}
+function cancelVoiceSearch(){
+ var stop=S.voiceSearchStop;S.voiceSearchStop=null;
+ if(stop)stop()
+}
 function cancelSearch(){
+ cancelVoiceSearch();
  ++S.searchToken;
  if(S.searchTimer){clearTimeout(S.searchTimer);S.searchTimer=null}
  var old=S.searchRequests||[];S.searchRequests=[];
@@ -1692,6 +1724,7 @@ function searchScreen(){
  S.route='search';
  shell('البحث','<section class="search-screen"><div class="search-compose"><input id="search-input" class="input" placeholder="ابحث عن فيلم أو مسلسل أو قناة…" autofocus>'+
  '<button class="btn" id="search-submit">بحث ⌕</button></div>'+
+ '<div id="voice-search-controls" class="row" hidden><button class="btn secondary" id="search-voice">بحث صوتي</button><select id="voice-search-language" class="input" aria-label="لغة البحث الصوتي"><option value="ar-SA">العربية</option><option value="en-US">English</option></select></div>'+
  '<div class="search-tabs" id="search-filters">'+
  '<button class="chip" data-search-kind="all">الكل</button><button class="chip" data-search-kind="live">القنوات</button>'+
  '<button class="chip" data-search-kind="movie">الأفلام</button><button class="chip" data-search-kind="series">المسلسلات</button></div>'+
@@ -1712,6 +1745,7 @@ function searchScreen(){
   }
  }
  function setSearchKind(kind){
+  cancelVoiceSearch();
   if(['all','live','movie','series'].indexOf(kind)<0)return;
   S.searchKind=kind;
   var filters=document.querySelectorAll('[data-search-kind]');
@@ -1724,6 +1758,7 @@ function searchScreen(){
  var filters=document.querySelectorAll('[data-search-kind]');
  for(var i=0;i<filters.length;i++)filters[i].onclick=function(){setSearchKind(this.getAttribute('data-search-kind'))};
  function commitSearch(){
+  cancelVoiceSearch();
   if(S.searchTimer){clearTimeout(S.searchTimer);S.searchTimer=null}
   var q=document.getElementById('search-input').value.trim().slice(0,75);
   if(q.length<2)return;
@@ -1731,6 +1766,21 @@ function searchScreen(){
   profileSave('recentSearches',S.recentSearches);
   renderRecent();
   var token=++S.searchToken;searchNow(q,token)
+ }
+ var voiceControls=document.getElementById('voice-search-controls'),voiceButton=document.getElementById('search-voice'),voiceLanguage=document.getElementById('voice-search-language'),Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(voiceControls&&voiceButton&&voiceLanguage&&typeof Recognition==='function'){
+  voiceControls.hidden=false;
+  voiceLanguage.value=voiceSearchLanguage(readJson(profileStorageKey('voiceSearchLanguage'),'ar-SA'));
+  voiceLanguage.onchange=function(){cancelVoiceSearch();profileSave('voiceSearchLanguage',voiceSearchLanguage(voiceLanguage.value))};
+  voiceButton.onclick=function(){
+   cancelSearch();var epoch=S.accountEpoch,token=S.searchToken;
+   function active(){return S.route==='search'&&S.accountEpoch===epoch&&S.searchToken===token&&voiceButton.isConnected}
+   function status(message){if(active())document.getElementById('search-status').textContent=message}
+   S.voiceSearchStop=startVoiceSearch(Recognition,voiceLanguage.value,active,function(query){
+    if(!active())return;
+    document.getElementById('search-input').value=query;commitSearch()
+   },status)
+  }
  }
  document.getElementById('search-submit').onclick=commitSearch;
  document.getElementById('search-input').onkeydown=function(e){
