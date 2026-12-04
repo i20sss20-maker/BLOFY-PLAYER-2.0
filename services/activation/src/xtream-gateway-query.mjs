@@ -82,7 +82,7 @@ export function gatewayOrderedItemsPageQuery(mediaType,cursor=null,{
   values.push(search);
   // Match literal normalized text, not wildcard/regex input. Keep source and
   // category predicates unchanged; all user-controlled text is bound.
-  const normalized="btrim(regexp_replace(translate(regexp_replace(regexp_replace(lower(normalize(COALESCE(NULLIF(i.custom_name,''),i.name),NFKC)), '#{3,}', ' ', 'g'), '[\\u064b-\\u065f\\u0670\\u0640]', '', 'g'), 'أإآٱى','ااااي'), '[[:space:]]+', ' ', 'g'))";
+  const normalized="btrim(regexp_replace(translate(regexp_replace(regexp_replace(lower(normalize(COALESCE(NULLIF(i.custom_name,''),i.name),NFKC)), '#{3,}', ' ', 'g'), '[ً-ٰٟـ]', '', 'g'), 'أإآٱى','ااااي'), '[[:space:]]+', ' ', 'g'))";
   where.push('strpos('+normalized+',
   if(!cursor||!safeSort(cursor.priority)||
      !UUID.test(String(cursor.serverId))||
