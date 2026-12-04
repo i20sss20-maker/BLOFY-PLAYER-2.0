@@ -123,3 +123,20 @@ test("short-screen original login exposes direct Xtream and M3U choices",async({
  await page.getByRole("button",{name:"M3U / M3U8",exact:true}).click();
  await expect(page.getByRole("textbox",{name:"رابط القائمة",exact:true})).toBeVisible();await expect(page.getByRole("textbox",{name:"Username",exact:true})).toHaveCount(0);
 });
+
+test("language can be changed from login and persists across authenticated navigation",async({page},info)=>{
+ await page.setViewportSize({width:1280,height:720});await fixture(page,false);
+ await page.getByRole("button",{name:"اللغة • العربية / English",exact:true}).click();
+ await expect(page.getByRole("button",{name:"Start watching",exact:true})).toBeVisible();
+ await expect(page.locator("html")).toHaveAttribute("dir","ltr");
+ await page.getByRole("textbox",{name:"Enter subscription code"}).fill("12345678");
+ await page.getByRole("button",{name:"Start watching",exact:true}).click();
+ await expect(page.getByRole("heading",{name:"Latest movies",exact:true})).toBeVisible();
+ await expect(page.getByRole("button",{name:"فيلم الاختبار",exact:true}).first()).toBeVisible();
+ const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();expect(rail.x).toBeLessThan(main.x);
+ await page.screenshot({path:info.outputPath("english-home.png")});
+ await page.locator(".rail").getByRole("button",{name:"Settings",exact:true}).click();
+ await page.getByRole("button",{name:"Language • English / العربية",exact:true}).click();
+ await expect(page.getByRole("heading",{name:"أحدث الأفلام",exact:true})).toBeVisible();
+ await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+});
