@@ -453,15 +453,17 @@ if(p==='/api/page'&&method==='GET'){
  // Only bounded browsing pages are eligible. Searches/credentials/media are
  // never cached. A manual refresh explicitly bypasses this 45s cache.
  const fresh=u.searchParams.get('fresh')==='1';
+ const generation=u.searchParams.get('catalog_generation')||'0';
+ if(!/^[0-9]{1,12}$/.test(generation))return json(400,{error:'invalid_catalog_generation'});
  const pageCacheable=!query&&offset<=108&&!req.signal.aborted;
  const pageCacheKey=pageCacheable?createHmac('sha256',KEY).update(
-  'blofy-web-catalog-page-v1\0'+h.Authorization+'\0'+k+'\0'+cat+'\0'+offset+'\0'+limit
+  'blofy-web-catalog-page-v1\0'+h.Authorization+'\0'+k+'\0'+cat+'\0'+offset+'\0'+limit+'\0'+generation
  ).digest('hex'):null;
  if(pageCacheKey&&!fresh){
   const pageHit=catalogPageCache.get(pageCacheKey);
   if(pageHit)return json(200,pageHit,{'X-Blofy-Catalog-Cache':'HIT'})
  }
- const flightKey=createHmac('sha256',KEY).update(JSON.stringify(['catalog-flight-v1',h.Authorization,k,cat,query,offset,limit])).digest('hex');
+ const flightKey=createHmac('sha256',KEY).update(JSON.stringify(['catalog-flight-v2',h.Authorization,k,cat,query,offset,limit,generation,fresh])).digest('hex');
  const result=await catalogFlights.run(flightKey,async signal=>{
   const target=new URL(ORIGIN+'/player_api.php');target.searchParams.set('action',action);
   if(cat)target.searchParams.set('category_id',cat);
