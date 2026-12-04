@@ -174,12 +174,12 @@ function kindName(k){return k==='live'?'البث المباشر':k==='movie'?'ا
 function itemId(x,k){return String(x?(k==='series'?(x.series_id||x.id):(x.stream_id||x.id))||'':'')}
 function findItem(k,id){var sets=[];var keys=Object.keys(S.loaded);for(var i=0;i<keys.length;i++)if(keys[i].indexOf(k+':')===0)sets.push(S.loaded[keys[i]].items||[]);for(var a=0;a<sets.length;a++)for(var b=0;b<sets[a].length;b++)if(itemId(sets[a][b],k)===id)return sets[a][b];return S.favoriteItems[k+':'+id]||null}
 var pendingMediaStops=0;
-function api(method,endpoint,payload,cb){
+function api(method,endpoint,payload,cb,timeoutMs){
  var mediaStop=method==='POST'&&/\/stop(?:\?|$)/.test(endpoint);
  if(mediaStop)pendingMediaStops++;
  function finishMediaStop(){if(mediaStop){mediaStop=false;pendingMediaStops=Math.max(0,pendingMediaStops-1)}}
  var xhr=new XMLHttpRequest(),done=false,epoch=S.accountEpoch;
- try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=mediaStop?6500:40000;
+ try{xhr.open(method,endpoint,true);xhr.withCredentials=true;xhr.timeout=mediaStop?6500:(timeoutMs===100000?100000:40000);
  xhr.setRequestHeader('Accept','application/json');if(method==='POST')xhr.setRequestHeader('Content-Type','application/json');
  xhr.onreadystatechange=function(){if(xhr.readyState===4&&!done){done=true;finishMediaStop();
    if(epoch!==S.accountEpoch)return;
@@ -495,7 +495,7 @@ function pageRequest(kind,cat,offset,limit,cb,query,fresh){
  return api('GET',endpoint,null,function(st,result){
   if(st===401){login('انتهت جلسة الاشتراك');return}
   cb(st,result&&Array.isArray(result.items)?result:null)
- })
+ },query||fresh?100000:undefined)
 }
 function keyOf(kind,cat){return kind+':'+(cat||'all')}
 var listingAccessSeq=0;
