@@ -57,7 +57,7 @@ export function createCatalogAdapter({origin,tokenFromCookie,fetcher=fetch,maxCo
   active++;let reader;
   try{
    const target=new URL("/player_api.php",origin);target.search=query.params.toString();
-   const r=await fetcher(target,{headers:{Authorization:"Bearer "+token,Accept:"application/json","accept-encoding":"identity"},redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
+   const r=await fetcher(target,{headers:{Authorization:"Bearer "+token,Accept:"application/json","accept-encoding":"gzip"},redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
    if(!r.ok){await r.body?.cancel();return {status:[401,403,429].includes(r.status)?r.status:502,body:{error:"catalog_unavailable"}};}
    reader=r.body?.getReader();if(!reader)throw Error("missing_body");
    if(query.kind)return {status:200,body:{...await readPage(reader,query),kind:query.kind}};
