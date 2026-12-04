@@ -126,7 +126,7 @@ test("unified code, Xtream and M3U login share the same card at TV and mobile si
  await expect(tabs.getByRole("button",{name:"M3U",exact:true})).toBeVisible();
  expect(await page.locator(".login .brand-logo").evaluate(e=>Math.round(e.getBoundingClientRect().height))).toBe(55);
  const original=await card.elementHandle();
- const boxStyle=el=>{const c=getComputedStyle(el);return [c.height,c.borderRadius,c.backgroundColor,c.borderColor,c.textAlign];};
+ const boxStyle=el=>{const c=getComputedStyle(el);return [c.height,c.borderRadius,c.backgroundColor,c.borderWidth,c.textAlign];};
  const codeStyle=await card.locator(".login-input").evaluate(boxStyle);
  await page.screenshot({path:info.outputPath("compact-login.png")});
  await page.getByRole("button",{name:"Xtream",exact:true}).click();
