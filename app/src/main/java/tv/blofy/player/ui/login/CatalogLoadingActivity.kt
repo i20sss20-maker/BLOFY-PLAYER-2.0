@@ -3,6 +3,10 @@ package tv.blofy.player.ui.login
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
+import android.widget.ScrollView
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
@@ -117,6 +121,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
         retryButton.visibility = View.GONE
         cachedButton.visibility = View.GONE
         stage.setTextColor(BlofyTvDesign.TextPrimary)
+        if (BuildConfig.CODE_ONLY_LOGIN) stage.background = null
         displayedPercent = 0 // A retry is a new attempt; monotonicity holds within each attempt.
         lastContentStage = null
         lastCatalogActivityAtMs = SystemClock.elapsedRealtime()
@@ -227,7 +232,8 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 u(if (compact) 20 else if (tablet) 34 else if (shortTv) 34 else 52),
                 u(if (compact) 22 else if (shortTv) 22 else 34)
             )
-            background = BlofyTvDesign.glassSurface(u(BlofyTvDesign.PanelRadius).toFloat())
+            background = if (BuildConfig.CODE_ONLY_LOGIN) streamSurface(26, 0xFF102E3B.toInt(), 0xFF081D28.toInt(), 0xFF315863.toInt())
+                else BlofyTvDesign.glassSurface(u(BlofyTvDesign.PanelRadius).toFloat())
             elevation = u(6).toFloat()
         }
         panel.addView(ImageView(this).apply {
@@ -261,8 +267,13 @@ class CatalogLoadingActivity : AppCompatActivity() {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
-            progressTintList = ColorStateList.valueOf(BlofyTvDesign.PurpleBright)
-            progressBackgroundTintList = ColorStateList.valueOf(BlofyTvDesign.Divider)
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                progressDrawable = streamProgressDrawable()
+                indeterminateTintList = ColorStateList.valueOf(BlofyTvDesign.PurpleBright)
+            } else {
+                progressTintList = ColorStateList.valueOf(BlofyTvDesign.PurpleBright)
+                progressBackgroundTintList = ColorStateList.valueOf(BlofyTvDesign.Divider)
+            }
         }
         if (compact) {
             progressRow.addView(progress, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, u(12)).apply {
@@ -294,22 +305,22 @@ class CatalogLoadingActivity : AppCompatActivity() {
         stage = TextView(this).apply {
             text = getString(R.string.catalog_connecting)
             BlofyTvDesign.applyHeading(this)
-            textSize = s(if (compact) 17f else if (shortTv) 20f else 22f)
+            textSize = s(if (compact) 16f else if (shortTv) 19f else 21f)
             gravity = Gravity.CENTER
-            setPadding(0, u(if (compact) 6 else if (shortTv) 4 else 10), 0, u(4))
+            setPadding(u(12), u(8), u(12), u(8))
         }
-        panel.addView(stage)
+        panel.addView(stage, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(5) })
         progressMeta = TextView(this).apply {
             visibility = View.GONE
             textSize = s(if (compact) 11f else 12.5f)
             typeface = BlofyTvDesign.MediumTypeface
             setTextColor(BlofyTvDesign.PurpleSoft)
             gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
-            textDirection = View.TEXT_DIRECTION_LTR
+            layoutDirection = resources.configuration.layoutDirection
+            textDirection = View.TEXT_DIRECTION_LOCALE
             includeFontPadding = false
         }
-        panel.addView(progressMeta, LinearLayout.LayoutParams(-1, u(if (compact) 20 else 24)))
+        panel.addView(progressMeta, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(5) })
         panel.addView(TextView(this).apply {
             text = getString(R.string.catalog_note)
             BlofyTvDesign.applyCaption(this)
@@ -338,28 +349,30 @@ class CatalogLoadingActivity : AppCompatActivity() {
             visibility = View.GONE
             isFocusable = true
             isFocusableInTouchMode = deviceKind == DeviceClass.Kind.TV
-            if (deviceKind == DeviceClass.Kind.TV) {
+            if (BuildConfig.CODE_ONLY_LOGIN) styleStreamButton(this, true)
+            else if (deviceKind == DeviceClass.Kind.TV) {
                 BlofyTvDesign.installTvFocus(this, u(16).toFloat(), 1.02f, true) {}
             }
         }
         panel.addView(retryButton, LinearLayout.LayoutParams(
             if (compact) LinearLayout.LayoutParams.MATCH_PARENT else u(320),
             u(if (compact) 50 else 54)
-        ).apply { bottomMargin = u(if (compact) 8 else 0) })
+        ).apply { bottomMargin = u(if (compact) 8 else 10) })
         cachedButton = Button(this).apply {
             text = getString(R.string.catalog_open_saved)
             isAllCaps = false
             visibility = View.GONE
             isFocusable = true
             isFocusableInTouchMode = deviceKind == DeviceClass.Kind.TV
-            if (deviceKind == DeviceClass.Kind.TV) {
+            if (BuildConfig.CODE_ONLY_LOGIN) styleStreamButton(this, false)
+            else if (deviceKind == DeviceClass.Kind.TV) {
                 BlofyTvDesign.installTvFocus(this, u(16).toFloat(), 1.02f, true) {}
             }
         }
         panel.addView(cachedButton, LinearLayout.LayoutParams(
             if (compact) LinearLayout.LayoutParams.MATCH_PARENT else u(320),
             u(if (compact) 50 else 54)
-        ).apply { bottomMargin = u(if (compact) 8 else 0) })
+        ).apply { bottomMargin = u(if (compact) 8 else 10) })
         panel.addView(steps, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             if (compact) LinearLayout.LayoutParams.WRAP_CONTENT else u(if (shortTv) 50 else 60)
@@ -371,13 +384,54 @@ class CatalogLoadingActivity : AppCompatActivity() {
             else -> u(minOf(980, (screenWidthDp - 120).coerceAtLeast(680)))
         }
         root.addView(panel, LinearLayout.LayoutParams(panelWidth, LinearLayout.LayoutParams.WRAP_CONTENT))
-        setContentView(root)
+        if (BuildConfig.CODE_ONLY_LOGIN && compact) {
+            setContentView(ScrollView(this).apply {
+                isFillViewport = true
+                isVerticalScrollBarEnabled = false
+                addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
+            })
+        } else setContentView(root)
+    }
+
+    private fun streamSurface(radius: Int, start: Int, end: Int, border: Int) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, intArrayOf(start, end)
+    ).apply {
+        cornerRadius = TvUiTuning.dp(this@CatalogLoadingActivity, radius).toFloat()
+        setStroke(TvUiTuning.dp(this@CatalogLoadingActivity, 1), border)
+    }
+
+    private fun streamProgressDrawable(): LayerDrawable {
+        val radius = TvUiTuning.dp(this, 10).toFloat()
+        val track = GradientDrawable().apply { setColor(0xFF254450.toInt()); cornerRadius = radius }
+        val fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(0xFF199DB1.toInt(), 0xFF46E5D1.toInt())).apply { cornerRadius = radius }
+        return LayerDrawable(arrayOf(track, ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL))).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+    }
+
+    private fun styleStreamButton(button: Button, primary: Boolean) = button.apply {
+        typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
+        textSize = TvUiTuning.sp(this@CatalogLoadingActivity, 16f)
+        stateListAnimator = null
+        backgroundTintList = null
+        setTextColor(if (primary) 0xFF071F28.toInt() else BlofyTvDesign.TextPrimary)
+        val normal = if (primary) streamSurface(16, 0xFF5CE5D4.toInt(), 0xFF2AB8BD.toInt(), 0xFF66DDCF.toInt())
+            else streamSurface(16, 0xFF193B47.toInt(), 0xFF102B36.toInt(), 0xFF48727D.toInt())
+        val focused = if (primary) streamSurface(16, 0xFFB1FFF1.toInt(), 0xFF60E4D7.toInt(), 0xFFFFFFFF.toInt())
+            else streamSurface(16, 0xFF285C68.toInt(), 0xFF19424F.toInt(), 0xFFB1FFF1.toInt())
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_pressed), focused)
+            addState(intArrayOf(), normal)
+        }
     }
 
     private fun step(label: String) = TextView(this).apply {
         text = getString(R.string.catalog_step_state, "○", label)
         textSize = TvUiTuning.sp(this@CatalogLoadingActivity, if (deviceKind == DeviceClass.Kind.PHONE) 11.5f else 12.5f)
-        typeface = BlofyTvDesign.MediumTypeface
+        typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
         setTextColor(BlofyTvDesign.TextMuted)
         gravity = Gravity.CENTER
         background = stepBackground(false, false)
@@ -504,6 +558,9 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 }
             }
             check(result.freshItemCount > 0) { getString(R.string.catalog_invalid_content) }
+            if (result.failedSectionCount != 0) {
+                android.util.Log.w("BlofyCatalog", "Catalog incomplete sections=${result.failedSectionCount} reason=${result.failureCode ?: "UNKNOWN"} mode=${if (providerId == tv.blofy.player.core.identity.StreamCodeSession.providerId) "CODE" else "EXTERNAL"}")
+            }
             check(result.failedSectionCount == 0) { getString(R.string.catalog_section_failed) }
             val savingLabel = getString(if (firstLoad) R.string.catalog_finishing else R.string.catalog_saving_refresh)
             render(30, savingLabel)
@@ -738,6 +795,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
         progressMeta.visibility = View.GONE
         stage.text = message
         stage.setTextColor(BlofyTvDesign.Error)
+        if (BuildConfig.CODE_ONLY_LOGIN) stage.background = streamSurface(14, 0xFF34232E.toInt(), 0xFF231C28.toInt(), 0xFF864858.toInt())
         retryButton.visibility = View.VISIBLE
         retryButton.post { if (!isFinishing && deviceKind == DeviceClass.Kind.TV) retryButton.requestFocus() }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
