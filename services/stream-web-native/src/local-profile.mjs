@@ -27,9 +27,23 @@ export function recordProgress(history,item,{position=0,duration=0,now=Date.now(
  if(item.kind!=="live"&&(!Number.isFinite(duration)||duration<=0||!Number.isFinite(position)||position<5))return rows;
  return cleanHistory([{...item,position,duration,updatedAt:now},...rest]).slice(0,100);
 }
+export function cleanFavorites(value){
+ if(!Array.isArray(value))return [];
+ const seen=new Set(),out=[];
+ for(const row of value.slice(0,500)){
+  if(row?.kind!=="live"||!idPattern.test(String(row.id))||seen.has(String(row.id)))continue;
+  seen.add(String(row.id));out.push({kind:"live",id:String(row.id),title:String(row.title||"").slice(0,200)});
+ }
+ return out;
+}
+export function toggleFavorite(rows,item){
+ const list=cleanFavorites(rows);
+ if(item?.kind!=="live"||!idPattern.test(String(item.id)))return list;
+ return list.some(x=>x.id===String(item.id))?list.filter(x=>x.id!==String(item.id)):cleanFavorites([item,...list]);
+}
 export function createLocalProfile(profile,storage){
  const ns=profileNamespace(profile);
  function read(key,fallback){if(!ns)return fallback;try{return JSON.parse(storage.getItem(ns+key))??fallback;}catch{return fallback;}}
  function write(key,value){if(!ns)return false;try{storage.setItem(ns+key,JSON.stringify(value));return true;}catch{return false;}}
- return {preferences:()=>cleanPreferences(read("preferences",{})),savePreferences:v=>write("preferences",cleanPreferences(v)),history:()=>cleanHistory(read("history",[])),saveHistory:v=>write("history",cleanHistory(v)),clearHistory:()=>write("history",[])};
+ return {preferences:()=>cleanPreferences(read("preferences",{})),savePreferences:v=>write("preferences",cleanPreferences(v)),history:()=>cleanHistory(read("history",[])),saveHistory:v=>write("history",cleanHistory(v)),clearHistory:()=>write("history",[]),favorites:()=>cleanFavorites(read("favorites",[])),saveFavorites:v=>write("favorites",cleanFavorites(v))};
 }
