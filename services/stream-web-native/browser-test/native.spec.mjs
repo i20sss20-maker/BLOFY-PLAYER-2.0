@@ -62,7 +62,7 @@ test("desktop RTL login, native rail, catalog and search",async({page},info)=>{
  await page.getByRole("button",{name:"ابدأ المشاهدة"}).click();
  await expect(page.getByRole("heading",{name:"أحدث الأفلام"})).toBeVisible();
  const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();
- expect(rail.x).toBeGreaterThan(main.x);
+ expect(rail.x).toBeLessThan(main.x);
  await page.screenshot({path:info.outputPath("desktop-home.png")});
  await page.locator(".rail").getByRole("button",{name:"البحث",exact:true}).click();
  await page.getByRole("searchbox").fill("الاختبار");
@@ -203,4 +203,26 @@ for(const mode of ["Xtream","M3U"])test("unified "+mode+" form submits only its 
  await submit.click();
  await expect(page.getByRole("heading",{name:"أحدث الأفلام",exact:true})).toBeVisible();
  expect(events).toContainEqual({mode:mode.toLowerCase(),valid:true});
+});
+
+test("left category rail and real embedded live preview with single-session expansion",async({page},info)=>{
+ test.setTimeout(60000);await page.setViewportSize({width:1440,height:810});const events=await fixture(page);
+ await page.locator(".rail").getByRole("button",{name:"البث المباشر",exact:true}).click();
+ const category=page.locator(".category-rail"),channel=page.locator(".catalog-pane"),preview=page.locator(".browser-preview");
+ await expect(category.getByRole("button",{name:"اختبار",exact:true})).toBeVisible();
+ expect((await category.boundingBox()).x).toBeLessThan((await channel.boundingBox()).x);
+ expect((await channel.boundingBox()).x).toBeLessThan((await preview.boundingBox()).x);
+ const video=preview.locator("video");await expect(video).toBeVisible({timeout:15000});await assertDecoded(page,video);
+ await page.screenshot({path:info.outputPath("native-live-preview.png")});
+ await preview.getByRole("button",{name:"ملء الشاشة",exact:true}).click();
+ await assertDecoded(page,page.locator(".player:not(.embedded-preview) video"));
+ expect(events.some(e=>e.part==="stop")).toBe(true);await expect(page.locator(".player")).toHaveCount(1);
+});
+test("subscription switch is visible and film categories stay beside posters",async({page})=>{
+ await page.setViewportSize({width:1280,height:720});await fixture(page);
+ await page.locator(".rail").getByRole("button",{name:"الأفلام",exact:true}).click();
+ await expect(page.locator(".category-rail").getByRole("button",{name:"اختبار",exact:true})).toBeVisible();
+ expect((await page.locator(".category-rail").boundingBox()).x).toBeLessThan((await page.locator(".catalog-pane").boundingBox()).x);
+ await page.locator(".rail").getByRole("button",{name:"تبديل الاشتراك",exact:true}).click();
+ await expect(page.getByRole("button",{name:"إضافة اشتراك آخر",exact:true})).toBeEnabled();
 });
