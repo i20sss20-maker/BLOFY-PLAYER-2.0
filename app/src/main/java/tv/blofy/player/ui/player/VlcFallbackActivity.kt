@@ -20,6 +20,8 @@ import org.videolan.libvlc.Media as VlcMedia
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import tv.blofy.player.BlofyApp
+import tv.blofy.player.BuildConfig
+import tv.blofy.player.core.playback.SecureVodEngineRelay
 import tv.blofy.player.R
 import tv.blofy.player.data.ResumeWriteRequest
 import tv.blofy.player.ui.common.BlofyTvDesign
@@ -41,6 +43,8 @@ class VlcFallbackActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
 
     private var libVlc: LibVLC? = null
+    private var secureRelay: SecureVodEngineRelay? = null
+    private var foreground = false
     private var player: VlcMediaPlayer? = null
     private var playbackUrl = ""
     private var title = ""
@@ -79,17 +83,23 @@ class VlcFallbackActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        foreground = true
         if (!started && playbackUrl.isNotBlank()) startVlc(hardware = true)
     }
 
     override fun onStop() {
+        foreground = false
+        mainHandler.removeCallbacksAndMessages(null)
         if (!ended) saveResume()
+        secureRelay?.close(); secureRelay = null
         releasePlayer()
         super.onStop()
     }
 
     override fun onDestroy() {
+        foreground = false
         mainHandler.removeCallbacksAndMessages(null)
+        secureRelay?.close(); secureRelay = null
         releasePlayer()
         runCatching { libVlc?.release() }
         libVlc = null
@@ -275,12 +285,19 @@ class VlcFallbackActivity : AppCompatActivity() {
     }
 
     private fun startVlc(hardware: Boolean) {
-        if (isFinishing || playbackUrl.isBlank()) return
+        if (!foreground || isFinishing || playbackUrl.isBlank()) return
         releasePlayer()
+        val engineUrl = if (BuildConfig.CODE_ONLY_LOGIN) {
+            val relay = secureRelay ?: runCatching {
+                SecureVodEngineRelay.start(applicationContext,playbackUrl,contentKind)
+            }.getOrNull()?.also { secureRelay = it }
+            if (relay == null) { showTerminalFailure(); return }
+            relay.engineUrl
+        } else playbackUrl
         resumeApplied = false
 
-        val vlc = ensureLibVlc()
-        val next = VlcMediaPlayer(vlc)
+        val vlc = runCatching { ensureLibVlc() }.getOrElse { showTerminalFailure(); return }
+        val next = runCatching { VlcMediaPlayer(vlc) }.getOrElse { showTerminalFailure(); return }
         player = next
         started = true
 
@@ -313,12 +330,12 @@ class VlcFallbackActivity : AppCompatActivity() {
                     finish()
                 }
                 VlcMediaPlayer.Event.EncounteredError -> runOnUiThread {
-                    if (!softwareAttempted && !isFinishing) {
+                    if (player === next && foreground && !softwareAttempted && !isFinishing) {
                         resumeMs = maxOf(resumeMs, runCatching { next.time }.getOrDefault(0L).coerceAtLeast(0L))
                         softwareAttempted = true
                         notice.text = getString(R.string.player_4k_compatibility_software)
                         notice.visibility = View.VISIBLE
-                        mainHandler.post { if (!isFinishing) startVlc(hardware = false) }
+                        mainHandler.post { if (foreground && !isFinishing && player === next) startVlc(hardware = false) }
                     } else {
                         showTerminalFailure()
                     }
@@ -326,7 +343,7 @@ class VlcFallbackActivity : AppCompatActivity() {
             }
         }
 
-        val media = VlcMedia(vlc, Uri.parse(playbackUrl)).apply {
+        val media = VlcMedia(vlc, Uri.parse(engineUrl)).apply {
             setHWDecoderEnabled(hardware, hardware)
             addOption(":network-caching=1500")
             addOption(":http-user-agent=BLOFY PLAYER/2.0")
