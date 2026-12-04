@@ -16,6 +16,8 @@ test("downloads accept only VOD file identifiers and exact-size responses",()=>{
  assert.equal(downloadEntry(item).key,"movie-123.mp4");assert.throws(()=>downloadEntry({...item,kind:"live"}));assert.throws(()=>downloadEntry({...item,id:"../x"}));
  const response=(status,headers)=>({status,headers:new Headers(headers)});
  assert.equal(checkedDownloadLength(response(200,{"content-length":"3","content-type":"video/mp4"})),3);
+ assert.equal(checkedDownloadLength(response(200,{"content-length":String(16*1024**3),"content-type":"video/mp4"})),16*1024**3);
+ assert.throws(()=>checkedDownloadLength(response(200,{"content-length":String(32*1024**3+1),"content-type":"video/mp4"})));
  for(const headers of [{"content-type":"video/mp4"},{"content-type":"text/html","content-length":"3"},{"content-type":"video/mp4","content-length":"3","content-range":"bytes 0-2/3"},{"content-type":"video/mp4","content-length":"3","content-encoding":"gzip"}])assert.throws(()=>checkedDownloadLength(response(200,headers)));
  assert.throws(()=>checkedDownloadLength(response(206,{"content-type":"video/mp4","content-length":"3"})));
  assert.throws(()=>checkedDownloadLength(response(200,{"content-type":"video/mp4","content-length":"300"}),100));
