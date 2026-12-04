@@ -1,7 +1,7 @@
 name: STREAM original UI backend QA
 on:
   push:
-    branches: [fix/stream-original-ui-20261204]
+    branches: [fix/stream-original-ui-20261204, fix/stream-original-direct-login-4k-20261204]
     paths: ['app/**', 'tools/build_media3_ffmpeg.sh', '.github/workflows/stream-original-ui-backend-qa.yml']
   workflow_dispatch:
 permissions:
@@ -17,9 +17,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify original screens and resources are byte-identical
+      - name: Verify original screens and resources except approved external login entry points
         run: |
-          git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
+          if [ "$GITHUB_REF_NAME" = "fix/stream-original-direct-login-4k-20261204" ]; then
+            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt'
+          else
+            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,6 +62,8 @@ jobs:
             --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
             --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
             --tests 'tv.blofy.player.core.diagnostics.StreamAudioHealthTest' \
+            --tests 'tv.blofy.player.core.identity.ExternalM3uCatalogTest' \
+            --tests 'tv.blofy.player.core.identity.ExternalStreamConnect*Test' \
             --tests 'tv.blofy.player.core.identity.StreamCodeClientTest' \
             --tests 'tv.blofy.player.core.identity.StreamCodeSessionLogoutTest' \
             --tests 'tv.blofy.player.data.StreamCatalog*Test' \
