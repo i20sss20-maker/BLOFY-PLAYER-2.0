@@ -16,3 +16,24 @@ export function nativeHomeRows(movies,series,categories=[],history=[]){
   uhd:pool.filter(x=>/(?:\b4k\b|\buhd\b|\b2160p?\b|\bhdr\b)/i.test(x.title+" "+genre(x))).slice(0,20)
  };
 }
+
+ 
+// Hydrate only visible recent entries using authenticated details; never persist
+// source artwork URLs. Old episode history without a parent ID is left intact.
+export function resumeDetailsKey(row){
+ if(row?.kind==="movie"&&/^[1-9][0-9]{0,14}$/.test(String(row.id)))return ["movie",String(row.id)];
+ if(row?.kind==="series"&&/^[1-9][0-9]{0,14}$/.test(String(row.seriesId||"")))return ["series",String(row.seriesId)];
+ return null;
+}
+export function castEntries(info){
+ const raw=info?.cast||info?.actors||[];
+ const input=Array.isArray(raw)?raw:typeof raw==="string"?raw.split(/[,،;؛|\r\n]+/):[];
+ const seen=new Set(),result=[];
+ for(const value of input.slice(0,80)){
+  const name=String(typeof value==="string"?value:value?.name||"").trim().slice(0,160);
+  if(!name||seen.has(name.toLowerCase()))continue;
+  seen.add(name.toLowerCase());result.push({name,photo:typeof value==="object"&&value?(value.profile_path||value.profile_url||value.photo||""):""});
+  if(result.length>=40)break;
+ }
+ return result;
+}
