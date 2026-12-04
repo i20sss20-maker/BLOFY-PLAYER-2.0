@@ -39,7 +39,7 @@ test('successful empty search completes with no results rather than loading fore
 });
 
 test('exact title ranks above incidental partial matches',()=>{const f=fixture();f.search('The Matrix');f.calls[1].cb(200,{items:[{id:1,name:'The Matrix Reloaded'},{id:2,name:'The Matrix'},{id:3,name:'Making the Matrix'}]});assert.equal(f.S.loaded['movie:search'].items[0].id,2)});
-test('stale debounced search cannot abort current requests',()=>{const f=fixture();f.search('current');f.S.searchToken++;f.search('new');assert.equal(f.calls.length,6);});
+test('stale debounced search cannot abort current requests',()=>{const f=fixture();f.search('current');f.S.searchToken++;f.search('new');assert.equal(f.calls.length,4);});
 
 test('AI verifies only exact titles with bounded parallel work, deduplicates and distinguishes source errors',()=>{
  const S={aiToken:1,accountEpoch:1,loaded:{}},calls=[],timers=new Map();let tick=0,result;
@@ -71,6 +71,7 @@ test('search retains distinct live channel identities even when display names ar
 });
 test('series deduplication uses series identity, not an unrelated stream field',()=>{
  const f=fixture();f.search('Series');
+ f.calls[0].cb(200,{items:[]});
  f.calls[2].cb(200,{items:[
   {id:1,stream_id:9,series_id:201,name:'Series'},
   {id:1,stream_id:9,series_id:202,name:'Series'},
@@ -119,4 +120,20 @@ test('empty or failed searches never become cached authoritative results',()=>{
  f.search('Matrix');f.calls[0].cb(200,{items:[]});
  f.S.searchToken++;f.search('Matrix');assert.equal(f.calls.length,2);
  f.calls[1].cb(503,null);f.S.searchToken++;f.search('Matrix');assert.equal(f.calls.length,3);
+});
+
+test('all sections share two search slots and duplicate completions cannot open extra slots',()=>{
+ const f=fixture();f.search('Matrix');assert.equal(f.calls.length,2);
+ f.calls[0].cb(200,{items:[{id:1,name:'Matrix'}]});
+ assert.equal(f.calls.length,3);assert.equal(f.calls[2].kind,'series');
+ f.calls[0].cb(200,{items:[{id:2,name:'Matrix'}]});
+ assert.equal(f.calls.length,3);assert.equal(f.S.loaded['live:search'].items.length,1);
+ f.calls[1].cb(200,{items:[]});f.calls[2].cb(200,{items:[]});
+ assert.equal(f.status.textContent,'تم العثور على 1 نتيجة');
+});
+test('stale queued section never starts after a new query',()=>{
+ const f=fixture();f.search('old');f.S.searchToken++;f.search('new');
+ assert.equal(f.calls.length,4);
+ f.calls[0].cb(200,{items:[]});assert.equal(f.calls.length,4);
+ f.calls[2].cb(200,{items:[]});assert.equal(f.calls.length,5);assert.equal(f.calls[4].q,'new');
 });
