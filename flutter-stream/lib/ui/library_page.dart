@@ -1,7 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'library_tiles.dart';
 import '../catalog/catalog_item.dart';
 import '../catalog/catalog_store.dart';
 import '../catalog/catalog_sync.dart';
@@ -37,36 +35,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   String? account;
   String status = '';
   bool busy = false, loading = true, migrationBlocked=false;
-  bool cameraAvailable=false;
-  bool previewEnabled=false,previewAudible=true,previewReady=false;
-  String? previewTitle;
-  Timer? previewDelay;
-  int previewEpoch=0;
-  static const previewChannel=MethodChannel('blofy/stream57/preview');
-
-  Future<void> stopPreview()async{
-    previewDelay?.cancel();++previewEpoch;
-    if(mounted)setState(()=>previewTitle=null);
-    try{await previewChannel.invokeMethod<void>('stop');}catch(_){}
-  }
-  void focusPreview(Map<String,Object?> row){
-    if(!previewEnabled || !previewReady || busy || opening || kind!=CatalogKind.live ||
-        WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
-    previewDelay?.cancel();
-    final epoch=++previewEpoch;
-    previewDelay=Timer(const Duration(milliseconds:900),()async{
-      final owner=account;
-      final token=await widget.identity.token();
-      if(!mounted || epoch!=previewEpoch || owner==null || token==null ||
-          await widget.identity.account()!=owner || !mounted || epoch!=previewEpoch ||
-          busy || opening || !previewEnabled || !previewReady || kind!=CatalogKind.live)return;
-      try{
-        final ok=await previewChannel.invokeMethod<bool>('start',{
-          'id':row['id'] as String,'token':token,'audible':previewAudible});
-        if(mounted && epoch==previewEpoch)setState(()=>previewTitle=ok==true?row['name'] as String:null);
-      }catch(_){}
-    });
-  }
   CatalogKind kind = CatalogKind.live;
   List<Map<String,Object?>> rows = [];
   int request = 0;
@@ -89,7 +57,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) autoRefresh();
-    else {unawaited(stopPreview());}
   }
   Future<void> autoRefresh() async {
     if (!mounted || opening || busy || account == null ||
@@ -101,10 +68,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
   Future<void> initialize() async {
     try {
-      try {
-        cameraAvailable=await const MethodChannel('blofy/stream57/scan')
-          .invokeMethod<bool>('available') ?? false;
-      }catch(_){}
       await LegacyMigration.run(widget.identity,widget.store);
       final saved = await widget.identity.account();
       if (!mounted) return;
@@ -139,23 +102,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       if (mounted && sequence == request) setState(() => status='تعذر قراءة المكتبة');
     }
   }
-  Future<void> scanCode()async{
-    if(busy || opening)return;
-    opening=true;
-    await stopPreview();
-    if(!mounted){opening=false;return;}
-    try{
-      final raw=await const MethodChannel('blofy/stream57/scan').invokeMethod<String>('scan');
-      if(raw==null || !mounted)return;
-      // Accept a plain valid subscription code only; never open a scanned URL
-      // or redeem automatically without the viewer's confirmation.
-      final value=StreamIdentity.normalizeCode(raw);
-      setState((){code.text=value;status='تم قراءة الكود، اضغط تفعيل للتأكيد';});
-    }catch(_){if(mounted)setState(()=>status='الرمز غير صالح أو الكاميرا غير متاحة');}
-    finally{opening=false;}
-  }
   Future<void> redeemCode() async {
-    if (busy || opening) return;
+    if (busy) return;
     setState(() { busy=true; status='جارٍ التفعيل'; });
     try {
       await widget.identity.redeem(code.text);
@@ -173,8 +121,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> refresh({bool force = true}) async {
     final id=account;
     if (id==null || busy || opening) return;
-    await stopPreview();
-    if(!mounted || busy || opening)return;
     setState(() { busy=true; status='جارٍ تحديث المحتوى'; });
     try {
       await widget.sync.refresh(id,force:force);
@@ -224,8 +170,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Future<void> externalSources()async{
     if(opening || busy)return;
     opening=true;
-    await stopPreview();
-    if(!mounted){opening=false;return;}
     try{
       await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>ExternalSourcesPage(
         profiles:ExternalProfiles(widget.identity.storage),store:widget.store)));
@@ -235,8 +179,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final owner=account;
     if(owner==null || opening || busy)return;
     opening=true;
-    await stopPreview();
-    if(!mounted){opening=false;return;}
     try{
       await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>DownloadsPage(
         store:OfflineStore(widget.identity),account:owner,requested:requested)));
@@ -246,8 +188,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final owner=account;
     if(owner==null || opening || busy)return;
     opening=true;
-    await stopPreview();
-    if(!mounted){opening=false;return;}
     Map<String,Object?>? selected;
     try {
       selected=await Navigator.push<Map<String,Object?>>(context,MaterialPageRoute(
@@ -275,8 +215,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final id = account;
     if (id == null || opening || busy) return;
     opening = true;
-    await stopPreview();
-    if(!mounted){opening=false;return;}
     try {
       final mediaId = row['id'] as String;
       final type = row['kind'] as String;
@@ -311,8 +249,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    previewDelay?.cancel();++previewEpoch;
-    unawaited(previewChannel.invokeMethod<void>('stop').catchError((Object _){}));
     automatic?.cancel(); debounce?.cancel(); code.dispose(); search.dispose(); super.dispose();
   }
   @override
@@ -331,33 +267,20 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       body:SafeArea(child:Padding(padding:const EdgeInsets.all(16),
         child:account==null ? Center(child:ConstrainedBox(
           constraints:const BoxConstraints(maxWidth:440),
-          child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-            const Icon(Icons.live_tv_rounded,size:64,color:Color(0xff38c9b4)),
-            const SizedBox(height:12),
-            const Text('BLOFY STREAM',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold)),
-            const SizedBox(height:16),
+          child:Column(mainAxisSize:MainAxisSize.min,children:[
             const Text('نسخة اختبار مستقلة — لا تستخدم كود جهازك الحالي'),
             TextField(controller:code,obscureText:true,decoration:const InputDecoration(labelText:'كود اختبار')),
-            const SizedBox(height:12),
             FilledButton(onPressed:busy?null:redeemCode,child:const Text('تفعيل')),
-            if(cameraAvailable) OutlinedButton.icon(onPressed:busy?null:scanCode,
-              icon:const Icon(Icons.qr_code_scanner),label:const Text('مسح رمز الاشتراك')),
-            OutlinedButton(onPressed:busy?null:externalSources,child:const Text('Xtream / M3U')),
             Text(status),
-          ])))) : Column(children:[
+          ]))) : Column(children:[
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
-                  selected:kind==k,onSelected:(_) {if(kind==k)return;unawaited(stopPreview());previewReady=false;debounce?.cancel(); setState((){kind=k;categoryId=null;historyOnly=false;rows=[];offset=0;}); load();}),
+                  selected:kind==k,onSelected:(_) {debounce?.cancel(); setState((){kind=k;categoryId=null;historyOnly=false;rows=[];offset=0;}); load();}),
               FilterChip(label:const Text('المفضلة'),selected:favoritesOnly,
                 onSelected:(v){setState((){favoritesOnly=v;historyOnly=false;});load();}),
               if(kind==CatalogKind.movie) FilterChip(label:const Text('المشاهدة السابقة'),
                 selected:historyOnly,onSelected:(v){setState((){historyOnly=v;favoritesOnly=false;});load();}),
-              if(kind==CatalogKind.live) FilterChip(label:const Text('المعاينة'),selected:previewEnabled,
-                onSelected:(value){
-                  if(!value){unawaited(stopPreview());previewReady=false;}
-                  setState(()=>previewEnabled=value);
-                }),
               FilledButton(onPressed:busy?null:refresh,child:const Text('تحديث المحتوى')),
             ]),
             DropdownButton<String>(value:categories.any((c)=>c['id']==categoryId)?categoryId:null,
@@ -365,7 +288,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               items:[const DropdownMenuItem<String>(value:'',child:Text('كل التصنيفات')),
                 for(final c in categories) DropdownMenuItem<String>(
                   value:c['id'] as String,child:Text(c['name'] as String,overflow:TextOverflow.ellipsis))],
-              onChanged:(value){unawaited(stopPreview());debounce?.cancel();setState((){categoryId=value==''?null:value;rows=[];offset=0;});load();}),
+              onChanged:(value){debounce?.cancel();setState((){categoryId=value==''?null:value;rows=[];offset=0;});load();}),
             if(kind!=CatalogKind.live) DropdownButton<String>(
               value:vodChoice,isExpanded:true,
               items:[const DropdownMenuItem(value:'auto',child:Text('المحرك: تلقائي')),
@@ -375,36 +298,30 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Text(status),
             if(busy) const LinearProgressIndicator(),
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
-              onChanged:(_) {unawaited(stopPreview());debounce?.cancel();++request;setState((){rows=[];offset=0;favoritesOnly=false;historyOnly=false;});debounce=Timer(const Duration(milliseconds:250),load);}),
-            if(kind==CatalogKind.live && previewEnabled)
-              Row(children:[
-                Expanded(child:Text(previewTitle??'انتقل إلى قناة لبدء المعاينة')),
-                IconButton(tooltip:previewAudible?'كتم المعاينة':'صوت المعاينة',
-                  onPressed:(){
-                    setState(()=>previewAudible=!previewAudible);
-                    unawaited(previewChannel.invokeMethod<void>('audible',{'value':previewAudible}).catchError((Object _){}));
-                  },icon:Icon(previewAudible?Icons.volume_up:Icons.volume_off)),
-              ]),
-            Expanded(child:Row(children:[
-              if(kind==CatalogKind.live && previewEnabled)
-                Expanded(flex:2,child:Center(child:AspectRatio(aspectRatio:16/9,
-                  child:AndroidView(viewType:'blofy/stream57/previewView',
-                    onPlatformViewCreated:(_){if(mounted)previewReady=true;},
-                    creationParamsCodec:const StandardMessageCodec())))),
-              Expanded(flex:3,child:LibraryTiles(
-              rows:rows,live:kind==CatalogKind.live,onFocus:focusPreview,
-              onOpen:openItem,
-              onFavorite:(item)async{
-                final owner=account;
-                if(owner==null)return;
-                await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
-                if(mounted && account==owner)await load();
-              },
-              onDownload:(r){
-                final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
-                if(OfflineStore.formats.contains(ext))downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
-              })),
-            ])),
+              onChanged:(_) {debounce?.cancel();++request;setState((){rows=[];offset=0;favoritesOnly=false;historyOnly=false;});debounce=Timer(const Duration(milliseconds:250),load);}),
+            Expanded(child:FocusTraversalGroup(policy:ReadingOrderTraversalPolicy(),child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
+              ListTile(
+                leading:rows[i]['icon'] is String && Uri.tryParse(rows[i]['icon'] as String)?.scheme=='https'
+                  ? Image.network(rows[i]['icon'] as String,width:48,height:64,fit:BoxFit.contain,
+                    cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.movie))
+                  : const Icon(Icons.movie),
+                title:Text(rows[i]['name'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
+                subtitle:Text(rows[i]['kind'] as String),
+                trailing:IconButton(tooltip:'المفضلة',
+                  icon:Icon(rows[i]['favorite']==1?Icons.favorite:Icons.favorite_border),
+                  onPressed:() async {
+                    final item=rows[i];
+                    final owner=account;
+                    if(owner==null)return;
+                    await widget.store.toggleFavorite(owner,item['kind'] as String,item['id'] as String);
+                    if(mounted && account==owner)await load();
+                  }),
+                onLongPress:rows[i]['kind']=='movie'?(){
+                  final r=rows[i];
+                  final ext=(r['extension'] as String? ?? 'mp4').toLowerCase();
+                  if(OfflineStore.formats.contains(ext)) downloads(OfflineItem('movie',r['id'] as String,ext,r['name'] as String));
+                }:null,
+                onTap:()=>openItem(rows[i]))))),
             if(!favoritesOnly && !historyOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),

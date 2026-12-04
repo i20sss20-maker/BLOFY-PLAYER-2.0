@@ -20,9 +20,6 @@ Future<void> main() async {
   final sync = CatalogSync(store, XtreamCatalogClient(identity.client, identity.token), identity.account);
   runApp(MaterialApp(debugShowCheckedModeBanner:false,
     theme: ThemeData.dark(useMaterial3:true).copyWith(
-      scaffoldBackgroundColor:const Color(0xff071c26),
-      focusColor:const Color(0xff247b83),
-      cardTheme:const CardThemeData(color:Color(0xff10313e),margin:EdgeInsets.all(3)),
       colorScheme: ColorScheme.fromSeed(seedColor:const Color(0xff38c9b4),brightness:Brightness.dark)),
     home: Directionality(textDirection:TextDirection.rtl,
       child: LibraryPage(identity:identity,store:store,sync:sync))));

@@ -24,7 +24,6 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.videolan.android:libvlc-all:3.7.6")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
 """
 p.write_text(s)
@@ -40,8 +39,6 @@ root = tree.getroot()
 ET.SubElement(root, "uses-permission", {a+"name":"android.permission.INTERNET"})
 ET.SubElement(root, "uses-feature", {a+"name":"android.software.leanback", a+"required":"false"})
 ET.SubElement(root, "uses-feature", {a+"name":"android.hardware.touchscreen", a+"required":"false"})
-ET.SubElement(root,"uses-feature",{a+"name":"android.hardware.camera",a+"required":"false"})
-ET.SubElement(root,"uses-feature",{a+"name":"android.hardware.camera.autofocus",a+"required":"false"})
 app = root.find("application")
 app.set(a+"label","BLOFY STREAM 57 QA")
 app.set(a+"allowBackup","false")

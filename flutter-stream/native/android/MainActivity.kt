@@ -1,24 +1,11 @@
 package tv.blofy.player.v2.stream
 
 import android.content.Intent
-import android.content.pm.PackageManager
-import com.journeyapps.barcodescanner.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-@androidx.media3.common.util.UnstableApi
 class MainActivity : FlutterActivity() {
-    private val preview=StreamPreviewController()
-    override fun onPause(){
-        preview.stop()
-        super.onPause()
-    }
-    override fun onDestroy(){
-        preview.stop()
-        super.onDestroy()
-    }
-    private var scanResult: MethodChannel.Result? = null
     private var mediaResult: MethodChannel.Result? = null
     private val mediaRequestCode = 5702
     private var vlcResult: MethodChannel.Result? = null
@@ -26,13 +13,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        val scanned=IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
-        if(scanned!=null){
-            val result=scanResult
-            scanResult=null
-            result?.success(scanned.contents?.takeIf { it.length<=256 })
-            return
-        }
         if (requestCode == mediaRequestCode) {
             val result = mediaResult
             mediaResult = null
@@ -57,40 +37,6 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        flutterEngine.platformViewsController.registry.registerViewFactory("blofy/stream57/previewView",preview.factory())
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/preview")
-            .setMethodCallHandler { call,result ->
-                when(call.method){
-                    "start" -> result.success(mediaResult==null && vlcResult==null && scanResult==null &&
-                        preview.start(call.argument<String>("id").orEmpty(),call.argument<String>("token").orEmpty(),
-                            call.argument<Boolean>("audible")==true))
-                    "stop" -> {preview.stop();result.success(null)}
-                    "audible" -> {preview.audible(call.argument<Boolean>("value")==true);result.success(null)}
-                    else -> result.notImplemented()
-                }
-            }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/scan")
-            .setMethodCallHandler { call,result ->
-                when(call.method){
-                    "available" -> result.success(packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
-                    "scan" -> {
-                        if(scanResult!=null || !packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
-                            result.error("camera_unavailable","Camera unavailable",null)
-                        }else{
-                            scanResult=result
-                            try{
-                                IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-                                    .setPrompt("امسح رمز الاشتراك").setBeepEnabled(false)
-                                    .setOrientationLocked(false).initiateScan()
-                            }catch(_:Exception){
-                                scanResult=null
-                                result.error("scan_failed","Cannot open scanner",null)
-                            }
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/storage")
             .setMethodCallHandler { call,result ->
                 if(call.method=="freeBytes") {
@@ -115,7 +61,6 @@ class MainActivity : FlutterActivity() {
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "blofy/stream57/playback")
             .setMethodCallHandler { call, result ->
-                preview.stop()
                 if (call.method == "openVlc") {
                     val url = call.argument<String>("url").orEmpty()
                     if (!url.matches(Regex("http://127\\.0\\.0\\.1:[0-9]{1,5}/[a-f0-9]{64}/video")) ||
