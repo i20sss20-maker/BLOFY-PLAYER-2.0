@@ -78,6 +78,7 @@ async function startDownload(item,trigger){
  try{
   ++playEpoch;if(!await disposePlayer())throw Error("previous_session_busy");
   if(controller.signal.aborted||downloads!==store)throw Error("download_cancelled");
+  const verified=await api.session();if(!verified.active||verified.profileKey!==session?.profileKey||downloads!==store)throw Error("subscription_required");
   await store.download(item,{signal:controller.signal,onProgress:(n,total)=>{const progress=Math.floor(n/total*100);if(progress!==job.progress){job.progress=progress;job.status="جارٍ التنزيل "+progress+"%";update();}}});
   job.status="تم التنزيل";
  }catch(e){job.status=controller.signal.aborted?"أُلغي التنزيل":"تعذر إكمال التنزيل: "+(e.message==="already_downloaded"?"الملف محفوظ مسبقًا":e.message==="storage_full"?"المساحة غير كافية":"تحقق من المصدر والمساحة");}
@@ -123,9 +124,10 @@ function flushStop(){
  });
  return stopChain;
 }
-function disposePlayer(restoreFocus=true){
+function disposePlayer(restoreFocus=true,skipRemoteStop=false){
  const p=player;player=null;
- if(p){p.saveProgress?.();p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);p.root.remove();if(p.stop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
+ if(p){p.saveProgress?.();p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();if(p.objectUrl)URL.revokeObjectURL(p.objectUrl);p.root.remove();if(p.stop&&!skipRemoteStop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
+ if(skipRemoteStop){pendingStop=null;return Promise.resolve(true);}
  return flushStop();
 }
 function closePlayer(){++playEpoch;void disposePlayer();}
@@ -170,6 +172,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  if(activeDownload){alert("أوقف التنزيل الجاري قبل تشغيل محتوى آخر.");return;}
  const previous=player?.previous||document.activeElement,epoch=++playEpoch;
  const released=await disposePlayer(false);if(epoch!==playEpoch||!session)return;
+ if(!offline){try{const verified=await api.session();if(epoch!==playEpoch)return;if(!verified.active||verified.profileKey!==session.profileKey){await enter();return;}}catch(e){if(epoch===playEpoch)alert(message(e));return;}}
  const root=node("div","player"),video=node("video"),status=note("جارٍ بدء التشغيل…"),bar=node("div","player-bar");
  const isLive=item.kind==="live";
  const current={root,video,item,previous,hls:null,stop:null,controller:new AbortController(),profile:session.profileKey,budget,watchdog:null,objectUrl:null,offline,retryTimer:null,terminal:false,ready:false};player=current;
@@ -313,7 +316,7 @@ async function savedAccounts(container,{loginMode=false}={}){
  }
  await render();
 }
-accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;activeDownload?.controller.abort();closePlayer();screenController?.abort();try{await enter();}catch{login();}});
+accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;activeDownload?.controller.abort();++playEpoch;void disposePlayer(false,true);screenController?.abort();try{await enter();}catch{login();}});
 function preferencesPanel(view){
  const store=localProfile;if(!store)return;const panel=node("section","surface preferences");panel.append(node("h2","","إعدادات المشاهدة"));
  for(const [key,label] of [["autoResume","استئناف المشاهدة تلقائيًا"],["showContinue","إظهار متابعة المشاهدة"],["showRecent","إظهار آخر القنوات"]]){
