@@ -62,8 +62,10 @@ export async function searchCatalogIndex(pool,{scope,kind,query,category='',offs
  if(!q)return {items:[],hasMore:false,nextOffset:offset};
  const like='%'+q.replace(/[\\%_]/g,'\\$&')+'%';
  const result=await pool.query(
- "SELECT i.item_id,i.category_id,i.title FROM blofy_web_index.catalog_item i JOIN blofy_web_index.catalog_revision r USING(scope_key,kind) WHERE i.scope_key=$1 AND i.kind=$2 AND r.revision=$3 AND ($4='' OR i.category_id=$4) AND (i.search_text LIKE $5 ESCAPE '\\' OR i.document @@ plainto_tsquery('simple',$6) OR (length($6)>=5 AND i.search_text % $6)) ORDER BY (i.search_text=$6) DESC,(i.search_text LIKE $5 ESCAPE '\\') DESC,similarity(i.search_text,$6) DESC,i.item_id ASC LIMIT $7 OFFSET $8",
+ "SELECT r.revision, p.item_id,p.category_id,p.title FROM blofy_web_index.catalog_revision r LEFT JOIN LATERAL (SELECT i.item_id,i.category_id,i.title FROM blofy_web_index.catalog_item i WHERE i.scope_key=r.scope_key AND i.kind=r.kind AND ($4='' OR i.category_id=$4) AND (i.search_text LIKE $5 ESCAPE '\\' OR i.document @@ plainto_tsquery('simple',$6) OR (length($6)>=5 AND i.search_text % $6)) ORDER BY (lower(i.title)=$6) DESC,(i.search_text LIKE $5 ESCAPE '\\') DESC,similarity(i.search_text,$6) DESC,i.item_id ASC LIMIT $7 OFFSET $8) p ON true WHERE r.scope_key=$1 AND r.kind=$2 AND r.revision=$3",
  [scope,kind,revision,String(category),like,q,limit+1,offset]);
- const items=result.rows.slice(0,limit);
- return {items,hasMore:result.rows.length>limit,nextOffset:offset+items.length};
+ if(!result.rows.length)throw Error('catalog_index_not_ready');
+ const matched=result.rows.filter(row=>row.item_id!==null).map(({item_id,category_id,title})=>({item_id,category_id,title}));
+ const items=matched.slice(0,limit);
+ return {items,hasMore:matched.length>limit,nextOffset:offset+items.length};
 }
