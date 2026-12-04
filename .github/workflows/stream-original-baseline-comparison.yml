@@ -76,6 +76,7 @@ jobs:
             --tests 'tv.blofy.player.core.text.*' \
             --tests 'tv.blofy.player.core.network.StreamMediaOriginPolicyTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackSessionReleaseTest' \
+            --tests 'tv.blofy.player.ui.player.PlayerLifecycleTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
             --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
             --tests 'tv.blofy.player.data.StreamCatalog*Test' \

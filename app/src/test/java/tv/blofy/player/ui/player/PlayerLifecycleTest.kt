@@ -46,7 +46,7 @@ class PlayerLifecycleTest {
                 "removeListener" -> { listeners -= args!![0] as Player.Listener; Unit }
                 "getAvailableCommands" -> Player.Commands.EMPTY
                 "getCurrentMediaItem" -> item
-                "setMediaItem" -> { item = args!![0] as MediaItem; position = 0L; Unit }
+                "setMediaItem" -> { item = args!![0] as MediaItem; position = (args.getOrNull(1) as? Long) ?: 0L; Unit }
                 "getCurrentPosition", "getContentPosition", "getBufferedPosition" -> position
                 "seekTo" -> { position = args!!.last() as Long; Unit }
                 "getDuration", "getContentDuration" -> 100_000L

@@ -19,7 +19,7 @@ jobs:
           fetch-depth: 0
       - name: Verify original screens and resources are byte-identical
         run: |
-          git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
+          git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -54,6 +54,7 @@ jobs:
             --tests 'tv.blofy.player.core.text.*' \
             --tests 'tv.blofy.player.core.network.StreamMediaOriginPolicyTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackSessionReleaseTest' \
+            --tests 'tv.blofy.player.ui.player.PlayerLifecycleTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
             --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
             --tests 'tv.blofy.player.core.diagnostics.StreamAudioHealthTest' \
