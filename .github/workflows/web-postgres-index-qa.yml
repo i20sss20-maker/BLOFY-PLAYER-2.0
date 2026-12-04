@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'web/stream-native-parity/qa/postgres-*'
+      - 'web/stream-native-parity/qa/catalog-index/**'
       - 'web/stream-native-parity/smart-catalog-search.mjs'
       - '.github/workflows/web-postgres-index-qa.yml'
 permissions:
@@ -13,7 +14,7 @@ concurrency:
 jobs:
   disposable-db:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -45,3 +46,10 @@ jobs:
           BLOFY_QA_DISPOSABLE_DB: '1'
           BLOFY_QA_POSTGRES_URL: postgresql://blofy_qa:local-fixture-only@127.0.0.1:5432/blofy_web_qa
         run: node qa/postgres-index.integration.mjs
+      - name: Verify atomic multi-kind catalog regression cases
+        run: node --test qa/catalog-index/index.test.mjs
+      - name: Exercise 185000 synthetic films and atomic deletion
+        env:
+          BLOFY_QA_DISPOSABLE_DB: '1'
+          BLOFY_QA_POSTGRES_URL: postgresql://blofy_qa:local-fixture-only@127.0.0.1:5432/blofy_web_qa
+        run: node qa/catalog-index/integration.mjs
