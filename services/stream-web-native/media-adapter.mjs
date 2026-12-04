@@ -36,8 +36,13 @@ export function safeManifest(text,route){
  }
  return out.join("\n");
 }
-export function verifiedDownloadHeaders(status,headers){
+export function verifiedDownloadHeaders(status,headers,{allowFullRange=false}={}){
  const length=headers["content-length"],mime=String(headers["content-type"]||"").split(";")[0].trim().toLowerCase(),encoding=headers["content-encoding"];
- if(status!==200||headers["content-range"]||! /^[1-9][0-9]{0,14}$/.test(length||"")||Number(length)>8*1024**3||encoding&&encoding!=="identity"||!(mime.startsWith("video/")||mime==="application/octet-stream"))return null;
- return Number(length);
+ if(encoding&&encoding!=="identity"||!(mime.startsWith("video/")||mime==="application/octet-stream"))return null;
+ const valid=value=>/^[1-9][0-9]{0,14}$/.test(value||"")&&Number(value)<=8*1024**3;
+ if(status===200&&!headers["content-range"]&&valid(length))return Number(length);
+ if(status!==206||!allowFullRange)return null;
+ const m=/^bytes 0-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(String(headers["content-range"]||""));
+ if(!m||!valid(m[2])||Number(m[1])+1!==Number(m[2])||(length!==undefined&&(!valid(length)||Number(length)!==Number(m[2]))))return null;
+ return Number(m[2]);
 }
