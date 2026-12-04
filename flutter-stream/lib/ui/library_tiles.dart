@@ -4,9 +4,9 @@ import '../offline/offline_store.dart';
 class LibraryTiles extends StatelessWidget {
   final List<Map<String,Object?>> rows;
   final bool live;
-  final ValueChanged<Map<String,Object?>> onOpen,onFavorite,onDownload;
+  final ValueChanged<Map<String,Object?>> onOpen,onFavorite,onDownload,onFocus;
   const LibraryTiles({super.key,required this.rows,required this.live,
-    required this.onOpen,required this.onFavorite,required this.onDownload});
+    required this.onOpen,required this.onFavorite,required this.onDownload,required this.onFocus});
   Widget poster(Map<String,Object?> item,{double? height,double? width}){
     final raw=item['icon'];
     final u=raw is String?Uri.tryParse(raw):null;
@@ -30,11 +30,11 @@ class LibraryTiles extends StatelessWidget {
       builder:(context,box){
         if(live)return ListView.builder(itemCount:rows.length,itemBuilder:(context,i){
           final item=rows[i];
-          return Card(key:ValueKey('live:'+item['id'].toString()),child:ListTile(
+          return Card(key:ValueKey('live:'+item['id'].toString()),child:Focus(onFocusChange:(focused){if(focused)onFocus(item);},canRequestFocus:false,child:ListTile(
             autofocus:i==0,focusColor:const Color(0xff185c61),
             leading:poster(item,height:48,width:64),title:Text(item['name'] as String,
               maxLines:2,overflow:TextOverflow.ellipsis),
-            trailing:favorite(item),onTap:()=>onOpen(item)));
+            trailing:favorite(item),onTap:()=>onOpen(item))));
         });
         return GridView.builder(
           gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(
