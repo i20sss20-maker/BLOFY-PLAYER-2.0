@@ -17,14 +17,15 @@ export function checkedDownloadLength(response,max=MAX_FILE){
 export function localPlaybackAllowed(session,now=Date.now()){
  return !!profileNamespace(session?.profileKey)&&session.active===true&&Number.isFinite(Number(session.expiresAt))&&Number(session.expiresAt)>now;
 }
-export function createDownloads({profile,storage=globalThis.localStorage,manager=globalThis.navigator?.storage,fetcher=globalThis.fetch}){
+export function createDownloads({profile,storage=globalThis.localStorage,manager=globalThis.navigator?.storage,locks=globalThis.navigator?.locks,fetcher=globalThis.fetch}){
  const ns=profileNamespace(profile);let active=false;
  if(!ns)throw Error("invalid_profile");
  const indexKey=ns+"downloads";
  function list(){try{const rows=JSON.parse(storage.getItem(indexKey)||"[]");return Array.isArray(rows)?rows.slice(0,500).flatMap(row=>{try{const clean=downloadEntry(row);return Number.isSafeInteger(row.bytes)&&row.bytes>0&&row.bytes<=MAX_FILE?[{...clean,bytes:row.bytes}]:[];}catch{return [];}}):[];}catch{return [];}}
  function save(rows){storage.setItem(indexKey,JSON.stringify(rows));}
  async function directory(){if(!manager?.getDirectory)throw Error("offline_storage_unsupported");const base=await manager.getDirectory();return base.getDirectoryHandle("blofy-downloads-"+profile,{create:true});}
- async function download(item,{signal,onProgress=()=>{}}={}){
+ async function download(item,options={}){if(!locks?.request)throw Error("offline_storage_unsupported");return locks.request(ns+"download",{ifAvailable:true},lock=>{if(!lock)throw Error("download_busy");return transfer(item,options);});}
+ async function transfer(item,{signal,onProgress=()=>{}}={}){
   if(active)throw Error("download_busy");active=true;
   let dir,writer,reader,temporary,committed=false,entry;
   try{
@@ -50,6 +51,7 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
   const dir=await directory(),handle=await dir.getFileHandle(entry.key),file=await handle.getFile();if(file.size!==row.bytes)throw Error("download_size_mismatch");
   return new File([file],file.name,{type:formats[entry.extension]});
  }
- async function remove(item){if(active)throw Error("download_busy");const entry=downloadEntry(item),dir=await directory();try{await dir.removeEntry(entry.key);}catch(e){if(e.name!=="NotFoundError")throw e;}save(list().filter(x=>x.key!==entry.key));}
- return {list,download,open,remove,get supported(){return typeof manager?.getDirectory==="function";}};
+ async function remove(item){if(!locks?.request)throw Error("offline_storage_unsupported");return locks.request(ns+"download",{ifAvailable:true},lock=>{if(!lock)throw Error("download_busy");return deleteEntry(item);});}
+ async function deleteEntry(item){if(active)throw Error("download_busy");const entry=downloadEntry(item),dir=await directory();try{await dir.removeEntry(entry.key);}catch(e){if(e.name!=="NotFoundError")throw e;}save(list().filter(x=>x.key!==entry.key));}
+ return {list,download,open,remove,get supported(){return typeof manager?.getDirectory==="function"&&typeof locks?.request==="function";}};
 }
