@@ -9,6 +9,7 @@ import {pipeline} from "node:stream";
 import path from "node:path";
 import {createAccountHandler,clearVaultCookie,cookieValue} from "./account-vault.mjs";
 import {createOfflineIssuer} from "./offline-issuer.mjs";
+import {createActivationAdapter} from "./activation-adapter.mjs";
 const root=path.dirname(fileURLToPath(import.meta.url));
 const types={".js":"text/javascript; charset=utf-8",".webmanifest":"application/manifest+json",".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
 const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
@@ -64,16 +65,22 @@ async function accountBody(req){
  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error("body_too_large");chunks.push(chunk);}
  const value=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}");if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid_body");return value;
 }
-export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||""}={}){
- const origin=apiOrigin(upstream);
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||"",activationOrigin=process.env.BLOFY_NATIVE_ACTIVATION_ORIGIN||"",sessionKey=process.env.VIDAA_SESSION_KEY||"",providerOrigins=process.env.BLOFY_NATIVE_PROVIDER_ORIGINS||""}={}){
+ const origin=apiOrigin(upstream),activation=createActivationAdapter({origin:apiOrigin(activationOrigin),key:sessionKey,origins:providerOrigins});
  const validate=async session=>{
+  if(activation){try{return await activation.validateCookie(session);}catch{return null;}}
   if(!origin||! /^[A-Za-z0-9_-]{30,680}$/.test(session||""))return null;
   try{const r=await fetch(new URL("/api/session",origin),{headers:{cookie:"bv_session="+session,accept:"application/json"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});if(!r.ok)return null;return await r.json();}catch{return null;}
  };
- const accounts=origin?createAccountHandler({key:accountKey,publicOrigin,validate}):null;
- const offline=origin?createOfflineIssuer(offlineKey):null;
+ const accounts=(origin||activation)?createAccountHandler({key:accountKey,publicOrigin,validate}):null;
+ const offline=(origin||activation)?createOfflineIssuer(offlineKey):null;
  return http.createServer(async(req,res)=>{
   let u;try{u=new URL(req.url,"http://localhost");}catch{return json(res,400,"invalid_url");}
+  if(activation&&["/api/session","/api/login-modes","/api/redeem","/api/direct-login","/api/logout"].includes(u.pathname)){
+   if(u.search||!permittedApi(req.method,u.pathname))return json(res,405,"method_not_allowed");
+   if(req.method==="POST"&&((req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin")||!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]||"")||(publicOrigin&&req.headers.origin!==publicOrigin)))return json(res,403,"invalid_origin");
+   try{const result=await activation.handle({path:u.pathname,method:req.method,headers:req.headers,body:req.method==="POST"?await accountBody(req):{}});const cookies=result.cookie?[result.cookie]:[];if(u.pathname==="/api/logout"&&result.status===200&&accounts)cookies.push(clearVaultCookie());res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store",...(cookies.length?{"Set-Cookie":cookies}:{})});return res.end(JSON.stringify(result.body));}catch{return json(res,400,"invalid_request");}
+  }
   if(u.pathname==="/offline-key.json"&&req.method==="GET"&&!u.search){
    res.writeHead(200,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});
    return res.end(JSON.stringify({enabled:!!offline,key:offline?.publicKey||null}));
