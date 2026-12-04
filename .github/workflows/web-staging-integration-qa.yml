@@ -78,3 +78,23 @@ jobs:
           wait_status "$WEB/health" 503
           docker start blofy-stage-audio
           wait_status "$WEB/health" 200
+
+      - name: Prove self-host mode without Railway service aliases
+        shell: bash
+        run: |
+          set -euo pipefail
+          AUDIO_KEY="$(openssl rand -hex 32)"
+          SESSION_KEY="$(openssl rand -hex 32)"
+          trap 'docker rm -f blofy-selfhost-web-qa blofy-selfhost-audio-qa >/dev/null 2>&1 || true; docker network rm blofy-selfhost-isolated-qa >/dev/null 2>&1 || true' EXIT
+          docker network create --internal blofy-selfhost-isolated-qa
+          docker run -d --name blofy-selfhost-audio-qa --network blofy-selfhost-isolated-qa --network-alias blofy-web-audio -e VIDAA_AUDIO_KEY="$AUDIO_KEY" -e BLOFY_WEB_HOSTING_MODE=selfhost -e BLOFY_WEB_SYNTHETIC_ONLY=1 blofy-stage-audio
+          docker run -d --name blofy-selfhost-web-qa --network blofy-selfhost-isolated-qa -e VIDAA_SESSION_KEY="$SESSION_KEY" -e VIDAA_AUDIO_KEY="$AUDIO_KEY" -e VIDAA_AUDIO_WORKER_MODE=isolated -e BLOFY_WEB_HOSTING_MODE=selfhost -e BLOFY_WEB_SYNTHETIC_ONLY=1 blofy-stage-web
+          for attempt in $(seq 1 25); do
+            if docker exec blofy-selfhost-web-qa bun -e 'const r=await fetch("http://127.0.0.1:8080/health");const v=await r.json();if(!r.ok||!v.audioReady||v.mode!=="synthetic-only")process.exit(1)' ; then break; fi
+            sleep 1
+          done
+          docker exec blofy-selfhost-web-qa bun -e 'const r=await fetch("http://127.0.0.1:8080/health");const v=await r.json();if(!r.ok||!v.audioReady||v.mode!=="synthetic-only")process.exit(1)'
+          docker exec blofy-selfhost-web-qa bun -e 'const r=await fetch("http://127.0.0.1:8080/api/session");if(r.status!==403)process.exit(1)'
+          docker exec blofy-selfhost-web-qa bun -e 'const r=await fetch("http://127.0.0.1:8080/api/page");if(r.status!==403)process.exit(1)'
+          docker stop blofy-selfhost-audio-qa
+          docker exec blofy-selfhost-web-qa bun -e 'const r=await fetch("http://127.0.0.1:8080/health");if(r.status!==503)process.exit(1)'
