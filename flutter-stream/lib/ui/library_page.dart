@@ -11,6 +11,9 @@ import '../player/secure_vlc.dart';
 import '../player/engine_contract.dart';
 import '../player/engine_policy.dart';
 import '../player/playback_outcome.dart';
+import '../ai/stream_ai.dart';
+import 'ai_search_page.dart';
+import 'movie_details.dart';
 
 class LibraryPage extends StatefulWidget {
   final StreamIdentity identity;
@@ -157,6 +160,33 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     await record(result);
     if(mounted)await load();
   }
+  Future<void> aiSearch() async {
+    final owner=account;
+    if(owner==null || opening || busy)return;
+    opening=true;
+    Map<String,Object?>? selected;
+    try {
+      selected=await Navigator.push<Map<String,Object?>>(context,MaterialPageRoute(
+        builder:(_)=>AiSearchPage(ai:StreamAi(widget.identity,widget.store),account:owner)));
+    }finally{opening=false;}
+    if(mounted && account==owner && selected!=null)await openItem(selected);
+  }
+  Future<bool> movieDetails(String owner,Map<String,Object?> row) async {
+    final token=await widget.identity.token();
+    if(token==null)return false;
+    Map<String,dynamic> info={};
+    try{
+      final result=await widget.sync.client.object(token,'get_vod_info',
+        parameters:{'vod_id':row['id'] as String});
+      if(result['info'] is Map<String,dynamic>)info=result['info'] as Map<String,dynamic>;
+    }catch(_){}
+    if(await widget.identity.account()!=owner || !mounted)return false;
+    return await showDialog<bool>(context:context,builder:(_)=>MovieDetails(
+      ai:StreamAi(widget.identity,widget.store),account:owner,title:row['name'] as String,
+      overview:(info['plot']??info['description']??'').toString(),
+      cast:(info['cast']??info['actors']??'').toString(),
+      rating:(info['rating']??'').toString()))==true;
+  }
   Future<void> openItem(Map<String,Object?> row) async {
     final id = account;
     if (id == null || opening || busy) return;
@@ -180,6 +210,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             }))));
         if (selected != null) await openMedia(id,selected.id,'series',selected.extension);
       } else {
+        if(type=='movie' && !await movieDetails(id,row))return;
         await openMedia(id,mediaId,type,
           type=='live'?'ts':(row['extension'] as String? ?? 'mp4'));
       }
@@ -196,7 +227,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     if (loading) return const Scaffold(body:Center(child:CircularProgressIndicator()));
     return Scaffold(
-      appBar:AppBar(title:const Text('BLOFY STREAM 57 • QA')),
+      appBar:AppBar(title:const Text('BLOFY STREAM 57 • QA'),
+        actions:[if(account!=null)IconButton(tooltip:'مساعد بلوفي',onPressed:busy?null:aiSearch,
+          icon:const Icon(Icons.auto_awesome))]),
       body:SafeArea(child:Padding(padding:const EdgeInsets.all(16),
         child:account==null ? Center(child:ConstrainedBox(
           constraints:const BoxConstraints(maxWidth:440),
@@ -233,7 +266,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             TextField(controller:search,decoration:const InputDecoration(labelText:'البحث'),
               onChanged:(_) {debounce?.cancel(); debounce=Timer(const Duration(milliseconds:250),load);}),
             Expanded(child:ListView.builder(itemCount:rows.length,itemBuilder:(context,i)=>
-              ListTile(title:Text(rows[i]['name'] as String),subtitle:Text(rows[i]['kind'] as String),
+              ListTile(
+                leading:rows[i]['icon'] is String && Uri.tryParse(rows[i]['icon'] as String)?.scheme=='https'
+                  ? Image.network(rows[i]['icon'] as String,width:48,height:64,fit:BoxFit.contain,
+                    cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.movie))
+                  : const Icon(Icons.movie),
+                title:Text(rows[i]['name'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
+                subtitle:Text(rows[i]['kind'] as String),
                 trailing:IconButton(
                   icon:Icon(rows[i]['favorite']==1?Icons.favorite:Icons.favorite_border),
                   onPressed:() async {
