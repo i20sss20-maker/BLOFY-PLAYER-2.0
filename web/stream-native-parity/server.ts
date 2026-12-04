@@ -466,6 +466,30 @@ if(p==='/api/page'&&method==='GET'){
  }
  const flightKey=createHmac('sha256',KEY).update(JSON.stringify(['catalog-flight-v2',h.Authorization,k,cat,query,offset,limit,generation,fresh])).digest('hex');
  const result=await catalogFlights.run(flightKey,async signal=>{
+  // Opt-in only after the central bearer-scoped route is installed and verified.
+  // Do not silently treat a failed or malformed response as an empty library.
+  if(query&&!fresh&&Bun.env.BLOFY_WEB_CENTRAL_PAGE_QA==='1'){
+   const indexed=new URL(ORIGIN+'/player_api.php');
+   indexed.searchParams.set('action','get_blofy_web_catalog_page');
+   indexed.searchParams.set('kind',k);
+   indexed.searchParams.set('query',rawQuery);
+   indexed.searchParams.set('offset',String(offset));
+   indexed.searchParams.set('limit',String(limit));
+   if(cat)indexed.searchParams.set('category_id',cat);
+   try{
+    const response=await fetch(indexed,{headers:{...h,'accept-encoding':'identity'},redirect:'manual',signal});
+    if(!response.ok){try{await response.body?.cancel()}catch{};return {status:[401,403,409,429].includes(response.status)?response.status:503,error:'central_catalog_unavailable'}}
+    const decoded=await readBoundedJson(response,2*1024*1024,10000);
+    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
+    const page=decoded.ok?decoded.value:null;
+    if(page?.user_info?.auth===0||page?.user_info?.auth==='0')return {status:401,error:'activation_required'};
+    if(!page||page.contract!=='blofy-web-catalog-page-v1'||page.kind!==k||!Array.isArray(page.items)||page.items.length>limit||
+       page.items.some(item=>!item||typeof item!=='object'||Array.isArray(item))||
+       typeof page.hasMore!=='boolean'||page.nextOffset!==offset+page.items.length||
+       page.hasMore&&page.items.length!==limit)return {status:503,error:'central_catalog_invalid_response'};
+    return {status:200,payload:{kind:k,items:page.items,hasMore:page.hasMore,nextOffset:page.nextOffset}};
+   }catch{return {status:signal.aborted?499:503,error:'central_catalog_unavailable'}}
+  }
   const target=new URL(ORIGIN+'/player_api.php');target.searchParams.set('action',action);
   if(cat)target.searchParams.set('category_id',cat);
   let upstream=null,reader=null;
