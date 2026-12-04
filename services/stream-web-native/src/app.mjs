@@ -46,21 +46,21 @@ function login(reason="",returnToAccount=false){
  const tabButtons=choices.map(([key,label])=>{const b=button(label,()=>selectMode(key),"action login-method");b.dataset.mode=key;tabs.append(b);return b;});
  const back=returnToAccount?button(tr("العودة للاشتراك الحالي"),()=>enter().catch(()=>login())):null;
  function updateBusy(value){busy=value;for(const b of [...tabButtons,saved,pair,language,...(back?[back]:[])])b.disabled=value;for(const input of Object.values(fields))input.disabled=value;submit.disabled=value||(mode!=="code"&&!directAllowed);}
- function addField(key,label,opts={}){const group=node("label","login-field"),caption=node("span","login-field-label",label),input=field(label,{autocomplete:"off",dir:"ltr",...opts});group.append(caption,input);content.append(group);fields[key]=input;return input;}
+ function addField(key,label,opts={}){const group=node("label","login-field"),caption=node("span","login-field-label",label),input=field(label,{autocomplete:"off",dir:"ltr",spellcheck:false,autocapitalize:"none",...opts});input.classList.add("login-input");group.append(caption,input);content.append(group);fields[key]=input;return input;}
  async function selectMode(key,focus=true){
   if(busy)return;const rev=++revision;mode=key;directAllowed=false;
   for(const b of tabButtons)b.setAttribute("aria-pressed",String(b.dataset.mode===key));
   content.replaceChildren();fields={};submit.textContent=tr("ابدأ المشاهدة");
   if(key==="code"){
-   const code=addField("code",tr("أدخل كود الاشتراك"),{inputMode:"text",maxLength:24});code.classList.add("code");code.placeholder="•••• ••••";
+   const code=addField("code",tr("أدخل كود الاشتراك"),{inputMode:"text",maxLength:24});code.classList.add("code");code.placeholder=tr("أدخل كود الاشتراك");
    status.textContent=reason||tr("أدخل كود اشتراكك للبدء");reason="";
   }else if(key==="xtream"){
-   addField("host","Host",{type:"url",placeholder:"https://example.com"});
-   addField("username","Username",{maxLength:256});
-   addField("password","Password",{type:"password",maxLength:256});
+   addField("host",tr("عنوان السيرفر (Host)"),{type:"url",placeholder:"https://example.com",maxLength:2048});
+   addField("username",tr("اسم المستخدم"),{maxLength:256,placeholder:tr("أدخل اسم المستخدم")});
+   addField("password",tr("كلمة المرور"),{type:"password",maxLength:256,placeholder:tr("أدخل كلمة المرور")});
    status.textContent=tr("جارٍ التحقق من طرق الدخول…");
   }else{
-   addField("url",tr("رابط القائمة"),{type:"url",placeholder:"https://…",maxLength:2048});
+   addField("url",tr("رابط القائمة"),{type:"url",placeholder:tr("ألصق رابط M3U هنا"),maxLength:2048});
    status.textContent=tr("جارٍ التحقق من طرق الدخول…");
   }
   updateBusy(false);if(focus)Object.values(fields)[0]?.focus();
