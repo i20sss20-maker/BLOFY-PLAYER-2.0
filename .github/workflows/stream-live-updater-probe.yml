@@ -1,0 +1,58 @@
+name: STREAM live updater compatibility probe
+on:
+  push:
+    branches: [qa/stream-live-updater-20261204]
+    paths: ['.github/workflows/stream-live-updater-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  read-only-live-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check production release routing and exact APK availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://updates.blofyplayer.com
+          legacy='BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM (2000084)'
+          player='BLOFY-PLAYER/2.0.0-rc07.55.8.7 (2000084)'
+          mkdir -p report
+          ok=0
+          for attempt in $(seq 1 12); do
+            if curl -fsS --max-time 15 -A "$legacy" "$base/release.json" -o report/legacy.json &&
+               jq -e '.release.app.packageName=="tv.blofy.player.v2.stream"' report/legacy.json >/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test "$ok" = 1
+          curl -fsS --max-time 20 -A "$legacy" "$base/health" -o report/legacy-health.json
+          curl -fsS --max-time 20 -A "$player" "$base/release.json" -o report/player.json
+          curl -fsS --max-time 20 "$base/stream/release.json" -o report/stream.json
+          jq -e '.release.app | .packageName=="tv.blofy.player.v2.stream" and .versionCode==2000120 and .apkSizeBytes==135802180 and .sha256=="2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5"' report/stream.json
+          jq -e --slurpfile expected report/stream.json '.release.app == $expected[0].release.app' report/legacy.json
+          jq -e --slurpfile expected report/stream.json '.release.app == $expected[0].release.app' report/legacy-health.json
+          jq -e '.release.app != null and (.release.app.packageName != "tv.blofy.player.v2.stream") and ((.release.app.versionName // "") | contains("-STREAM") | not)' report/player.json
+          for pair in 8:2000085 9:2000086 10:2000087 11:2000088 12:2000089; do
+            minor=${pair%:*}; code=${pair#*:}
+            ua="BLOFY-PLAYER/2.0.0-rc07.55.8.$minor-STREAM ($code)"
+            curl -fsS --max-time 20 -A "$ua" "$base/stream/release.json" -o "report/55.8.$minor.json"
+            jq -e --argjson installed "$code" '.release.app | .packageName=="tv.blofy.player.v2.stream" and .versionCode>$installed and .apkSizeBytes<=268435456' "report/55.8.$minor.json"
+          done
+          url=$(jq -r '.release.app.downloadUrl' report/stream.json)
+          test "$url" = "$base/d/blofy-stream"
+          curl -fsSL --max-time 25 --range 0-1023 --max-filesize 1024 -D report/apk-headers.txt "$url" -o report/apk-prefix.bin
+          test "$(wc -c < report/apk-prefix.bin)" = 1024
+          grep -Eiq '^content-range: bytes 0-1023/135802180' report/apk-headers.txt
+          python3 -c 'from pathlib import Path; assert Path("report/apk-prefix.bin").read_bytes().startswith(b"PK")'
+          printf '%s\n' 'Legacy and modern live feeds, PLAYER isolation and APK range PASS' > report/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stream-live-updater-report
+          path: report/
+          if-no-files-found: warn
+          retention-days: 7
