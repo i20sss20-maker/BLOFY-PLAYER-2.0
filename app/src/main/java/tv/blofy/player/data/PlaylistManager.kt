@@ -99,7 +99,13 @@ class PlaylistManager(
                 onProgress(PlaylistSyncProgress(stage, section + 1, 3, retryAttempt = attempt))
             },
             onExhausted = { section, failure ->
-                if (!CatalogSectionRetry.isRecoverableForSegmentation(failure)) false
+                val firstParty = BuildConfig.CODE_ONLY_LOGIN &&
+                    provider.baseUrl.trimEnd('/') == StreamCodeSession.HOST &&
+                    provider.username.isEmpty() && provider.password.isEmpty()
+                val sectionKind = listOf("live", "movie", "series")[section]
+                val canSplit = CatalogSectionRetry.canSplitCatalog(failure, firstParty)
+                android.util.Log.w("BlofyCatalog", "Section=$sectionKind reason=${CatalogRefreshFailureReason.code(failure)} recovery=$canSplit mode=${if (firstParty) "CODE" else "EXTERNAL"}")
+                if (!canSplit) false
                 else {
                     // Full-catalog responses on some IPTV hosts are closed mid-transfer.
                     // After three ordinary retries, request the same section in smaller
