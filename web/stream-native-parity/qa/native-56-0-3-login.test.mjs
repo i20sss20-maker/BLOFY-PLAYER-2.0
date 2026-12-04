@@ -54,7 +54,8 @@ test('movie and series descriptions use Arabic AI translation without replacing 
  assert.match(detail,/field.textContent=plotTranslation/);
  assert.match(detail,/api\('POST','\/api\/ai\/translate'/);
  const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- assert.match(server,/blofy-ai-gateway-production\.up\.railway\.app\/v1\/translate/);
+ assert.match(server,/TOPOLOGY\.ai\+'\/v1\/translate'/);
+ assert.doesNotMatch(server,/\.up\.railway\.app/);
  assert.match(server,/JSON.stringify\(\{title:'',overview,locale:'ar'\}\)/);
 });
 
