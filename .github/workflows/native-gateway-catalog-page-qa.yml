@@ -1,0 +1,27 @@
+name: Native gateway catalog page QA
+on:
+  push:
+    branches: [feat/native-gateway-catalog-page-20261204]
+    paths:
+      - 'services/activation/src/xtream-gateway-query.mjs'
+      - 'services/activation/src/xtream-catalog-low-memory-query.mjs'
+      - 'services/activation/src/xtream-native-catalog-page.mjs'
+      - 'services/activation/src/xtream-gateway-hook.mjs'
+      - 'services/activation/test/xtream-native-catalog-page.test.mjs'
+      - '.github/workflows/native-gateway-catalog-page-qa.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: services/activation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check src/xtream-gateway-hook.mjs && node --check src/xtream-native-catalog-page.mjs && node --check src/xtream-gateway-query.mjs
+      - run: node --test test/xtream-native-catalog-page.test.mjs test/xtream-catalog-low-memory-query.test.mjs
