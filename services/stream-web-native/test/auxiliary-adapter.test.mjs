@@ -39,7 +39,7 @@ test("private AI and commentary work independently without old web API",async()=
   assert.equal(req.headers.authorization,"Bearer "+token);assert.equal(req.headers.cookie,undefined);let raw="";for await(const c of req)raw+=c;
   const body=JSON.parse(raw);res.setHeader("Content-Type","application/json");
   if(req.url==="/v1/search/interpret"){assert.ok(body.text.includes("أفلام سفر"));res.end(JSON.stringify({ok:true,reply:"اقتراح",suggestedTitles:["Film"]}));}
-  else if(req.url==="/v1/translate"){res.end(JSON.stringify({ok:true,translatedOverview:"وصف مترجم"}));}
+  else if(req.url==="/v1/translate"){assert.equal(body.title,"Example film");res.end(JSON.stringify({ok:true,translatedTitle:"فيلم",translatedOverview:"وصف مترجم"}));}
   else{res.statusCode=404;res.end();}
  });
  const origin=await listen(originServer),aiOrigin=await listen(aiServer),server=createServer({activationOrigin:origin,sessionKey:key,aiOrigin}),base=await listen(server);
@@ -50,6 +50,6 @@ test("private AI and commentary work independently without old web API",async()=
   assert.equal((await fetch(base+"/api/commentary/anis-b",{headers:{cookie}})).status,503);
   const post=(path,body)=>fetch(base+path,{method:"POST",headers:{cookie,"content-type":"application/json"},body:JSON.stringify(body)});
   const chat=await post("/api/ai/interpret",{text:"أحدث",previous:["أفلام سفر"]});assert.equal(chat.status,200);assert.deepEqual((await chat.json()).suggestedTitles,["Film"]);
-  const tr=await post("/api/ai/translate",{overview:"English overview"});assert.equal(tr.status,200);assert.equal((await tr.json()).translatedOverview,"وصف مترجم");
+  const tr=await post("/api/ai/translate",{title:"Example film",overview:"English overview"});assert.equal(tr.status,200);assert.equal((await tr.json()).translatedOverview,"وصف مترجم");
  }finally{await close(server);await close(originServer);await close(aiServer);}
 });
