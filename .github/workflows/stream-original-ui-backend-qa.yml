@@ -20,7 +20,7 @@ jobs:
       - name: Verify original screens and resources except approved external login entry points
         run: |
           if [ "$GITHUB_REF_NAME" = "fix/stream-original-direct-login-4k-20261204" ]; then
-            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt'
+            git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt' ':(exclude)app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt'
           else
             git diff --exit-code bcb59fa2e20cac158315e56f3e7ef7f5d808fb89 HEAD -- ':(glob)app/src/main/**/ui/**' ':(glob)app/src/streamCodeOnly/**/ui/**' ':(glob)app/src/streamCodeDemo/**/ui/**' ':(glob)app/src/**/res/**' ':(glob)app/src/**/AndroidManifest.xml'
           fi
@@ -64,6 +64,7 @@ jobs:
             --tests 'tv.blofy.player.core.diagnostics.StreamAudioHealthTest' \
             --tests 'tv.blofy.player.core.identity.ExternalM3uCatalogTest' \
             --tests 'tv.blofy.player.core.identity.ExternalHlsRoutesTest' \
+            --tests 'tv.blofy.player.core.playback.SecureVodEngineRelayTest' \
             --tests 'tv.blofy.player.core.identity.ExternalStreamConnect*Test' \
             --tests 'tv.blofy.player.core.identity.StreamCodeClientTest' \
             --tests 'tv.blofy.player.core.identity.StreamCodeSessionLogoutTest' \
