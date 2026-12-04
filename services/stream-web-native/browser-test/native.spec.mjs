@@ -62,7 +62,7 @@ test("desktop RTL login, native rail, catalog and search",async({page},info)=>{
  await page.getByRole("button",{name:"ابدأ المشاهدة"}).click();
  await expect(page.getByRole("heading",{name:"أحدث الأفلام"})).toBeVisible();
  const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();
- expect(rail.x).toBeLessThan(main.x);
+ expect(rail.x).toBeGreaterThan(main.x);
  await page.screenshot({path:info.outputPath("desktop-home.png")});
  await page.locator(".rail").getByRole("button",{name:"البحث",exact:true}).click();
  await page.getByRole("searchbox").fill("الاختبار");
@@ -160,7 +160,7 @@ test("language can be changed from login and persists across authenticated navig
  await page.getByRole("button",{name:"Start watching",exact:true}).click();
  await expect(page.getByRole("heading",{name:"Latest movies",exact:true})).toBeVisible();
  await expect(page.locator(".poster strong").getByText("فيلم الاختبار",{exact:true}).first()).toBeVisible();
- const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();expect(rail.x).toBeLessThan(main.x);
+ const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();expect(rail.x).toBeGreaterThan(main.x);
  await page.screenshot({path:info.outputPath("english-home.png")});
  await page.locator(".rail").getByRole("button",{name:"Settings",exact:true}).click();
  await page.getByRole("button",{name:"Language • English / العربية",exact:true}).click();
@@ -224,6 +224,23 @@ test("subscription switch is visible and film categories stay beside posters",as
  await page.locator(".rail").getByRole("button",{name:"الأفلام",exact:true}).click();
  await expect(page.locator(".category-rail").getByRole("button",{name:"اختبار",exact:true})).toBeVisible();
  expect((await page.locator(".category-rail").boundingBox()).x).toBeLessThan((await page.locator(".catalog-pane").boundingBox()).x);
+ await expect(page.locator(".rail")).toBeHidden();
+ await page.getByRole("button",{name:"رجوع للرئيسية",exact:true}).click();
  await page.locator(".rail").getByRole("button",{name:"تبديل الاشتراك",exact:true}).click();
  await expect(page.getByRole("button",{name:"إضافة اشتراك آخر",exact:true})).toBeEnabled();
+});
+
+test("each media destination uses its own full-width screen and returns to right-side home navigation",async({page},info)=>{
+ await page.setViewportSize({width:1440,height:810});await fixture(page);
+ for(const [key,label] of [["movie","الأفلام"],["series","المسلسلات"],["live","البث المباشر"]]){
+  await page.locator(".rail").getByRole("button",{name:label,exact:true}).click();
+  await expect(page.locator(".shell")).toHaveAttribute("data-screen",key);
+  await expect(page.locator(".rail")).toBeHidden();
+  await expect(page.locator(".category-rail").getByRole("button",{name:"اختبار",exact:true})).toBeVisible();
+  expect((await page.locator(".main").boundingBox()).width).toBeGreaterThan(1300);
+  await page.screenshot({path:info.outputPath("standalone-"+key+".png")});
+  await page.getByRole("button",{name:"رجوع للرئيسية",exact:true}).click();
+  await expect(page.locator(".rail")).toBeVisible();
+  expect((await page.locator(".rail").boundingBox()).x).toBeGreaterThan((await page.locator(".main").boundingBox()).x);
+ }
 });
