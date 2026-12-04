@@ -43,7 +43,7 @@ export function createDownloads({profile,storage=globalThis.localStorage,manager
    let retried=false;
    while(true){
     if(signal?.aborted)throw Error("download_cancelled");
-    let part;try{part=await reader.read();}catch(error){if(signal?.aborted)throw error;part={done:true};}
+    let part;try{part=await reader.read();}catch(error){if(signal?.aborted||received===expected)throw error;part={done:true};}
     if(part.done){
      if(received===expected)break;
      if(retried||!tag||received===0||received>=expected)throw Error("download_size_mismatch");
