@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import {createServer,permittedApi} from "../server.mjs";
+const listen=server=>new Promise(resolve=>server.listen(0,"127.0.0.1",()=>resolve("http://127.0.0.1:"+server.address().port)));
+const close=server=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.();});
+test("only approved API paths and methods are forwarded",()=>{
+ assert.equal(permittedApi("GET","/api/page"),true);
+ assert.equal(permittedApi("POST","/api/page"),false);
+ assert.equal(permittedApi("GET","/api/admin"),false);
+ assert.equal(permittedApi("GET","/api/vodfull/movie/123/mkv/0/5400/index.m3u8"),true);
+ assert.equal(permittedApi("GET","/api/vodfull/movie/123/mkv/0/5400/stop"),false);
+ assert.equal(permittedApi("POST","/api/vodfull/movie/123/mkv/0/5400/stop"),true);
+ assert.equal(permittedApi("GET","/api/vodfull/movie/123/mkv/0/99999/index.m3u8"),false);
+ assert.throws(()=>createServer({upstream:"https://example.com"}));
+});
+test("isolated server preserves range, cookie and failure status using a synthetic backend",async()=>{
+ let calls=0;
+ const upstream=http.createServer((req,res)=>{
+  calls++;
+  if(req.url.startsWith("/api/media/")){
+   assert.equal(req.headers.range,"bytes=2-4");
+   assert.equal(req.headers.cookie,"fixture=qa");
+   res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 2-4/10","Content-Length":3,"Accept-Ranges":"bytes"});res.end("abc");
+  }else if(req.url==="/api/session"){
+   res.writeHead(200,{"Content-Type":"application/json","Set-Cookie":"fixture=qa; HttpOnly; Secure; SameSite=Strict"});res.end('{"active":true}');
+  }else if(req.url==="/api/login-modes"){res.writeHead(302,{Location:"https://example.com/"});res.end();}
+  else{res.writeHead(503,{"Content-Type":"application/json"});res.end('{"ok":false}');}
+ });
+ const origin=await listen(upstream),server=createServer({upstream:origin}),base=await listen(server);
+ try{
+  const health=await fetch(base+"/healthz");assert.deepEqual(await health.json(),{ok:true,apiConfigured:true});
+  const index=await fetch(base+"/");assert.equal(index.status,200);assert.match(await index.text(),/BLOFY STREAM/);
+  const session=await fetch(base+"/api/session");assert.match(session.headers.get("set-cookie"),/HttpOnly/);
+  const media=await fetch(base+"/api/media/movie/123.mp4",{headers:{Range:"bytes=2-4",Cookie:"fixture=qa"}});
+  assert.equal(media.status,206);assert.equal(media.headers.get("content-range"),"bytes 2-4/10");assert.equal(await media.text(),"abc");
+  assert.equal((await fetch(base+"/api/login-modes")).status,502);
+  assert.equal((await fetch(base+"/api/page?kind=live")).status,503);
+  const before=calls;
+  assert.equal((await fetch(base+"/api/admin")).status,404);
+  assert.equal((await fetch(base+"/api/redeem",{method:"POST",headers:{"sec-fetch-site":"cross-site"},body:"{}"})).status,403);
+  assert.equal(calls,before);
+ }finally{await close(server);await close(upstream);}
+});
