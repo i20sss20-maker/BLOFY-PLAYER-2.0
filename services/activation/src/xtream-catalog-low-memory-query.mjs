@@ -4,7 +4,7 @@
 //
 // SET LOCAL is scoped to one read-only transaction on one reserved pool client.
 // It never changes the database configuration or leaks into later requests.
-export async function queryXtreamCatalogPageNoParallel(pool,page){
+export async function queryXtreamCatalogPageNoParallel(pool,page,{bounded=false}={}){
  if(typeof pool?.connect!=='function'||
    typeof page?.text!=='string'||!Array.isArray(page.values))
   throw Error('xtream_catalog_page_invalid');
@@ -13,6 +13,7 @@ export async function queryXtreamCatalogPageNoParallel(pool,page){
  try{
   await client.query('BEGIN READ ONLY');
   await client.query('SET LOCAL max_parallel_workers_per_gather = 0');
+  if(bounded)await client.query("SET LOCAL statement_timeout = '12s'");
   const result=await client.query(page);
   await client.query('COMMIT');
   return result.rows;
