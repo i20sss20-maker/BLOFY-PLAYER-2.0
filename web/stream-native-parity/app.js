@@ -1538,6 +1538,21 @@ function offerDeviceDownload(kind,id,ext,name){
  var el=document.getElementById('offline-status')||document.getElementById('web-download-message');
  if(!el)return;var button=document.createElement('button');button.type='button';button.className='btn secondary';button.textContent='حفظ على الجهاز';button.onclick=function(){button.disabled=true;requestWebDownload(kind,id,ext,name)};el.appendChild(button)
 }
+function offlineResumeTag(response){
+ var tag=response&&response.headers&&response.headers.get('etag');
+ return typeof tag==='string'&&/^"[A-Za-z0-9_.:-]{1,128}"$/.test(tag)&&String(response.headers.get('accept-ranges')||'').toLowerCase()==='bytes'?tag:null
+}
+function offlineResumeMatches(response,tag,written,total){
+ if(!response||response.status!==206||!response.body||!tag||offlineResumeTag(response)!==tag)return false;
+ var range=/^bytes ([1-9][0-9]{0,14})-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(response.headers.get('content-range')||'');
+ if(!range||!Number.isSafeInteger(written)||!Number.isSafeInteger(total)||written<=0||written>=total)return false;
+ return Number(range[1])===written&&Number(range[2])===total-1&&Number(range[3])===total&&Number(response.headers.get('content-length'))===total-written&&/^attachment;/i.test(response.headers.get('content-disposition')||'')
+}
+function offlineTransferProgress(task,written,total,elapsedMs){
+ task.pct=Math.floor(written/total*100);
+ var rate=elapsedMs>=1000?written/1048576/(elapsedMs/1000):0;
+ return 'جار تنزيل '+task.name+' • '+task.pct+'٪ • '+Math.floor(written/1048576)+' / '+Math.ceil(total/1048576)+' MB'+(rate>0?' • '+rate.toFixed(1)+' MB/s':'')
+}
 async function saveOfflineDownload(kind,id,ext,name){
  if(!S.userVerified){offlineMessage('فعّل اشتراكك أولًا.');return}
  if(!webDownloadPath(kind,id,ext)){offlineMessage('صيغة الملف غير مدعومة.');return}
@@ -1566,8 +1581,32 @@ async function saveOfflineDownload(kind,id,ext,name){
   if(!Number.isSafeInteger(total)||total<1||total>OFFLINE_MAX_BYTES)throw Error('size');
   if(navigator.storage.estimate){var estimate=await navigator.storage.estimate();if(Number.isFinite(estimate.quota)&&Number.isFinite(estimate.usage)&&estimate.quota-estimate.usage<total+1048576)throw Error('quota')}
   writer=await handle.createWritable();reader=response.body.getReader();
-  var written=0,last=-1;
-  while(true){check();var chunk=await reader.read();if(chunk.done)break;written+=chunk.value.byteLength;if(written>total)throw Error('size');await writer.write(chunk.value);var pct=Math.floor(written/total*100);if(pct!==last){last=pct;task.pct=pct;if(current())offlineMessage('جار تنزيل '+task.name+' • '+pct+'٪ • '+Math.floor(written/1048576)+' / '+Math.ceil(total/1048576)+' MB')}}
+  var written=0,last=-1,startedAt=Date.now(),attempts=0,tag=offlineResumeTag(response);
+  while(true){
+   check();
+   var chunk=null,interrupted=false;
+   try{chunk=await reader.read()}catch(e){interrupted=true}
+   check();
+   if(!interrupted&&!chunk.done){
+    if(written+chunk.value.byteLength>total)throw Error('size');
+    await writer.write(chunk.value);written+=chunk.value.byteLength;
+    var pct=Math.floor(written/total*100);
+    if(pct!==last){last=pct;if(current())offlineMessage(offlineTransferProgress(task,written,total,Date.now()-startedAt))}
+    continue
+   }
+   if(written===total&&!interrupted)break;
+   // Preserve only this active, uncommitted file; never append an unverified
+   // range. A full response or a changed ETag cannot be appended.
+   if(!tag||written<=0||written>=total||attempts>=2||navigator.onLine===false)throw Error('size');
+   attempts++;
+   try{await reader.cancel()}catch(e){}
+   reader=null;check();
+   offlineMessage('انقطع التنزيل؛ جار استكماله من '+Math.floor(written/1048576)+' MB…');
+   await new Promise(function(resolve){setTimeout(resolve,attempts*1500)});check();
+   var resumed=await fetch(webDownloadPath(kind,id,ext),{credentials:'same-origin',cache:'no-store',signal:ctrl.signal,headers:{Range:'bytes='+written+'-','If-Range':tag}});
+   if(!current()||!offlineResumeMatches(resumed,tag,written,total)){try{await resumed.body?.cancel()}catch(e){}check();throw Error('size')}
+   reader=resumed.body.getReader()
+  }
   check();if(written!==total)throw Error('size');await writer.close();writer=null;
   var saved=await handle.getFile();check();if(saved.size!==total)throw Error('size');
   var rows=offlineRows(profile);rows.unshift({file:fileName,size:total,name:String(name||'فيديو').slice(0,160)});
