@@ -47,3 +47,28 @@ test("standalone native activation works without legacy web API and rejects cros
   assert.equal((await fetch(base+"/api/session")).status,401);
  }finally{await close(server);await close(upstream);}
 });
+
+test("CONNECT is opt-in, exchanges approved credentials privately and validates the resulting session",async()=>{
+ const calls=[],code="BC-"+"a".repeat(24);
+ const adapter=createActivationAdapter({origin:"http://127.0.0.1:12345",key,origins:host,connectEnabled:true,fetcher:async(url,opts)=>{
+  calls.push({path:url.pathname,body:opts.body?JSON.parse(opts.body):null});
+  const body=url.pathname.endsWith("/connect/redeem")?{ok:true,type:"external_xtream",providerVerified:false,credentials:{host,username:"user",password:"pass"}}:url.pathname.endsWith("/session")?{active:true,expiresAt:Date.now()+60000}:{ok:true,accessToken:token};
+  return new Response(JSON.stringify(body));
+ }});
+ const input={path:"/api/connect/redeem",method:"POST",headers:{},body:{code,deviceKey}};
+ assert.equal((await adapter.handle({...input,body:{code:"12345678",deviceKey}})).status,400);
+ assert.equal(calls.length,0);
+ const result=await adapter.handle(input);
+ assert.equal(result.status,200);assert.equal(result.body.active,true);
+ assert.deepEqual(calls.map(c=>c.path),["/api/v1/stream/connect/redeem","/api/v1/stream/app/web-bound-login","/api/v1/stream/app/session"]);
+ assert.deepEqual(calls[1].body,{username:"user",password:"pass",deviceKey});
+ assert.equal(result.body.credentials,undefined);assert.equal(result.body.accessToken,undefined);
+ const disabled=createActivationAdapter({origin:"http://127.0.0.1:12345",key,origins:host,fetcher:async()=>{throw Error("must not request");}});
+ assert.equal((await disabled.handle(input)).status,503);
+});
+test("CONNECT refuses non-approved provider without forwarding credentials to activation",async()=>{
+ let calls=0;
+ const adapter=createActivationAdapter({origin:"http://127.0.0.1:12345",key,origins:host,connectEnabled:true,fetcher:async()=>{calls++;return new Response(JSON.stringify({ok:true,type:"external_xtream",providerVerified:false,credentials:{host:"https://unapproved.example.test",username:"user",password:"pass"}}));}});
+ const r=await adapter.handle({path:"/api/connect/redeem",method:"POST",headers:{},body:{code:"BC-"+"b".repeat(24),deviceKey}});
+ assert.equal(r.status,400);assert.equal(r.cookie,undefined);assert.equal(calls,1);
+});
