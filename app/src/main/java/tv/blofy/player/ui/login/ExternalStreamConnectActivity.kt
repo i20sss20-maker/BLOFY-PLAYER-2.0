@@ -72,7 +72,7 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label; isAllCaps = false; isFocusable = true
         textSize = 14f
-        typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity)
+        typeface = BlofyTvDesign.preferredTypeface(this)
         setTextColor(BlofyTvDesign.TextPrimary)
         backgroundTintList = null
         stateListAnimator = null
@@ -109,14 +109,14 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
         panel.addView(TextView(this).apply {
             text = "BLOFY STREAM"
             textSize = 24f; setTextColor(Color.WHITE)
-            typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity, bold = true)
+            typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
             gravity = Gravity.CENTER
             setPadding(0,0,0,dp(6))
         })
         status = TextView(this).apply {
             text = localized("اختر طريقة إضافة اشتراكك", "Choose how to add a subscription")
             gravity = Gravity.CENTER
-            typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity)
+            typeface = BlofyTvDesign.preferredTypeface(this)
             setTextColor(BlofyTvDesign.TextPrimary); textSize = 15f
         }
         panel.addView(status)
