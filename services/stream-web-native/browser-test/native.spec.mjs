@@ -1,19 +1,32 @@
 import {test,expect} from "@playwright/test";
 import {createServer} from "../server.mjs";
+import {readFile} from "node:fs/promises";
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
+let mediaDir;
 let server,base;
 const session={active:true,profileKey:"a".repeat(24),expiresAt:Date.now()+86400000,daysRemaining:1};
-test.beforeAll(async()=>{server=createServer({upstream:""});await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));base="http://127.0.0.1:"+server.address().port;});
-test.afterAll(async()=>{if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});});
+test.beforeAll(async()=>{mediaDir=mkdtempSync(path.join(tmpdir(),"blofy-fixture-"));execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=320x180:rate=25","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","16","-c:v","libx264","-pix_fmt","yuv420p","-g","50","-sc_threshold","0","-c:a","aac","-movflags","+faststart",path.join(mediaDir,"fixture.mp4")]);execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",path.join(mediaDir,"fixture.mp4"),"-c","copy","-f","hls","-hls_time","2","-hls_list_size","0","-hls_segment_filename",path.join(mediaDir,"seg-%06d.ts"),path.join(mediaDir,"index.m3u8")]);server=createServer({upstream:""});await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));base="http://127.0.0.1:"+server.address().port;});
+test.afterAll(async()=>{if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});if(mediaDir)rmSync(mediaDir,{recursive:true,force:true});});
 async function fixture(page,loggedIn=true){
- let active=loggedIn;
+ let active=loggedIn;const events=[];
  await page.route("**/api/**",async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   let data={},status=200;
+  if(/^\/api\/media\/(movie|series)\/\d+\.mp4$/.test(p)){
+   const file=await readFile(path.join(mediaDir,"fixture.mp4"));const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range||"");
+   if(range){const start=Number(range[1]),end=Math.min(file.length-1,range[2]?Number(range[2]):file.length-1);if(start>=file.length||end<start)return route.fulfill({status:416,headers:{"Content-Range":"bytes */"+file.length}});return route.fulfill({status:206,contentType:"video/mp4",headers:{"Content-Range":"bytes "+start+"-"+end+"/"+file.length,"Accept-Ranges":"bytes"},body:file.subarray(start,end+1)});}
+   return route.fulfill({status:200,contentType:"video/mp4",body:file});
+  }
+  const live=/^\/api\/hls\/live\/(\d+)\/ts\/0\/sid-[a-f0-9]{32}\/(index\.m3u8|seg-\d{6}\.ts|stop)$/.exec(p);
+  if(live){events.push({channel:live[1],part:live[2]});if(live[2]==="stop")return route.fulfill({json:{ok:true}});const file=await readFile(path.join(mediaDir,live[2]));return route.fulfill({contentType:live[2]==="index.m3u8"?"application/vnd.apple.mpegurl":"video/mp2t",body:file});}
   if(p==="/api/session"){data=active?session:{active:false};status=active?200:401;}
   else if(p==="/api/redeem"){active=true;data={ok:true};}
   else if(p==="/api/page"){
    const k=u.searchParams.get("kind"),q=u.searchParams.get("query");
-   const items=k==="movie"?[{name:"فيلم الاختبار",stream_id:123,container_extension:"mp4",rating:"8"}]:k==="series"?[{name:"مسلسل الاختبار",series_id:456}]:[{name:"قناة الاختبار",stream_id:789}];
+   const items=k==="movie"?[{name:"فيلم الاختبار",stream_id:123,container_extension:"mp4",rating:"8"}]:k==="series"?[{name:"مسلسل الاختبار",series_id:456}]:[{name:"قناة الاختبار",stream_id:789},{name:"قناة ثانية",stream_id:790}];
    data={items:items.filter(x=>!q||x.name.includes(q)),nextOffset:1,hasMore:false};
   }else if(p==="/api/catalog"){
    const a=u.searchParams.get("action");data=a==="get_vod_info"?{info:{plot:"Fixture movie",duration_secs:5400,rating:"8"},movie_data:{container_extension:"mp4"}}:a==="get_series_info"?{info:{plot:"Fixture series"},episodes:{"1":[{id:4567,title:"الحلقة الأولى",container_extension:"mp4"}]}}:[{category_id:"1",category_name:"اختبار"}];
@@ -22,7 +35,7 @@ async function fixture(page,loggedIn=true){
   else {status=503;data={ok:false};}
   await route.fulfill({status,json:data});
  });
- await page.goto(base);
+ await page.goto(base);return events;
 }
 test("desktop RTL login, native rail, catalog and search",async({page},info)=>{
  await page.setViewportSize({width:1280,height:720});await fixture(page,false);
@@ -59,4 +72,28 @@ test("local HLS library loads without private or external API",async({page})=>{
  const r=await page.request.get(base+"/vendor/hls.min.js");expect(r.status()).toBe(200);
  await page.addScriptTag({url:base+"/vendor/hls.min.js"});
  expect(await page.evaluate(()=>globalThis.Hls?.version)).toBe("1.7.4");
+});
+
+test("actual decoded VOD picture and playback progress",async({page},info)=>{
+ await page.setViewportSize({width:1280,height:720});await fixture(page);
+ await page.locator(".main").getByRole("button",{name:"فيلم الاختبار"}).click();
+ await page.getByRole("button",{name:"شاهد الآن"}).click();
+ const video=page.locator(".player video");
+ await expect.poll(()=>video.evaluate(v=>({width:v.videoWidth,progress:v.currentTime>0.5})),{timeout:15000}).toEqual({width:320,progress:true});
+ await page.screenshot({path:info.outputPath("decoded-vod.png")});
+ await page.locator(".player").getByRole("button",{name:"رجوع"}).click();await expect(video).toHaveCount(0);
+});
+test("HLS decodes MPEG-TS and stops prior channel before switching",async({page},info)=>{
+ await page.setViewportSize({width:1280,height:720});const events=await fixture(page);
+ await page.locator(".rail").getByRole("button",{name:"البث المباشر",exact:true}).click();
+ await page.locator(".main").getByRole("button",{name:"قناة الاختبار",exact:true}).click();
+ const video=page.locator(".player video");
+ await expect.poll(()=>video.evaluate(v=>v.videoWidth>0&&v.currentTime>0.5),{timeout:15000}).toBe(true);
+ await page.getByRole("button",{name:"قائمة القنوات"}).click();
+ await page.locator(".live-panel").getByRole("button",{name:"قناة ثانية"}).click();
+ await expect.poll(()=>events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8"),{timeout:15000}).toBeGreaterThan(-1);
+ const stop=events.findIndex(e=>e.channel==="789"&&e.part==="stop"),next=events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8");
+ expect(stop).toBeGreaterThan(-1);expect(stop).toBeLessThan(next);
+ await expect.poll(()=>video.evaluate(v=>v.videoWidth>0&&v.currentTime>0.5),{timeout:15000}).toBe(true);
+ await expect(page.locator(".live-panel")).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
 });
