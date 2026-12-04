@@ -30,7 +30,7 @@ function button(label,fn,cls="action"){const b=node("button",cls,label);b.type="
 function field(label,opts={}){const i=node("input","field");i.placeholder=label;i.setAttribute("aria-label",label);Object.assign(i,opts);return i;}
 function note(text="",error=false){return node("p","status"+(error?" error":""),text);}
 function message(e){return e instanceof ApiError?tr("تعذر إكمال الطلب • HTTP ")+e.status:tr("تعذر الاتصال بالخدمة");}
-function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.protocol==="https:"&&!u.username&&!u.password)return u.href;}catch{}return "";}
+function safeArtwork(value){if(typeof value!=="string"||!value.trim())return "";try{const u=new URL(value);if(u.protocol==="https:"&&!u.username&&!u.password)return u.href;}catch{}return "";}
 function artwork(item,cls="poster-art"){
  const urls=[...new Set([item.poster,...(item.artwork||[])].map(safeArtwork).filter(Boolean))];
  const fallback=()=>{const el=node("div",cls+" artwork-placeholder");if(cls==="channel-logo")el.append(icon("live"));else if(cls==="poster-art")el.append(icon(item.kind==="series"?"series":item.kind==="live"?"live":"movie"));return el;};
@@ -535,7 +535,7 @@ async function savedAccounts(container,{loginMode=false}={}){
  }
  await render();
 }
-accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;clearOfflinePermit();activeDownload?.controller.abort();++playEpoch;void disposePlayer(false,true);screenController?.abort();try{await enter();}catch{login();}});
+accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;resetCatalogCache();clearOfflinePermit();activeDownload?.controller.abort();++playEpoch;void disposePlayer(false,true);screenController?.abort();try{await enter();}catch{login();}});
 function preferencesPanel(view){
  const store=localProfile;if(!store)return;const panel=node("section","surface preferences");panel.append(node("h2","",tr("إعدادات المشاهدة")));
  for(const [key,label] of [["autoResume",tr("استئناف المشاهدة تلقائيًا")],["autoPreview",tr("تشغيل القناة بالصوت عند الوقوف عليها في القائمة")],["showContinue",tr("إظهار متابعة المشاهدة")],["showRecent",tr("إظهار آخر القنوات")]]){
