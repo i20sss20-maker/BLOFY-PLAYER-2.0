@@ -11,9 +11,10 @@ const root=path.dirname(fileURLToPath(import.meta.url));
 const types={".html":"text/html; charset=utf-8",".css":"text/css; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".ttf":"font/ttf",".txt":"text/plain; charset=utf-8"};
 const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
 export function permittedApi(method,p){
- if(method==="GET"&&["/api/session","/api/login-modes","/api/page","/api/catalog","/vendor/hls.min.js"].includes(p))return true;
- if(method==="POST"&&["/api/redeem","/api/direct-login","/api/logout"].includes(p))return true;
+ if(method==="GET"&&["/api/session","/api/login-modes","/api/page","/api/catalog","/api/commentary","/vendor/hls.min.js"].includes(p))return true;
+ if(method==="POST"&&["/api/redeem","/api/direct-login","/api/logout","/api/ai/translate","/api/ai/interpret"].includes(p))return true;
  if(["GET","HEAD"].includes(method)&&/^\/api\/media\/(live|movie|series)\/[1-9][0-9]{0,14}\.(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(p))return true;
+ if(method==="GET"&&/^\/api\/commentary\/anis-[a-z0-9-]{1,54}$/.test(p))return true;
  const vod=/^\/api\/vodfull\/(movie|series)\/[1-9][0-9]{0,14}\/(mkv|mp4|avi|mov|ts)\/[0-3]\/([0-9]{3,5})\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
  if(vod&&Number(vod[3])>=120&&Number(vod[3])<=21600)return vod[4]==="stop"?method==="POST":method==="GET";
  const hls=/^\/api\/hls\/live\/[1-9][0-9]{0,14}\/ts\/0\/sid-[0-9a-f]{32}\/(index\.m3u8|seg-[0-9]{6}\.ts|stop)$/.exec(p);
