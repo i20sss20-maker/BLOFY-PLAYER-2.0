@@ -2010,7 +2010,7 @@ function webDoctorCapabilities(){
 function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
- '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
+ '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="transport-preference">محرك التشغيل <span id="transport-preference-label"></span></button><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<section class="customer-setting-group"><h3>فحص التشغيل</h3><button class="customer-setting-row" id="playback-doctor">BLOFY Playback Doctor <span>‹</span></button><div id="playback-doctor-result" class="customer-setting-feedback" role="status" aria-live="polite"></div></section>'+ 
@@ -2032,6 +2032,12 @@ function settingsScreen(){
    render(st===200&&data&&data.active===true&&data.profileKey===S.profileKey?'active':st===401||st===403||st===200&&data&&data.active===false?'inactive':'unavailable')
   })
  };
+ var transportButton=document.getElementById('transport-preference'),transportLabel=document.getElementById('transport-preference-label');
+ if(transportButton&&transportLabel){
+  function renderTransportPreference(){transportLabel.textContent=readJson(profileStorageKey('transportPreference'),'auto')==='hls'?'HLS متوافق':'تلقائي'}
+  renderTransportPreference();
+  transportButton.onclick=function(){profileSave('transportPreference',readJson(profileStorageKey('transportPreference'),'auto')==='hls'?'auto':'hls');renderTransportPreference()}
+ }
  var switchButton=document.getElementById('switch-saved-login');
  api('GET','/api/login-modes',null,function(st,data){
   if(st!==200||!data||data.savedLogins!==true||!switchButton.isConnected)return;
@@ -2641,6 +2647,20 @@ function preferDirectLiveForDevice(family,ua,win,standalone){
  return family==='touch'&&(/Safari/i.test(String(ua||''))||standalone===true&&/AppleWebKit/i.test(String(ua||'')))&&
   /iPhone|iPad|iPod|Macintosh/i.test(String(ua||''))&&
   !/CriOS|FxiOS|EdgiOS/i.test(String(ua||''))
+}
+// Choose a single transport, never open competing players for the same item.
+function smartInitialTransport(kind,extension,capabilities,preference){
+ var c=capabilities||{};
+ if(kind==='live'){
+  if(preference==='hls'||c.nativePreferred===true||c.directEligible!==true)return 'hls';
+  return 'mpegts'
+ }
+ if(kind!=='movie'&&kind!=='series')return 'unsupported';
+ if(preference==='hls'||String(extension||'').toLowerCase()!=='mp4'||c.mp4===false)return 'vodhls';
+ return 'direct'
+}
+function webMp4Supported(video){
+ try{return !video||typeof video.canPlayType!=='function'?null:!!video.canPlayType('video/mp4')}catch(e){return null}
 }
 function resumeSelectedLiveTransport(state,video,statusElement){
  if(!state||state.directStopPending)return;
@@ -5677,11 +5697,12 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  S.playerView=state;
  if(isLive){
   var family=document.documentElement.getAttribute('data-blofy-device');
-  if(!appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)&&!installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video)&&preferDirectLiveForDevice(family,navigator.userAgent,window,installedWebApp()))
-   playDirectMpegts(video,String(id),document.getElementById('player-status'));
+  var nativePreferred=appleMobileNativeHls(navigator.userAgent,navigator.maxTouchPoints,video)||installedNativeHlsPreferred(installedWebApp(),navigator.userAgent,video);
+  var initialTransport=smartInitialTransport(kind,ext,{nativePreferred:!!nativePreferred,directEligible:!nativePreferred&&preferDirectLiveForDevice(family,navigator.userAgent,window,installedWebApp())},readJson(profileStorageKey('transportPreference'),'auto'));
+  if(initialTransport==='mpegts')playDirectMpegts(video,String(id),document.getElementById('player-status'));
   else playHls(video,kind,id,'ts',0,document.getElementById('player-status'),false)
  }
- else if(ext==='mp4'){startDirect()}
+ else if(smartInitialTransport(kind,ext,{mp4:webMp4Supported(video)},readJson(profileStorageKey('transportPreference'),'auto'))==='direct'){startDirect()}
  else{startWithMetadata(Math.round(resume))}
  if(isLive){
   function liveItems(){
