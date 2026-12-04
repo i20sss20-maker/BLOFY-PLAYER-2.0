@@ -1,4 +1,4 @@
-import {api,normalizeItem,mediaPath,request,ApiError,resetCatalogCache} from "./api.mjs";
+import {api,normalizeItem,mediaPath,request,ApiError,resetCatalogCache,artworkCandidates} from "./api.mjs";
 import {homeLayout,livePanelDimensions,initialChannelIndex} from "./native-layout.mjs";
 import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath,durationSeconds} from "./playback-policy.mjs";
 import {commentaryTracks,trackOptions,selectTrack,createCommentary} from "./tracks.mjs";
@@ -8,7 +8,7 @@ import {createFocusPreview} from "./focus-preview.mjs";
 import {verifyOfflinePermit,readOfflinePermit,storeOfflinePermit,clearOfflinePermit} from "./offline-access.mjs";
 import {createChatContext} from "./chat-context.mjs";
 const chatContext=createChatContext();
-import {nativeHomeRows} from "./home-rows.mjs";
+import {nativeHomeRows,resumeDetailsKey,castEntries} from "./home-rows.mjs";
 import {getLocale,saveLocale,translate} from "./i18n.mjs";
 const locale=getLocale();const tr=value=>translate(value,locale);
 document.documentElement.lang=locale;document.documentElement.dir=locale==="en"?"ltr":"rtl";
@@ -241,7 +241,28 @@ async function home(view,signal){
  let featured=null;
  const fetchKind=async(kind,slot)=>{const loading=note(tr("جارٍ التحميل…"));slot.append(loading);try{const result=await api.page(kind,{limit:30},signal);if(signal.aborted)return [];const items=(result.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean).slice(0,22);slot.replaceChildren();shelf(slot,kind==="movie"?tr("أحدث الأفلام"):tr("أحدث المسلسلات"),items);if(!items.length)slot.append(note(tr("لا توجد نتائج")));if(items.length&&!featured){featured=items.find(x=>safeArtwork(x.poster))||items[0];hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button(tr("شاهد الآن"),()=>openItem(featured),"action primary"));}return items;}catch(e){if(signal.aborted)return [];if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return [];}slot.replaceChildren(note(message(e),true),button(tr("إعادة المحاولة"),()=>navigate("home")));return [];}};
  const [movies,series,categories]=await Promise.all([fetchKind("movie",movieSlot),fetchKind("series",seriesSlot),api.categories("movie",signal).catch(()=>[])]);if(signal.aborted)return;
- for(const row of resume){const found=movies.find(x=>row.kind==="movie"&&x.id===row.id);if(found){row.poster=found.poster;row.artwork=found.artwork;}}renderResume();
+ for(const row of resume){const found=row.kind==="movie"?movies.find(x=>x.id===row.id):series.find(x=>x.id===row.seriesId);if(found){row.poster=found.poster;row.artwork=found.artwork;}}renderResume();
+ // Fetch at most four missing titles, sequentially, only for visible history.
+ // Never store artwork URLs or change the playback episode identifier.
+ if(prefs?.showContinue)void (async()=>{
+  const pending=resume.filter(row=>!row.poster&&resumeDetailsKey(row)).slice(0,4);
+  const cache=new Map();
+  for(const row of pending){
+   if(signal.aborted)return;
+   const key=resumeDetailsKey(row),id=key.join(":");
+   try{
+    let details=cache.get(id);if(!details){details=await api.details(...key,signal);cache.set(id,details);}
+    if(signal.aborted)return;
+    const info=details.info||{};
+    const candidates=artworkCandidates({...details.movie_data,...info,cover:info.cover||info.movie_image||info.cover_big});
+    if(candidates.length){
+     row.poster=candidates[0];row.artwork=candidates;
+     const card=resumeSlot.querySelectorAll(".poster")[resume.indexOf(row)];
+     const current=card?.firstElementChild;if(current)current.replaceWith(artwork(row));
+    }
+   }catch{if(signal.aborted)return;}
+  }
+ })();
  const rows=nativeHomeRows(movies,series,Array.isArray(categories)?categories:[],history);
  shelf(extraSlot,tr("لك خصيصًا"),rows.recommended);shelf(extraSlot,tr("أفلام الأكشن"),rows.action);shelf(extraSlot,tr("أفلام الكوميديا"),rows.comedy);shelf(extraSlot,tr("أفلام الدراما"),rows.drama);
  if(prefs?.showRecent)shelf(extraSlot,tr("آخر القنوات"),history.filter(x=>x.kind==="live").slice(0,12));
@@ -289,7 +310,7 @@ async function openItem(item){
  const panel=node("section","surface detail native-detail"),copy=node("div","detail-copy");
  panel.append(artwork(item),copy);copy.append(node("h2","",item.title),note(tr("جارٍ تحميل التفاصيل…")));main.append(panel);
  try{
-  const d=await api.details(item.kind,item.id);if(ctrl.signal.aborted)return;
+  const d=await api.details(item.kind,item.id,ctrl.signal);if(ctrl.signal.aborted)return;
   const info=d.info||{},overview=String(info.plot||info.description||""),title=node("h2","",item.title),description=node("p","detail-overview",overview);
   const duration=durationSeconds(info.duration_secs??info.duration??d.movie_data?.duration_secs);
   const meta=node("div","detail-badges");for(const value of [String(info.releaseDate||info.releasedate||info.year||"").slice(0,10),duration?Math.round(duration/60)+" "+tr("دقيقة"):"",Number(info.rating||item.rating)>0?"★ "+Number(info.rating||item.rating).toFixed(1):"",String(info.genre||item.genre||"").slice(0,120)].filter(Boolean))meta.append(node("span","detail-badge",value));
@@ -301,7 +322,7 @@ async function openItem(item){
    const seasons=Object.entries(d.episodes||{}).filter(([,eps])=>Array.isArray(eps)&&eps.length),seasonRow=node("div","actions season-tabs"),episodeList=node("section","episode-list");
    const choose=(season,eps)=>{episodeList.replaceChildren(node("h3","",tr("الموسم ")+season));for(const el of seasonRow.children)el.setAttribute("aria-pressed",String(el.dataset.season===season));
     for(const ep of eps){if(!/^[1-9][0-9]{0,14}$/.test(String(ep.id)))continue;
-     const episode={kind:"series",id:String(ep.id),title:String(ep.title||item.title),extension:ep.container_extension||"mp4",duration:durationSeconds(ep.info?.duration_secs??ep.info?.duration)};
+     const episode={kind:"series",seriesId:item.id,id:String(ep.id),title:String(ep.title||item.title),extension:ep.container_extension||"mp4",duration:durationSeconds(ep.info?.duration_secs??ep.info?.duration)};
      const row=node("div","episode-row surface"),playEpisode=button(episode.title,()=>play(episode),"channel");row.append(playEpisode,downloadButton(episode));episodeList.append(row);}
    };
    for(const [season,eps] of seasons){const tab=button(tr("الموسم ")+season,()=>choose(season,eps));tab.dataset.season=season;seasonRow.append(tab);}
@@ -310,8 +331,8 @@ async function openItem(item){
   if(overview&&!/[\u0600-\u06ff]/.test(overview)){
    const translate=button(tr("ترجمة الوصف"),async()=>{translate.disabled=true;try{const data=await request("/api/ai/translate",{method:"POST",body:{title:item.title.slice(0,250),overview:overview.slice(0,3500)},signal:ctrl.signal});if(!ctrl.signal.aborted&&data.ok===true&&typeof data.translatedOverview==="string"){description.textContent=data.translatedOverview.slice(0,5500);if(data.translatedTitle)title.textContent=data.translatedTitle;translate.remove();}}catch(e){if(!ctrl.signal.aborted)translate.textContent=tr("تعذرت الترجمة • أعد المحاولة");}finally{translate.disabled=false;}});actions.append(translate);
   }
-  const names=String(info.cast||info.actors||"").split(/[,،]/).map(x=>x.trim()).filter(Boolean).slice(0,40);
-  if(names.length){const cast=node("section","cast-section");cast.append(node("h3","",tr("طاقم العمل")));const cards=node("div","cast-row");for(const name of names)cards.append(node("span","cast-card",name));cast.append(cards);copy.append(cast);}
+  const names=castEntries(info);
+  if(names.length){const cast=node("section","cast-section");cast.append(node("h3","",tr("طاقم العمل")));const cards=node("div","cast-row");for(const entry of names){const card=node("span","cast-card");const photo=safeArtwork(entry.photo);if(photo){const image=artwork({poster:photo,kind:"movie"},"cast-photo");card.append(image);}card.append(node("span","",entry.name));cards.append(card);}cast.append(cards);copy.append(cast);}
  }catch(e){if(!ctrl.signal.aborted)copy.append(note(message(e),true));}
 }
 function flushStop(){
