@@ -117,19 +117,34 @@ test("HLS decodes MPEG-TS and stops prior channel before switching",async({page}
  await panel.getByRole("button",{name:"إزالة من المفضلة",exact:true}).click();await expect(panel.getByText("لا توجد قنوات في هذه القائمة")).toBeVisible();await panel.getByRole("button",{name:"الكل",exact:true}).click();await expect(panel.getByRole("button",{name:"قناة الاختبار",exact:true})).toBeVisible();await page.screenshot({path:info.outputPath("decoded-hls.png")});
 });
 
-test("short-screen original login exposes direct Xtream and M3U choices",async({page},info)=>{
+test("unified code, Xtream and M3U login share the same card at TV and mobile sizes",async({page},info)=>{
  await page.setViewportSize({width:960,height:540});await fixture(page,false);
- await expect(page.getByRole("button",{name:"Xtream Codes",exact:true})).toBeVisible();
- await expect(page.getByRole("button",{name:"M3U / M3U8",exact:true})).toBeVisible();
+ const card=page.locator(".login-panel"),tabs=card.locator(".login-methods");
+ await expect(tabs.getByRole("button",{name:"الكود",exact:true})).toHaveAttribute("aria-pressed","true");
+ await expect(tabs.getByRole("button",{name:"Xtream",exact:true})).toBeVisible();
+ await expect(tabs.getByRole("button",{name:"M3U",exact:true})).toBeVisible();
  expect(await page.locator(".login .brand-logo").evaluate(e=>Math.round(e.getBoundingClientRect().height))).toBe(55);
+ const original=await card.elementHandle();
  await page.screenshot({path:info.outputPath("compact-login.png")});
- await page.getByRole("button",{name:"Xtream Codes",exact:true}).click();
- await expect(page.getByRole("textbox",{name:"Host",exact:true})).toBeVisible();await expect(page.getByRole("textbox",{name:"Username",exact:true})).toBeVisible();
- await page.getByRole("button",{name:"رجوع",exact:true}).click();
- await page.getByRole("button",{name:"M3U / M3U8",exact:true}).click();
- await expect(page.getByRole("textbox",{name:"رابط القائمة",exact:true})).toBeVisible();await expect(page.getByRole("textbox",{name:"Username",exact:true})).toHaveCount(0);
+ await page.getByRole("button",{name:"Xtream",exact:true}).click();
+ await expect(card.getByRole("textbox",{name:"Host",exact:true})).toBeVisible();
+ await expect(card.getByRole("textbox",{name:"Username",exact:true})).toBeVisible();
+ await expect(card.locator('input[type="password"]')).toBeVisible();
+ await expect(card.getByRole("button",{name:"ابدأ المشاهدة",exact:true})).toBeEnabled();
+ await expect(tabs.getByRole("button",{name:"Xtream",exact:true})).toHaveAttribute("aria-pressed","true");
+ await page.screenshot({path:info.outputPath("xtream-login.png")});
+ await card.getByRole("textbox",{name:"Username",exact:true}).fill("fixture-user");
+ await tabs.getByRole("button",{name:"M3U",exact:true}).click();
+ await expect(card.getByRole("textbox",{name:"رابط القائمة",exact:true})).toBeVisible();
+ await expect(card.getByRole("textbox",{name:"Username",exact:true})).toHaveCount(0);
+ expect(await original.evaluate(e=>e.isConnected)).toBe(true);
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await page.screenshot({path:info.outputPath("m3u-phone-login.png")});
+ await tabs.getByRole("button",{name:"الكود",exact:true}).click();
+ await expect(card.getByRole("textbox",{name:"أدخل كود الاشتراك",exact:true})).toBeVisible();
+ await expect(card.getByRole("button",{name:"ابدأ المشاهدة",exact:true})).toBeEnabled();
 });
-
 test("language can be changed from login and persists across authenticated navigation",async({page},info)=>{
  await page.setViewportSize({width:1280,height:720});await fixture(page,false);
  await page.getByRole("button",{name:"اللغة • العربية / English",exact:true}).click();
