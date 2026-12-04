@@ -446,10 +446,11 @@ if(p==='/api/session'&&method==='GET'){
 if(p==='/api/page'&&method==='GET'){
  const k=u.searchParams.get('kind'),action=k==='live'?'get_live_streams':k==='movie'?'get_vod_streams':k==='series'?'get_series':null;
  if(!action)return json(400,{error:'invalid_kind'});
- const cat=u.searchParams.get('category_id')||'',query=normalizeSearch((u.searchParams.get('query')||'').trim().slice(0,75));
+ const cat=u.searchParams.get('category_id')||'',rawQuery=(u.searchParams.get('query')||'').trim().slice(0,75),query=normalizeSearch(rawQuery);
  if(cat&&!/^[0-9]{1,18}$/.test(cat))return json(400,{error:'invalid_category'});
  const offset=Math.max(0,Math.min(query?1000:10000,parseInt(u.searchParams.get('offset')||'0',10)||0));
  const limit=Math.max(1,Math.min(48,parseInt(u.searchParams.get('limit')||'30',10)||30));
+ if(rawQuery&&!query)return json(200,{kind:k,items:[],hasMore:false,nextOffset:offset});
  // Only bounded browsing pages are eligible. Searches/credentials/media are
  // never cached. A manual refresh explicitly bypasses this 45s cache.
  const fresh=u.searchParams.get('fresh')==='1';
