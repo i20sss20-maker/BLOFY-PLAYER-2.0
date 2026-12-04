@@ -33,12 +33,58 @@ function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.prot
 function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);if(!url)return node("div",cls);const image=node("img",cls);image.alt="";image.loading="lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(node("div",cls)),{once:true});return image;}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
-function login(reason="",returnToAccount=false){chatContext.select(null);chatContext.clear();clearOfflinePermit();activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field(tr("أدخل كود الاشتراك"),{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||tr("أدخل كود اشتراكك للبدء"));status.setAttribute("role","status");const submit=node("button","action primary",tr("ابدأ المشاهدة"));submit.type="submit";form.append(logo(),brand,node("p","",tr("تجربة مشاهدة سينمائية")),node("hr"),node("h3","",tr("كود الاشتراك")),code,submit,status,node("p","",tr("اتصال آمن • BLOFY STREAM")));
-const entryRow=node("div","login-options"),savedRow=node("div","login-options");
-entryRow.append(button("Xtream Codes",()=>connect(form,"xtream")),button("M3U / M3U8",()=>connect(form,"m3u")));
-savedRow.append(button(tr("الاشتراكات المحفوظة"),()=>savedAccounts(form,{loginMode:true})),button(tr("ربط CONNECT"),()=>pairConnect(form)));
-form.append(languageControl(),entryRow,savedRow);if(returnToAccount)form.append(button(tr("العودة للاشتراك الحالي"),()=>enter().catch(()=>login())));
-form.addEventListener("submit",async e=>{e.preventDefault();if(!code.isConnected||submit.disabled)return;const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent=tr("تحقق من صيغة الكود");return;}submit.disabled=true;status.textContent=tr("جارٍ التحقق…");try{await api.redeem(value);code.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
+function login(reason="",returnToAccount=false){
+ chatContext.select(null);chatContext.clear();clearOfflinePermit();activeDownload?.controller.abort();closePlayer();localProfile=null;downloads=null;screenController?.abort();session=null;liveItems=[];
+ const wrap=node("section","login"),form=node("form","login-panel");
+ const tabs=node("div","login-methods");tabs.setAttribute("role","group");tabs.setAttribute("aria-label",tr("طريقة تسجيل الدخول"));
+ const content=node("div","login-fields"),status=note();status.setAttribute("role","status");
+ const submit=node("button","action primary login-submit",tr("ابدأ المشاهدة"));submit.type="submit";
+ const saved=button(tr("الاشتراكات المحفوظة"),()=>savedAccounts(form,{loginMode:true})),pair=button(tr("ربط CONNECT"),()=>pairConnect(form));
+ const language=languageControl(),footer=node("div","login-options");footer.append(saved,pair);
+ let mode="code",busy=false,revision=0,fields={},directAllowed=false;
+ const choices=[["code",tr("الكود")],["xtream","Xtream"],["m3u","M3U"]];
+ const tabButtons=choices.map(([key,label])=>{const b=button(label,()=>selectMode(key),"action login-method");b.dataset.mode=key;tabs.append(b);return b;});
+ const back=returnToAccount?button(tr("العودة للاشتراك الحالي"),()=>enter().catch(()=>login())):null;
+ function updateBusy(value){busy=value;for(const b of [...tabButtons,saved,pair,language,...(back?[back]:[])])b.disabled=value;for(const input of Object.values(fields))input.disabled=value;submit.disabled=value||(mode!=="code"&&!directAllowed);}
+ function addField(key,label,opts={}){const group=node("label","login-field"),caption=node("span","login-field-label",label),input=field(label,{autocomplete:"off",dir:"ltr",...opts});group.append(caption,input);content.append(group);fields[key]=input;return input;}
+ async function selectMode(key,focus=true){
+  if(busy)return;const rev=++revision;mode=key;directAllowed=false;
+  for(const b of tabButtons)b.setAttribute("aria-pressed",String(b.dataset.mode===key));
+  content.replaceChildren();fields={};submit.textContent=tr("ابدأ المشاهدة");
+  if(key==="code"){
+   const code=addField("code",tr("أدخل كود الاشتراك"),{inputMode:"text",maxLength:24});code.classList.add("code");code.placeholder="•••• ••••";
+   status.textContent=reason||tr("أدخل كود اشتراكك للبدء");reason="";
+  }else if(key==="xtream"){
+   addField("host","Host",{type:"url",placeholder:"https://example.com"});
+   addField("username","Username",{maxLength:256});
+   addField("password","Password",{type:"password",maxLength:256});
+   status.textContent=tr("جارٍ التحقق من طرق الدخول…");
+  }else{
+   addField("url",tr("رابط القائمة"),{type:"url",placeholder:"https://…",maxLength:2048});
+   status.textContent=tr("جارٍ التحقق من طرق الدخول…");
+  }
+  updateBusy(false);if(focus)Object.values(fields)[0]?.focus();
+  if(key!=="code"){
+   try{const modes=await api.modes();if(rev!==revision||!content.isConnected)return;
+    directAllowed=modes.direct===true;
+    status.textContent=directAllowed?tr("أدخل بيانات الاشتراك من مزود بلوفي المعتمد"):tr("ربط الحسابات الخارجية غير متاح في هذه البيئة");
+   }catch(e){if(rev!==revision||!content.isConnected)return;status.textContent=message(e);}
+   updateBusy(false);
+  }
+ }
+ form.append(logo(),node("div","brand","BLOFY STREAM"),node("p","",tr("تجربة مشاهدة سينمائية")),tabs,content,submit,status,node("p","",tr("اتصال آمن • BLOFY STREAM")),language,footer);
+ if(back)form.append(back);
+ form.addEventListener("submit",async e=>{
+  e.preventDefault();if(busy||!content.isConnected||submit.disabled)return;
+  if(mode==="code"){const code=fields.code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(code)){status.textContent=tr("تحقق من صيغة الكود");return;}}
+  else if(!directAllowed||Object.values(fields).some(input=>!input.value.trim()||!input.checkValidity())){status.textContent=tr("تحقق من بيانات الاشتراك");return;}
+  const currentMode=mode,payload=currentMode==="code"?fields.code.value.trim().toUpperCase():currentMode==="xtream"?{mode:currentMode,host:fields.host.value.trim(),username:fields.username.value,password:fields.password.value}:{mode:currentMode,url:fields.url.value.trim()};
+  updateBusy(true);status.textContent=tr("جارٍ التحقق…");
+  try{if(currentMode==="code")await api.redeem(payload);else await api.direct(payload);for(const input of Object.values(fields))input.value="";accountChannel?.postMessage("changed");await enter();}
+  catch(e){status.textContent=message(e);}finally{updateBusy(false);}
+ });
+ wrap.append(form);app.replaceChildren(wrap);void selectMode("code");
+}
 async function pairConnect(form){
  form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));
  const status=note(tr("جارٍ التحقق من خدمة الربط…")),back=button(tr("رجوع"),()=>login());
@@ -59,9 +105,6 @@ async function pairConnect(form){
   form.append(code,submit);code.focus();
  }catch(e){if(form.isConnected)status.textContent=message(e);}
 }
-async function connect(form,entryMode){form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));const status=note(tr("جارٍ التحقق من طرق الدخول…"));form.append(status,button(tr("رجوع"),()=>login()));try{const modes=await api.modes();if(!form.isConnected)return;status.textContent=modes.direct?tr("أدخل بيانات الاشتراك من مزود بلوفي المعتمد"):tr("ربط الحسابات الخارجية غير متاح في هذه البيئة");if(!modes.direct)return;
-for(const mode of entryMode?[entryMode]:["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U / M3U8");const host=field(mode==="xtream"?"Host":tr("رابط القائمة"),{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button(tr("ربط الاشتراك"),async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
-catch(e){status.textContent=message(e);}}
 function useSession(s){chatContext.select(s.profileKey);
  if(pendingStop&&pendingStop.profile!==s.profileKey)pendingStop=null;
  session=s;localProfile=createLocalProfile(s.profileKey,localStorage);try{downloads=createDownloads({profile:s.profileKey});}catch{downloads=null;}
