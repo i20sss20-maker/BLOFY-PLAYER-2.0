@@ -138,7 +138,7 @@ test("language can be changed from login and persists across authenticated navig
  await page.getByRole("textbox",{name:"Enter subscription code"}).fill("12345678");
  await page.getByRole("button",{name:"Start watching",exact:true}).click();
  await expect(page.getByRole("heading",{name:"Latest movies",exact:true})).toBeVisible();
- await expect(page.getByRole("button",{name:"فيلم الاختبار",exact:true}).first()).toBeVisible();
+ await expect(page.locator(".poster strong").getByText("فيلم الاختبار",{exact:true}).first()).toBeVisible();
  const rail=await page.locator(".rail").boundingBox(),main=await page.locator(".main").boundingBox();expect(rail.x).toBeLessThan(main.x);
  await page.screenshot({path:info.outputPath("english-home.png")});
  await page.locator(".rail").getByRole("button",{name:"Settings",exact:true}).click();
