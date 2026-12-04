@@ -58,3 +58,15 @@ test("readiness is configuration-only and refuses legacy dependency",async()=>{
   finally{await close(server);}
  }
 });
+
+test("all service worker precache paths and imported public modules resolve",async()=>{
+ const server=createServer(),base=await listen(server);
+ try{
+  const source=await (await fetch(base+"/sw.js")).text();
+  const raw=/const STATIC=\[([\s\S]*?)\];/.exec(source);assert.ok(raw);
+  const paths=[...raw[1].matchAll(/"([^"]+)"/g)].map(x=>x[1]);
+  assert.ok(paths.includes("/src/i18n.mjs"));
+  for(const p of paths){const r=await fetch(base+p);assert.equal(r.status,200,p);await r.arrayBuffer();}
+  assert.equal((await fetch(base+"/activation-adapter.mjs")).status,404);
+ }finally{await close(server);}
+});
