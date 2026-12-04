@@ -246,7 +246,7 @@ async function listing(view,kind,signal){
  if(live){previewHost=node("section","surface browser-preview");previewTitle=node("h3","",tr("معاينة القناة"));previewHost.append(previewTitle,node("div","preview-stage"),note(tr("اختر قناة للمعاينة")));body.append(previewHost);}
  const preview=createFocusPreview({enabled:()=>live&&!matchMedia("(max-width:599px)").matches,canPlay:item=>!signal.aborted&&previewHost?.isConnected&&!activeDownload&&(!player||player.previewHost===previewHost.querySelector(".preview-stage"))&&player?.item.id!==item.id,play:item=>void showPreview(item),delay:650});
  function showPreview(item){if(!previewHost||signal.aborted||activeDownload)return;previewTitle.textContent=item.title;return play(item,{previewHost:previewHost.querySelector(".preview-stage"),rows:liveItems});}
- function stopPreview(){preview.clear();if(player?.previewHost===previewHost?.querySelector(".preview-stage")){++playEpoch;void disposePlayer(false);}}
+ function stopPreview(){preview.clear();if(previewHost&&player?.previewHost===previewHost.querySelector(".preview-stage")){++playEpoch;void disposePlayer(false);}}
  signal.addEventListener("abort",()=>{clearTimeout(timer);preview.clear();requestController?.abort();stopPreview();},{once:true});
  function categoryButton(id,label){const btn=button(label,()=>{category=id;for(const el of categories.children)el.setAttribute("aria-pressed",String(el.dataset.category===id));void load(true);},"channel category-button");btn.dataset.category=id;btn.setAttribute("aria-pressed",String(category===id));categories.append(btn);}
  categoryButton("",tr("جميع التصنيفات"));
@@ -256,7 +256,7 @@ async function listing(view,kind,signal){
   status.textContent=tr("جارٍ التحميل…");
   try{const p=await api.page(kind,{offset,limit:30,category,query:input.value},activeSignal);if(activeSignal.aborted||rev!==revision)return;
    const rows=(p.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean);if(live)liveItems=[...new Map([...liveItems,...rows].map(x=>[x.id,x])).values()];
-   for(const item of rows){if(!live){results.append(poster(item));continue;}const btn=button("",()=>openItem(item),"channel");btn.setAttribute("aria-label",item.title);if(item.poster)btn.append(artwork(item,"channel-logo"));btn.append(node("span","",item.title));btn.addEventListener("focus",()=>preview.focus(item));btn.addEventListener("pointerenter",()=>preview.focus(item));btn.addEventListener("blur",()=>preview.clear());btn.addEventListener("pointerleave",()=>preview.clear());results.append(btn);}
+   for(const item of rows){if(!live){results.append(poster(item));continue;}const btn=button("",()=>{preview.clear();openItem(item);},"channel");btn.setAttribute("aria-label",item.title);if(item.poster)btn.append(artwork(item,"channel-logo"));btn.append(node("span","",item.title));btn.addEventListener("focus",()=>preview.focus(item));btn.addEventListener("pointerenter",()=>preview.focus(item));btn.addEventListener("blur",()=>preview.clear());btn.addEventListener("pointerleave",()=>preview.clear());results.append(btn);}
    status.textContent=results.children.length?"":tr("لا توجد نتائج");offset=Number(p.nextOffset)||offset+rows.length;more.hidden=!p.hasMore||!rows.length||offset>10000;
    if(live&&reset&&rows.length&&!matchMedia("(max-width:599px)").matches)preview.focus(rows[0]);
   }catch(e){if(!activeSignal.aborted&&rev===revision){if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return;}status.textContent=message(e);}}finally{if(rev===revision){loading=false;more.disabled=false;}}
@@ -366,23 +366,24 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  video.addEventListener("playing",()=>{clearTimeout(current.audioWait);current.audioWait=null;});
  document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAudio();},{signal:current.controller.signal});
  if(isLive&&!previewHost){attachLivePanel(current,rows||[]);if(panel)current.togglePanel(true);else video.focus();}else if(!previewHost)bar.firstChild.focus();
- const alive=()=>player===current&&!current.controller.signal.aborted;
+ const alive=()=>player===current&&!current.controller.signal.aborted&&(!previewHost||previewHost.isConnected);
  const store=localProfile,prefs=store?.preferences();let lastSaved=0,resumeApplied=false;const saved=store?.history().find(x=>x.kind===item.kind&&x.id===String(item.id));
  current.saveProgress=(finished=false)=>{if(previewHost||!current.ready||!store||session?.profileKey!==current.profile)return;store.saveHistory(recordProgress(store.history(),item,{position:video.currentTime,duration:video.duration,finished}));};
  video.addEventListener("timeupdate",()=>{if(alive()&&Date.now()-lastSaved>10000){lastSaved=Date.now();current.saveProgress();}});
  video.addEventListener("ended",()=>current.saveProgress(true));
  video.addEventListener("loadedmetadata",()=>{if(isLive||resumeApplied||!prefs?.autoResume||!saved?.position)return;resumeApplied=true;if(Number.isFinite(video.duration)&&saved.position<video.duration-10)try{video.currentTime=saved.position;}catch{}});
+ let recover;
  const fail=text=>{if(alive()){current.terminal=true;current.commentary?.stop();try{current.hls?.stopLoad();}catch{}clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
  if(!released&&!offline){fail(tr("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية."));return;}
  const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal){status.textContent=tr("اضغط تشغيل للمتابعة");playToggle.focus();}});};
  video.addEventListener("playing",()=>{if(!alive()||current.terminal)return;current.ready=true;status.textContent="";if(isLive)current.saveProgress();});
- video.addEventListener("error",()=>{if(alive()&&!current.terminal)status.textContent=tr("تعذر تشغيل الوسائط • رمز ")+(video.error?.code||tr("غير معروف"))+(!isLive&&vodPath&&!compatible?tr(" — جرّب HLS متوافق"):"");});
- const recover=(type,httpStatus=0)=>{
+ video.addEventListener("error",()=>{if(!alive()||current.terminal)return;if(isLive&&recover){recover("media");return;}status.textContent=tr("تعذر تشغيل الوسائط • رمز ")+(video.error?.code||tr("غير معروف"))+(!isLive&&vodPath&&!compatible?tr(" — جرّب HLS متوافق"):"");});
+ recover=(type,httpStatus=0)=>{
   if(!alive()||current.terminal||current.retryTimer)return;
   if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+tr(" — استخدم إعادة الاتصال"));return;}
   current.commentary?.stop();status.textContent=tr("انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…");
   current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
-   if(type==="media"&&current.hls){try{current.hls.recoverMediaError();return;}catch{}}
+   if(type==="media"&&current.hls&&video.error?.code!==4){try{current.hls.recoverMediaError();return;}catch{}}
    if(isLive)void play(item,{panel:!!current.panel&&!current.panel.hidden,rows,budget:current.budget,previewHost});
    else if(current.hls){try{current.hls.startLoad();}catch{fail(tr("تعذر استعادة الفيلم"));}}
    else fail(tr("تعذر استعادة الملف؛ استخدم إعادة الاتصال"));
