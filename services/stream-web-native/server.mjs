@@ -40,6 +40,12 @@ function proxy(req,res,u,origin){
  const client=origin.protocol==="https:"?https:http;
  const upstream=client.request(target,{method:req.method,headers},r=>{
    if(r.statusCode>=300&&r.statusCode<400){r.resume();return json(res,502,"unexpected_upstream_redirect");}
+   // A successful seek must start at the requested byte, never at file zero.
+   const offset=/^bytes=([0-9]+)-[0-9]*$/.exec(String(req.headers.range||""));
+   if(u.pathname.startsWith("/api/media/")&&offset&&Number(offset[1])>0&&r.statusCode>=200&&r.statusCode<300){
+    const returned=/^bytes ([0-9]+)-[0-9]+\/(?:[0-9]+|\*)$/.exec(String(r.headers["content-range"]||""));
+    if(r.statusCode!==206||!returned||Number(returned[1])!==Number(offset[1])){r.destroy();return json(res,416,"media_byte_seek_not_supported");}
+   }
    const out={...security,"Cache-Control":"no-store"};
    for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
    res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
