@@ -103,3 +103,20 @@ test('punctuation-only search does not browse the entire catalog',()=>{
  const f=fixture();f.search('!!');
  assert.equal(f.calls.length,0);assert.equal(f.status.textContent,'لا توجد نتائج');
 });
+
+test('recent successful search pages can be reused only within the same account and revision',()=>{
+ const f=fixture();f.S.userVerified=true;f.S.profileKey='a'.repeat(24);f.S.accountEpoch=1;f.S.searchKind='movie';
+ f.search('Matrix');f.calls[0].cb(200,{items:[{id:1,name:'Matrix'}],hasMore:false,nextOffset:1});
+ f.S.searchToken++;f.search('matrix');assert.equal(f.calls.length,1);assert.match(f.output.innerHTML,/<b>1<\/b>/);
+ f.S.catalogGeneration=1;f.S.searchToken++;f.search('Matrix');
+ assert.equal(f.calls.length,2);assert.doesNotMatch(f.output.innerHTML,/<b>1<\/b>/);
+ f.calls[1].cb(200,{items:[{id:2,name:'Matrix'}]});
+ f.S.accountEpoch++;f.S.profileKey='b'.repeat(24);f.S.searchToken++;f.search('Matrix');
+ assert.equal(f.calls.length,3);assert.doesNotMatch(f.output.innerHTML,/<b>2<\/b>/);
+});
+test('empty or failed searches never become cached authoritative results',()=>{
+ const f=fixture();f.S.userVerified=true;f.S.profileKey='a'.repeat(24);f.S.accountEpoch=1;f.S.searchKind='movie';
+ f.search('Matrix');f.calls[0].cb(200,{items:[]});
+ f.S.searchToken++;f.search('Matrix');assert.equal(f.calls.length,2);
+ f.calls[1].cb(503,null);f.S.searchToken++;f.search('Matrix');assert.equal(f.calls.length,3);
+});
