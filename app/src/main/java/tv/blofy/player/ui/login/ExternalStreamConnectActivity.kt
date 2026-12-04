@@ -20,6 +20,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -324,9 +325,6 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
 
     private fun playM3u(entry: ExternalM3uCatalog.Entry) {
         stopPlayer()
-        if (entry.url.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
-            status.text = "تشغيل HLS الخارجي غير متاح في هذه النسخة التجريبية"; return
-        }
         try { playTarget(ExternalM3uCatalog.playback(entry)) }
         catch (_: Exception) { stopPlayer(); status.text = "تعذر تشغيل عنصر M3U" }
     }
@@ -379,8 +377,10 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
 
     private fun playTarget(target: ExternalStreamConnectCatalog.PlaybackTarget) {
         try {
-            val media=ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(target.client))
-                .createMediaSource(MediaItem.fromUri(target.uri))
+            val factory = OkHttpDataSource.Factory(target.client)
+            val item = MediaItem.fromUri(target.uri)
+            val media = if (target.hls) HlsMediaSource.Factory(factory).createMediaSource(item)
+                else ProgressiveMediaSource.Factory(factory).createMediaSource(item)
             val next=ExoPlayer.Builder(this)
                 .setRenderersFactory(DefaultRenderersFactory(this)
                     .setEnableDecoderFallback(true)
