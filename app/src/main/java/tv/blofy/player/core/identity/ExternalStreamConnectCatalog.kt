@@ -101,7 +101,7 @@ object ExternalStreamConnectCatalog {
 
     // Media3 receives an opaque URI, never a password-bearing URI. Rewrite only
     // that exact URI at the last HTTP transport. No redirects or HLS child URLs.
-    class PlaybackTarget(val uri: String, val client: OkHttpClient)
+    class PlaybackTarget(val uri: String, val client: OkHttpClient, val hls: Boolean = false)
     fun playback(credentials: ExternalStreamConnectClient.Credentials, item: Item): PlaybackTarget {
         val actual = mediaUrl(credentials,item)
         val opaque = credentials.host.newBuilder().addPathSegment("__blofy_connect_media__")
