@@ -303,7 +303,8 @@ class VlcFallbackActivity : AppCompatActivity() {
 
         runCatching { next.attachViews(videoLayout, null, true, false) }
             .onFailure {
-                started = false
+                releasePlayer()
+                secureRelay?.close(); secureRelay = null
                 showTerminalFailure()
                 return
             }
@@ -311,6 +312,7 @@ class VlcFallbackActivity : AppCompatActivity() {
         next.setEventListener { event ->
             when (event.type) {
                 VlcMediaPlayer.Event.Playing -> runOnUiThread {
+                    if (player !== next || !foreground || isFinishing) return@runOnUiThread
                     if (!resumeApplied && resumeMs > 0L) {
                         runCatching { next.setTime(resumeMs) }
                         resumeApplied = true
@@ -319,17 +321,22 @@ class VlcFallbackActivity : AppCompatActivity() {
                     updateProgress()
                 }
                 VlcMediaPlayer.Event.TimeChanged,
-                VlcMediaPlayer.Event.LengthChanged -> runOnUiThread { updateProgress() }
+                VlcMediaPlayer.Event.LengthChanged -> runOnUiThread {
+                    if (player === next && foreground && !isFinishing) updateProgress()
+                }
                 VlcMediaPlayer.Event.Paused -> runOnUiThread {
+                    if (player !== next || !foreground || isFinishing) return@runOnUiThread
                     notice.text = getString(R.string.player_4k_compatibility_paused)
                     notice.visibility = View.VISIBLE
                 }
                 VlcMediaPlayer.Event.EndReached -> runOnUiThread {
+                    if (player !== next || !foreground || isFinishing) return@runOnUiThread
                     ended = true
                     saveResume(completed = true)
                     finish()
                 }
                 VlcMediaPlayer.Event.EncounteredError -> runOnUiThread {
+                    if (player !== next || !foreground || isFinishing) return@runOnUiThread
                     if (player === next && foreground && !softwareAttempted && !isFinishing) {
                         resumeMs = maxOf(resumeMs, runCatching { next.time }.getOrDefault(0L).coerceAtLeast(0L))
                         softwareAttempted = true
@@ -337,6 +344,8 @@ class VlcFallbackActivity : AppCompatActivity() {
                         notice.visibility = View.VISIBLE
                         mainHandler.post { if (foreground && !isFinishing && player === next) startVlc(hardware = false) }
                     } else {
+                        releasePlayer()
+                        secureRelay?.close(); secureRelay = null
                         showTerminalFailure()
                     }
                 }
