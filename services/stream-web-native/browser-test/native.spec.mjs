@@ -108,6 +108,7 @@ test("HLS decodes MPEG-TS and stops prior channel before switching",async({page}
  const video=page.locator(".player video");
  await assertDecoded(page,video);
  await page.getByRole("button",{name:"قائمة القنوات"}).click();
+ await expect(page.locator(".live-panel").getByRole("combobox",{name:"التصنيفات"})).toBeVisible();
  await page.locator(".live-panel").getByRole("button",{name:"قناة ثانية"}).click();
  await expect.poll(()=>events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8"),{timeout:15000}).toBeGreaterThan(-1);
  const stop=events.findIndex(e=>e.channel==="789"&&e.part==="stop"),next=events.findIndex(e=>e.channel==="790"&&e.part==="index.m3u8");
