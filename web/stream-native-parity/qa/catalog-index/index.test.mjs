@@ -23,9 +23,16 @@ for(const [name,current,extra] of [['revision conflict','r1',{}],['incomplete',n
   assert.ok(db.log.some(x=>x[0]==='ROLLBACK'));assert.ok(!db.log.some(x=>x[0]==='COMMIT'));
  });
 test('scoped normalized query and pagination',async()=>{
- const db={query:async(sql,args)=>{assert.equal(args[0],scope);assert.equal(args[2],'فلم');assert.equal(args[3],2);return {rows:[{item_id:'1'},{item_id:'2'}]}}};
- assert.deepEqual(await searchCatalogIndex(db,{scope,kind:'movie',query:'فِلم',limit:1}),{items:[{item_id:'1'}],hasMore:true,nextOffset:1});
+ const db={query:async(sql,args)=>{assert.equal(args[0],scope);assert.equal(args[2],'فلم');assert.equal(args[3],2);assert.equal(args[6],'r2');return {rows:[{item_id:'1'},{item_id:'2'}]}}};
+ assert.deepEqual(await searchCatalogIndex(db,{scope,revision:'r2',kind:'movie',query:'فِلم',limit:1}),{items:[{item_id:'1'}],hasMore:true,nextOffset:1});
 });
 test('untrusted scope rejected before database call',async()=>{
  await assert.rejects(searchCatalogIndex({query:()=>{throw Error('unexpected database call')}},{scope:'bad',kind:'movie',query:'x'}),/invalid_search_input/);
+});
+
+test('missing revision must not be mistaken for an authoritative empty library',async()=>{
+ const input={scope,revision:'old',kind:'movie',query:'Test'};
+ await assert.rejects(searchCatalogIndex({query:async()=>({rows:[]})},input),/catalog_index_not_ready/);
+ assert.deepEqual(await searchCatalogIndex({query:async()=>({rows:[{item_id:null,revision:'old'}]})},input),{items:[],hasMore:false,nextOffset:0});
+ await assert.rejects(searchCatalogIndex({query:()=>{throw Error('must not call')}},{...input,revision:undefined}),/invalid_search_input/);
 });
