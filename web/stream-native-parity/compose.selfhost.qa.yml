@@ -1,0 +1,56 @@
+# QA candidate, loopback-only. Does not create or replace the origin/AI/database.
+# Existing trusted origin and AI containers must already be on the named
+# private network under blofy-web-origin and blofy-web-ai aliases, port 8080.
+name: blofy-web-pro-qa
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      BLOFY_WEB_HOSTING_MODE: selfhost
+      PORT: "8080"
+      VIDAA_SESSION_KEY: "${VIDAA_SESSION_KEY:?reuse the existing verified session key}"
+      VIDAA_COMPAT_KEY: "${VIDAA_COMPAT_KEY:?existing media secret required}"
+      VIDAA_AUDIO_KEY: "${VIDAA_AUDIO_KEY:?existing audio secret required}"
+      VIDAA_WEB_OPS_KEY: "${VIDAA_WEB_OPS_KEY:?existing operations secret required}"
+      VIDAA_AUDIO_WORKER_MODE: isolated
+      BLOFY_WEB_BOUND_LOGIN_QA: "1"
+      BLOFY_WEB_SAVED_LOGIN_QA: "1"
+      BLOFY_WEB_VOD_DOWNLOAD_ENABLED: "1"
+      BLOFY_WEB_CENTRAL_PAGE_QA: "${BLOFY_WEB_CENTRAL_PAGE_QA:-0}"
+    ports:
+      - "127.0.0.1:${BLOFY_WEB_QA_PORT:-18082}:8080"
+    networks:
+      private:
+        aliases: [blofy-web-candidate]
+    depends_on: [media, audio]
+    restart: "no"
+  media:
+    build:
+      context: .
+      dockerfile: Dockerfile.media
+    environment:
+      BLOFY_WEB_HOSTING_MODE: selfhost
+      PORT: "8080"
+      VIDAA_COMPAT_KEY: "${VIDAA_COMPAT_KEY:?existing media secret required}"
+    networks:
+      private:
+        aliases: [blofy-web-media]
+    restart: "no"
+  audio:
+    build:
+      context: .
+      dockerfile: Dockerfile.audio
+    environment:
+      BLOFY_WEB_HOSTING_MODE: selfhost
+      PORT: "8080"
+      VIDAA_AUDIO_KEY: "${VIDAA_AUDIO_KEY:?existing audio secret required}"
+    networks:
+      private:
+        aliases: [blofy-web-audio]
+    restart: "no"
+networks:
+  private:
+    external: true
+    name: "${BLOFY_WEB_QA_NETWORK:?dedicated private QA network required}"
