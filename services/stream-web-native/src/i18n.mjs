@@ -1,6 +1,7 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+  "رجوع للرئيسية": "Back to home",
 "دقيقة": "min",
 "المواسم والحلقات": "Seasons and episodes",
 "طاقم العمل": "Cast",
