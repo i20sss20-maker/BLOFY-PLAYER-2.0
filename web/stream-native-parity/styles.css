@@ -1344,3 +1344,8 @@ html[data-blofy-device="touch"] .app.screen-appear{animation:none;transform:none
   max-height:100%;
  }
 }
+
+/* Optional, compact search voice controls. */
+#voice-search-controls[hidden]{display:none!important}
+#voice-search-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+#voice-search-controls .input{width:auto;max-width:100%;margin:0;font-size:14px}
