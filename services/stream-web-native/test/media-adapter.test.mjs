@@ -44,7 +44,7 @@ test("independent private media and download routing do not require legacy web A
   assert.equal(req.headers.authorization,"Bearer "+token);assert.equal(req.headers["x-compat-secret"],secret);assert.equal(req.headers.cookie,undefined);
   if(req.url.endsWith("index.m3u8")){res.end("#EXTM3U\n#EXTINF:2,\nseg-000001.ts\n");}
   else if(req.url.endsWith("seg-000001.ts")){res.setHeader("Content-Type","video/mp2t");res.end("fixture");}
-  else if(req.url.endsWith("stop")&&req.method==="POST"){res.end('{"ok":true}');}else{res.statusCode=404;res.end();}
+  else if(req.url.endsWith("stop")&&req.method==="POST"){if(req.url.includes("/124/")){res.writeHead(204);res.end();}else res.end('{"ok":true}');}else{res.statusCode=404;res.end();}
  });
  const origin=await listen(upstream),mediaOrigin=await listen(worker),server=createServer({activationOrigin:origin,sessionKey:key,mediaOrigin,mediaSecret:secret,downloadsEnabled:true}),base=await listen(server);
  try{
@@ -52,6 +52,7 @@ test("independent private media and download routing do not require legacy web A
   const m=await fetch(base+live+"index.m3u8",{headers:{cookie}});assert.equal(m.status,200);assert.match(await m.text(),/seg-000001.ts/);
   const seg=await fetch(base+live+"seg-000001.ts",{headers:{cookie}});assert.equal(seg.status,200);assert.equal(await seg.text(),"fixture");
   assert.equal((await fetch(base+live+"stop",{method:"POST",headers:{cookie}})).status,200);
+  const stopped=await fetch(base+live.replace("/123/","/124/")+"stop",{method:"POST",headers:{cookie}});assert.equal(stopped.status,200);assert.deepEqual(await stopped.json(),{ok:true});
   const dl=await fetch(base+"/api/download/movie/123.mp4",{headers:{cookie,Range:"bytes=1-2"}});assert.equal(dl.status,200);assert.match(dl.headers.get("content-disposition"),/attachment/);assert.equal(await dl.text(),"abc");
   const ranged=await fetch(base+"/api/download/series/456.mp4",{headers:{cookie}});assert.equal(ranged.status,200);assert.equal(ranged.headers.get("content-length"),"3");assert.equal(await ranged.text(),"xyz");
  }finally{await close(server);await close(upstream);await close(worker);}
