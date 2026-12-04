@@ -16,7 +16,7 @@ import { appDownloadAction } from './app-download-policy.mjs';
 import { observeDownloadCompletion } from './download-metrics.mjs';
 import { recordDownloadCompletion, getDownloadStats, closeAppLibrary } from './app-library.mjs';
 import { publicSiteRedirect } from './public-site-redirect.mjs';
-import { streamReleaseMetadata, STREAM_RELEASE_FILENAME, STREAM_PREVIOUS_RELEASE_FILENAME, STREAM_TEST_FILENAME, STREAM_TEST_PATH, STREAM_LIVE_FIX_TEST_FILENAME, STREAM_LIVE_FIX_TEST_PATH } from './stream-release.mjs';
+import { streamReleaseMetadata, isLegacyStreamUpdater, legacyStreamReleaseMetadata, STREAM_RELEASE_FILENAME, STREAM_PREVIOUS_RELEASE_FILENAME, STREAM_TEST_FILENAME, STREAM_TEST_PATH, STREAM_LIVE_FIX_TEST_FILENAME, STREAM_LIVE_FIX_TEST_PATH } from './stream-release.mjs';
 import { createReleaseFeedCache, PUBLIC_STREAM_RELEASE_CACHE_CONTROL } from './release-feed-cache.mjs';
 import { installGracefulShutdown } from './graceful-shutdown.mjs';
 import { apkRangePolicy, apkCacheControl } from './apk-range-policy.mjs';
@@ -1152,7 +1152,20 @@ const server = http.createServer(async (req, res) => {
         customerDownloadCutover:false
       });
     }
-    if (pathname === '/health' || pathname === '/release.json') return sendJson(req, res, 200, healthPayload());
+    if (pathname === '/health' || pathname === '/release.json') {
+      // Installed STREAM 55.8.7 still asks the shared legacy endpoint.
+      // Vary and no-store prevent PLAYER and STREAM metadata being mixed by caches.
+      const headers = { vary: 'User-Agent', 'cache-control': 'no-store, max-age=0' };
+      if (isLegacyStreamUpdater(pathname, method, req.headers['user-agent'])) {
+        const metadata = legacyStreamReleaseMetadata(await publicStreamReleaseFeed.get(
+          async () => streamReleaseMetadata(await getApp('blofy-stream'))
+        ));
+        return metadata
+          ? sendJson(req, res, 200, metadata, headers)
+          : sendJson(req, res, 503, { ok: false, error: 'legacy_stream_release_unavailable' }, headers);
+      }
+      return sendJson(req, res, 200, healthPayload(), headers);
+    }
 
     if (pathname === '/tv' || pathname === '/tv/') {
        if (BLOFY_ONLY_CURRENT) return redirect(res, '/downloads');

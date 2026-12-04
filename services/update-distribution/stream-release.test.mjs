@@ -4,7 +4,7 @@ import {
   STREAM_RELEASE_URL, STREAM_PUBLIC_DOWNLOAD, STREAM_PREVIOUS_RELEASE_FILENAME,
   STREAM_TEST_FILENAME, STREAM_TEST_PATH,
   STREAM_LIVE_FIX_TEST_FILENAME, STREAM_LIVE_FIX_TEST_PATH,
-  streamReleaseMetadata
+  streamReleaseMetadata, isLegacyStreamUpdater, legacyStreamReleaseMetadata
 } from './stream-release.mjs';
 
 const approved = {
@@ -71,4 +71,26 @@ test('56.0.5 exact immutable owner-signed app metadata is separate from PLAYER a
     {downloadUrl:STREAM_RELEASE_URL},{version:'56.0.4'}])
     assert.equal(streamReleaseMetadata({...next,...partial}),null);
   assert.equal(streamReleaseMetadata(approved)?.release?.app?.versionCode,2000117);
+});
+
+const legacyUa = 'BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM (2000084)';
+test('verified 55.8.7 updater is isolated from PLAYER, QA and modern clients', () => {
+  for (const path of ['/release.json','/health']) {
+    for (const method of ['GET','HEAD']) assert.equal(isLegacyStreamUpdater(path, method, legacyUa), true);
+    for (const ua of [undefined, '', 'BLOFY-PLAYER/2.0.0-rc07.55.8.7 (2000084)',
+      'BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM-QA (2000084)',
+      'BLOFY-PLAYER/2.0.0-rc07.55.8.8-STREAM (2000085)', legacyUa+' extra'])
+      assert.equal(isLegacyStreamUpdater(path, 'GET', ua), false);
+    assert.equal(isLegacyStreamUpdater(path, 'POST', legacyUa), false);
+  }
+  assert.equal(isLegacyStreamUpdater('/stream/release.json','GET',legacyUa),false);
+});
+test('legacy routing only exposes approved STREAM metadata below the installed 256 MiB limit', () => {
+  const metadata = streamReleaseMetadata({...approved,version:'56.0.5',
+    downloadUrl:'https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk'});
+  assert.equal(legacyStreamReleaseMetadata(metadata),metadata);
+  for (const partial of [{packageName:'tv.blofy.player.v2'},{apkSizeBytes:268435457},
+    {apkSizeBytes:0},{sha256:'bad'},{versionCode:2000084},{downloadUrl:'https://updates.blofyplayer.com/download/latest.apk'}])
+    assert.equal(legacyStreamReleaseMetadata({release:{app:{...metadata.release.app,...partial}}}),null);
+  assert.equal(legacyStreamReleaseMetadata(null),null);
 });

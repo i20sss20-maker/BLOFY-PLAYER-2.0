@@ -45,3 +45,22 @@ export function streamReleaseMetadata(app) {
     releaseNotes: 'BLOFY STREAM 56.0.2 — تحديث المحتوى تلقائياً في الخلفية بفحص دوري وفتح التطبيق، مع تنزيل التغييرات فقط، وزر تحديث المحتوى داخل الإعدادات يعرض دائرة تحميل وحالة التحديث ونتيجة النجاح أو الخطأ دون الانتقال لشاشة أخرى. تحسين التعامل مع انقطاع Xtream مع حفظ المكتبة والبوسترات السابقة، وعدم التأثير على تشغيل الفيديو. يحتفظ التطبيق بكود التفعيل والمفضلة ومعلومات المشاهدة، ويتطلب توفر الإنترنت والتحديثات على مصدر المحتوى.'
   }}};
 }
+
+// 55.8.7 was shipped with PLAYER's legacy endpoint paths but the official
+// STREAM-specific version suffix. Only that verified client is routed here.
+// User-Agent is a public routing hint, not authentication or upload authority.
+export function isLegacyStreamUpdater(path, method, userAgent) {
+  return (path === '/release.json' || path === '/health') &&
+    (method === 'GET' || method === 'HEAD') &&
+    userAgent === 'BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM (2000084)';
+}
+
+export function legacyStreamReleaseMetadata(metadata) {
+  const app = metadata?.release?.app;
+  return app?.packageName === 'tv.blofy.player.v2.stream' &&
+    Number.isSafeInteger(app.versionCode) && app.versionCode > 2000084 &&
+    Number.isSafeInteger(app.apkSizeBytes) && app.apkSizeBytes > 0 &&
+    app.apkSizeBytes <= 256 * 1024 * 1024 &&
+    /^[a-f0-9]{64}$/.test(app.sha256 || '') &&
+    app.downloadUrl === STREAM_PUBLIC_DOWNLOAD ? metadata : null;
+}
