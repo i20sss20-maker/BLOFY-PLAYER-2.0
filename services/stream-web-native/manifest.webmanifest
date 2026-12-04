@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "BLOFY STREAM",
+  "short_name": "BLOFY STREAM",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#06161d",
+  "theme_color": "#06161d",
+  "icons": [
+    {
+      "src": "/assets/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
