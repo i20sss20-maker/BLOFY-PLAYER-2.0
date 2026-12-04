@@ -19,7 +19,7 @@ const types={".js":"text/javascript; charset=utf-8",".webmanifest":"application/
 const security={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"};
 export function permittedApi(method,p){
  if(method==="GET"&&["/api/session","/api/login-modes","/api/page","/api/catalog","/api/commentary","/vendor/hls.min.js"].includes(p))return true;
- if(method==="POST"&&["/api/redeem","/api/direct-login","/api/logout","/api/ai/translate","/api/ai/interpret"].includes(p))return true;
+ if(method==="POST"&&["/api/redeem","/api/direct-login","/api/connect/redeem","/api/logout","/api/ai/translate","/api/ai/interpret"].includes(p))return true;
  if(["GET","HEAD"].includes(method)&&/^\/api\/media\/(live|movie|series)\/[1-9][0-9]{0,14}\.(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(p))return true;
  if(method==="GET"&&/^\/api\/commentary\/anis-[a-z0-9-]{1,54}$/.test(p))return true;
  if(["GET","HEAD"].includes(method)&&/^\/api\/download\/(movie|series)\/[1-9][0-9]{0,14}\.(mp4|mkv|avi|mov|ts)$/.test(p))return true;
@@ -98,8 +98,8 @@ async function accountBody(req,maxBytes=4096){
  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>maxBytes)throw Error("body_too_large");chunks.push(chunk);}
  const value=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}");if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid_body");return value;
 }
-export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||"",activationOrigin=process.env.BLOFY_NATIVE_ACTIVATION_ORIGIN||"",sessionKey=process.env.VIDAA_SESSION_KEY||"",providerOrigins=process.env.BLOFY_NATIVE_PROVIDER_ORIGINS||"",mediaOrigin=process.env.BLOFY_NATIVE_MEDIA_ORIGIN||"",mediaSecret=process.env.VIDAA_COMPAT_KEY||"",downloadsEnabled=process.env.BLOFY_WEB_VOD_DOWNLOAD_ENABLED==="1",aiOrigin=process.env.BLOFY_NATIVE_AI_ORIGIN||""}={}){
- const origin=apiOrigin(upstream),activationBase=apiOrigin(activationOrigin),activation=createActivationAdapter({origin:activationBase,key:sessionKey,origins:providerOrigins});
+export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",accountKey=process.env.BLOFY_NATIVE_ACCOUNT_KEY||"",publicOrigin=process.env.BLOFY_NATIVE_PUBLIC_ORIGIN||"",offlineKey=process.env.BLOFY_NATIVE_OFFLINE_PRIVATE_KEY||"",activationOrigin=process.env.BLOFY_NATIVE_ACTIVATION_ORIGIN||"",sessionKey=process.env.VIDAA_SESSION_KEY||"",providerOrigins=process.env.BLOFY_NATIVE_PROVIDER_ORIGINS||"",mediaOrigin=process.env.BLOFY_NATIVE_MEDIA_ORIGIN||"",mediaSecret=process.env.VIDAA_COMPAT_KEY||"",downloadsEnabled=process.env.BLOFY_WEB_VOD_DOWNLOAD_ENABLED==="1",aiOrigin=process.env.BLOFY_NATIVE_AI_ORIGIN||"",connectEnabled=process.env.BLOFY_NATIVE_CONNECT_ENABLED==="1"}={}){
+ const origin=apiOrigin(upstream),activationBase=apiOrigin(activationOrigin),activation=createActivationAdapter({origin:activationBase,key:sessionKey,origins:providerOrigins,connectEnabled});
  const mediaBase=apiOrigin(mediaOrigin);if(mediaBase&&!/^[a-f0-9]{64}$/i.test(mediaSecret))throw Error("Media worker key required");
  const activeDownloads=new Set();
  const auxiliary=activation?createAuxiliaryAdapter({activationOrigin:activationBase,aiOrigin:apiOrigin(aiOrigin),tokenFromCookie:activation.tokenFromCookie}):null;
@@ -113,7 +113,7 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
  const offline=(origin||activation)?createOfflineIssuer(offlineKey):null;
  return http.createServer(async(req,res)=>{
   let u;try{u=new URL(req.url,"http://localhost");}catch{return json(res,400,"invalid_url");}
-  if(activation&&["/api/session","/api/login-modes","/api/redeem","/api/direct-login","/api/logout"].includes(u.pathname)){
+  if(activation&&["/api/session","/api/login-modes","/api/redeem","/api/direct-login","/api/connect/redeem","/api/logout"].includes(u.pathname)){
    if(u.search||!permittedApi(req.method,u.pathname))return json(res,405,"method_not_allowed");
    if(req.method==="POST"&&((req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin")||!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]||"")||(publicOrigin&&req.headers.origin!==publicOrigin)))return json(res,403,"invalid_origin");
    try{const result=await activation.handle({path:u.pathname,method:req.method,headers:req.headers,body:req.method==="POST"?await accountBody(req):{}});const cookies=result.cookie?[result.cookie]:[];if(u.pathname==="/api/logout"&&result.status===200&&accounts)cookies.push(clearVaultCookie());res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store",...(cookies.length?{"Set-Cookie":cookies}:{})});return res.end(JSON.stringify(result.body));}catch{return json(res,400,"invalid_request");}
