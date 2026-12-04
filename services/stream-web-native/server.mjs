@@ -194,7 +194,7 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
   }
   if(u.pathname==="/healthz"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true,apiConfigured:!!origin}));}
   const p=u.pathname==="/"?"/index.html":u.pathname;
-  if(!/^\/(?:index\.html|sw\.js|manifest\.webmanifest|src\/[a-z-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
+  if(!/^\/(?:index\.html|sw\.js|manifest\.webmanifest|src\/[a-z0-9-]+\.(?:css|mjs)|assets\/[a-z-]+\.svg|assets\/fonts\/[a-zA-Z0-9.-]+\.(?:ttf|txt))$/.test(p))return json(res,404,"not_found");
   const file=path.join(root,p);try{const info=await stat(file);if(!info.isFile())return json(res,404,"not_found");res.writeHead(200,{...security,"Content-Type":types[path.extname(file)]||"application/octet-stream","Content-Length":info.size,"Cache-Control":"no-cache"});if(req.method==="HEAD")return res.end();pipeline(createReadStream(file),res,()=>{});}catch{if(!res.headersSent)json(res,404,"not_found");else res.destroy();}
  });
 }
