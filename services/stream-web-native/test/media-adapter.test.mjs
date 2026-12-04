@@ -21,7 +21,10 @@ test("manifest only includes relative segments belonging to the exact session",(
 test("download validates exact length and rejects partial, compressed and HTML responses",()=>{
  const h={"content-length":"3","content-type":"video/mp4"};
  assert.equal(verifiedDownloadHeaders(200,h),3);
- assert.equal(verifiedDownloadHeaders(206,h),null);assert.equal(verifiedDownloadHeaders(200,{...h,"content-type":"text/html"}),null);
+ assert.equal(verifiedDownloadHeaders(206,h),null);
+ assert.equal(verifiedDownloadHeaders(206,{...h,"content-range":"bytes 0-2/3"},{allowFullRange:true}),3);
+ assert.equal(verifiedDownloadHeaders(206,{...h,"content-range":"bytes 1-3/4"},{allowFullRange:true}),null);
+ assert.equal(verifiedDownloadHeaders(206,{...h,"content-range":"bytes 0-2/4"},{allowFullRange:true}),null);assert.equal(verifiedDownloadHeaders(200,{...h,"content-type":"text/html"}),null);
  assert.equal(verifiedDownloadHeaders(200,{...h,"content-encoding":"gzip"}),null);
 });
 const listen=s=>new Promise(resolve=>s.listen(0,"127.0.0.1",()=>resolve("http://127.0.0.1:"+s.address().port)));
@@ -32,7 +35,10 @@ test("independent private media and download routing do not require legacy web A
   assert.equal(req.headers.authorization,"Bearer "+token);assert.equal(req.headers.cookie,undefined);
   if(req.url==="/api/v1/stream/app/session"){res.setHeader("Content-Type","application/json");res.end(JSON.stringify({active:true,expiresAt:Date.now()+60000}));}
   else if(req.url==="/api/v1/stream/media/movie/123.mp4"){assert.equal(req.headers.range,undefined);res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":3});res.end("abc");}
-  else{res.statusCode=404;res.end();}
+  else if(req.url==="/api/v1/stream/media/series/456.mp4"){
+   if(req.headers.range==="bytes=0-"){res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/3","Content-Length":3});res.end("xyz");}
+   else {res.writeHead(200,{"Content-Type":"video/mp4"});res.write("x");res.end("yz");}
+  }else{res.statusCode=404;res.end();}
  });
  const worker=http.createServer((req,res)=>{
   assert.equal(req.headers.authorization,"Bearer "+token);assert.equal(req.headers["x-compat-secret"],secret);assert.equal(req.headers.cookie,undefined);
@@ -47,5 +53,6 @@ test("independent private media and download routing do not require legacy web A
   const seg=await fetch(base+live+"seg-000001.ts",{headers:{cookie}});assert.equal(seg.status,200);assert.equal(await seg.text(),"fixture");
   assert.equal((await fetch(base+live+"stop",{method:"POST",headers:{cookie}})).status,200);
   const dl=await fetch(base+"/api/download/movie/123.mp4",{headers:{cookie,Range:"bytes=1-2"}});assert.equal(dl.status,200);assert.match(dl.headers.get("content-disposition"),/attachment/);assert.equal(await dl.text(),"abc");
+  const ranged=await fetch(base+"/api/download/series/456.mp4",{headers:{cookie}});assert.equal(ranged.status,200);assert.equal(ranged.headers.get("content-length"),"3");assert.equal(await ranged.text(),"xyz");
  }finally{await close(server);await close(upstream);await close(worker);}
 });
