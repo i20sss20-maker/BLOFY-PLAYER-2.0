@@ -1,7 +1,8 @@
 // Run only against the disposable PostgreSQL service in the dedicated QA job.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {Pool} from 'pg';
+import pg from 'pg';
+const {Pool}=pg;
 import {publishCatalogSnapshot,searchCatalogIndex} from './postgres-catalog-index.mjs';
 const url=process.env.BLOFY_QA_POSTGRES_URL;
 if(process.env.BLOFY_QA_DISPOSABLE_DB!=='1'||!url)throw Error('disposable_qa_database_required');
