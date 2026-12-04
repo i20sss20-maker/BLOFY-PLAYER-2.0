@@ -223,6 +223,11 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  video.controls=!isLive;video.autoplay=true;video.playsInline=true;video.tabIndex=0;video.setAttribute("aria-label",item.title);
  const retry=button("إعادة الاتصال",()=>play(item,{panel:current.panel&&!current.panel.hidden,rows,budget:new RecoveryBudget(),compatible,offline}));
  bar.append(button("رجوع",closePlayer),node("strong","",item.title),retry);
+ const playToggle=button("تشغيل",()=>{if(video.paused){void video.play().catch(()=>{status.textContent="تعذر بدء التشغيل؛ أعد المحاولة";});}else video.pause();});
+ playToggle.setAttribute("aria-label","تشغيل أو إيقاف مؤقت");
+ video.addEventListener("playing",()=>{playToggle.textContent="إيقاف مؤقت";});
+ video.addEventListener("pause",()=>{playToggle.textContent="تشغيل";});
+ bar.append(playToggle);
  let vodPath=null;if(!isLive&&!offline){try{vodPath=compatibleVodPath({...item,sid:deviceSession()});}catch{}if(vodPath&&!compatible)bar.append(button("HLS متوافق",()=>play(item,{compatible:true})));}
  if(isLive){bar.append(button("مباشر",()=>{moveToLive(current,true);void video.play().catch(()=>{});}),button("قائمة القنوات",()=>current.togglePanel?.()));}
  if(!isLive)bar.append(button("الصوت",()=>showTracks(current,"audio")),button("الترجمات",()=>showTracks(current,"subtitle")));
@@ -243,7 +248,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  video.addEventListener("loadedmetadata",()=>{if(isLive||resumeApplied||!prefs?.autoResume||!saved?.position)return;resumeApplied=true;if(Number.isFinite(video.duration)&&saved.position<video.duration-10)try{video.currentTime=saved.position;}catch{}});
  const fail=text=>{if(alive()){current.terminal=true;current.commentary?.stop();try{current.hls?.stopLoad();}catch{}clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
  if(!released&&!offline){fail("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية.");return;}
- const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal)status.textContent="اضغط تشغيل للمتابعة";});};
+ const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal)status.textContent="اضغط تشغيل للمتابعة";playToggle.focus();});};
  video.addEventListener("playing",()=>{if(!alive()||current.terminal)return;current.ready=true;status.textContent="";if(isLive)current.saveProgress();});
  video.addEventListener("error",()=>{if(alive()&&!current.terminal)status.textContent="تعذر تشغيل الوسائط • رمز "+(video.error?.code||"غير معروف")+(!isLive&&vodPath&&!compatible?" — جرّب HLS متوافق":"");});
  const recover=(type,httpStatus=0)=>{
