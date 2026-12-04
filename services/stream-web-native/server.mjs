@@ -36,12 +36,13 @@ function apiOrigin(value){
  return u;
 }
 function json(res,status,error){res.writeHead(status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({ok:false,error}));}
-function proxy(req,res,u,origin,accountsEnabled=false){
+function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
  if(!origin)return json(res,503,"native_api_not_configured");
  if(req.method==="POST"&&(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin"))return json(res,403,"cross_origin_request");
- const target=new URL(u.pathname+u.search,origin);
+ const target=new URL(directMedia?directMedia.path:u.pathname+u.search,origin);
  const headers={};
  for(const k of ["accept","content-type","content-length","cookie","range","if-range","origin","referer","sec-fetch-site","sec-fetch-mode","sec-fetch-dest"])if(req.headers[k]!==undefined)headers[k]=req.headers[k];
+ if(directMedia){delete headers.cookie;delete headers.origin;delete headers.referer;headers.authorization="Bearer "+directMedia.token;}
  headers["accept-encoding"]="identity";
  const client=origin.protocol==="https:"?https:http;
  const upstream=client.request(target,{method:req.method,headers},r=>{
@@ -54,6 +55,7 @@ function proxy(req,res,u,origin,accountsEnabled=false){
    }
    const out={...security,"Cache-Control":"no-store"};
    for(const k of ["content-type","content-length","content-range","accept-ranges","content-encoding","content-disposition","retry-after","set-cookie","x-blofy-video-mode","x-blofy-source-resolution","x-blofy-live-status"])if(r.headers[k]!==undefined)out[k]=r.headers[k];
+   if(directMedia)delete out["set-cookie"];
    if(accountsEnabled&&u.pathname==="/api/logout"&&r.statusCode>=200&&r.statusCode<300)out["set-cookie"]=[...(Array.isArray(out["set-cookie"])?out["set-cookie"]:out["set-cookie"]?[out["set-cookie"]]:[]),clearVaultCookie()];
    res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
  });
@@ -88,6 +90,11 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
    const controller=new AbortController();res.on("close",()=>{if(!res.writableEnded)controller.abort();});
    const result=await catalog({url:u,headers:req.headers,signal:controller.signal});if(res.destroyed)return;
    res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify(result.body));
+  }
+  if(activation&&/^\/api\/media\/(movie|series)\/[1-9][0-9]{0,14}\.(mp4|mkv|avi|mov|ts|webm)$/i.test(u.pathname)){
+   if(u.search||!["GET","HEAD"].includes(req.method))return json(res,405,"method_not_allowed");
+   const token=activation.tokenFromCookie(req.headers.cookie);if(!token)return json(res,401,"activation_required");
+   return proxy(req,res,u,activationBase,false,{token,path:u.pathname.replace("/api/media/","/api/v1/stream/media/")});
   }
   if(u.pathname==="/offline-key.json"&&req.method==="GET"&&!u.search){
    res.writeHead(200,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});
