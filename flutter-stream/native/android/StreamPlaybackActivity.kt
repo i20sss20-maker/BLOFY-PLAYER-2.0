@@ -1,6 +1,11 @@
 package tv.blofy.player.v2.stream
 
 import android.app.Activity
+import android.content.Intent
+import android.widget.Button
+import android.widget.LinearLayout
+import androidx.media3.common.C
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +26,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-internal class StreamPlaybackRequest(val url: String, val token: String, val live: Boolean)
+internal class StreamPlaybackRequest(val url: String, val token: String, val live: Boolean, val initialPositionMs: Long)
 internal object PendingPlayback {
     private var pending: StreamPlaybackRequest? = null
     @Synchronized fun set(value: StreamPlaybackRequest): Boolean {
@@ -39,6 +44,10 @@ class StreamPlaybackActivity : Activity() {
     private lateinit var view: PlayerView
     private var resumeMs = 0L
     private var retries = 0
+    private var lastPosition = -1L
+    private var lastDuration = -1L
+    private var completed = false
+    private var hadReady = false
     private val handler = Handler(Looper.getMainLooper())
     private var readySince = 0L
     private var liveRecoveries = 0
@@ -73,9 +82,28 @@ class StreamPlaybackActivity : Activity() {
         super.onCreate(savedInstanceState)
         request = PendingPlayback.take()
         if (request == null) { finish(); return }
+        resumeMs = request?.initialPositionMs ?: 0L
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        view = PlayerView(this).apply { useController = true }
-        setContentView(view)
+        view = PlayerView(this).apply { useController = true; setShowSubtitleButton(true) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+        val bar = LinearLayout(this)
+        fun addTrackButton(label: String, type: Int) {
+            bar.addView(Button(this).apply {
+                text = label
+                setOnClickListener {
+                    player?.let { p ->
+                        if (p.currentTracks.groups.any { it.type == type }) {
+                            TrackSelectionDialogBuilder(this@StreamPlaybackActivity,label,p,type).build().show()
+                        } else Toast.makeText(this@StreamPlaybackActivity,"لا توجد مسارات متاحة",Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },LinearLayout.LayoutParams(0,-2,1f))
+        }
+        addTrackButton("الصوت / المعلق",C.TRACK_TYPE_AUDIO)
+        addTrackButton("الترجمة",C.TRACK_TYPE_TEXT)
+        root.addView(bar)
+        setContentView(root)
     }
     private fun trusted(url: HttpUrl): Boolean =
         url.isHttps && url.host == "blofyplayer.com" && url.port == 443 &&
@@ -115,7 +143,12 @@ class StreamPlaybackActivity : Activity() {
         view.requestFocus()
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (player !== p || !item.live) return
+                if (player !== p) return
+                if (state == Player.STATE_READY) hadReady=true
+                if (!item.live) {
+                    if (state == Player.STATE_ENDED) completed=true
+                    return
+                }
                 if (state == Player.STATE_READY) {
                     readySince = SystemClock.elapsedRealtime()
                 } else if (state == Player.STATE_ENDED && p.playWhenReady) {
@@ -155,7 +188,20 @@ class StreamPlaybackActivity : Activity() {
         p.prepare()
         p.playWhenReady = true
     }
+    private fun captureProgress() {
+        val p=player ?: return
+        if (request?.live != false || !hadReady) return
+        lastPosition=p.currentPosition.coerceAtLeast(0L)
+        lastDuration=p.duration.takeIf { it > 0L } ?: -1L
+    }
+    override fun finish() {
+        captureProgress()
+        setResult(RESULT_OK,Intent().putExtra("positionMs",lastPosition)
+            .putExtra("durationMs",lastDuration).putExtra("completed",completed))
+        super.finish()
+    }
     override fun onStop() {
+        captureProgress()
         handler.removeCallbacksAndMessages(null)
         pendingRecovery=false
         player?.let {

@@ -34,6 +34,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   String vodChoice = 'auto';
   String? categoryId;
   bool favoritesOnly = false;
+  bool historyOnly = false;
   int offset = 0;
   List<Map<String,Object?>> categories = [];
   @override
@@ -76,7 +77,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       final currentCategory = categoryId;
       final groups = await widget.store.categories(id,currentKind);
       final nextOffset = append ? offset + 100 : 0;
-      final result = favoritesOnly ? await widget.store.favorites(id,currentKind) :
+      final result = historyOnly ? await widget.store.history(id,currentKind) : favoritesOnly ? await widget.store.favorites(id,currentKind) :
         q.isEmpty ? await widget.store.browse(id,currentKind,
         offset:nextOffset,categoryId:currentCategory) :
         await widget.store.search(id,q,kind:currentKind,categoryId:currentCategory);
@@ -137,7 +138,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       if (!mounted) return;
     }
-    await SecureMedia3(widget.identity).open(account:account,id:id,kind:kind,extension:extension);
+    final key = kind=='series' ? 'episode' : kind;
+    final resume = kind=='live' ? 0 : await widget.store.progress(account,key,id);
+    final result = await SecureMedia3(widget.identity).open(account:account,id:id,kind:kind,
+      extension:extension,resumeMs:resume);
+    final position = result['positionMs'];
+    if (kind!='live' && position is int && position>=0 && await widget.identity.account()==account) {
+      await widget.store.saveProgress(account,key,id,result['completed']==true?0:position);
+    }
+    if(mounted) await load();
   }
   Future<void> openItem(Map<String,Object?> row) async {
     final id = account;
@@ -191,9 +200,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Wrap(spacing:8,children:[
               for(final k in CatalogKind.values)
                 ChoiceChip(label:Text(switch(k){CatalogKind.live=>'القنوات',CatalogKind.movie=>'الأفلام',CatalogKind.series=>'المسلسلات'}),
-                  selected:kind==k,onSelected:(_) {setState((){kind=k;categoryId=null;}); load();}),
+                  selected:kind==k,onSelected:(_) {setState((){kind=k;categoryId=null;historyOnly=false;}); load();}),
               FilterChip(label:const Text('المفضلة'),selected:favoritesOnly,
-                onSelected:(v){setState(()=>favoritesOnly=v);load();}),
+                onSelected:(v){setState((){favoritesOnly=v;historyOnly=false;});load();}),
+              if(kind==CatalogKind.movie) FilterChip(label:const Text('المشاهدة السابقة'),
+                selected:historyOnly,onSelected:(v){setState((){historyOnly=v;favoritesOnly=false;});load();}),
               FilledButton(onPressed:busy?null:refresh,child:const Text('تحديث المحتوى')),
             ]),
             DropdownButton<String>(value:categories.any((c)=>c['id']==categoryId)?categoryId:null,
@@ -224,7 +235,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     if(mounted && account==owner)await load();
                   }),
                 onTap:()=>openItem(rows[i])))),
-            if(!favoritesOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
+            if(!favoritesOnly && !historyOnly && search.text.isEmpty && rows.isNotEmpty && rows.length % 100 == 0)
               TextButton(onPressed:()=>load(append:true),child:const Text('عرض المزيد')),
           ]))),
     );

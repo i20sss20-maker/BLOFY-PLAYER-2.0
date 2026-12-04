@@ -7,8 +7,8 @@ class SecureMedia3 {
   final StreamIdentity identity;
   SecureMedia3(this.identity);
 
-  Future<void> open({required String account, required String id,
-      required String kind, required String extension}) async {
+  Future<Map<String,dynamic>> open({required String account, required String id,
+      required String kind, required String extension, int resumeMs=0}) async {
     final token = await identity.token();
     if (token == null || await identity.account() != account) {
       throw StateError('Subscription changed');
@@ -18,8 +18,8 @@ class SecureMedia3 {
         !RegExp(r'^[a-zA-Z0-9]{1,8}$').hasMatch(extension)) {
       throw const FormatException('Invalid media type');
     }
-    await _channel.invokeMethod<void>('open', {
-      'id': id, 'kind': kind, 'extension': extension, 'token': token,
-    });
+    return await _channel.invokeMapMethod<String,dynamic>('open', {
+      'id': id, 'kind': kind, 'extension': extension, 'token': token, 'resumeMs':resumeMs,
+    }) ?? const {};
   }
 }

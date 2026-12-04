@@ -6,11 +6,23 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var mediaResult: MethodChannel.Result? = null
+    private val mediaRequestCode = 5702
     private var vlcResult: MethodChannel.Result? = null
     private val vlcRequestCode = 5701
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == mediaRequestCode) {
+            val result = mediaResult
+            mediaResult = null
+            PendingPlayback.take()
+            result?.success(mapOf(
+                "positionMs" to (data?.getLongExtra("positionMs", -1L) ?: -1L),
+                "durationMs" to (data?.getLongExtra("durationMs", -1L) ?: -1L),
+                "completed" to (data?.getBooleanExtra("completed", false) ?: false)
+            ))
+        }
         if (requestCode == vlcRequestCode) {
             val result = vlcResult
             vlcResult = null
@@ -56,16 +68,17 @@ class MainActivity : FlutterActivity() {
                 }
                 val request = StreamPlaybackRequest(
                     "https://blofyplayer.com/api/v1/stream/media/$kind/$id.$ext",
-                    token, kind == "live")
-                if (!PendingPlayback.set(request)) {
+                    token, kind == "live", (call.argument<Number>("resumeMs")?.toLong() ?: 0L).coerceAtLeast(0L))
+                if (mediaResult != null || vlcResult != null || !PendingPlayback.set(request)) {
                     result.error("busy", "Playback already opening", null)
                     return@setMethodCallHandler
                 }
                 try {
-                    startActivity(Intent(this, StreamPlaybackActivity::class.java))
-                    result.success(null)
+                    mediaResult = result
+                    startActivityForResult(Intent(this, StreamPlaybackActivity::class.java), mediaRequestCode)
                 } catch (_: Exception) {
                     PendingPlayback.take()
+                    mediaResult = null
                     result.error("open_failed", "Unable to open playback", null)
                 }
             }

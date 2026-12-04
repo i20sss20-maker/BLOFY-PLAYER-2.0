@@ -10,6 +10,7 @@ class CatalogStore {
     await db.execute('CREATE TABLE categories (account TEXT, generation TEXT, kind TEXT, id TEXT, name TEXT, PRIMARY KEY(account,generation,kind,id))');
     await db.execute('CREATE TABLE items (account TEXT, generation TEXT, kind TEXT, id TEXT, name TEXT, normalized TEXT, categoryId TEXT, icon TEXT, extension TEXT, PRIMARY KEY(account,generation,kind,id))');
     await db.execute('CREATE INDEX items_scope ON items(account,generation,kind,categoryId)');
+    await upgrade(db,0,version);
     // User data belongs to stable IDs, not a replaceable snapshot.
     await db.execute('CREATE TABLE user_state (account TEXT, kind TEXT, id TEXT, favorite INTEGER DEFAULT 0, positionMs INTEGER DEFAULT 0, PRIMARY KEY(account,kind,id))');
   }
@@ -63,6 +64,25 @@ class CatalogStore {
         whereArgs: [account,generation]);
     }
   });
+
+  static Future<void> upgrade(Database db,int oldVersion,int newVersion) async {
+    if (oldVersion<2) {
+      await db.execute('CREATE TABLE IF NOT EXISTS progress (account TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, positionMs INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(account,kind,id))');
+    }
+  }
+  Future<int> progress(String account,String kind,String id) async {
+    final rows=await db.query('progress',columns:['positionMs'],where:'account=? AND kind=? AND id=?',whereArgs:[account,kind,id]);
+    return rows.isEmpty ? 0 : rows.first['positionMs'] as int;
+  }
+  Future<void> saveProgress(String account,String kind,String id,int position) async {
+    if (position<0) return;
+    await db.insert('progress',{'account':account,'kind':kind,'id':id,
+      'positionMs':position,'updatedAt':DateTime.now().millisecondsSinceEpoch},
+      conflictAlgorithm:ConflictAlgorithm.replace);
+  }
+  Future<List<Map<String,Object?>>> history(String account,CatalogKind kind) =>
+    db.rawQuery('SELECT i.*,COALESCE(u.favorite,0) AS favorite,p.positionMs FROM progress p JOIN snapshots s ON s.account=p.account JOIN items i ON i.account=p.account AND i.generation=s.generation AND i.kind=p.kind AND i.id=p.id LEFT JOIN user_state u ON u.account=i.account AND u.kind=i.kind AND u.id=i.id WHERE p.account=? AND p.kind=? ORDER BY p.updatedAt DESC LIMIT 300',
+      [account,kind.name]);
 
   Future<void> toggleFavorite(String account,String kind,String id) => db.transaction((tx) async {
     final key = [account,kind,id];
