@@ -97,7 +97,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
      */
     private fun buildPremiumScreen() {
         val config = resources.configuration
-        val tv = DeviceClass.isTv(this)
+        val isTv = DeviceClass.isTv(this)
         val compact = config.screenHeightDp < 650
         val narrow = config.screenWidthDp < 510
         val gap = if (compact) 5 else 8
@@ -287,7 +287,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         }
         setContentView(scroll)
         showMode("code")
-        if(tv) modeButtons.first().requestFocus() else container.requestFocus()
+        if(isTv) modeButtons.first().requestFocus() else container.requestFocus()
     }
 
     private fun returnToCurrent() {
@@ -317,7 +317,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                             startActivity(Intent(this@CodeOnlyLoginActivity,ExternalStreamConnectActivity::class.java)
                                 .putExtra(ExternalStreamConnectActivity.EXTRA_ENTRY_MODE,"saved"))
                         } else if(hasCode && index==0) restoreSession()
-                        else providers.getOrNull(index-if(hasCode) 1 else 0)?.let {
+                        else providers.getOrNull(index - (if(hasCode) 1 else 0))?.let {
                             startActivity(Intent(this@CodeOnlyLoginActivity,CatalogLoadingActivity::class.java)
                                 .putExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID,it.id))
                             finish()
