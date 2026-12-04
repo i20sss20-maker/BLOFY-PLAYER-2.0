@@ -36,10 +36,11 @@ export function safeManifest(text,route){
  }
  return out.join("\n");
 }
+export const MAX_DOWNLOAD_BYTES=32*1024**3;
 export function verifiedDownloadHeaders(status,headers,{allowFullRange=false}={}){
  const length=headers["content-length"],mime=String(headers["content-type"]||"").split(";")[0].trim().toLowerCase(),encoding=headers["content-encoding"];
  if(encoding&&encoding!=="identity"||!(mime.startsWith("video/")||mime==="application/octet-stream"))return null;
- const valid=value=>/^[1-9][0-9]{0,14}$/.test(value||"")&&Number(value)<=8*1024**3;
+ const valid=value=>/^[1-9][0-9]{0,14}$/.test(value||"")&&Number(value)<=MAX_DOWNLOAD_BYTES;
  if(status===200&&!headers["content-range"]&&valid(length))return Number(length);
  if(status!==206||!allowFullRange)return null;
  const m=/^bytes 0-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(String(headers["content-range"]||""));
