@@ -4,7 +4,7 @@ export class ApiError extends Error {
   constructor(status) { super("HTTP "+status); this.status=status; }
 }
 export async function request(path,{method="GET",body,signal}={}) {
-  if(!/^\/api\/[a-z0-9/_?&=.%+-]+$/i.test(path)) throw new Error("Invalid API path");
+  if(!/^\/api\/[a-z0-9/_?&=.%+*~-]+$/i.test(path)) throw new Error("Invalid API path");
   const response=await fetch(path,{method,credentials:"same-origin",cache:"no-store",
     redirect:"error",headers:{Accept:"application/json",...(body!==undefined?{"Content-Type":"application/json"}:{})},
     ...(body!==undefined?{body:JSON.stringify(body)}:{}),signal});
