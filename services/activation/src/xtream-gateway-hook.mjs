@@ -42,6 +42,7 @@ import { pipeline } from 'node:stream/promises';
 import pg from 'pg';
 import { validateBulkAccountRequest } from './xtream-bulk-policy.mjs';
 import { gatewayItemsPageQuery,gatewayOrderedItemsPageQuery,gatewayOrderCursor } from './xtream-gateway-query.mjs';
+import {parseNativeCatalogPage,nativeCatalogPage} from './xtream-native-catalog-page.mjs';
 import {queryXtreamCatalogPageNoParallel} from './xtream-catalog-low-memory-query.mjs';
 import {xtreamCatalogVersionForAccount} from './xtream-catalog-revision.mjs';
 import {inspectLinodeGatewayMapping} from './linode-gateway-mapping-qa.mjs';
@@ -2740,6 +2741,24 @@ async function handlePlayerApi(req, res, url) {
       after:url.searchParams.get('after')||'0'
     },{hiddenIds:hidden});
     return json(res,delta.ok?200:delta.status||409,delta);
+  }
+  // Opt-in first-party web paging. Existing Xtream/M3U routes stay unchanged.
+  if(action==='get_blofy_web_page'){
+    if(process.env.BLOFY_NATIVE_CATALOG_PAGE_ENABLED!=='1')return json(res,404,{ok:false,error:'native_page_disabled'});
+    if(!bearerAccount)return json(res,401,{ok:false,error:'activation_required'});
+    let request;try{request=parseNativeCatalogPage(url.searchParams)}catch{return json(res,400,{ok:false,error:'invalid_page'})}
+    const sourceId=account.source_id||null;
+    try{
+      await ensureCategoryMaps(request.kind,sourceId);
+      const filter=await categoryFilter(request.kind,request.category,sourceId);
+      const hidden=await distributorCatalog.hiddenIds(distributorScope,request.kind);
+      await ensureItemMaps(request.kind,sourceId);
+      const result=await nativeCatalogPage({request,sourceId,filter,hidden,query:page=>queryXtreamCatalogPageNoParallel(pool,page,{bounded:true}),format:formatGatewayItem,aborted:()=>res.destroyed||req.aborted});
+      if(!res.destroyed)return json(res,200,result);
+    }catch(error){
+      if(!res.destroyed)return json(res,[400,404].includes(error.status)?error.status:503,{ok:false,error:'native_catalog_unavailable'});
+    }
+    return;
   }
   if (action === 'get_live_categories') return json(res, 200, await gatewayCategories('live',account.source_id||null));
   if (action === 'get_vod_categories') return json(res, 200, await gatewayCategories('movie',account.source_id||null));
