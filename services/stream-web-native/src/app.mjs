@@ -7,7 +7,7 @@ const kinds=["live","movie","series"];
 let section="home",main=null,screenController=null,player=null,session=null;
 function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 function logo(){const image=node("img","brand-logo");image.src="./assets/logo.svg";image.alt="BLOFY STREAM";return image;}
-function icon(key){const e=node("span","native-icon");e.style.setProperty("--icon",`url(./assets/${key}.svg)`);e.setAttribute("aria-hidden","true");return e;}
+function icon(key){const e=node("span","native-icon");e.style.setProperty("--icon",`url("${new URL("../assets/"+key+".svg",import.meta.url).href}")`);e.setAttribute("aria-hidden","true");return e;}
 function button(label,fn,cls="action"){const b=node("button",cls,label);b.type="button";b.addEventListener("click",fn);return b;}
 function field(label,opts={}){const i=node("input","field");i.placeholder=label;i.setAttribute("aria-label",label);Object.assign(i,opts);return i;}
 function note(text="",error=false){return node("p","status"+(error?" error":""),text);}
