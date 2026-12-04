@@ -234,11 +234,14 @@ async function home(view,signal){
  copy.append(node("div","kicker","BLOFY STREAM"),node("h2","",tr("كل المحتوى في مكان واحد")),node("p","",tr("الأفلام والمسلسلات والقنوات المباشرة")));
  const actions=node("div","actions");actions.append(button(tr("شاهد الآن"),()=>navigate("live"),"action primary"),button(tr("استكشف الأفلام"),()=>navigate("movie")));copy.append(actions);view.append(hero);
  const prefs=localProfile?.preferences(),history=localProfile?.history()||[];
- if(prefs?.showContinue)shelf(view,tr("متابعة المشاهدة"),history.filter(x=>x.kind!=="live").slice(0,12).map(x=>({...x,resumeEntry:true})));
+ const resumeSlot=node("div","continue-slot");view.append(resumeSlot);
+ const resume=history.filter(x=>x.kind!=="live").slice(0,12).map(x=>({...x,resumeEntry:true}));
+ const renderResume=()=>{resumeSlot.replaceChildren();if(prefs?.showContinue)shelf(resumeSlot,tr("متابعة المشاهدة"),resume);};renderResume();
  const movieSlot=node("div"),seriesSlot=node("div"),extraSlot=node("div");view.append(movieSlot,seriesSlot,extraSlot);
  let featured=null;
  const fetchKind=async(kind,slot)=>{const loading=note(tr("جارٍ التحميل…"));slot.append(loading);try{const result=await api.page(kind,{limit:30},signal);if(signal.aborted)return [];const items=(result.items||[]).map(x=>normalizeItem(kind,x)).filter(Boolean).slice(0,22);slot.replaceChildren();shelf(slot,kind==="movie"?tr("أحدث الأفلام"):tr("أحدث المسلسلات"),items);if(!items.length)slot.append(note(tr("لا توجد نتائج")));if(items.length&&!featured){featured=items.find(x=>safeArtwork(x.poster))||items[0];hero.prepend(artwork(featured,"hero-art"));copy.querySelector("h2").textContent=featured.title;actions.firstChild.replaceWith(button(tr("شاهد الآن"),()=>openItem(featured),"action primary"));}return items;}catch(e){if(signal.aborted)return [];if(e.status===401){login(tr("انتهت جلسة الاشتراك"));return [];}slot.replaceChildren(note(message(e),true),button(tr("إعادة المحاولة"),()=>navigate("home")));return [];}};
  const [movies,series,categories]=await Promise.all([fetchKind("movie",movieSlot),fetchKind("series",seriesSlot),api.categories("movie",signal).catch(()=>[])]);if(signal.aborted)return;
+ for(const row of resume){const found=movies.find(x=>row.kind==="movie"&&x.id===row.id);if(found){row.poster=found.poster;row.artwork=found.artwork;}}renderResume();
  const rows=nativeHomeRows(movies,series,Array.isArray(categories)?categories:[],history);
  shelf(extraSlot,tr("لك خصيصًا"),rows.recommended);shelf(extraSlot,tr("أفلام الأكشن"),rows.action);shelf(extraSlot,tr("أفلام الكوميديا"),rows.comedy);shelf(extraSlot,tr("أفلام الدراما"),rows.drama);
  if(prefs?.showRecent)shelf(extraSlot,tr("آخر القنوات"),history.filter(x=>x.kind==="live").slice(0,12));
@@ -386,7 +389,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  if(previewHost&&!previewHost.isConnected)return;
  const root=node("div","player"+(previewHost?" embedded-preview":"")),video=node("video"),status=note(tr("جارٍ بدء التشغيل…")),bar=node("div","player-bar");
  const isLive=item.kind==="live";
- const current={root,video,item,previous,hls:null,stop:null,controller:new AbortController(),profile:session.profileKey,budget,watchdog:null,objectUrl:null,offline,previewHost,retryTimer:null,terminal:false,ready:false};player=current;
+ const current={root,video,item,previous,hls:null,stop:null,controller:new AbortController(),profile:session.profileKey,budget,errorDetail:budget.lastDetail||"",watchdog:null,objectUrl:null,offline,previewHost,retryTimer:null,terminal:false,ready:false};player=current;
  video.controls=!isLive;video.autoplay=true;video.playsInline=true;video.tabIndex=0;video.setAttribute("aria-label",item.title);
  const retry=button(tr("إعادة الاتصال"),()=>play(item,{panel:current.panel&&!current.panel.hidden,rows,budget:new RecoveryBudget(),compatible,offline,previewHost}));
  bar.append(button(tr("رجوع"),closePlayer),node("strong","",item.title),retry);
@@ -420,9 +423,10 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  if(!released&&!offline){fail(tr("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية."));return;}
  const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal){status.textContent=tr("اضغط تشغيل للمتابعة");if(!previewHost)playToggle.focus();}});};
  video.addEventListener("playing",()=>{if(!alive()||current.terminal)return;current.ready=true;status.textContent="";if(isLive)current.saveProgress();});
- video.addEventListener("error",()=>{if(!alive()||current.terminal)return;if(isLive&&recover){recover("media");return;}if(!offline&&!compatible&&vodPath&&[3,4].includes(video.error?.code)){void play(item,{compatible:true,budget:current.budget});return;}status.textContent=tr("تعذر تشغيل الوسائط • رمز ")+(video.error?.code||tr("غير معروف"))+(!isLive&&vodPath&&!compatible?tr(" — جرّب HLS متوافق"):"");});
+ video.addEventListener("error",()=>{if(!alive()||current.terminal)return;if(isLive&&recover){current.errorDetail="media_code_"+(video.error?.code||0);recover("media");return;}if(!offline&&!compatible&&vodPath&&[3,4].includes(video.error?.code)){void play(item,{compatible:true,budget:current.budget});return;}status.textContent=tr("تعذر تشغيل الوسائط • رمز ")+(video.error?.code||tr("غير معروف"))+(!isLive&&vodPath&&!compatible?tr(" — جرّب HLS متوافق"):"");});
  recover=(type,httpStatus=0)=>{
   if(!alive()||current.terminal||current.retryTimer)return;
+  budget.lastDetail=current.errorDetail||type;
   if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail(tr("تعذر استعادة التشغيل")+(httpStatus?" • HTTP "+httpStatus:"")+(current.errorDetail?" • "+current.errorDetail:"")+tr(" — استخدم إعادة الاتصال"));return;}
   current.commentary?.stop();status.textContent=tr("انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…");
   current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
@@ -450,11 +454,11 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
    await attachHls("/api/hls/"+key+"/index.m3u8",true,"/api/hls/"+key+"/stop");
    if(!alive())return;let last=video.currentTime,lastAdvance=performance.now();
    current.watchdog=setInterval(()=>{
-    if(!alive()||document.hidden||video.paused||current.terminal){lastAdvance=performance.now();return;}
+    if(!alive()||document.hidden||(current.ready&&video.paused)||current.terminal){lastAdvance=performance.now();return;}
     const range=liveWindow(video),now=performance.now(),time=video.currentTime;
     if(time>last+.2){last=time;lastAdvance=now;}else if(time<last-1){last=time;lastAdvance=now;}
     if(range&&video.readyState>=2){moveToLive(current);try{video.playbackRate=liveRate({current:video.currentTime,end:range.end,bufferedAhead:bufferAhead(video),paused:video.paused});}catch{}}
-    if(current.ready&&now-lastAdvance>14000){lastAdvance=now;recover("stall");}else if(!current.ready&&now-lastAdvance>30000){fail(tr("تعذر بدء البث؛ استخدم إعادة الاتصال."));}
+    if(current.ready&&now-lastAdvance>14000){lastAdvance=now;recover("stall");}else if(!current.ready&&now-lastAdvance>30000){lastAdvance=now;current.errorDetail="startup_timeout";recover("stall");}
    },2000);
   }else if(compatible){
    if(!vodPath){fail(tr("مسار التوافق يحتاج مدة فيلم موثوقة وصيغة مدعومة."));return;}await attachHls(vodPath.manifest,false,vodPath.stop);
