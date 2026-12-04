@@ -31,12 +31,14 @@ export function cleanInterpretation(data){
  if(data?.ok!==true)throw Error("invalid_ai_response");
  return {ok:true,reply:clean(data.reply,550),title:clean(data.title,105),intent:clean(data.intent,30),genre:clean(data.genre,35),person:clean(data.person,90),suggestedTitles:[...new Set((Array.isArray(data.suggestedTitles)?data.suggestedTitles:[]).slice(0,12).map(x=>clean(x,105)).filter(x=>x.length>=3))]};
 }
-export function createAuxiliaryAdapter({activationOrigin,aiOrigin,tokenFromCookie,fetcher=fetch}){
+export function createAuxiliaryAdapter({activationOrigin,aiOrigin,tokenFromCookie,fetcher=fetch,onDiagnostic=()=>{}}){
  let active=0;
  return async function handle({url,headers,body,signal}){
   const token=tokenFromCookie(headers.cookie);if(!token)return {status:401,body:{ok:false,error:"activation_required"}};
   const commentary=url.pathname==="/api/commentary",translation=url.pathname==="/api/ai/translate";
-  const origin=commentary?activationOrigin:aiOrigin;if(!origin)return {status:503,body:{ok:false,error:"service_not_configured"}};
+  const area=commentary?"commentary":translation?"translation":"interpretation";
+  const report=(reason,status)=>{try{onDiagnostic(area,reason,status);}catch{}};
+  const origin=commentary?activationOrigin:aiOrigin;if(!origin){report("not_configured",503);return {status:503,body:{ok:false,error:"service_not_configured"}};}
   let endpoint,payload,channel;
   try{
    if(commentary){channel=url.searchParams.get("channel");if(!/^[1-9][0-9]{0,14}$/.test(channel||""))throw Error("invalid_channel");endpoint="/api/v1/stream/audio/catalog";}
@@ -47,11 +49,11 @@ export function createAuxiliaryAdapter({activationOrigin,aiOrigin,tokenFromCooki
   active++;
   try{
    const r=await fetcher(new URL(endpoint,origin),{method:commentary?"GET":"POST",headers:{Authorization:"Bearer "+token,Accept:"application/json",...(payload?{"Content-Type":"application/json"}:{})},...(payload?{body:JSON.stringify(payload)}:{}),redirect:"error",cache:"no-store",signal:AbortSignal.any([signal,AbortSignal.timeout(24000)])});
-   if(!r.ok){await r.body?.cancel();return {status:[401,403,429].includes(r.status)?r.status:503,body:{ok:false,error:"service_unavailable"}};}
+   if(!r.ok){report("upstream_http",r.status);await r.body?.cancel();return {status:[401,403,429].includes(r.status)?r.status:503,body:{ok:false,error:"service_unavailable"}};}
    const data=await boundedJson(r,commentary?262144:32768);
    if(commentary)return {status:200,body:commentaryCatalog(data,channel)};
    if(translation){const translatedOverview=clean(data.translatedOverview,5500);if(data.ok!==true||!/[\u0600-\u06ff]/.test(translatedOverview))throw Error("invalid_translation");return {status:200,body:{ok:true,translatedTitle:clean(data.translatedTitle,250),translatedOverview}};}
    return {status:200,body:cleanInterpretation(data)};
-  }catch{return {status:503,body:{ok:false,error:"service_unavailable"}};}finally{active--;}
+  }catch(error){if(!signal.aborted){const reason=error?.name==="TimeoutError"?"timeout":["invalid_translation","invalid_ai_response","response_too_large","missing_body"].includes(error?.message)?error.message:error instanceof SyntaxError?"invalid_json":"connection_or_response";report(reason,503);}return {status:503,body:{ok:false,error:"service_unavailable"}};}finally{active--;}
  };
 }
