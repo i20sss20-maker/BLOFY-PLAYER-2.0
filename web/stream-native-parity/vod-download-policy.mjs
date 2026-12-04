@@ -6,13 +6,16 @@ export function vodDownloadPath(kind,id,extension){
     !['mp4','mkv','avi','mov','ts'].includes(ext))return null;
  return '/api/download/'+type+'/'+number+'.'+ext;
 }
-export function downloadableResponse(status,contentType){
- // No Range was requested. A partial 206 response would create a corrupt file.
- if(status!==200)return false;
+export function downloadableResponse(status,contentType,contentRange=null,contentLength=null){
  const type=String(contentType||'').split(';')[0].trim().toLowerCase();
- return type==='application/octet-stream'||type==='video/mp4'||
-   type==='video/x-matroska'||type==='video/x-msvideo'||
-   type==='video/quicktime'||type==='video/mp2t';
+ if(!['application/octet-stream','video/mp4','video/x-matroska','video/matroska','video/x-msvideo','video/quicktime','video/mp2t'].includes(type))return false;
+ if(status===200)return contentRange===null;
+ if(status!==206)return false;
+ // A 206 is safe as a complete attachment ONLY if it covers every byte.
+ const m=/^bytes 0-([0-9]{1,15})\/([1-9][0-9]{0,14})$/.exec(String(contentRange||''));
+ if(!m||!/^[1-9][0-9]{0,14}$/.test(String(contentLength||'')))return false;
+ const last=Number(m[1]),total=Number(m[2]),length=Number(contentLength);
+ return Number.isSafeInteger(last)&&Number.isSafeInteger(total)&&Number.isSafeInteger(length)&&last===total-1&&length===total;
 }
 export function attachmentFilename(kind,id,ext){
  const path=vodDownloadPath(kind,id,ext);
