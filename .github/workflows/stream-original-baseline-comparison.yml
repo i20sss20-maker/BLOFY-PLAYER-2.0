@@ -1,0 +1,59 @@
+name: STREAM original baseline comparison
+on:
+  push:
+    branches: [fix/stream-original-ui-20261204]
+    paths: ['.github/workflows/stream-original-baseline-comparison.yml','tools/compare_stream_test_results.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select reference revision
+        if: matrix.source == 'baseline'
+        run: git checkout --detach bcb59fa2e20cac158315e56f3e7ef7f5d808fb89
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Run identical STREAM unit suite
+        id: tests
+        run: gradle --no-daemon --max-workers=2 :app:testStreamCodeDemoUnitTest
+      - name: Upload unfiltered test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-results-${{ matrix.source }}
+          path: app/build/test-results/testStreamCodeDemoUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7
+  compare:
+    if: always()
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: stream-results-baseline
+          path: evidence/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: stream-results-candidate
+          path: evidence/candidate
+      - name: Compare actual failing tests without suppressing existing failures
+        run: |
+          set -o pipefail
+          python3 tools/compare_stream_test_results.py evidence/baseline evidence/candidate | tee "$GITHUB_STEP_SUMMARY"
