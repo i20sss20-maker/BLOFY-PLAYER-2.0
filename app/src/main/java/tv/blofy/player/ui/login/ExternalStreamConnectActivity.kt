@@ -1,6 +1,10 @@
 package tv.blofy.player.ui.login
 
 import android.os.Bundle
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import androidx.core.os.ConfigurationCompat
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
@@ -40,6 +44,9 @@ import tv.blofy.player.ui.common.BlofyTvDesign
 /** Private QA entry point. Separate from the production BLOFY library and session. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class ExternalStreamConnectActivity : AppCompatActivity() {
+    companion object { const val EXTRA_ENTRY_MODE = "external_entry_mode" }
+    private val arabic: Boolean get() = ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar"
+    private fun localized(ar: String, en: String) = if (arabic) ar else en
     private lateinit var panel: LinearLayout
     private lateinit var status: TextView
     private lateinit var code: EditText
@@ -64,6 +71,15 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label; isAllCaps = false; isFocusable = true
+        textSize = 14f
+        typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity)
+        setTextColor(BlofyTvDesign.TextPrimary)
+        backgroundTintList = null
+        stateListAnimator = null
+        background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+        setOnFocusChangeListener { view, focused ->
+            view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+        }
         setOnClickListener { action() }
     }
 
@@ -71,18 +87,36 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.CODE_ONLY_LOGIN) { finish(); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF143E4C.toInt(), 0xFF0B2A36.toInt(), 0xFF071C26.toInt()))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+        }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16),dp(12),dp(16),dp(12))
-            setBackgroundColor(0xff0f1420.toInt())
+            isFocusableInTouchMode = true
+            descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
+            setPadding(dp(16),dp(10),dp(16),dp(10))
         }
-        setContentView(panel)
+        val width = resources.configuration.screenWidthDp
+        root.addView(panel, LinearLayout.LayoutParams(
+            if (width < 520) -1 else dp(minOf(900, width - 28)), -1))
+        setContentView(root)
         panel.addView(TextView(this).apply {
-            text = "BLOFY STREAM CONNECT"
-            textSize = 23f; setTextColor(BlofyTvDesign.TextPrimary)
+            text = "BLOFY STREAM"
+            textSize = 24f; setTextColor(Color.WHITE)
+            typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity, bold = true)
+            gravity = Gravity.CENTER
+            setPadding(0,0,0,dp(6))
         })
         status = TextView(this).apply {
-            text = "أدخل كود CONNECT"
+            text = localized("اختر طريقة إضافة اشتراكك", "Choose how to add a subscription")
+            gravity = Gravity.CENTER
+            typeface = BlofyTvDesign.preferredTypeface(this@ExternalStreamConnectActivity)
             setTextColor(BlofyTvDesign.TextPrimary); textSize = 15f
         }
         panel.addView(status)
@@ -92,26 +126,50 @@ class ExternalStreamConnectActivity : AppCompatActivity() {
             isSingleLine = true
             isSaveEnabled = false
             filters = arrayOf(android.text.InputFilter.LengthFilter(27))
+            setTextColor(BlofyTvDesign.TextPrimary)
+            setHintTextColor(0xFF8CB7BD.toInt())
+            setPadding(dp(12),0,dp(12),0)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(0xFF0A2633.toInt())
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), 0xFF376671.toInt())
+            }
         }
-        panel.addView(code)
-        pairButton = button("ربط الاشتراك الخارجي") { pair() }
-        panel.addView(pairButton)
-        directButton = button("Xtream Codes • Host / Username / Password") { directXtream() }
-        panel.addView(directButton)
-        m3uButton = button("M3U • إضافة رابط قائمة") { directM3u() }
-        panel.addView(m3uButton)
-        savedButton = button("الاشتراكات المحفوظة • تبديل الحساب") { chooseSaved() }
-        panel.addView(savedButton)
-        clearButton = button("حذف جميع الحسابات الخارجية من الجهاز") {
+        fun addControl(view: View, height: Int = 44) {
+            panel.addView(view, LinearLayout.LayoutParams(-1,dp(height)).apply { topMargin = dp(6) })
+        }
+        addControl(code)
+        pairButton = button(localized("ربط كود CONNECT", "Link CONNECT code")) { pair() }
+        addControl(pairButton)
+        directButton = button("Xtream Codes") { directXtream() }
+        m3uButton = button("M3U / M3U8") { directM3u() }
+        savedButton = button(localized("الاشتراكات المحفوظة", "Saved subscriptions")) { chooseSaved() }
+        val sources = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (item in listOf(directButton,m3uButton)) {
+            sources.addView(item, LinearLayout.LayoutParams(0,-1,1f).apply {
+                if (item === directButton) marginEnd = dp(6)
+            })
+        }
+        addControl(sources)
+        addControl(savedButton)
+        clearButton = button(localized("إدارة حذف الحسابات الخارجية", "Remove external accounts")) {
             AlertDialog.Builder(this).setTitle("حذف الحسابات الخارجية؟")
                 .setMessage("لن يتغير اشتراك بلوفي الرئيسي.").setNegativeButton(android.R.string.cancel,null)
                 .setPositiveButton(android.R.string.ok) { _, _ -> clearExternal() }.show()
         }
-        panel.addView(clearButton)
+        addControl(clearButton)
         library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         panel.addView(library,LinearLayout.LayoutParams(-1,0,1f))
         buildLibrary()
-        restore()
+        directButton.requestFocus()
+        when (intent.getStringExtra(EXTRA_ENTRY_MODE)) {
+            "xtream" -> panel.post { if (!isFinishing && !isDestroyed) directXtream() }
+            "m3u" -> panel.post { if (!isFinishing && !isDestroyed) directM3u() }
+            "saved" -> panel.post { if (!isFinishing && !isDestroyed) chooseSaved() }
+            "connect" -> pairButton.requestFocus()
+            else -> restore()
+        }
     }
 
     private fun clearExternal() {
