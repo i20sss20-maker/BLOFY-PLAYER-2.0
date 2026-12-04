@@ -1,6 +1,9 @@
 // UI strings only. Never translates provider titles, credentials, user queries or IDs.
 const KEY="blofy_native_locale_v1";
 export const EN={
+  "طريقة تسجيل الدخول": "Sign-in method",
+  "الكود": "Code",
+  "تحقق من بيانات الاشتراك": "Check subscription credentials",
   "الرئيسية": "Home",
   "البث المباشر": "Live TV",
   "الأفلام": "Movies",
