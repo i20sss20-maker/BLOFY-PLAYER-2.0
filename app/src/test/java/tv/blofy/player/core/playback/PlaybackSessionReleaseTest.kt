@@ -32,20 +32,24 @@ class PlaybackSessionReleaseTest {
         var releases = 0
         var prepares = 0
         var playReady = false
+        var state = Player.STATE_IDLE
+        var item = MediaItem.fromUri("https://example.test/live/u/p/1.ts")
+        var initialPosition = -1L
         var releaseError = false
         var throwOnRelease = false
         val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
                 "addListener" -> { listener = args!![0] as Player.Listener; Unit }
-                "getCurrentMediaItem" -> MediaItem.fromUri("https://example.test/live/u/p/1.ts")
+                "getCurrentMediaItem" -> item
                 "getCurrentPosition" -> 0L
-                "getPlaybackState" -> Player.STATE_IDLE
+                "getPlaybackState" -> state
                 "getPlayWhenReady" -> playReady
                 "getVideoFormat" -> null
                 "prepare" -> { prepares++; Unit }
                 "release" -> { releases++; if (releaseError) timeout(ExoTimeoutException.TIMEOUT_OPERATION_RELEASE); if (throwOnRelease) error("release failed"); Unit }
                 "setPlayWhenReady" -> { playReady = args!![0] as Boolean; Unit }
-                "setAudioAttributes", "stop", "setMediaItem" -> Unit
+                "setMediaItem" -> { item = args!![0] as MediaItem; initialPosition = (args.getOrNull(1) as? Long) ?: -1L; Unit }
+                "setAudioAttributes", "stop" -> Unit
                 "toString" -> "FakePlayer"
                 else -> error("Unexpected operation: ${method.name}")
             }
@@ -95,10 +99,11 @@ class PlaybackSessionReleaseTest {
         val fake = FakePlayer()
         val session = session(fake)
         try {
+            // Simulate actual active playback, rather than an unstarted player.
+            session.play("https://example.test/live/u/p/1.ts")
             fake.timeout(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
-            // Transient source errors wait 550ms instead of hammering the origin.
             shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
-            assertEquals(1, fake.prepares)
+            assertEquals(2, fake.prepares)
         } finally { session.release() }
     }
 
@@ -109,6 +114,7 @@ class PlaybackSessionReleaseTest {
         try {
             session.play("https://example.test/live/u/p/1.ts")
             assertEquals(1, fake.prepares)
+            fake.state = Player.STATE_ENDED
             fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
             shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
             assertEquals(2, fake.prepares)
@@ -121,6 +127,7 @@ class PlaybackSessionReleaseTest {
         try {
             session.play("https://example.test/live/u/p/1.ts")
             fake.playReady = false
+            fake.state = Player.STATE_ENDED
             fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
             shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
             assertEquals(1, fake.prepares)
@@ -131,11 +138,51 @@ class PlaybackSessionReleaseTest {
         val fake = FakePlayer()
         val session = session(fake)
         session.play("https://example.test/live/u/p/1.ts")
+        fake.state = Player.STATE_ENDED
         fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
         session.release()
         shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
         assertEquals(1, fake.prepares)
         assertEquals(1, fake.releases)
+    }
+
+
+    @Test fun delayedErrorRetryDoesNotRestartPausedPlayback() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.timeout(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
+            fake.playReady = false
+            shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+        } finally { session.release() }
+    }
+
+    @Test fun delayedErrorRetryCannotRestartReplacementChannel() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.timeout(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)
+            session.play("https://example.test/live/u/p/2.ts")
+            shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+            assertEquals(2, fake.prepares)
+            assertTrue(fake.item.localConfiguration!!.uri.toString().endsWith("/2.ts"))
+        } finally { session.release() }
+    }
+
+    @Test fun vodRetryStartsAtRequestedPositionWithoutSyntheticSeek() {
+        val fake = FakePlayer()
+        val session = BlofyPlaybackSession(RuntimeEnvironment.getApplication(),
+            ProviderProfile("release-test"), "movie", playerFactory = { _, _ -> fake.player })
+        try {
+            session.play("https://example.test/movie/u/p/1.mp4", resumeMs = 12_000L)
+            assertEquals(12_000L, fake.initialPosition)
+            session.retrySameUrl(45_000L)
+            assertEquals(45_000L, fake.initialPosition)
+            assertEquals(2, fake.prepares)
+        } finally { session.release() }
     }
 
     @Test fun duplicateCloseDetachesAndReleasesOnlyOnce() {

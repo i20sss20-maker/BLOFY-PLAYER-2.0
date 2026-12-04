@@ -2,7 +2,7 @@ name: STREAM original baseline comparison
 on:
   push:
     branches: [fix/stream-original-ui-20261204]
-    paths: ['.github/workflows/stream-original-baseline-comparison.yml','tools/compare_stream_test_results.py']
+    paths: ['.github/workflows/stream-original-baseline-comparison.yml','tools/compare_stream_test_results.py','app/src/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,3 +57,33 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/compare_stream_test_results.py evidence/baseline evidence/candidate | tee "$GITHUB_STEP_SUMMARY"
+
+  stream-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Test changed STREAM core paths
+        run: |
+          gradle --no-daemon --max-workers=2 :app:testStreamCodeDemoUnitTest \
+            --tests 'tv.blofy.player.core.text.*' \
+            --tests 'tv.blofy.player.core.network.StreamMediaOriginPolicyTest' \
+            --tests 'tv.blofy.player.core.playback.PlaybackSessionReleaseTest' \
+            --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
+            --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
+            --tests 'tv.blofy.player.data.StreamCatalog*Test' \
+            --tests 'tv.blofy.player.data.StreamDeltaPagePolicyTest'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stream-core-regression-results
+          path: app/build/test-results/testStreamCodeDemoUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7

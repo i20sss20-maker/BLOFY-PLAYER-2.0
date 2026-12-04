@@ -56,11 +56,13 @@ class BlofyPlaybackSession(
     private var liveEndRecoveryPending = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
-    private var internalSeek = false
-    private fun restorePosition(positionMs: Long) {
-        if (positionMs <= 0L || contentKind.isLiveContent()) return
-        internalSeek = true
-        try { player.seekTo(positionMs) } finally { internalSeek = false }
+    private fun prepareAt(item: MediaItem, positionMs: Long) {
+        if (!contentKind.isLiveContent() && positionMs > 0L) {
+            player.setMediaItem(item, positionMs)
+        } else {
+            player.setMediaItem(item)
+        }
+        player.prepare()
     }
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
@@ -105,10 +107,12 @@ class BlofyPlaybackSession(
                             val generation = liveRecoveryGeneration
                             val item = currentMediaItem
                             retryHandler.postDelayed({
-                                if (!closing && generation == liveRecoveryGeneration &&
-                                    currentMediaItem == item && playWhenReady) {
+                                if (!closing && generation == liveRecoveryGeneration) {
+                                    // Always release the pending flag for this generation, even
+                                    // when the viewer paused during backoff.
                                     liveEndRecoveryPending = false
-                                    retrySameUrl()
+                                    if (currentMediaItem == item && playWhenReady &&
+                                        playbackState == Player.STATE_ENDED) retrySameUrl()
                                 }
                             }, plan.delayMs)
                         }
@@ -121,7 +125,7 @@ class BlofyPlaybackSession(
                     reason: Int
                 ) {
                     if (closing) return
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK && !contentKind.isLiveContent() && !internalSeek) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK && !contentKind.isLiveContent()) {
                         scheduleSeekRecovery(newPosition.positionMs.coerceAtLeast(0L))
                     }
                 }
@@ -255,9 +259,7 @@ class BlofyPlaybackSession(
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric = PlaybackDiagnostics.begin(profile.providerKey, contentKind, preferredUrl)
         val item = mediaItem(preferredUrl)
-        player.setMediaItem(item)
-        player.prepare()
-        restorePosition(resumeMs)
+        prepareAt(item, resumeMs)
         player.playWhenReady = true
         if (contentKind.isLiveContent()) retryHandler.postDelayed(liveStallWatchdog, LIVE_STALL_WATCHDOG_INTERVAL_MS)
     }
@@ -276,9 +278,7 @@ class BlofyPlaybackSession(
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric?.let { metric = PlaybackDiagnostics.recovered(it) }
         player.stop()
-        player.setMediaItem(item)
-        player.prepare()
-        restorePosition(position)
+        prepareAt(item, position)
         player.playWhenReady = true
     }
 
@@ -402,9 +402,7 @@ class BlofyPlaybackSession(
         val resumeMs = if (contentKind.isLiveContent()) 0L else player.currentPosition.coerceAtLeast(0L)
         seekRecoveryGeneration++
         player.stop()
-        player.setMediaItem(mediaItem(url))
-        player.prepare()
-        restorePosition(resumeMs)
+        prepareAt(mediaItem(url), resumeMs)
         player.playWhenReady = true
     }
 
