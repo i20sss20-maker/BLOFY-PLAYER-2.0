@@ -34,7 +34,7 @@ export function normalizeItem(kind,row) {
   if(!row||typeof row!=="object")return null;
   const id=String(kind==="series"?row.series_id:row.stream_id);
   if(!kinds.has(kind)||!numeric(id))return null;
-  return {kind,id,title:String(row.name||row.title||""),poster:String(row.stream_icon||row.cover||""),rating:String(row.rating||""),extension:String(row.container_extension||"")};
+  return {kind,id,title:String(row.name||row.title||""),poster:String(row.stream_icon||row.cover||""),rating:String(row.rating||""),categoryId:String(row.category_id||""),genre:String(row.genre||"").slice(0,160),extension:String(row.container_extension||"")};
 }
 export function mediaPath(kind,id,ext) {
   if(!kinds.has(kind)||!numeric(id)||!/^(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(ext))throw Error("Invalid media");
