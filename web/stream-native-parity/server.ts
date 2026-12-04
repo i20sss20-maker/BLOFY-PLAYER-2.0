@@ -453,7 +453,7 @@ if(p==='/api/page'&&method==='GET'){
  if(rawQuery&&!query)return json(200,{kind:k,items:[],hasMore:false,nextOffset:offset});
  // Only bounded browsing pages are eligible. Searches/credentials/media are
  // never cached. A manual refresh explicitly bypasses this 45s cache.
- const fresh=u.searchParams.get('fresh')==='1';
+ const fresh=u.searchParams.get('fresh')==='1',fullScan=!!query||fresh;
  const generation=u.searchParams.get('catalog_generation')||'0';
  if(!/^[0-9]{1,12}$/.test(generation))return json(400,{error:'invalid_catalog_generation'});
  const pageCacheable=!query&&offset<=108&&!req.signal.aborted;
@@ -474,14 +474,20 @@ if(p==='/api/page'&&method==='GET'){
    if(!upstream.ok||!upstream.body)return {status:upstream.status>=400?upstream.status:502,error:'catalog_unavailable'};
    reader=upstream.body.getReader();
    const page=await readCatalogPage(reader,{offset,limit,match:item=>
-    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null,requireComplete:fresh});
+    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null,requireComplete:fresh,maxBytes:fullScan?256*1024*1024:100*1024*1024});
    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
    const payload={...page,kind:k};
    if(pageCacheKey)catalogPageCache.put(pageCacheKey,payload);
    return {status:200,payload};
-  }catch{return {status:502,error:'catalog_page_failed'}}
+  }catch(error){
+   if(signal.aborted)return {status:499,error:'catalog_cancelled'};
+   const reason=error instanceof Error?error.message:'';
+   if(reason==='catalog_byte_limit')return {status:413,error:'catalog_scan_too_large'};
+   if(['catalog_truncated','catalog_invalid_array','catalog_item_too_large'].includes(reason))return {status:502,error:'catalog_invalid_source'};
+   return {status:502,error:'catalog_page_failed'}
+  }
   finally{try{void (reader?reader.cancel():upstream?.body?.cancel())?.catch(()=>{})}catch{}}
- },req.signal);
+ },req.signal,{fullScan});
  if(result.status!==200)return json(result.status,{error:result.error},result.status===429?{'Retry-After':'2'}:{});
  return json(200,result.payload,{'X-Blofy-Catalog-Cache':'MISS'});
 }
