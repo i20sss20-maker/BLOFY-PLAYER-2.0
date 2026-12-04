@@ -2053,11 +2053,28 @@ function refreshCatalog(manual,version){
    var input=document.getElementById('search-input'),query=input&&input.value.trim();
    if(query&&query.length>=2){if(typeof cancelSearch==='function')cancelSearch();searchNow(query,++S.searchToken)}
   }
-  notify('✓ تم تحديث الصفحات الرئيسية وإبطال ذاكرة الأقسام القديمة — 100٪');
+  notify(version?'✓ تم تحديث الصفحات الرئيسية بعد التحقق من إصدار المصدر — 100٪':'✓ تم تحديث الصفحات الرئيسية؛ المصدر لا يؤكد إصدارًا موحدًا — 100٪');
  }
  function next(){
   if(!current())return;
-  if(done===kinds.length){finish();return}
+  if(done===kinds.length){
+   if(errors.length||!version||S.route==='player'||S.route==='live'&&S.play){finish();return}
+   // Recheck the authoritative revision after all three full reads. A change
+   // during the scan must not publish pages from different source revisions.
+   notify('جار التحقق من إصدار المكتبة…');
+   api('GET','/api/catalog?action=get_blofy_catalog_version',null,function(st,v){
+    if(!current())return;
+    var confirmed=catalogRevisionValue(st,v);
+    if(confirmed!==version){
+     if(confirmed)S.catalogVersionPending=confirmed;
+     S.refreshing=false;if(button)button.disabled=false;
+     // Permit the next ordinary version poll to retry; do not loop here.
+     S.lastCatalogCheck=Date.now()-10*60*1000+15000;
+     notify('تغير إصدار المكتبة أو تعذر التحقق منه. تم الاحتفاظ بالمحتوى السابق.');return
+    }
+    finish()
+   });return
+  }
   var kind=kinds[done],label=kindName(kind);
   notify('جار تحديث '+label+' • '+Math.round(done/3*100)+'٪');
   pageRequest(kind,'all',0,36,function(st,result){
@@ -2069,6 +2086,12 @@ function refreshCatalog(manual,version){
  }
  next()
 }
+function catalogRevisionValue(st,v){
+ if(st!==200||!v||typeof v!=='object'||Array.isArray(v))return null;
+ var raw=v.version||v.epoch||v.catalogVersion||v.revision||v.lastModified;
+ if(typeof raw!=='string'&&typeof raw!=='number')return null;
+ var value=String(raw).trim();return value&&value.length<=128?value:null
+}
 function checkCatalogVersion(){
  if(!S.userVerified||S.refreshing||S.catalogVersionChecking||S.route==='player'||S.route==='live'&&S.play||document.hidden)return;
  var now=Date.now();if(now-S.lastCatalogCheck<10*60*1000)return;S.lastCatalogCheck=now;
@@ -2078,9 +2101,8 @@ function checkCatalogVersion(){
   if(epoch!==S.accountEpoch)return;
   S.catalogVersionChecking=false;
   if(st!==200||!v){if([400,404,405,501].indexOf(st)>=0&&S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
-  var raw=v.version||v.epoch||v.catalogVersion||v.revision||v.lastModified;
-  if(!raw||typeof raw!=='string'&&typeof raw!=='number'){if(S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
-  var version=String(raw);
+  var version=catalogRevisionValue(st,v);
+  if(!version){if(S.route!=='player'&&!document.hidden)refreshCatalog(false);return}
   if(!S.catalogVersion){S.catalogVersion=version;return}
   if(S.catalogVersion!==version){
    S.catalogVersionPending=version;
