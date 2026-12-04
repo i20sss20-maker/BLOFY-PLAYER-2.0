@@ -67,3 +67,17 @@ test('MP4 capability probe treats unknown support differently from explicit reje
  assert.equal(webMp4Supported(null),null);
  assert.equal(webMp4Supported({canPlayType:()=>{throw Error('unsupported probe')}}),null);
 });
+
+const offlineStart=app.indexOf('function offlineResumeTag('),offlineEnd=app.indexOf('async function saveOfflineDownload(',offlineStart);
+assert.ok(offlineStart>=0&&offlineEnd>offlineStart);
+const {offlineResumeMatches,offlineTransferProgress}=new Function(app.slice(offlineStart,offlineEnd)+';return {offlineResumeMatches,offlineTransferProgress}')();
+const rangeHeaders={etag:'"v1"','accept-ranges':'bytes','content-range':'bytes 30-99/100','content-length':'70','content-disposition':'attachment; filename=x'};
+const rangeResponse=(status,h)=>({status,body:{},headers:{get:key=>h[key]??null}});
+test('offline recovery accepts only the exact remaining range of the same representation',()=>{
+ assert.equal(offlineResumeMatches(rangeResponse(206,rangeHeaders),'"v1"',30,100),true);
+ for(const [status,headers] of [[200,rangeHeaders],[206,{...rangeHeaders,etag:'"v2"'}],[206,{...rangeHeaders,'content-range':'bytes 31-99/100'}],[206,{...rangeHeaders,'content-length':'69'}],[206,{...rangeHeaders,'accept-ranges':'none'}],[206,{...rangeHeaders,'content-disposition':'inline'}]])assert.equal(offlineResumeMatches(rangeResponse(status,headers),'"v1"',30,100),false);
+ assert.equal(offlineResumeMatches(rangeResponse(206,rangeHeaders),'"v1"',0,100),false);
+});
+test('offline progress displays observed byte speed and actual completion fraction',()=>{
+ const task={name:'Test'};assert.match(offlineTransferProgress(task,1048576,2097152,2000),/0.5 MB\/s/);assert.equal(task.pct,50);
+});
