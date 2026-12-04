@@ -10,7 +10,7 @@ function hlsFailureEvidence(kind:string,filename:string,status:number,error:unkn
 }
 import {normalizeDirectEntry} from './direct-provider-entry.mjs';
 import {externalPlaylistOrigins} from './external-playlist-policy.mjs';
-import {vodDownloadPath,downloadableResponse,attachmentFilename} from './vod-download-policy.mjs';
+import {vodDownloadPath,downloadableResponse,attachmentFilename,strongDownloadTag,parseDownloadResume,verifiedDownloadResume} from './vod-download-policy.mjs';
 let activeVodDownloads=0;
 const activeVodDownloadAccounts=new Map();
 const activeVodDownloadTokens=new Map();
@@ -685,6 +685,8 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
  // the authenticated, local feature gate; do not claim this proves that
  // the remote movie file is available or complete.
  if(method==='HEAD')return new Response(null,{status:200,headers:noCache({'Accept-Ranges':'none'})});
+ const resume=parseDownloadResume(req.headers.get('range'),req.headers.get('if-range'));
+ if(!resume.ok)return json(412,{error:'download_resume_validator_required'});
  const target=ORIGIN+'/api/v1/stream/media/'+match[1]+'/'+match[2]+'.'+match[3];
  const ctrl=new AbortController();
  let released=false,reader=null,headerTimer=null,deadline=null;
@@ -698,12 +700,17 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
  if(req.signal.aborted){cancel();return json(499,{error:'download_cancelled'})}
  try{
   const upstream=await fetch(target,{
-   method,headers:{Authorization:h.Authorization,Accept:'application/octet-stream,video/*;q=0.9','accept-encoding':'identity'},
+   method,headers:{Authorization:h.Authorization,Accept:'application/octet-stream,video/*;q=0.9','accept-encoding':'identity',...(resume.offset?{Range:'bytes='+resume.offset+'-','If-Range':resume.tag}:{})},
    redirect:'manual',signal:ctrl.signal
   });
   clearTimeout(headerTimer);
   if(ctrl.signal.aborted){try{await upstream.body?.cancel()}catch{}release();return json(499,{error:'download_cancelled'})}
-  if(!downloadableResponse(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'))||!upstream.body){
+  const tag=strongDownloadTag(upstream.headers.get('etag'));
+  const partial=verifiedDownloadResume(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'),tag,resume);
+  const complete=downloadableResponse(upstream.status,upstream.headers.get('content-type'),upstream.headers.get('content-range'),upstream.headers.get('content-length'));
+  // If an origin ignores Range or changes the representation, a validated
+  // full response is a restart, never a partial append.
+  if((!complete&&!partial)||!upstream.body){
    try{await upstream.body?.cancel()}catch{}
    release();
    return json(upstream.status===401||upstream.status===403?403:upstream.status===404?404:502,
@@ -719,6 +726,9 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
    try{await upstream.body.cancel()}catch{}release();return json(502,{error:'download_size_unverified'});
   }
   out['Content-Length']=length;
+  if(tag)out['ETag']=tag;
+  if(partial||tag&&String(upstream.headers.get('accept-ranges')||'').toLowerCase()==='bytes')out['Accept-Ranges']='bytes';
+  if(partial)out['Content-Range']=upstream.headers.get('content-range');
   reader=upstream.body.getReader();
   const expected=out['Content-Length']?Number(out['Content-Length']):null;
   let received=0;
@@ -735,7 +745,7 @@ if(p.startsWith('/api/download/')&&(method==='GET'||method==='HEAD')){
    },
    async cancel(){cancel();release()}
   });
-  return new Response(stream,{status:200,headers:out});
+  return new Response(stream,{status:partial?206:200,headers:out});
  }catch{release();return json(502,{error:'download_source_unreachable'})}
 }
 if(p.indexOf('/api/media/')===0&&(method==='GET'||method==='HEAD')){
