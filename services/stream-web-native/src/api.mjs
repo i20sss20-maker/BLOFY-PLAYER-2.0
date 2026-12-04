@@ -76,5 +76,5 @@ export const api={
   logout:()=>request("/api/logout",{method:"POST",body:{}}),
   categories:(kind,signal)=>catalogRequest("/api/catalog?action=get_"+(kind==="movie"?"vod":kind)+"_categories",signal),
   page:(kind,options,signal)=>catalogRequest(catalogPath(kind,options),signal),
-  details:(kind,id)=>{if(!numeric(id)||!["movie","series"].includes(kind))throw Error("Invalid details");return request("/api/catalog?action="+(kind==="movie"?"get_vod_info&vod_id=":"get_series_info&series_id=")+id);}
+  details:(kind,id,signal)=>{if(!numeric(id)||!["movie","series"].includes(kind))throw Error("Invalid details");return request("/api/catalog?action="+(kind==="movie"?"get_vod_info&vod_id=":"get_series_info&series_id=")+id,{signal});}
 };
