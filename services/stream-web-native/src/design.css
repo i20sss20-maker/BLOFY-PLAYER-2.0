@@ -1,0 +1,68 @@
+/* BLOFY STREAM Android reference: bec53429a1d3c0c8db38099be75430a92382abf4
+ * CinemaStyle.kt, BlofyTvDesign.kt and HomeLayoutSpec.kt.
+ * Clean web implementation; no dependency on previous web styles.
+ */
+:root {
+  color-scheme: dark;
+  --background: #06161d;
+  --background-raised: #0b232d;
+  --surface: #10303b;
+  --surface-raised: #154250;
+  --surface-focused: #126c73;
+  --text-primary: #f2fcfb;
+  --text-secondary: #daf6f4;
+  --text-muted: #aacbd0;
+  --accent: #46e4d0;
+  --accent-deep: #1baeae;
+  --focus-stroke: #e8fff9;
+  --focus-glow: #5dffe4;
+  --error: #ff768c;
+  --divider: #ffffff62;
+  --card-radius: 16px;
+  --panel-radius: 22px;
+  --button-radius: 14px;
+  --gap: 18px;
+  --focus-in: 95ms;
+  --focus-out: 75ms;
+  --section-transition: 135ms;
+}
+.blofy-native-web {
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--text-primary);
+  font-family: "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+.blofy-native-web *, .blofy-native-web *::before, .blofy-native-web *::after { box-sizing: border-box; }
+.blofy-native-web :is(button, a, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-stroke);
+  outline-offset: 2px;
+}
+.blofy-native-web .surface {
+  background: linear-gradient(135deg, var(--surface), #09242e);
+  border: 1px solid var(--divider);
+  border-radius: var(--card-radius);
+}
+.blofy-native-web .action {
+  min-height: var(--action-height, 48px);
+  padding-inline: 12px;
+  color: var(--text-primary);
+  background: linear-gradient(90deg, var(--surface), #09242e);
+  border: 1px solid #ffffff52;
+  border-radius: var(--button-radius);
+  font: inherit;
+  cursor: pointer;
+}
+.blofy-native-web .action.primary {
+  color: var(--background);
+  background: linear-gradient(90deg, var(--accent), var(--accent-deep));
+}
+.blofy-native-web .action:focus-visible {
+  transition: transform var(--focus-in);
+  transform: scale(1.028);
+}
+@media (prefers-reduced-motion: reduce) {
+  .blofy-native-web *, .blofy-native-web *::before, .blofy-native-web *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}
