@@ -1604,7 +1604,7 @@ async function saveOfflineDownload(kind,id,ext,name){
    offlineMessage('انقطع التنزيل؛ جار استكماله من '+Math.floor(written/1048576)+' MB…');
    await new Promise(function(resolve){setTimeout(resolve,attempts*1500)});check();
    var resumed=await fetch(webDownloadPath(kind,id,ext),{credentials:'same-origin',cache:'no-store',signal:ctrl.signal,headers:{Range:'bytes='+written+'-','If-Range':tag}});
-   if(!current()||!offlineResumeMatches(resumed,tag,written,total)){try{await resumed.body?.cancel()}catch(e){}check();throw Error('size')}
+   if(!current()||!offlineResumeMatches(resumed,tag,written,total)){try{if(resumed.body)await resumed.body.cancel()}catch(e){}check();throw Error('size')}
    reader=resumed.body.getReader()
   }
   check();if(written!==total)throw Error('size');await writer.close();writer=null;
