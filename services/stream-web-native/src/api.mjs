@@ -12,7 +12,8 @@ export async function request(path,{method="GET",body,signal}={}) {
   return response.json();
 }
 export function deviceKey() {
-  const key="blofy-native-device-v1";
+  // Preserve the established device identity on the same origin across UI rebuilds.
+  const key="blofy_stream_web_device_v1";
   let value=localStorage.getItem(key);
   if(!/^[a-f0-9]{64}$/.test(value||"")){
     value=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -23,16 +24,17 @@ export function deviceKey() {
 const kinds=new Set(["live","movie","series"]);
 const numeric=value=>/^[1-9][0-9]{0,14}$/.test(String(value));
 export function catalogPath(kind,{offset=0,limit=30,category="",query=""}={}) {
-  if(!kinds.has(kind)||!Number.isSafeInteger(offset)||offset<0||offset>10000)throw Error("Invalid page");
+  if(!kinds.has(kind)||!Number.isSafeInteger(offset)||offset<0||offset>10000||!Number.isFinite(limit))throw Error("Invalid page");
   const p=new URLSearchParams({kind,offset:String(offset),limit:String(Math.min(48,Math.max(1,Math.trunc(limit))))});
   if(category){if(!numeric(category))throw Error("Invalid category");p.set("category_id",category);}
   if(query.trim())p.set("query",query.trim().slice(0,75));
   return "/api/page?"+p;
 }
 export function normalizeItem(kind,row) {
+  if(!row||typeof row!=="object")return null;
   const id=String(kind==="series"?row.series_id:row.stream_id);
   if(!kinds.has(kind)||!numeric(id))return null;
-  return {kind,id,title:String(row.name||row.title||""),poster:String(row.stream_icon||row.cover||""),rating:String(row.rating||""),extension:String(row.container_extension||""),raw:row};
+  return {kind,id,title:String(row.name||row.title||""),poster:String(row.stream_icon||row.cover||""),rating:String(row.rating||""),extension:String(row.container_extension||"")};
 }
 export function mediaPath(kind,id,ext) {
   if(!kinds.has(kind)||!numeric(id)||!/^(ts|m3u8|mp4|mkv|avi|mov|webm)$/i.test(ext))throw Error("Invalid media");
