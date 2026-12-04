@@ -398,6 +398,16 @@ class PlaylistManager(
         map: (Map<String, Any?>) -> T?,
     ): StreamingParseResult<T> {
         if (recoverCategoryIds != null) {
+            // BLOFY's standard category_id=0 means ALL categories, not uncategorized.
+            // Use the authenticated revisioned API instead of repeating the giant response.
+            val firstPartyKind = if (BuildConfig.CODE_ONLY_LOGIN) when (url) {
+                "${StreamCodeSession.HOST}/player_api.php?action=get_live_streams" -> "live"
+                "${StreamCodeSession.HOST}/player_api.php?action=get_vod_streams" -> "movie"
+                "${StreamCodeSession.HOST}/player_api.php?action=get_series" -> "series"
+                else -> null
+            } else null
+            if (firstPartyKind != null) return parseCodeCatalogPages(firstPartyKind,
+                progressEnd, onProgress, retainItems, onBatch, onProcessed, map)
             return parseSegmentedArray(url, recoverCategoryIds, progressStart, progressEnd,
                 onProgress, retainItems, onBatch, onProcessed, map)
         }
@@ -446,6 +456,55 @@ class PlaylistManager(
         if (!retainItems && batch.isNotEmpty()) onBatch(batch.toList())
         if (sourceCount % 256 != 0) onProcessed(sourceCount)
         return StreamingParseResult(sourceCount, itemCount, items ?: emptyList())
+    }
+
+    /** First-party recovery reads a stable, account-authorized snapshot in <=120-row pages.
+     * No write is retried; only fetching a page is retried. The enclosing section transaction
+     * or direct-import cleanup retains the existing fail-closed catalog behavior.
+     */
+    private suspend fun <T> parseCodeCatalogPages(
+        kind: String,
+        progressEnd: Int,
+        onProgress: suspend (Int) -> Unit,
+        retainItems: Boolean,
+        onBatch: suspend (List<T>) -> Unit,
+        onProcessed: suspend (Int) -> Unit,
+        map: (Map<String, Any?>) -> T?
+    ): StreamingParseResult<T> {
+        val base = "${StreamCodeSession.HOST}/player_api.php?action="
+        suspend fun revision(): Long {
+            val version = CatalogSectionRetry.run {
+                api.objectResponse(base + "get_blofy_catalog_version")
+            }
+            check(version["ok"] == true && version["syncStatus"] == "online") {
+                "Code catalog revision unavailable"
+            }
+            return checkNotNull(CodeCatalogPagePolicy.id(version["revision"])) {
+                "Code catalog revision invalid"
+            }.also { check(it > 0) }
+        }
+        val pinned = revision()
+        val items = if (retainItems) ArrayList<T>() else null
+        var cursor = 0L
+        var count = 0
+        do {
+            currentCoroutineContext().ensureActive()
+            val page = CatalogSectionRetry.run {
+                api.objectResponse(base + "get_blofy_catalog_delta&kind=$kind&part=items&since=0&revision=$pinned&after=$cursor")
+            }
+            val validated = CodeCatalogPagePolicy.validate(page, kind, pinned, cursor)
+            val batch = validated.rows.map { row ->
+                checkNotNull(map(row)) { "Incomplete code catalog row" }
+            }
+            if (retainItems) items?.addAll(batch) else if (batch.isNotEmpty()) onBatch(batch)
+            count += batch.size
+            onProcessed(count)
+            if (validated.complete) break
+            cursor = checkNotNull(validated.next)
+        } while (true)
+        check(revision() == pinned) { "Code catalog revision changed during import" }
+        onProgress(progressEnd)
+        return StreamingParseResult(count, count, items ?: emptyList())
     }
 
     /**
@@ -585,6 +644,39 @@ class PlaylistManager(
         const val DIRECT_STREAM_BATCH = 700
         const val DIRECT_CATEGORY_BATCH = 500
         const val MAX_RECOVERY_CATEGORIES = 501
+    }
+}
+
+/** The gateway may return an empty visible page when all 120 source rows are hidden.
+ * Such pages are safe only with a strictly advancing server cursor.
+ */
+internal object CodeCatalogPagePolicy {
+    data class Page(val rows: List<Map<String, Any?>>, val next: Long?, val complete: Boolean)
+
+    fun id(value: Any?): Long? = XtreamIdentifier.normalize(value)?.toLongOrNull()
+        ?.takeIf { it in 0L..9_007_199_254_740_991L }
+
+    fun validate(page: Map<String, Any?>, kind: String, revision: Long, cursor: Long): Page {
+        check(page["ok"] == true && page["kind"] == kind && page["part"] == "items" &&
+            id(page["revision"]) == revision) { "Code catalog page scope mismatch" }
+        val raw = page["items"] as? List<*> ?: error("Code catalog page missing rows")
+        val complete = page["complete"] as? Boolean ?: error("Code catalog page missing completion")
+        val next = id(page["nextCursor"])
+        check(raw.size <= 120 && cursor >= 0 &&
+            (if (complete) page["nextCursor"] == null else next != null && next > cursor)) {
+            "Code catalog page cursor invalid"
+        }
+        var previous = cursor
+        val rows = raw.map { value ->
+            val row = value as? Map<*, *> ?: error("Code catalog row invalid")
+            check(row.keys.all { it is String }) { "Code catalog row keys invalid" }
+            val rowId = id(row[if (kind == "series") "series_id" else "stream_id"])
+                ?: error("Code catalog row ID invalid")
+            check(rowId > previous && (next == null || rowId <= next)) { "Code catalog row order invalid" }
+            previous = rowId
+            row.entries.associate { (key, field) -> key as String to field }
+        }
+        return Page(rows, next, complete)
     }
 }
 
