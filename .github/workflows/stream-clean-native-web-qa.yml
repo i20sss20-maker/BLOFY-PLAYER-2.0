@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   native-web:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -23,6 +23,7 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm test
+      - run: docker build -t blofy-native-web:qa .
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - uses: actions/upload-artifact@v4
@@ -31,4 +32,3 @@ jobs:
           name: native-browser-acceptance
           path: services/stream-web-native/test-results/
           retention-days: 7
-      - run: docker build -t blofy-native-web:qa .
