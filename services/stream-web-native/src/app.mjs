@@ -32,9 +32,29 @@ addEventListener("resize",updateLayout);updateLayout();
 function login(reason="",returnToAccount=false){chatContext.select(null);chatContext.clear();clearOfflinePermit();activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"));
 const entryRow=node("div","login-options"),savedRow=node("div","login-options");
 entryRow.append(button("Xtream Codes",()=>connect(form,"xtream")),button("M3U / M3U8",()=>connect(form,"m3u")));
-savedRow.append(button("الاشتراكات المحفوظة",()=>savedAccounts(form,{loginMode:true})),button("ربط CONNECT",()=>{status.textContent="ربط CONNECT يحتاج خدمة الاقتران المعتمدة؛ استخدم الكود أو Xtream أو M3U حاليًا.";}));
+savedRow.append(button("الاشتراكات المحفوظة",()=>savedAccounts(form,{loginMode:true})),button("ربط CONNECT",()=>pairConnect(form)));
 form.append(entryRow,savedRow);if(returnToAccount)form.append(button("العودة للاشتراك الحالي",()=>enter().catch(()=>login())));
-form.addEventListener("submit",async e=>{e.preventDefault();const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
+form.addEventListener("submit",async e=>{e.preventDefault();if(!code.isConnected||submit.disabled)return;const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
+async function pairConnect(form){
+ form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));
+ const status=note("جارٍ التحقق من خدمة الربط…"),back=button("رجوع",()=>login());
+ form.append(status,back);
+ try{
+  const modes=await api.modes();if(!form.isConnected)return;
+  if(modes.connect!==true){status.textContent="خدمة CONNECT غير مفعّلة في هذه البيئة.";return;}
+  status.textContent="يدعم الربط اشتراكات المزود المعتمد فقط. قد يُستهلك كود الربط لمرة واحدة حتى إذا لم يكن المزود مدعومًا.";
+  const code=field("BC-...",{maxLength:27,autocomplete:"off",dir:"ltr"});
+  const submit=button("ربط كود CONNECT",async()=>{
+   const value=code.value.trim();if(!/^BC-[A-Za-z0-9_-]{24}$/.test(value)){status.textContent="أدخل كود CONNECT صحيحًا";return;}
+   submit.disabled=true;back.disabled=true;code.disabled=true;status.textContent="جارٍ ربط الاشتراك…";
+   try{await api.pair(value);code.value="";accountChannel?.postMessage("changed");await enter();}
+   catch(e){status.textContent=e.status===404?"انتهت صلاحية كود الربط أو استُخدم.":e.status===400?"الكود أو المزود غير مدعوم. قد تحتاج كودًا جديدًا.":message(e);}
+   finally{submit.disabled=false;back.disabled=false;code.disabled=false;}
+  },"action primary");
+  code.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();if(!submit.disabled)submit.click();}});
+  form.append(code,submit);code.focus();
+ }catch(e){if(form.isConnected)status.textContent=message(e);}
+}
 async function connect(form,entryMode){form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));const status=note("جارٍ التحقق من طرق الدخول…");form.append(status,button("رجوع",()=>login()));try{const modes=await api.modes();if(!form.isConnected)return;status.textContent=modes.direct?"أدخل بيانات الاشتراك من مزود بلوفي المعتمد":"ربط الحسابات الخارجية غير متاح في هذه البيئة";if(!modes.direct)return;
 for(const mode of entryMode?[entryMode]:["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U / M3U8");const host=field(mode==="xtream"?"Host":"رابط القائمة",{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button("ربط الاشتراك",async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
 catch(e){status.textContent=message(e);}}
