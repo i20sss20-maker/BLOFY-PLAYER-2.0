@@ -1,6 +1,7 @@
 import {api,normalizeItem,mediaPath,request,ApiError} from "./api.mjs";
 import {homeLayout,livePanelDimensions,initialChannelIndex} from "./native-layout.mjs";
 import {forwardLiveTarget,liveRate,retryAllowed,RecoveryBudget,compatibleVodPath,durationSeconds} from "./playback-policy.mjs";
+import {commentaryTracks,trackOptions,selectTrack,createCommentary} from "./tracks.mjs";
 const app=document.querySelector("#app");
 const sections=[["home","الرئيسية","⌂"],["live","البث المباشر","▣"],["movie","الأفلام","▰"],["series","المسلسلات","▤"],["collections","المجموعات","▦"],["downloads","التنزيلات","↓"],["search","البحث","⌕"],["ai","المساعد الذكي","✧"],["settings","الإعدادات","⚙"]];
 const labels=Object.fromEntries(sections.map(([k,v])=>[k,v]));
@@ -53,7 +54,7 @@ function flushStop(){
 }
 function disposePlayer(restoreFocus=true){
  const p=player;player=null;
- if(p){p.controller.abort();clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();p.root.remove();if(p.stop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
+ if(p){p.controller.abort();p.commentary?.stop();clearTimeout(p.audioWait);clearInterval(p.watchdog);clearTimeout(p.retryTimer);p.video.pause();p.hls?.destroy();p.video.removeAttribute("src");p.video.load();p.root.remove();if(p.stop)pendingStop={path:p.stop,profile:p.profile};if(restoreFocus)p.previous?.focus();}
  return flushStop();
 }
 function closePlayer(){++playEpoch;void disposePlayer();}
@@ -74,9 +75,9 @@ function attachLivePanel(p,initialRows){
  panel.hidden=true;panel.setAttribute("aria-label","قائمة القنوات");
  heading.append(node("h3","","القنوات"),button("إغلاق",()=>toggle(false)));
  const searchBar=node("form","toolbar");const submit=node("button","action","بحث");submit.type="submit";searchBar.append(input,submit);
- const controls=node("div","actions");controls.append(button("المعلقين",()=>status.textContent="يلزم ربط خدمة المعلقين الحالية والتحقق من تزامنها"),button("المزيد",()=>{extra.hidden=!extra.hidden;}));
+ const controls=node("div","actions");controls.append(button("المعلقين",()=>showCommentary(p)),button("المزيد",()=>{extra.hidden=!extra.hidden;}));
  const extra=node("div","actions");extra.hidden=true;
- extra.append(button("معلومات البث",()=>{status.textContent=(p.video.videoWidth||0)+" × "+(p.video.videoHeight||0)+" • HLS";}),button("إعادة الاتصال",()=>play(p.item,{panel:true,rows,budget:new RecoveryBudget()})));
+ extra.append(button("المسارات الصوتية",()=>showTracks(p,"audio")),button("الترجمات",()=>showTracks(p,"subtitle")),button("دليل البرامج",()=>showEpg(p)),button("معلومات البث",()=>{status.textContent=(p.video.videoWidth||0)+" × "+(p.video.videoHeight||0)+" • HLS";}),button("إعادة الاتصال",()=>play(p.item,{panel:true,rows,budget:new RecoveryBudget()})));
  panel.append(heading,searchBar,list,more,controls,extra,status);p.root.append(panel);
  let rows=initialRows.some(row=>row.id===p.item.id)?[...initialRows]:[p.item,...initialRows],offset=0,revision=0,loading=false,hasMore=true,queried=false,loadedInitial=false;
  const render=()=>{list.replaceChildren();const unique=[...new Map(rows.map(row=>[row.id,row])).values()];rows=unique;
@@ -105,10 +106,18 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  bar.append(button("رجوع",closePlayer),node("strong","",item.title),retry);
  let vodPath=null;if(!isLive){try{vodPath=compatibleVodPath({...item,sid:deviceSession()});}catch{}if(vodPath&&!compatible)bar.append(button("HLS متوافق",()=>play(item,{compatible:true})));}
  if(isLive){bar.append(button("مباشر",()=>{moveToLive(current,true);void video.play().catch(()=>{});}),button("قائمة القنوات",()=>current.togglePanel?.()));}
+ if(!isLive)bar.append(button("الصوت",()=>showTracks(current,"audio")),button("الترجمات",()=>showTracks(current,"subtitle")));
  root.append(video,bar,status);document.body.append(root);
+ current.status=status;
+ current.commentary=createCommentary({video,createAudio:()=>{const a=node("audio");a.hidden=true;a.preload="none";root.append(a);return a;},isCurrent:()=>player===current&&!current.terminal&&!document.hidden,onStatus:t=>status.textContent=t});
+ const stopAudio=()=>{clearTimeout(current.audioWait);current.audioWait=null;current.commentary.stop();};
+ for(const event of ["pause","seeking","ended","error"])video.addEventListener(event,stopAudio);
+ video.addEventListener("waiting",()=>{if(current.commentary.active&&!current.audioWait)current.audioWait=setTimeout(stopAudio,3000);});
+ video.addEventListener("playing",()=>{clearTimeout(current.audioWait);current.audioWait=null;});
+ document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAudio();},{signal:current.controller.signal});
  if(isLive){attachLivePanel(current,rows||[]);if(panel)current.togglePanel(true);else video.focus();}else bar.firstChild.focus();
  const alive=()=>player===current&&!current.controller.signal.aborted;
- const fail=text=>{if(alive()){current.terminal=true;try{current.hls?.stopLoad();}catch{}clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
+ const fail=text=>{if(alive()){current.terminal=true;current.commentary?.stop();try{current.hls?.stopLoad();}catch{}clearInterval(current.watchdog);clearTimeout(current.retryTimer);status.textContent=text;}};
  if(!released){fail("تعذر تأكيد إغلاق جلسة الوسائط السابقة. أعد المحاولة دون فتح جلسة موازية.");return;}
  const startVideo=()=>{if(alive())void video.play().catch(()=>{if(alive()&&!current.ready&&!current.terminal)status.textContent="اضغط تشغيل للمتابعة";});};
  video.addEventListener("playing",()=>{if(!alive()||current.terminal)return;current.ready=true;status.textContent="";});
@@ -116,7 +125,7 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
  const recover=(type,httpStatus=0)=>{
   if(!alive()||current.terminal||current.retryTimer)return;
   if(!retryAllowed({status:httpStatus,type})||!current.budget.take()){fail("تعذر استعادة التشغيل"+(httpStatus?" • HTTP "+httpStatus:"")+" — استخدم إعادة الاتصال");return;}
-  status.textContent="انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…";
+  current.commentary?.stop();status.textContent="انقطع المصدر مؤقتًا؛ جارٍ استعادة التشغيل…";
   current.retryTimer=setTimeout(()=>{current.retryTimer=null;if(!alive())return;
    if(type==="media"&&current.hls){try{current.hls.recoverMediaError();return;}catch{}}
    if(isLive)void play(item,{panel:!!current.panel&&!current.panel.hidden,rows,budget:current.budget});
@@ -151,8 +160,44 @@ async function play(item,{panel=false,rows=liveItems,budget=new RecoveryBudget()
   }else{video.src=mediaPath(item.kind,item.id,item.extension||"mp4");startVideo();}
  }catch{if(alive())fail("محرك التشغيل غير متاح أو صيغة الفيديو غير مدعومة");}
 }
+function choicePanel(p,title){
+ p.root.querySelector(".track-dialog")?.remove();
+ const dialog=node("section","surface track-dialog"),heading=node("div","panel-heading"),list=node("div","track-list");
+ dialog.setAttribute("role","dialog");dialog.setAttribute("aria-label",title);
+ const previous=document.activeElement;
+ const close=()=>{dialog.remove();if(previous?.isConnected)previous.focus();};
+ heading.append(node("h3","",title),button("إغلاق",close));dialog.append(heading,list);p.root.append(dialog);heading.lastChild.focus();return {dialog,list,close};
+}
+function showTracks(p,kind){
+ const {list,close}=choicePanel(p,kind==="audio"?"المسارات الصوتية":"الترجمات");
+ const options=trackOptions(p.video,p.hls,kind);
+ if(kind==="subtitle")list.append(button("إيقاف الترجمة",()=>{selectTrack(p.video,p.hls,kind,options.source,-1);close();},"channel"));
+ if(!options.items.length)list.append(note("لا توجد مسارات متاحة في هذا المشغل"));
+ for(const t of options.items)list.append(button((t.selected?"✓ ":"")+t.label,()=>{if(kind==="audio")p.commentary.stop();selectTrack(p.video,p.hls,kind,options.source,t.index);close();},"channel"));
+}
+async function showCommentary(p){
+ const {list,dialog,close}=choicePanel(p,"المعلقين");
+ list.append(button("الصوت الأصلي للقناة",()=>{p.commentary.stop();close();},"channel"),note("جارٍ جلب المعلقين…"));
+ try{const data=await request("/api/commentary?channel="+encodeURIComponent(p.item.id),{signal:p.controller.signal});
+ if(player!==p||!dialog.isConnected)return;
+ list.lastChild.remove();const tracks=commentaryTracks(data);
+ if(!tracks.length)list.append(note("لا يتوفر معلق إضافي لهذه القناة"));
+ for(const t of tracks)list.append(button(t.label,()=>{if(p.commentary.start(t))close();else p.status.textContent="شغّل القناة أولًا لاختيار المعلق";},"channel"));
+ }catch(e){if(player===p&&dialog.isConnected)list.lastChild.textContent=message(e);}
+}
+async function showEpg(p){
+ const {dialog,list}=choicePanel(p,"دليل البرامج");list.append(note("جارٍ تحميل البرامج…"));
+ try{const result=await request("/api/catalog?action=get_short_epg&stream_id="+p.item.id+"&limit=5",{signal:p.controller.signal});
+ if(player!==p||!dialog.isConnected)return;list.replaceChildren();
+ for(const entry of (Array.isArray(result?.epg_listings)?result.epg_listings:[]).slice(0,5)){
+  const title=String(entry.title||"");let decoded=title;try{decoded=new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(title),c=>c.charCodeAt(0)));}catch{}
+  const row=node("section","channel");row.append(node("strong","",decoded),node("small","",String(entry.start||"")+" – "+String(entry.end||"")));list.append(row);
+ }
+ if(!list.children.length)list.append(note("لا يتوفر دليل برامج لهذه القناة"));
+ }catch(e){if(player===p&&dialog.isConnected)list.replaceChildren(note(message(e),true));}
+}
 function deviceSession(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 let hlsLoading;function loadHls(){if(globalThis.Hls)return Promise.resolve();return hlsLoading??=new Promise((resolve,reject)=>{const s=node("script");s.src="/vendor/hls.min.js";s.onload=resolve;s.onerror=()=>{hlsLoading=null;s.remove();reject(Error("HLS unavailable"));};document.head.append(s);});}
 function settings(view){const s=node("section","surface detail");const body=node("div");body.append(node("h2","","الاشتراك"),node("p","",session.daysRemaining==null?"اشتراك نشط":"الأيام المتبقية: "+session.daysRemaining),button("تسجيل الخروج",async()=>{try{++playEpoch;await disposePlayer();await api.logout();pendingStop=null;login();}catch(e){body.append(note(message(e),true));}}));s.append(body);view.append(s);}
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&player){e.preventDefault();if(player.panel&&!player.panel.hidden)player.togglePanel(false);else closePlayer();return;}if(player?.item.kind==="live"&&["ContextMenu","Guide","MediaTrackNext"].includes(e.key)){e.preventDefault();player.togglePanel?.();return;}if(player?.item.kind==="live"&&document.activeElement===player.video&&["Enter","ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();player.togglePanel?.(true);return;}if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)||/^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName||""))return;const scope=player?.root||app;const active=document.activeElement;const candidates=[...scope.querySelectorAll("button:not(:disabled),a[href],input,select")].filter(x=>x.getClientRects().length&&!x.hidden);if(!candidates.length)return;if(!candidates.includes(active)){candidates[0].focus();e.preventDefault();return;}const a=active.getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2;const horizontal=e.key==="ArrowLeft"||e.key==="ArrowRight",sign=e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1;let best=null,score=Infinity;for(const c of candidates){if(c===active)continue;const b=c.getBoundingClientRect(),dx=b.left+b.width/2-ax,dy=b.top+b.height/2-ay,primary=(horizontal?dx:dy)*sign,secondary=Math.abs(horizontal?dy:dx);if(primary<=1)continue;const n=primary+secondary*3;if(n<score){score=n;best=c;}}if(best){e.preventDefault();best.focus();}});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&player){e.preventDefault();const choices=player.root.querySelector(".track-dialog");if(choices){choices.querySelector(".panel-heading button")?.click();return;}if(player.panel&&!player.panel.hidden)player.togglePanel(false);else closePlayer();return;}if(player?.item.kind==="live"&&["ContextMenu","Guide","MediaTrackNext"].includes(e.key)){e.preventDefault();player.togglePanel?.();return;}if(player?.item.kind==="live"&&document.activeElement===player.video&&["Enter","ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();player.togglePanel?.(true);return;}if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)||/^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName||""))return;const scope=player?.root.querySelector(".track-dialog")||player?.root||app;const active=document.activeElement;const candidates=[...scope.querySelectorAll("button:not(:disabled),a[href],input,select")].filter(x=>x.getClientRects().length&&!x.hidden);if(!candidates.length)return;if(!candidates.includes(active)){candidates[0].focus();e.preventDefault();return;}const a=active.getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2;const horizontal=e.key==="ArrowLeft"||e.key==="ArrowRight",sign=e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1;let best=null,score=Infinity;for(const c of candidates){if(c===active)continue;const b=c.getBoundingClientRect(),dx=b.left+b.width/2-ax,dy=b.top+b.height/2-ay,primary=(horizontal?dx:dy)*sign,secondary=Math.abs(horizontal?dy:dx);if(primary<=1)continue;const n=primary+secondary*3;if(n<score){score=n;best=c;}}if(best){e.preventDefault();best.focus();}});
 enter().catch(()=>login());
