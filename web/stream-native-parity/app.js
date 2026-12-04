@@ -461,16 +461,29 @@ window.addEventListener('popstate',function(event){
   }else back()
  }finally{handlingBrowserPop=false}
 });
+function categoryRefreshResult(status,result){
+ if(status!==200||!Array.isArray(result))return {ok:false,items:[]};
+ var seen=Object.create(null),items=[];
+ for(var i=0;i<result.length;i++){
+  var row=result[i],id=row&&String(row.category_id||'');
+  if(!row||!/^[0-9]{1,18}$/.test(id)||typeof row.category_name!=='string')return {ok:false,items:[]};
+  if(!seen[id]){seen[id]=true;items.push(row)}
+ }
+ return {ok:true,items:items}
+}
 function categories(kind,done){
- if(S.cats[kind]){done(S.cats[kind]);return}
+ if(S.cats[kind]){done(S.cats[kind],true);return}
  if(S.catsInflight[kind]){S.catsInflight[kind].push(done);return}
- var generation=S.catalogGeneration||0,waiting=[done];S.catsInflight[kind]=waiting;
+ var generation=S.catalogGeneration||0,epoch=S.accountEpoch,waiting=[done];S.catsInflight[kind]=waiting;
  api('GET','/api/catalog?action=get_'+(kind==='movie'?'vod':kind)+'_categories',null,function(st,result){
+  if(epoch!==S.accountEpoch)return;
   if(S.catsInflight[kind]===waiting)delete S.catsInflight[kind];
   if(generation!==(S.catalogGeneration||0)){waiting.forEach(function(cb){categories(kind,cb)});return}
   if(st===401){login('انتهت جلسة الاشتراك');return}
-  if(st===200&&Array.isArray(result))S.cats[kind]=result;
-  for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
+  var checked=categoryRefreshResult(st,result);
+  var errors=S.categoryErrors||(S.categoryErrors={});
+  if(checked.ok){S.cats[kind]=checked.items;delete errors[kind]}else errors[kind]=true;
+  for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[],checked.ok)
  })
 }
 function pageRequest(kind,cat,offset,limit,cb,query,fresh){
@@ -647,8 +660,11 @@ function catalog(kind){
   }
   buildCatalog(kind,listing)
  });
- categories(kind,function(){
+ categories(kind,function(rows,ok){
   if(S.route!==kind||(S.cat[kind]||'all')!==cat)return;
+  if(ok&&cat!=='all'&&!rows.some(function(row){return String(row.category_id)===cat})&&!(kind==='live'&&S.play)){
+   S.cat[kind]='all';catalog(kind);return
+  }
   refreshPosterCategories(kind);
   var panel=document.querySelector('#catalog-root .cat-rail');if(!panel)return;
   var oldScroll=panel.querySelector('.pane-scroll'),y=oldScroll?oldScroll.scrollTop:0;
@@ -661,10 +677,11 @@ function catalog(kind){
  })
 }
 function categoryRail(kind){
- var data=S.cats[kind]||[],cat=S.cat[kind]||'all';
- return '<aside class="cat-rail"><div class="pane-head"><strong>الفئات</strong><small>'+data.length+' تصنيف</small></div>'+
+ var data=S.cats[kind]||[],cat=S.cat[kind]||'all',failed=!!(S.categoryErrors&&S.categoryErrors[kind]);
+ return '<aside class="cat-rail"><div class="pane-head"><strong>الفئات</strong><small>'+(failed?'تعذر التحميل':data.length+' تصنيف')+'</small></div>'+
  '<div class="pane-scroll"><button class="cat-item '+(cat==='all'?'selected':'')+'" data-cat="'+kind+':all">الكل</button>'+
  data.map(function(x){var id=String(x.category_id);return '<button class="cat-item '+(id===cat?'selected':'')+'" data-cat="'+kind+':'+esc(id)+'">'+esc(arabicCategory(x.category_name)||'تصنيف')+'</button>'}).join('')+
+ (failed?'<button class="btn secondary cat-retry" data-category-retry="'+kind+'">إعادة تحميل الفئات</button>':'')+
  '</div></aside>'
 }
 function currentListing(){return S.loaded[keyOf(S.kind,S.cat[S.kind]||'all')]||{items:[],hasMore:false,nextOffset:0}}
@@ -1995,7 +2012,7 @@ function aiScreen(){
  };
 }
 function resetCatalogRefresh(){
- S.searchPageMemo=null;
+ S.categoryErrors={};S.searchPageMemo=null;
  S.refreshing=false;S.catalogVersion=null;S.lastCatalogCheck=0;
  S.catalogVersionPending=null;S.catalogVersionChecking=false;
 }
@@ -2023,7 +2040,7 @@ function refreshCatalog(manual,version){
   var next={};
   kinds.forEach(function(kind){next[keyOf(kind,'all')]=staged[kind]});
   S.catalogGeneration=(S.catalogGeneration||0)+1;S.searchPageMemo=null;
-  S.loaded=next;S.cats={};S.pages={};S.catsInflight={};S.listingInflight={};
+  S.loaded=next;S.cats={};S.categoryErrors={};S.pages={};S.catsInflight={};S.listingInflight={};
   if(version)S.catalogVersion=version;
   if(S.catalogVersionPending===version)S.catalogVersionPending=null;
   if(S.route==='home'&&typeof home==='function'){if(typeof rememberView==='function')rememberView();home()}
@@ -5951,10 +5968,20 @@ window.addEventListener('error',function(e){
 },true);
 
 function clickHandler(event){
- var node=event.target;while(node&&node!==document.body&&!node.hasAttribute('data-back')&&!node.getAttribute('data-go')&&!node.getAttribute('data-cat')&&!node.getAttribute('data-details')&&!node.getAttribute('data-channel')&&!node.getAttribute('data-more')&&!node.getAttribute('data-sort')&&!node.getAttribute('data-watch')&&!node.getAttribute('data-episodes')&&!node.getAttribute('data-season')&&!node.getAttribute('data-favorite')&&!node.hasAttribute('data-preview-play')&&!node.hasAttribute('data-preview-audio')&&!node.hasAttribute('data-preview-full')&&!node.getAttribute('data-reload')&&!node.getAttribute('data-download'))node=node.parentNode;
+ var node=event.target;while(node&&node!==document.body&&!node.hasAttribute('data-back')&&!node.getAttribute('data-go')&&!node.getAttribute('data-cat')&&!node.getAttribute('data-details')&&!node.getAttribute('data-channel')&&!node.getAttribute('data-more')&&!node.getAttribute('data-sort')&&!node.getAttribute('data-watch')&&!node.getAttribute('data-episodes')&&!node.getAttribute('data-season')&&!node.getAttribute('data-favorite')&&!node.hasAttribute('data-preview-play')&&!node.hasAttribute('data-preview-audio')&&!node.hasAttribute('data-preview-full')&&!node.getAttribute('data-reload')&&!node.getAttribute('data-category-retry')&&!node.getAttribute('data-download'))node=node.parentNode;
  if(!node||node===document.body)return;
  var go=node.getAttribute('data-go'),cat=node.getAttribute('data-cat'),det=node.getAttribute('data-details'),ch=node.getAttribute('data-channel'),more=node.getAttribute('data-more'),season=node.getAttribute('data-season'),watch=node.getAttribute('data-watch'),ep=node.getAttribute('data-episodes'),fav=node.getAttribute('data-favorite');
  var download=node.getAttribute('data-download');if(download){var parts=download.split(':');saveOfflineDownload(parts[0],parts[1],node.getAttribute('data-ext'),node.getAttribute('data-name'));return}
+ var retryCategory=node.getAttribute('data-category-retry');
+ if(retryCategory&&retryCategory===S.route){
+  node.disabled=true;
+  categories(retryCategory,function(rows,ok){
+   if(S.route!==retryCategory)return;
+   var panel=document.querySelector('#catalog-root .cat-rail');
+   if(panel){panel.outerHTML=categoryRail(retryCategory);var focus=document.querySelector('.cat-item.selected');if(S.keyboardMode&&focus)focus.focus()}
+   if(ok)refreshPosterCategories(retryCategory)
+  });return
+ }
  if(node.hasAttribute('data-back')){back();return}
  if(go){if(go!==S.route)navigate(go);return}
  if(cat){var parts=cat.split(':'),kind=parts[0];
