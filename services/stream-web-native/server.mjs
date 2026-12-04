@@ -39,6 +39,12 @@ function apiOrigin(value){
  return u;
 }
 function json(res,status,error){res.writeHead(status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({ok:false,error}));}
+const lastDiagnostic=new Map();
+function diagnostic(area,reason,status=0){
+ const key=area+":"+reason+":"+status,now=Date.now();if(now-(lastDiagnostic.get(key)||0)<30000)return;
+ if(lastDiagnostic.size>=128)lastDiagnostic.delete(lastDiagnostic.keys().next().value);
+ lastDiagnostic.set(key,now);console.warn("BLOFY_NATIVE_DIAGNOSTIC",JSON.stringify({area,reason,status}));
+}
 function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
  if(!origin)return json(res,503,"native_api_not_configured");
  if(req.method==="POST"&&(req.headers["sec-fetch-site"]&&req.headers["sec-fetch-site"]!=="same-origin"))return json(res,403,"cross_origin_request");
@@ -59,17 +65,17 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
    if(directMedia?.worker){
     const route=directMedia.worker;
     if(route.part==="stop"&&r.statusCode===204){r.resume();res.writeHead(200,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify({ok:true}));}
-    if(r.statusCode!==200){r.destroy();return json(res,[401,403,404,410,429,503].includes(r.statusCode)?r.statusCode:502,"worker_unavailable");}
+    if(r.statusCode!==200){diagnostic("worker",route.part==="index.m3u8"?"manifest_http":route.part==="stop"?"stop_http":"segment_http",r.statusCode);r.destroy();return json(res,[401,403,404,410,429,503].includes(r.statusCode)?r.statusCode:502,"worker_unavailable");}
     if(route.part==="index.m3u8"||route.part==="stop"){
      void (async()=>{try{
       let size=0;const chunks=[];for await(const chunk of r){size+=chunk.length;if(size>1024*1024)throw Error("worker_body_limit");chunks.push(chunk);}
       const raw=Buffer.concat(chunks).toString("utf8");
       const body=route.part==="stop"?JSON.stringify({ok:raw.trim()===""||JSON.parse(raw).ok===true}):safeManifest(raw,route);
       res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":route.part==="stop"?"application/json":"application/vnd.apple.mpegurl","Accept-Ranges":"none"});res.end(body);
-     }catch{if(!res.headersSent)json(res,502,"worker_response_invalid");else res.destroy();}})();return;
+     }catch(error){const allowed=["invalid_manifest","unsupported_manifest","invalid_segment","worker_body_limit"];diagnostic("worker",allowed.includes(error.message)?error.message:"worker_response_invalid",502);if(!res.headersSent)json(res,502,"worker_response_invalid");else res.destroy();}})();return;
     }
     const mime=String(r.headers["content-type"]||"").split(";")[0].trim().toLowerCase();
-    if(!["video/mp2t","application/octet-stream"].includes(mime)){r.destroy();return json(res,502,"worker_segment_invalid");}
+    if(!["video/mp2t","application/octet-stream"].includes(mime)){diagnostic("worker","segment_mime",502);r.destroy();return json(res,502,"worker_segment_invalid");}
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":"video/mp2t","Accept-Ranges":"none"});return pipeline(r,res,()=>{});
    }
    if(directMedia?.audio){
@@ -85,9 +91,9 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
       const retry=!directMedia.fullRange&&r.statusCode===200&&!r.headers["content-length"]&&!r.headers["content-range"]&&(mime.startsWith("video/")||mime==="application/octet-stream")&&(!r.headers["content-encoding"]||r.headers["content-encoding"]==="identity");
       r.destroy();
       if(retry&&!res.destroyed)return proxy(req,res,u,origin,false,{...directMedia,fullRange:true});
-      return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:502,"download_source_unavailable");
+      diagnostic("download",r.statusCode>=400?"source_http":"size_contract",r.statusCode);return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:502,"download_source_unavailable");
     }
-    let received=0;const verify=new Transform({transform(chunk,encoding,done){received+=chunk.length;done(received>length?Error("download_overrun"):null,chunk);},flush(done){done(received===length?null:Error("download_truncated"));}});
+    let received=0;const verify=new Transform({transform(chunk,encoding,done){received+=chunk.length;done(received>length?Error("download_overrun"):null,chunk);},flush(done){if(received!==length)diagnostic("download","truncated",502);done(received===length?null:Error("download_truncated"));}});
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":"application/octet-stream","Content-Length":length,"Content-Disposition":'attachment; filename="'+directMedia.download+'"',"Accept-Ranges":"none"});return pipeline(r,verify,res,()=>{});
    }
    const out={...security,"Cache-Control":"no-store"};
@@ -97,7 +103,7 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
    res.writeHead(r.statusCode||502,out);pipeline(r,res,()=>{});
  });
  upstream.setTimeout(120000,()=>upstream.destroy(Error("upstream timeout")));
- upstream.on("error",()=>{if(!res.headersSent)json(res,502,"native_api_unavailable");else res.destroy();});
+ upstream.on("error",()=>{if(!res.destroyed&&!res.writableEnded)diagnostic(directMedia?.worker?"worker":directMedia?.download?"download":"proxy","upstream_connection",502);if(!res.headersSent)json(res,502,"native_api_unavailable");else res.destroy();});
  req.on("aborted",()=>upstream.destroy());res.on("close",()=>{if(!res.writableEnded)upstream.destroy();});
  if(req.method==="GET"||req.method==="HEAD")upstream.end();else pipeline(req,upstream,()=>{});
 }
@@ -128,7 +134,7 @@ export function createServer({upstream=process.env.BLOFY_NATIVE_API_ORIGIN||"",a
   if(catalog&&["/api/page","/api/catalog"].includes(u.pathname)){
    if(req.method!=="GET")return json(res,405,"method_not_allowed");
    const controller=new AbortController();res.on("close",()=>{if(!res.writableEnded)controller.abort();});
-   const result=await catalog({url:u,headers:req.headers,signal:controller.signal});if(res.destroyed)return;
+   const started=Date.now();const result=await catalog({url:u,headers:req.headers,signal:controller.signal});if(res.destroyed)return;if(result.status>=500||Date.now()-started>5000)diagnostic("catalog",result.status>=500?"upstream_failure":"slow_response",result.status);
    res.writeHead(result.status,{...security,"Content-Type":"application/json","Cache-Control":"no-store"});return res.end(JSON.stringify(result.body));
   }
   if(activation&&/^\/api\/media\/(movie|series)\/[1-9][0-9]{0,14}\.(mp4|mkv|avi|mov|ts|webm)$/i.test(u.pathname)){
