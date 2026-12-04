@@ -6,6 +6,8 @@ import {createLocalProfile,recordProgress} from "./local-profile.mjs";
 import {createDownloads,localPlaybackAllowed,downloadEntry} from "./downloads.mjs";
 import {createFocusPreview} from "./focus-preview.mjs";
 import {verifyOfflinePermit,readOfflinePermit,storeOfflinePermit,clearOfflinePermit} from "./offline-access.mjs";
+import {createChatContext} from "./chat-context.mjs";
+const chatContext=createChatContext();
 const app=document.querySelector("#app");
 let installPrompt=null;
 let localProfile=null,downloads=null,activeDownload=null;
@@ -26,13 +28,13 @@ function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.prot
 function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);if(!url)return node("div",cls);const image=node("img",cls);image.alt="";image.loading="lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(node("div",cls)),{once:true});return image;}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
-function login(reason="",returnToAccount=false){clearOfflinePermit();activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
+function login(reason="",returnToAccount=false){chatContext.select(null);chatContext.clear();clearOfflinePermit();activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
 form.append(button("الاشتراكات المحفوظة",()=>savedAccounts(form,{loginMode:true})));if(returnToAccount)form.append(button("العودة للاشتراك الحالي",()=>enter().catch(()=>login())));
 form.addEventListener("submit",async e=>{e.preventDefault();const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
 async function connect(form){form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));const status=note("جارٍ التحقق من طرق الدخول…");form.append(status,button("رجوع",()=>login()));try{const modes=await api.modes();status.textContent=modes.direct?"ربط حساب مدعوم من خادم بلوفي":"ربط الحسابات الخارجية غير متاح في هذه البيئة";if(!modes.direct)return;
 for(const mode of ["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U");const host=field(mode==="xtream"?"Host":"رابط القائمة",{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button("ربط الاشتراك",async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
 catch(e){status.textContent=message(e);}}
-function useSession(s){
+function useSession(s){chatContext.select(s.profileKey);
  if(pendingStop&&pendingStop.profile!==s.profileKey)pendingStop=null;
  session=s;localProfile=createLocalProfile(s.profileKey,localStorage);try{downloads=createDownloads({profile:s.profileKey});}catch{downloads=null;}
  buildShell();navigate(s.offlineOnly?"downloads":"home");
@@ -79,15 +81,16 @@ Promise.resolve(work).catch(e=>{if(ctrl.signal.aborted)return;if(e.status===401)
 async function aiChat(view,signal){
  const history=node("div","ai-history"),form=node("form","toolbar ai-composer"),input=field("اسأل عن فيلم أو مسلسل أو ممثل",{maxLength:160}),send=node("button","action primary","إرسال");send.type="submit";
  history.setAttribute("aria-live","polite");history.append(node("p","ai-bubble","وش ودك تشاهد اليوم؟ ابحث معي في مكتبة اشتراكك."));
- form.append(input,send);view.append(history,form);
+ const reset=button("محادثة جديدة",()=>{chatContext.clear();history.replaceChildren(node("p","ai-bubble","وش ودك تشاهد اليوم؟"));input.focus();});
+ form.append(input,send);view.append(reset,history,form);
  const append=(text,user=false)=>{const bubble=node("p","ai-bubble"+(user?" user":""),text);history.append(bubble);return bubble;};
  form.onsubmit=async e=>{
   e.preventDefault();const text=input.value.trim();if(text.length<3||send.disabled)return;
-  append(text,true);input.value="";send.disabled=true;const progress=append("جارٍ البحث…");
+  append(text,true);input.value="";send.disabled=true;reset.disabled=true;const progress=append("جارٍ البحث…");
   try{
-   const result=await request("/api/ai/interpret",{method:"POST",body:{text,locale:"ar"},signal});
+   const result=await request("/api/ai/interpret",{method:"POST",body:{text,locale:"ar",previous:chatContext.previous()},signal});
    if(signal.aborted)return;
-   if(result?.ok!==true)throw Error("AI unavailable");
+   if(result?.ok!==true)throw Error("AI unavailable");chatContext.add(text);
    const suggested=[result.title,...(Array.isArray(result.suggestedTitles)?result.suggestedTitles:[])].filter(t=>typeof t==="string"&&t.trim().length>=3).map(t=>t.trim().slice(0,75));
    const terms=[...new Set(suggested)].slice(0,3);const matches=node("div","ai-results");
    let failures=0,count=0;const found=new Set();
@@ -101,7 +104,7 @@ async function aiChat(view,signal){
    if(terms.length){append(count?"هذه نتائج البحث الفعلية في اشتراكك، وليست اقتراحات مؤكدة من النموذج.":failures?"تعذر التحقق من بعض نتائج المكتبة.":"لم أجد هذه العناوين في المكتبة.");if(count)history.append(matches);}
    else append("اذكر عنوانًا محددًا إذا أردت التحقق من توفره.");
   }catch(e){if(!signal.aborted)progress.textContent=message(e);}
-  finally{if(!signal.aborted){send.disabled=false;input.focus();}}
+  finally{if(!signal.aborted){send.disabled=false;reset.disabled=false;input.focus();}}
  };
 }
 function downloadButton(item){
