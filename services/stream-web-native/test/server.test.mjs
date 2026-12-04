@@ -18,7 +18,8 @@ test("isolated server preserves range, cookie and failure status using a synthet
  let calls=0;
  const upstream=http.createServer((req,res)=>{
   calls++;
-  if(req.url.startsWith("/api/media/")){
+  if(req.url==="/api/media/movie/124.mp4"){res.writeHead(200,{"Content-Type":"video/mp4"});res.end("0123456789");}
+  else if(req.url.startsWith("/api/media/")){
    assert.equal(req.headers.range,"bytes=2-4");
    assert.equal(req.headers.cookie,"fixture=qa");
    res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 2-4/10","Content-Length":3,"Accept-Ranges":"bytes"});res.end("abc");
@@ -34,6 +35,7 @@ test("isolated server preserves range, cookie and failure status using a synthet
   const session=await fetch(base+"/api/session");assert.match(session.headers.get("set-cookie"),/HttpOnly/);
   const media=await fetch(base+"/api/media/movie/123.mp4",{headers:{Range:"bytes=2-4",Cookie:"fixture=qa"}});
   assert.equal(media.status,206);assert.equal(media.headers.get("content-range"),"bytes 2-4/10");assert.equal(await media.text(),"abc");
+  const ignoredRange=await fetch(base+"/api/media/movie/124.mp4",{headers:{Range:"bytes=2-4"}});assert.equal(ignoredRange.status,416);assert.equal((await ignoredRange.json()).error,"media_byte_seek_not_supported");
   assert.equal((await fetch(base+"/api/login-modes")).status,502);
   assert.equal((await fetch(base+"/api/page?kind=live")).status,503);
   const before=calls;
