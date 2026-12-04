@@ -17,7 +17,7 @@ export function cleanHistory(value){
   const key=row.kind+":"+row.id;if(seen.has(key))continue;seen.add(key);
   const duration=Number.isFinite(row.duration)&&row.duration>0?row.duration:0;
   const position=Number.isFinite(row.position)?Math.max(0,Math.min(row.position,duration||0)):0;
-  out.push({kind:row.kind,id:String(row.id),title:String(row.title||"").slice(0,200),extension:/^(mp4|mkv|avi|mov|ts|m3u8|webm)$/i.test(row.extension||"")?row.extension.toLowerCase():"",duration,position,updatedAt:row.updatedAt});
+  out.push({kind:row.kind,id:String(row.id),...(row.kind==="series"&&idPattern.test(String(row.seriesId||""))?{seriesId:String(row.seriesId)}:{}),title:String(row.title||"").slice(0,200),extension:/^(mp4|mkv|avi|mov|ts|m3u8|webm)$/i.test(row.extension||"")?row.extension.toLowerCase():"",duration,position,updatedAt:row.updatedAt});
  }
  return out;
 }
