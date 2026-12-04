@@ -71,6 +71,15 @@ internal object CatalogSectionRetry {
             ?.let { isRecoverableForSegmentation(it, depth + 1) } ?: false
     }
 
+    /** The authenticated BLOFY catalog gateway supports verified category filtering.
+     * A bulk response may fail before its body arrives (502/503/504), so the
+     * first-party importer may also recover through smaller requests.
+     * External Xtream servers retain their existing retry policy.
+     */
+    internal fun canSplitCatalog(failure: Throwable, firstParty: Boolean): Boolean =
+        isRecoverableForSegmentation(failure) ||
+            (firstParty && failure is HttpException && failure.code() in setOf(502, 503, 504))
+
     private fun isTransient(failure: Throwable, depth: Int = 0): Boolean {
         if (depth > 8) return false
         return when (failure) {
