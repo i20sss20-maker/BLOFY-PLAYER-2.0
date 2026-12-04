@@ -326,7 +326,8 @@ test('preview stop retains its session key after timeout and runs only latest in
  assert.equal(calls.length,1);calls[0].cb(0);assert.ok(S.retiredPreview);assert.equal(results.length,0);
  controls.retry(()=>results.push('retry'));assert.equal(calls[1].path,calls[0].path);
  calls[1].cb(404);assert.equal(S.retiredPreview,null);assert.deepEqual(results,['retry']);
- assert.match(app,/xhr\.timeout=mediaStop\?6500:40000/);
+ // Ordinary request and media stop limits are exercised behaviorally in logout-media-stop.test.mjs.
+ assert.match(app,/xhr\.timeout=mediaStop\?6500:/);
 });
 
 
