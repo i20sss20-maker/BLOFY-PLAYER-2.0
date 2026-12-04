@@ -45,7 +45,7 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
  const target=new URL(directMedia?directMedia.path:u.pathname+u.search,origin);
  const headers={};
  for(const k of ["accept","content-type","content-length","cookie","range","if-range","origin","referer","sec-fetch-site","sec-fetch-mode","sec-fetch-dest"])if(req.headers[k]!==undefined)headers[k]=req.headers[k];
- if(directMedia){delete headers.cookie;delete headers.origin;delete headers.referer;headers.authorization="Bearer "+directMedia.token;if(directMedia.secret)headers["x-compat-secret"]=directMedia.secret;if(directMedia.download||directMedia.worker||directMedia.audio){delete headers.range;delete headers["if-range"];}}
+ if(directMedia){delete headers.cookie;delete headers.origin;delete headers.referer;headers.authorization="Bearer "+directMedia.token;if(directMedia.secret)headers["x-compat-secret"]=directMedia.secret;if(directMedia.download||directMedia.worker||directMedia.audio){delete headers.range;delete headers["if-range"];if(directMedia.download&&directMedia.fullRange)headers.range="bytes=0-";}}
  headers["accept-encoding"]="identity";
  const client=origin.protocol==="https:"?https:http;
  const upstream=client.request(target,{method:req.method,headers},r=>{
@@ -78,8 +78,14 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":mime,"Accept-Ranges":"none"});return pipeline(r,res,()=>{});
    }
    if(directMedia?.download){
-    const length=verifiedDownloadHeaders(r.statusCode,r.headers);
-    if(!length){r.destroy();return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:502,"download_source_unavailable");}
+    const length=verifiedDownloadHeaders(r.statusCode,r.headers,{allowFullRange:directMedia.fullRange===true});
+    if(!length){
+      const mime=String(r.headers["content-type"]||"").split(";")[0].trim().toLowerCase();
+      const retry=!directMedia.fullRange&&r.statusCode===200&&!r.headers["content-length"]&&!r.headers["content-range"]&&(mime.startsWith("video/")||mime==="application/octet-stream")&&(!r.headers["content-encoding"]||r.headers["content-encoding"]==="identity");
+      r.destroy();
+      if(retry&&!res.destroyed)return proxy(req,res,u,origin,false,{...directMedia,fullRange:true});
+      return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:502,"download_source_unavailable");
+    }
     let received=0;const verify=new Transform({transform(chunk,encoding,done){received+=chunk.length;done(received>length?Error("download_overrun"):null,chunk);},flush(done){done(received===length?null:Error("download_truncated"));}});
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":"application/octet-stream","Content-Length":length,"Content-Disposition":'attachment; filename="'+directMedia.download+'"',"Accept-Ranges":"none"});return pipeline(r,verify,res,()=>{});
    }
@@ -92,7 +98,7 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
  upstream.setTimeout(120000,()=>upstream.destroy(Error("upstream timeout")));
  upstream.on("error",()=>{if(!res.headersSent)json(res,502,"native_api_unavailable");else res.destroy();});
  req.on("aborted",()=>upstream.destroy());res.on("close",()=>{if(!res.writableEnded)upstream.destroy();});
- pipeline(req,upstream,()=>{});
+ if(req.method==="GET"||req.method==="HEAD")upstream.end();else pipeline(req,upstream,()=>{});
 }
 async function accountBody(req,maxBytes=4096){
  let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>maxBytes)throw Error("body_too_large");chunks.push(chunk);}
