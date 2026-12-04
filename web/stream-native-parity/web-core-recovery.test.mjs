@@ -33,3 +33,15 @@ const downloads=[
  [302,'video/mp4',null,null,false]
 ];
 downloads.forEach(([status,mime,range,length,expected],i)=>test('download: '+i,()=>assert.equal(downloadableResponse(status,mime,range,length),expected)));
+
+import {readFileSync} from 'node:fs';
+const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
+const doctorStart=app.indexOf('function webDoctorSummary('),doctorEnd=app.indexOf('function webDoctorCapabilities(',doctorStart);
+assert.ok(doctorStart>=0&&doctorEnd>doctorStart);
+const doctor=new Function(app.slice(doctorStart,doctorEnd)+';return webDoctorSummary')();
+const caps={nativeHls:true,avc:true,hevc:false};
+test('doctor detects local offline state without claiming source failure',()=>assert.match(doctor(null,caps,false,null).join(' '),/غير متصل/));
+test('doctor distinguishes confirmed active subscription',()=>assert.match(doctor(null,caps,true,'active').join(' '),/جلسة نشطة/));
+test('doctor reports measured instability and preserves uncertainty',()=>assert.match(doctor({mode:'hls',startupMs:12500,bufferingEvents:4,bufferingMs:7000,errors:1},caps,true,'unavailable').join(' '),/عدم استقرار/));
+test('doctor does not expose an arbitrary engine name or URL',()=>assert.doesNotMatch(doctor({mode:'https://secret.example',errors:0},caps,true,null).join(' '),/secret/));
+test('doctor does not claim current source is healthy from historical samples',()=>assert.match(doctor({mode:'direct',startupMs:500,bufferingEvents:0,bufferingMs:0,errors:0},caps,true,'active').join(' '),/لا تثبت/));
