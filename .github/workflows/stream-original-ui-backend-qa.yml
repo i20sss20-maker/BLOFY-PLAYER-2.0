@@ -76,6 +76,12 @@ jobs:
           from pathlib import Path
           excluded = ["app/src/main/java/tv/blofy/player/ui/login/CodeOnlyLoginActivity.kt", "app/src/main/java/tv/blofy/player/ui/login/ExternalStreamConnectActivity.kt","app/src/main/java/tv/blofy/player/ui/player/PlayerActivity.kt","app/src/main/java/tv/blofy/player/ui/player/VlcFallbackActivity.kt","app/src/main/java/tv/blofy/player/ui/settings/SettingsActivity.kt"]
           expected = Path("tools/stream-website-5605-ui.git-blobs").read_text().splitlines()
+          # Owner-approved redesign of the STREAM preparation screen only.
+          # All other pinned UI resources still require exact 56.0.5 parity.
+          loader = "app/src/main/java/tv/blofy/player/ui/login/CatalogLoadingActivity.kt"
+          assert sum(row.endswith("  " + loader) for row in expected) == 1
+          expected = sorted("93944ef2bf72ef3133db5d596a494f3cc7d7f0e3  " + loader
+                            if row.endswith("  " + loader) else row for row in expected)
           rows = []
           for record in subprocess.check_output(["git","ls-tree","-r","-z","HEAD","app/src"]).decode().split("\0"):
               if not record:
@@ -340,6 +346,36 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare in-place upgrade test script
+        run: |
+          cat > upgrade-check.sh <<'BLOFY_UPGRADE'
+          set -eu
+          adb wait-for-device
+          adb root
+          adb wait-for-device
+          for attempt in $(seq 1 30); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          pkg=tv.blofy.player.v2.stream
+          for previous in old55 old56; do
+            adb install "upgrade/$previous.apk"
+            adb shell "mkdir -p /data/user/0/$pkg/files && echo BLOFY_QA_PRESERVE > /data/user/0/$pkg/files/upgrade-sentinel.txt"
+            adb shell dumpsys package "$pkg" > "report/$previous-before.txt"
+            adb shell df -h /data >> "report/$previous-before.txt"
+            adb install -r upgrade/new.apk
+            adb shell dumpsys package "$pkg" > "report/$previous-after.txt"
+            grep -Fq 'versionCode=2000124' "report/$previous-after.txt"
+            test "$(adb shell cat "/data/user/0/$pkg/files/upgrade-sentinel.txt" | tr -d '\r')" = BLOFY_QA_PRESERVE
+            test "$(grep -m1 'firstInstallTime=' "report/$previous-before.txt")" = "$(grep -m1 'firstInstallTime=' "report/$previous-after.txt")"
+            echo "$previous -> 56.0.9: signed in-place install and data retention PASS" | tee -a report/results.txt
+            # Reset the disposable emulator only BETWEEN independent upgrade tests.
+            adb uninstall "$pkg"
+          done
+          BLOFY_UPGRADE
+          bash -n upgrade-check.sh
       - name: Upgrade real signed installations without removing data
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -352,26 +388,7 @@ jobs:
           emulator-boot-timeout: 720
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            set -eu
-            adb root
-            adb wait-for-device
-            test "$(adb shell id -u | tr -d '\r')" = 0
-            pkg=tv.blofy.player.v2.stream
-            for previous in old55 old56; do
-              adb install "upgrade/$previous.apk"
-              adb shell "mkdir -p /data/user/0/$pkg/files && echo BLOFY_QA_PRESERVE > /data/user/0/$pkg/files/upgrade-sentinel.txt"
-              adb shell dumpsys package "$pkg" > "report/$previous-before.txt"
-              adb shell df -h /data >> "report/$previous-before.txt"
-              adb install -r upgrade/new.apk
-              adb shell dumpsys package "$pkg" > "report/$previous-after.txt"
-              grep -Fq 'versionCode=2000124' "report/$previous-after.txt"
-              test "$(adb shell cat "/data/user/0/$pkg/files/upgrade-sentinel.txt" | tr -d '\r')" = BLOFY_QA_PRESERVE
-              test "$(grep -m1 'firstInstallTime=' "report/$previous-before.txt")" = "$(grep -m1 'firstInstallTime=' "report/$previous-after.txt")"
-              echo "$previous -> 56.0.9: signed in-place install and data retention PASS" | tee -a report/results.txt
-              # Reset the disposable emulator only BETWEEN independent upgrade tests.
-              adb uninstall "$pkg"
-            done
+          script: bash upgrade-check.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
