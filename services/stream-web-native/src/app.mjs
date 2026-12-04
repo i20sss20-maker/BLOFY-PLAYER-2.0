@@ -6,6 +6,7 @@ import {createLocalProfile,recordProgress} from "./local-profile.mjs";
 import {createDownloads,localPlaybackAllowed,downloadEntry} from "./downloads.mjs";
 const app=document.querySelector("#app");
 let localProfile=null,downloads=null,activeDownload=null;
+let accountBusy=false;const accountChannel=typeof BroadcastChannel==="function"?new BroadcastChannel("blofy-native-account-v1"):null;
 const sections=[["home","الرئيسية","⌂"],["live","البث المباشر","▣"],["movie","الأفلام","▰"],["series","المسلسلات","▤"],["collections","المجموعات","▦"],["downloads","التنزيلات","↓"],["search","البحث","⌕"],["ai","المساعد الذكي","✧"],["settings","الإعدادات","⚙"]];
 const labels=Object.fromEntries(sections.map(([k,v])=>[k,v]));
 const kinds=["live","movie","series"];
@@ -22,10 +23,11 @@ function safeArtwork(value){try{const u=new URL(value,location.origin);if(u.prot
 function artwork(item,cls="poster-art"){const url=safeArtwork(item.poster);if(!url)return node("div",cls);const image=node("img",cls);image.alt="";image.loading="lazy";image.referrerPolicy="no-referrer";image.src=url;image.addEventListener("error",()=>image.replaceWith(node("div",cls)),{once:true});return image;}
 function updateLayout(){const spec=homeLayout({width:innerWidth,height:innerHeight,remote:matchMedia("(pointer: coarse)").matches===false&&innerWidth>=1000});for(const [k,v] of Object.entries({"gutter":spec.gutter,"rail-width":spec.railWidth,"rail-height":spec.railRowHeight,"poster-width":spec.posterWidth,"hero-height":spec.heroHeight,"action-height":spec.actionHeight}))document.documentElement.style.setProperty("--"+k,v+"px");}
 addEventListener("resize",updateLayout);updateLayout();
-function login(reason=""){activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
-form.addEventListener("submit",async e=>{e.preventDefault();const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
+function login(reason="",returnToAccount=false){activeDownload?.controller.abort();localProfile=null;downloads=null;closePlayer();screenController?.abort();session=null;liveItems=[];const wrap=node("section","login"),form=node("form","login-panel");const brand=node("div","brand","BLOFY STREAM"),code=field("أدخل كود الاشتراك",{inputMode:"text",maxLength:24,autocomplete:"off"});code.classList.add("code");const status=note(reason||"أدخل كود اشتراكك للبدء");status.setAttribute("role","status");const submit=node("button","action primary","ابدأ المشاهدة");submit.type="submit";form.append(logo(),brand,node("p","","تجربة مشاهدة سينمائية"),node("hr"),node("h3","","كود الاشتراك"),code,submit,status,node("p","","اتصال آمن • BLOFY STREAM"),button("BLOFY CONNECT • Xtream / M3U",()=>connect(form)));
+form.append(button("الاشتراكات المحفوظة",()=>savedAccounts(form,{loginMode:true})));if(returnToAccount)form.append(button("العودة للاشتراك الحالي",()=>enter().catch(()=>login())));
+form.addEventListener("submit",async e=>{e.preventDefault();const value=code.value.trim().toUpperCase();if(!/^(?:[0-9]{8,12}|[A-F0-9]{24})$/.test(value)){status.textContent="تحقق من صيغة الكود";return;}submit.disabled=true;status.textContent="جارٍ التحقق…";try{await api.redeem(value);code.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{submit.disabled=false;}});wrap.append(form);app.replaceChildren(wrap);code.focus();}
 async function connect(form){form.replaceChildren(node("div","brand","BLOFY STREAM CONNECT"));const status=note("جارٍ التحقق من طرق الدخول…");form.append(status,button("رجوع",()=>login()));try{const modes=await api.modes();status.textContent=modes.direct?"ربط حساب مدعوم من خادم بلوفي":"ربط الحسابات الخارجية غير متاح في هذه البيئة";if(!modes.direct)return;
-for(const mode of ["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U");const host=field(mode==="xtream"?"Host":"رابط القائمة",{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button("ربط الاشتراك",async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
+for(const mode of ["xtream","m3u"]){const panel=node("section","surface");panel.style.padding="12px";const title=node("h3","",mode==="xtream"?"Xtream Codes":"M3U");const host=field(mode==="xtream"?"Host":"رابط القائمة",{type:"url",autocomplete:"off",dir:"ltr"});const user=field("Username",{autocomplete:"off",dir:"ltr"}),pass=field("Password",{type:"password",autocomplete:"off",dir:"ltr"});panel.append(title,host);if(mode==="xtream")panel.append(user,pass);const go=button("ربط الاشتراك",async()=>{go.disabled=true;try{await api.direct(mode==="xtream"?{mode,host:host.value,username:user.value,password:pass.value}:{mode,url:host.value});host.value=user.value=pass.value="";accountChannel?.postMessage("changed");await enter();}catch(e){status.textContent=message(e);}finally{go.disabled=false;}});panel.append(go);form.append(panel);}}
 catch(e){status.textContent=message(e);}}
 async function enter(){const s=await api.session();if(!s.active)throw new ApiError(401);if(pendingStop&&pendingStop.profile!==s.profileKey)pendingStop=null;session=s;localProfile=createLocalProfile(s.profileKey,localStorage);try{downloads=createDownloads({profile:s.profileKey});}catch{downloads=null;}buildShell();navigate("home");}
 function buildNav(cls){const rail=node("nav",cls);rail.setAttribute("aria-label","أقسام بلوفي");if(cls==="rail")rail.append(logo());const visible=cls==="bottom-nav"?sections.filter(([key])=>["home","live","downloads","collections"].includes(key)):sections;for(const [key,label] of visible){const b=button("",()=>navigate(key),"nav");b.dataset.section=key;b.append(icon(key),node("span","",label));rail.append(b);}return rail;}
@@ -275,6 +277,43 @@ async function showEpg(p){
 }
 function deviceSession(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 let hlsLoading;function loadHls(){if(globalThis.Hls)return Promise.resolve();return hlsLoading??=new Promise((resolve,reject)=>{const s=node("script");s.src="/vendor/hls.min.js";s.onload=resolve;s.onerror=()=>{hlsLoading=null;s.remove();reject(Error("HLS unavailable"));};document.head.append(s);});}
+async function accountMutation(action,body={}){
+ if(accountBusy)throw Error("account_busy");accountBusy=true;
+ try{
+  const run=()=>request("/api/native-accounts/"+action,{method:"POST",body});
+  return navigator.locks?.request?await navigator.locks.request("blofy-native-account-v1",run):await run();
+ }finally{accountBusy=false;}
+}
+async function savedAccounts(container,{loginMode=false}={}){
+ const panel=node("section","surface preferences"),status=note("جارٍ تحميل الاشتراكات…"),list=node("div");
+ if(loginMode)container.replaceChildren(logo(),node("h2","","الاشتراكات المحفوظة"),button("رجوع",()=>login()));
+ panel.append(node("h2","","إدارة الاشتراكات"),status,list);container.append(panel);
+ async function render(){
+  try{
+   const result=await request("/api/native-accounts");if(!panel.isConnected)return;
+   const rows=Array.isArray(result.accounts)?result.accounts:[];list.replaceChildren();
+   status.textContent=rows.length?"اختر الاشتراك المطلوب":"لا توجد اشتراكات محفوظة";
+   for(const row of rows){
+    const line=node("div","download-row"),copy=node("div"),selected=session?.profileKey===row.id;
+    copy.append(node("strong","",row.label),node("small","",selected?"الاشتراك الحالي":"اشتراك محفوظ"));line.append(copy);
+    const change=button(selected?"نشط":"تبديل",async()=>{if(activeDownload){status.textContent="أوقف التنزيل أولًا";return;}change.disabled=true;
+     try{++playEpoch;if(!await disposePlayer())throw Error("playback_busy");screenController?.abort();await accountMutation("switch",{id:row.id});accountChannel?.postMessage("changed");await enter();}
+     catch(e){status.textContent=e.status===401?"انتهت جلسة الاشتراك المحفوظ؛ أعد تسجيل الدخول.":message(e);change.disabled=false;}
+    });change.disabled=selected;line.append(change,button("إزالة",async()=>{try{await accountMutation("remove",{id:row.id});await render();}catch(e){status.textContent=message(e);}}));list.append(line);
+   }
+   if(!loginMode&&session){
+    const name=field("اسم الاشتراك",{maxLength:40});
+    list.append(name,button("حفظ الاشتراك الحالي",async()=>{try{await accountMutation("save",{label:name.value.trim()||"اشتراك"});await render();}catch(e){status.textContent=message(e);}}));
+    const saved=rows.some(row=>row.id===session.profileKey);
+    const add=button("إضافة اشتراك آخر",async()=>{if(activeDownload){status.textContent="أوقف التنزيل أولًا";return;}++playEpoch;if(!await disposePlayer()){status.textContent="تعذر إغلاق المشغل";return;}login("",true);});
+    add.disabled=!saved;list.append(add);if(!saved)list.append(note("احفظ الاشتراك الحالي أولًا قبل إضافة اشتراك آخر."));
+   }
+   if(rows.length)list.append(button("حذف جميع الاشتراكات المحفوظة",async()=>{if(!confirm("إزالة جلسات الاشتراكات المحفوظة من هذا المتصفح فقط؟"))return;try{await accountMutation("clear");await render();}catch(e){status.textContent=message(e);}}));
+  }catch(e){status.textContent=e.status===503?"حفظ عدة اشتراكات يحتاج تفعيل خزنة الحسابات الآمنة على السيرفر.":message(e);}
+ }
+ await render();
+}
+accountChannel?.addEventListener("message",async e=>{if(e.data!=="changed")return;activeDownload?.controller.abort();closePlayer();screenController?.abort();try{await enter();}catch{login();}});
 function preferencesPanel(view){
  const store=localProfile;if(!store)return;const panel=node("section","surface preferences");panel.append(node("h2","","إعدادات المشاهدة"));
  for(const [key,label] of [["autoResume","استئناف المشاهدة تلقائيًا"],["showContinue","إظهار متابعة المشاهدة"],["showRecent","إظهار آخر القنوات"]]){
@@ -283,6 +322,6 @@ function preferencesPanel(view){
  panel.append(button("مسح سجل المشاهدة",()=>{if(confirm("مسح سجل المشاهدة لهذا الاشتراك؟"))store.clearHistory();}));
  panel.append(button("إدارة التنزيلات",()=>navigate("downloads")));view.append(panel);
 }
-function settings(view){preferencesPanel(view);const s=node("section","surface detail");const body=node("div");body.append(node("h2","","الاشتراك"),node("p","",session.daysRemaining==null?"اشتراك نشط":"الأيام المتبقية: "+session.daysRemaining),button("تسجيل الخروج",async()=>{try{activeDownload?.controller.abort();++playEpoch;await disposePlayer();await api.logout();pendingStop=null;login();}catch(e){body.append(note(message(e),true));}}));s.append(body);view.append(s);}
+function settings(view){preferencesPanel(view);void savedAccounts(view);const s=node("section","surface detail");const body=node("div");body.append(node("h2","","الاشتراك"),node("p","",session.daysRemaining==null?"اشتراك نشط":"الأيام المتبقية: "+session.daysRemaining),button("تسجيل الخروج",async()=>{try{activeDownload?.controller.abort();++playEpoch;await disposePlayer();await api.logout();pendingStop=null;accountChannel?.postMessage("changed");login();}catch(e){body.append(note(message(e),true));}}));s.append(body);view.append(s);}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&player){e.preventDefault();const choices=player.root.querySelector(".track-dialog");if(choices){choices.querySelector(".panel-heading button")?.click();return;}if(player.panel&&!player.panel.hidden)player.togglePanel(false);else closePlayer();return;}if(player?.item.kind==="live"&&["ContextMenu","Guide","MediaTrackNext"].includes(e.key)){e.preventDefault();player.togglePanel?.();return;}if(player?.item.kind==="live"&&document.activeElement===player.video&&["Enter","ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();player.togglePanel?.(true);return;}if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)||/^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName||""))return;const scope=player?.root.querySelector(".track-dialog")||player?.root||app;const active=document.activeElement;const candidates=[...scope.querySelectorAll("button:not(:disabled),a[href],input,select")].filter(x=>x.getClientRects().length&&!x.hidden);if(!candidates.length)return;if(!candidates.includes(active)){candidates[0].focus();e.preventDefault();return;}const a=active.getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2;const horizontal=e.key==="ArrowLeft"||e.key==="ArrowRight",sign=e.key==="ArrowLeft"||e.key==="ArrowUp"?-1:1;let best=null,score=Infinity;for(const c of candidates){if(c===active)continue;const b=c.getBoundingClientRect(),dx=b.left+b.width/2-ax,dy=b.top+b.height/2-ay,primary=(horizontal?dx:dy)*sign,secondary=Math.abs(horizontal?dy:dx);if(primary<=1)continue;const n=primary+secondary*3;if(n<score){score=n;best=c;}}if(best){e.preventDefault();best.focus();}});
 enter().catch(()=>login());
