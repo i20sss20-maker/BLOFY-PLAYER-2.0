@@ -474,7 +474,7 @@ if(p==='/api/page'&&method==='GET'){
    if(!upstream.ok||!upstream.body)return {status:upstream.status>=400?upstream.status:502,error:'catalog_unavailable'};
    reader=upstream.body.getReader();
    const page=await readCatalogPage(reader,{offset,limit,match:item=>
-    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null});
+    (!cat||String(item.category_id||'')===cat),rank:query?compileCatalogSearch(query):null,requireComplete:fresh});
    if(signal.aborted)return {status:499,error:'catalog_cancelled'};
    const payload={...page,kind:k};
    if(pageCacheKey)catalogPageCache.put(pageCacheKey,payload);
