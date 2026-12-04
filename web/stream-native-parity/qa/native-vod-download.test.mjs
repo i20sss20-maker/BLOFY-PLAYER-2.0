@@ -27,7 +27,7 @@ test('download cancellation, per-account guard and file size validation are enfo
  assert.ok(server.includes("ctrl.signal.addEventListener('abort',cancelReader"));
  assert.ok(server.includes('headerTimer=setTimeout(cancel,20000)'));
  assert.ok(server.includes('received!==expected'));
- assert.ok(server.includes("upstream.headers.has('content-range')"));
+ assert.ok(server.includes("upstream.headers.get('content-range'),upstream.headers.get('content-length')"));
  assert.ok(server.includes("if(download)download.abort()"));
 });
 
@@ -126,4 +126,14 @@ test('offline playback lease is limited to verified profile, 24 hours and subscr
  assert.match(app,/if\(!committed&&folder&&fileName\)/);
  assert.match(app,/navigator.onLine===false&&offlineOnlyScreen\(\)/);
  assert.match(app,/URL.createObjectURL\(file.slice/);
+});
+
+test('complete 206 becomes verified 200 attachment, incomplete 206 is rejected',async()=>{
+ const bytes=new Uint8Array([1,2,3]);
+ const complete=fixtureRoute(async()=>new Response(bytes,{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 0-2/3'}}));
+ const res=await complete.handle(fixtureRequest(),auth);
+ assert.equal(res.status,200);assert.equal(res.headers.get('Content-Range'),null);
+ assert.deepEqual(new Uint8Array(await res.arrayBuffer()),bytes);assert.equal(complete.count(),0);
+ const partial=fixtureRoute(async()=>new Response(bytes,{status:206,headers:{'content-type':'video/mp4','content-length':'3','content-range':'bytes 0-2/9'}}));
+ assert.equal((await partial.handle(fixtureRequest(),auth)).status,502);assert.equal(partial.count(),0);
 });
