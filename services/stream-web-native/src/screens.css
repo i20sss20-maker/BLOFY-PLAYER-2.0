@@ -16,3 +16,5 @@ html,body{margin:0;min-height:100%;}body{overflow-x:hidden}button,input,select{f
 @media(max-width:599px){.ai-composer{bottom:70px}.track-dialog{padding:12px}.ai-bubble{max-width:95%}}
 
 .download-row,.preference-row,.episode-row{display:flex;align-items:center;gap:12px;padding:12px;margin:8px 0}.download-row>div,.preference-row>span,.episode-row>.channel{flex:1;min-width:0}.download-row small{display:block;color:var(--text-muted)}.preferences{padding:18px;margin-bottom:18px}.preferences h2{margin:0 0 10px}.preference-row{border-bottom:1px solid #ffffff25}.preference-row input{accent-color:var(--accent);width:22px;height:22px}.preferences>.action{margin:6px}.episode-row{padding:0;gap:8px}.episode-row .channel{margin:0}@media(max-width:599px){.download-row{flex-wrap:wrap}.download-row>div{flex-basis:100%}}
+
+.channel-tabs .action{min-width:0;flex:1;padding-inline:6px;font-size:13px}.channel-tabs .action[aria-pressed=true]{background:var(--accent);color:#06161d;border-color:var(--accent)}
