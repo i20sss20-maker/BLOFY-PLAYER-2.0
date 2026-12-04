@@ -37,6 +37,22 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"blofy/stream57/legacy")
+            .setMethodCallHandler { call,result ->
+                if (call.method !in setOf("session","statePage")) {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                Thread {
+                    try {
+                        val value=if(call.method=="session") LegacyStreamReader.session(applicationContext)
+                        else LegacyStreamReader.statePage(applicationContext,call.argument<Int>("offset") ?: 0)
+                        runOnUiThread { result.success(value) }
+                    } catch (_:Exception) {
+                        runOnUiThread { result.error("migration_failed","Legacy data could not be read safely",null) }
+                    }
+                }.start()
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "blofy/stream57/playback")
             .setMethodCallHandler { call, result ->
                 if (call.method == "openVlc") {

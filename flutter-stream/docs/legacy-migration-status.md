@@ -1,0 +1,3 @@
+# Legacy migration status
+Implements read-only AndroidKeyStore and SharedPreferences session import and bounded Room favorites / watch_state import for the original package only. The separate QA package intentionally returns no legacy session. Production package is NOT enabled. A failure blocks activation rather than silently generating a new device identity.
+Still required: instrumented upgrade from signed 56.0.5; exact content-key/episode mapping tests; external account migration; device ID/QR, downloaded media and settings migration; safe rollback and server entitlement verification. No deletion or in-place mutation of legacy DB, prefs or keystore.

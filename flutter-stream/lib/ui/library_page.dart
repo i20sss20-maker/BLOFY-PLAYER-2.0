@@ -4,6 +4,7 @@ import '../catalog/catalog_item.dart';
 import '../catalog/catalog_store.dart';
 import '../catalog/catalog_sync.dart';
 import '../identity/stream_identity.dart';
+import '../identity/legacy_migration.dart';
 import '../catalog/episode.dart';
 import '../player/secure_media3.dart';
 import '../player/mpv_vod_page.dart';
@@ -28,7 +29,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final search = TextEditingController();
   String? account;
   String status = '';
-  bool busy = false, loading = true;
+  bool busy = false, loading = true, migrationBlocked=false;
   CatalogKind kind = CatalogKind.live;
   List<Map<String,Object?>> rows = [];
   int request = 0;
@@ -62,13 +63,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
   Future<void> initialize() async {
     try {
+      await LegacyMigration.run(widget.identity,widget.store);
       final saved = await widget.identity.account();
       if (!mounted) return;
       setState(() { account = saved; loading = false; });
       await load();
       await autoRefresh();
     } catch (_) {
-      if (mounted) setState(() { loading=false; status='تعذر قراءة الاشتراك المحفوظ'; });
+      if (mounted) setState(() { loading=false; migrationBlocked=true; status='تعذر قراءة الاشتراك المحفوظ. لم تتغير بياناتك السابقة'; });
     }
   }
   Future<void> load({bool append = false}) async {
@@ -226,6 +228,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (loading) return const Scaffold(body:Center(child:CircularProgressIndicator()));
+    if (migrationBlocked) return Scaffold(body:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Text(status),FilledButton(onPressed:(){setState((){migrationBlocked=false;loading=true;});initialize();},
+        child:const Text('إعادة المحاولة')),
+    ])));
     return Scaffold(
       appBar:AppBar(title:const Text('BLOFY STREAM 57 • QA'),
         actions:[if(account!=null)IconButton(tooltip:'مساعد بلوفي',onPressed:busy?null:aiSearch,
