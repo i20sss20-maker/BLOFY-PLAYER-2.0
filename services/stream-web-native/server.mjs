@@ -11,7 +11,7 @@ import {createAccountHandler,clearVaultCookie,cookieValue} from "./account-vault
 import {createOfflineIssuer} from "./offline-issuer.mjs";
 import {createActivationAdapter} from "./activation-adapter.mjs";
 import {createCatalogAdapter} from "./catalog-adapter.mjs";
-import {workerRoute,safeManifest,verifiedDownloadHeaders} from "./media-adapter.mjs";
+import {workerRoute,safeManifest,verifiedDownloadHeaders,MAX_DOWNLOAD_BYTES} from "./media-adapter.mjs";
 import {Transform} from "node:stream";
 import {createAuxiliaryAdapter} from "./auxiliary-adapter.mjs";
 const root=path.dirname(fileURLToPath(import.meta.url));
@@ -92,8 +92,8 @@ function proxy(req,res,u,origin,accountsEnabled=false,directMedia=null){
       r.destroy();
       if(retry&&!res.destroyed)return proxy(req,res,u,origin,false,{...directMedia,fullRange:true});
       const rawLength=String(r.headers["content-length"]||"");
-      const reason=r.statusCode>=400?"source_http":!(mime.startsWith("video/")||mime==="application/octet-stream")?"mime_invalid":r.headers["content-encoding"]&&r.headers["content-encoding"]!=="identity"?"encoded_body":Number(rawLength)>8*1024**3?"file_over_8gib":r.headers["content-range"]?"incomplete_range":!rawLength?"missing_length":"size_contract";
-      diagnostic("download",reason,r.statusCode);return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:502,"download_source_unavailable");
+      const reason=r.statusCode>=400?"source_http":!(mime.startsWith("video/")||mime==="application/octet-stream")?"mime_invalid":r.headers["content-encoding"]&&r.headers["content-encoding"]!=="identity"?"encoded_body":Number(rawLength)>MAX_DOWNLOAD_BYTES?"file_over_32gib":r.headers["content-range"]?"incomplete_range":!rawLength?"missing_length":"size_contract";
+      diagnostic("download",reason,r.statusCode);return json(res,[401,403,404,429].includes(r.statusCode)?r.statusCode:reason==="file_over_32gib"?413:502,["file_over_32gib","missing_length","incomplete_range","mime_invalid","encoded_body"].includes(reason)?"download_"+reason:"download_source_unavailable");
     }
     let received=0;const verify=new Transform({transform(chunk,encoding,done){received+=chunk.length;done(received>length?Error("download_overrun"):null,chunk);},flush(done){if(received!==length)diagnostic("download","truncated",502);done(received===length?null:Error("download_truncated"));}});
     res.writeHead(200,{...security,"Cache-Control":"no-store","Content-Type":"application/octet-stream","Content-Length":length,"Content-Disposition":'attachment; filename="'+directMedia.download+'"',"Accept-Ranges":"none"});return pipeline(r,verify,res,()=>{});
