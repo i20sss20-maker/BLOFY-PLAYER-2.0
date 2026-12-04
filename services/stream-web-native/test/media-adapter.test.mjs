@@ -40,6 +40,9 @@ test("independent private media and download routing do not require legacy web A
   else if(req.url==="/api/v1/stream/media/series/456.mp4"){
    if(req.headers.range==="bytes=0-"){res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/3","Content-Length":3});res.end("xyz");}
    else {res.writeHead(200,{"Content-Type":"video/mp4"});res.write("x");res.end("yz");}
+  }else if(req.url==="/api/v1/stream/media/movie/790.mp4"){
+   if(req.headers.range==="bytes=2-"&&req.headers["if-range"]==='"same"'){res.writeHead(206,{"Content-Type":"video/mp4","Content-Range":"bytes 2-4/5","Content-Length":3,ETag:'"same"'});res.end("cde");}
+   else{res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":5,ETag:'"same"'});res.end("abcde");}
   }else if(req.url==="/api/v1/stream/media/movie/789.mp4"){res.writeHead(200,{"Content-Type":"video/mp4"});res.write("x");res.end("yz");}
   else{res.statusCode=404;res.end();}
  });
@@ -59,6 +62,10 @@ test("independent private media and download routing do not require legacy web A
   const dl=await fetch(base+"/api/download/movie/123.mp4",{headers:{cookie,Range:"bytes=1-2"}});assert.equal(dl.status,200);assert.match(dl.headers.get("content-disposition"),/attachment/);assert.equal(await dl.text(),"abc");
   const ranged=await fetch(base+"/api/download/series/456.mp4",{headers:{cookie}});assert.equal(ranged.status,200);assert.equal(ranged.headers.get("content-length"),"3");assert.equal(await ranged.text(),"xyz");
   const unknown=await fetch(base+"/api/download/movie/789.mp4",{headers:{cookie}});assert.equal(unknown.status,502);assert.equal((await unknown.json()).error,"download_missing_length");
+  const first=await fetch(base+"/api/download/movie/790.mp4",{headers:{cookie}});assert.equal(first.headers.get("etag"),'"same"');assert.equal(await first.text(),"abcde");
+  const resumed=await fetch(base+"/api/download/movie/790.mp4",{headers:{cookie,Range:"bytes=2-","If-Range":'"same"',"X-Blofy-Download-Size":"5"}});assert.equal(resumed.status,206);assert.equal(resumed.headers.get("content-range"),"bytes 2-4/5");assert.equal(await resumed.text(),"cde");
+  const changed=await fetch(base+"/api/download/movie/790.mp4",{headers:{cookie,Range:"bytes=2-","If-Range":'"changed"',"X-Blofy-Download-Size":"5"}});assert.equal(changed.status,409);
+  const unauthorized=await fetch(base+"/api/download/movie/790.mp4",{headers:{Range:"bytes=2-","If-Range":'"same"',"X-Blofy-Download-Size":"5"}});assert.equal(unauthorized.status,401);
  }finally{await close(server);await close(upstream);await close(worker);}
 });
 
