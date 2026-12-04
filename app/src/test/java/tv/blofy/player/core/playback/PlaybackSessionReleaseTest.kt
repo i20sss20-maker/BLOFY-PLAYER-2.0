@@ -121,6 +121,21 @@ class PlaybackSessionReleaseTest {
         } finally { session.release() }
     }
 
+
+    @Test fun cleanLiveEndDoesNotRestartWhenPlaybackRecoveredDuringBackoff() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.state = Player.STATE_ENDED
+            fake.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+            fake.state = Player.STATE_READY
+            fake.listener.onPlaybackStateChanged(Player.STATE_READY)
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+        } finally { session.release() }
+    }
+
     @Test fun cleanLiveEndNeverReopensAfterManualPause() {
         val fake = FakePlayer()
         val session = session(fake)

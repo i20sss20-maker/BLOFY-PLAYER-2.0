@@ -112,7 +112,7 @@ class BlofyPlaybackSession(
                                     // when the viewer paused during backoff.
                                     liveEndRecoveryPending = false
                                     if (currentMediaItem == item && playWhenReady &&
-                                        playbackState == Player.STATE_ENDED) retrySameUrl()
+                                        player.playbackState == Player.STATE_ENDED) retrySameUrl()
                                 }
                             }, plan.delayMs)
                         }
