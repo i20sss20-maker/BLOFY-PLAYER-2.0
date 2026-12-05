@@ -17,6 +17,9 @@ jobs:
         working-directory: web/stream-native-parity
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -26,5 +29,28 @@ jobs:
       - run: node manual-preview-fix.mjs
       - run: bun test qa/direct-provider-entry.test.mjs qa/approved-m3u-loader.test.mjs qa/pwa-shell-assets.test.mjs qa/commentary-catalog.test.mjs
       - run: node --test search-memory.test.mjs catalog-array-reader.test.mjs qa/live-cause-hints.test.mjs qa/live-audio-picture-progress.test.mjs qa/dual-engine-recovery.test.mjs qa/pwa-shell.test.mjs qa/live-edge-no-rewind.test.mjs live-manifest-retry.test.mjs
-      - name: Build the actual Railway staging image with browser tests
+      - name: Build isolated staging image with browser tests
         run: docker build -f Dockerfile.staging-browser -t blofy-stream-web:56.0.5-qa .
+
+      - name: Package verified SMART WEB changes for production comparison
+        if: github.ref == 'refs/heads/feat/stream-smart-web-20261205'
+        run: |
+          set -euo pipefail
+          base=67d3624dd1e427b5c8bbcbd1fe02304bdf2947e8
+          cd "$GITHUB_WORKSPACE"
+          out="$RUNNER_TEMP/smart-web-candidate"
+          mkdir -p "$out/baseline" "$out/candidate"
+          for file in app.js styles.css index.html sw.js; do
+            git show "$base:web/stream-native-parity/$file" > "$out/baseline/$file"
+            cp "web/stream-native-parity/$file" "$out/candidate/$file"
+          done
+          git diff --binary "$base" HEAD -- web/stream-native-parity/app.js web/stream-native-parity/styles.css web/stream-native-parity/index.html web/stream-native-parity/sw.js > "$out/smart-web.patch"
+          printf 'BASELINE=%s\nCANDIDATE=%s\nDEPLOYMENT=NOT_PERFORMED\n' "$base" "$(git rev-parse HEAD)" > "$out/BUILD.txt"
+          (cd "$out" && sha256sum baseline/* candidate/* smart-web.patch BUILD.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/feat/stream-smart-web-20261205'
+        with:
+          name: BLOFY-SMART-WEB-56.0.9-COMPARISON-QA
+          path: ${{ runner.temp }}/smart-web-candidate
+          if-no-files-found: error
+          retention-days: 7
