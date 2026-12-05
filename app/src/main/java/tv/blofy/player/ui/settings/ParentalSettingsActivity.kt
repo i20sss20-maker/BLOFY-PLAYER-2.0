@@ -10,6 +10,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ScrollView
+import tv.blofy.player.core.device.DeviceClass
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
 import tv.blofy.player.R
@@ -37,7 +39,8 @@ class ParentalSettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(42), dp(32), dp(42), dp(36))
+            val inset = if (DeviceClass.isTv(this@ParentalSettingsActivity)) 36 else 16
+            setPadding(dp(inset), dp(20), dp(inset), dp(24))
             background = AppCompatResources.getDrawable(this@ParentalSettingsActivity, R.drawable.blofy_home_background)
         }
         root.addView(Button(this).apply {
@@ -67,7 +70,8 @@ class ParentalSettingsActivity : AppCompatActivity() {
             setPadding(dp(18), 0, dp(18), 0)
             background = CinemaStyle.surface(this@ParentalSettingsActivity)
         }
-        root.addView(status, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(16) })
+        root.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        status.minimumHeight = dp(54)
 
         setButton = actionButton("") {
             if (ParentalGate.hasPin(this)) {
@@ -93,7 +97,10 @@ class ParentalSettingsActivity : AppCompatActivity() {
             }
         }
         root.addView(clearButton, LinearLayout.LayoutParams(-1, dp(56)))
-        setContentView(root)
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
+        })
         refreshState()
     }
 
@@ -162,6 +169,7 @@ class ParentalSettingsActivity : AppCompatActivity() {
         hint = hintText
         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         isSingleLine = true
+        filters = arrayOf(android.text.InputFilter.LengthFilter(8))
         textAlignment = View.TEXT_ALIGNMENT_CENTER
     }
 
