@@ -145,6 +145,8 @@ open class PlayerActivity : ContentAccessActivity() {
     private var liveFormatInfo: TextView? = null
     private var commentaryCaption: TextView? = null
     private var liveDock: LinearLayout? = null
+    private val optionalLiveCells = mutableListOf<View>()
+    private var matchMode = false
     private lateinit var audioButton: AppCompatImageButton
     private lateinit var subtitleButton: AppCompatImageButton
     private lateinit var qualityButton: AppCompatImageButton
@@ -749,6 +751,7 @@ open class PlayerActivity : ContentAccessActivity() {
                     background = BlofyTvDesign.glassSurface(dp(18).toFloat())
                 }
                 liveDock = dock
+                matchMode = getSharedPreferences("blofy_display", MODE_PRIVATE).getBoolean("match_mode", false)
                 val controls = listOfNotNull(channels, commentaryButton, audioButton, playPauseButton, epg, last, favoriteButton, subtitleButton, qualityButton, search, more)
                 val ordered = if (arabic) controls.reversed() else controls
                 ordered.forEachIndexed { index, view ->
@@ -767,12 +770,14 @@ open class PlayerActivity : ContentAccessActivity() {
                         maxLines = 2
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }.also { if (view === commentaryButton) commentaryCaption = it }, LinearLayout.LayoutParams(-1, dp(30)))
+                    if (view === favoriteButton || view === subtitleButton || view === search || view === epg) optionalLiveCells += cell
                     dock.addView(cell, LinearLayout.LayoutParams(dp(width), -2).apply { marginEnd = dp(2) })
                     view.nextFocusLeftId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, -1)].id
                     view.nextFocusRightId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, 1)].id
                     view.nextFocusUpId = view.id
                     view.nextFocusDownId = view.id
                 }
+                applyMatchMode()
                 hud.addView(CinemaStyle.actionStrip(this, dock).apply {
                     isHorizontalScrollBarEnabled = true
                     isFillViewport = false
@@ -870,7 +875,8 @@ open class PlayerActivity : ContentAccessActivity() {
         hud.setPadding(horizontal + controlInsets.left, dp(if (isTv) 30 else 12) + controlInsets.top,
             horizontal + controlInsets.right, dp(if (isTv) 18 else 12) + controlInsets.bottom)
         liveDock?.let { row ->
-            val width = dp(liveDockCellWidth(row.childCount))
+            val visibleCount = (0 until row.childCount).count { row.getChildAt(it).visibility == View.VISIBLE }
+            val width = dp(liveDockCellWidth(visibleCount))
             for (index in 0 until row.childCount) {
                 val cell = row.getChildAt(index)
                 val params = cell.layoutParams
@@ -1297,14 +1303,46 @@ open class PlayerActivity : ContentAccessActivity() {
         commentaryCaption?.text = active ?: if (streamUiLanguage() == "ar") "المعلقين" else "Commentary"
     }
 
+    private fun applyMatchMode() {
+        val row = liveDock ?: return
+        optionalLiveCells.forEach { it.visibility = if (matchMode) View.GONE else View.VISIBLE }
+        val buttons = (0 until row.childCount).mapNotNull { index ->
+            (row.getChildAt(index) as? LinearLayout)?.takeIf { it.visibility == View.VISIBLE }?.getChildAt(0)
+        }
+        buttons.forEachIndexed { index, view ->
+            view.nextFocusLeftId = buttons[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, buttons.size, -1)].id
+            view.nextFocusRightId = buttons[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, buttons.size, 1)].id
+        }
+        updateHudLayout()
+    }
+
     private fun showLiveMoreOptions() {
         val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
-        val labels = if (english) arrayOf("Stream information", "Reconnect") else arrayOf("معلومات البث", "إعادة الاتصال")
-        AlertDialog.Builder(this).setTitle(if (english) "More" else "المزيد")
+        fun label(ar: String, en: String) = if (english) en else ar
+        val labels = arrayOf(
+            label("معلومات البث", "Stream information"),
+            label("إعادة الاتصال", "Reconnect"),
+            if (matchMode) label("إلغاء وضع المباريات", "Disable match mode") else label("وضع المباريات", "Match mode"),
+            label("دليل البرامج", "Guide"),
+            label("المفضلة", "Favorites"),
+            label("الترجمة", "Subtitles"),
+            label("بحث عن قناة", "Find a channel")
+        )
+        AlertDialog.Builder(this).setTitle(label("المزيد", "More"))
             .setItems(labels) { _, which ->
                 if (!sessionReleased && !isFinishing) when (which) {
                     0 -> showCurrentLiveDiagnostics()
                     1 -> retryPlayback()
+                    2 -> {
+                        matchMode = !matchMode
+                        getSharedPreferences("blofy_display", MODE_PRIVATE).edit().putBoolean("match_mode", matchMode).apply()
+                        applyMatchMode()
+                        keepHudVisible()
+                    }
+                    3 -> showCurrentLiveEpg()
+                    4 -> toggleFavorite()
+                    5 -> showTrackDialog(C.TRACK_TYPE_TEXT)
+                    6 -> (window.callback as? LiveHudActions)?.openSearchFromHud()
                 }
             }.show()
     }
