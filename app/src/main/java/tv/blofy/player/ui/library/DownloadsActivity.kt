@@ -18,7 +18,9 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import tv.blofy.player.core.identity.StreamSourceSelection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,7 +48,8 @@ class DownloadsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Never expose previously saved files from a signed-out device.
-        if (BuildConfig.CODE_ONLY_LOGIN && StreamCodeSession.authorization(this) == null) {
+        if (BuildConfig.CODE_ONLY_LOGIN && StreamCodeSession.authorization(this) == null && StreamSourceSelection.selectedExternal(this) == null) {
+            android.widget.Toast.makeText(this, "فعّل اشتراكك أولًا", android.widget.Toast.LENGTH_LONG).show()
             finish()
             return
         }
@@ -144,7 +147,11 @@ class DownloadsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while(isActive) {
-                    refresh()
+                    try { refresh() } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
+                        android.util.Log.w("BlofyDownloads", "refresh_failed=" + failure.javaClass.simpleName)
+                        empty.text = "تعذر قراءة التنزيلات؛ ستتم إعادة المحاولة."
+                        empty.visibility = View.VISIBLE
+                    }
                     delay(2200)
                 }
             }
@@ -153,7 +160,9 @@ class DownloadsActivity : AppCompatActivity() {
     private suspend fun refresh() {
         val states = withContext(Dispatchers.IO) {
             val activeProvider = BlofyDatabase.get(applicationContext).dao().activeProviderId()
-            OfflineDownloadStore.records(applicationContext,activeProvider ?: "__none__").mapNotNull { record ->
+            val selectedExternal = StreamSourceSelection.selectedExternal(applicationContext)
+            val authorizedProvider = if (!BuildConfig.CODE_ONLY_LOGIN) activeProvider else if (selectedExternal != null && selectedExternal == activeProvider) selectedExternal else if (selectedExternal == null && activeProvider == StreamCodeSession.providerId && StreamCodeSession.authorization(applicationContext) != null) activeProvider else null
+            OfflineDownloadStore.records(applicationContext, authorizedProvider ?: "__none__").mapNotNull { record ->
                 OfflineDownloadStore.progress(applicationContext,record)
                     ?: OfflineDownloadStore.Progress(record,OfflineDownloadStore.STATUS_MISSING,0L,-1L,0,null)
             }
