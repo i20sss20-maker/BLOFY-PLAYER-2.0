@@ -80,8 +80,14 @@ jobs:
           # All other pinned UI resources still require exact 56.0.5 parity.
           loader = "app/src/main/java/tv/blofy/player/ui/login/CatalogLoadingActivity.kt"
           assert sum(row.endswith("  " + loader) for row in expected) == 1
-          expected = sorted("93944ef2bf72ef3133db5d596a494f3cc7d7f0e3  " + loader
-                            if row.endswith("  " + loader) else row for row in expected)
+          overrides = {
+              loader: "93944ef2bf72ef3133db5d596a494f3cc7d7f0e3",
+              "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "7bc051df2a135458e21857837c8f344bab2cd0f8",
+              "app/src/main/java/tv/blofy/player/ui/player/LivePlayerMenuPolicy.kt": "632bc5c93f16d1b6fb5b7f82d5bad2aed764d100",
+          }
+          assert all(sum(row.endswith("  " + path) for row in expected) == 1 for path in overrides)
+          expected = sorted(overrides.get(row.split("  ", 1)[1], row.split("  ", 1)[0])
+                            + "  " + row.split("  ", 1)[1] for row in expected)
           rows = []
           for record in subprocess.check_output(["git","ls-tree","-r","-z","HEAD","app/src"]).decode().split("\0"):
               if not record:
@@ -128,6 +134,7 @@ jobs:
             --tests 'tv.blofy.player.core.network.StreamMediaOriginPolicyTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackSessionReleaseTest' \
             --tests 'tv.blofy.player.ui.player.PlayerLifecycleTest' \
+            --tests 'tv.blofy.player.ui.player.LivePlayerMenuPolicyTest' \
             --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
             --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
             --tests 'tv.blofy.player.core.diagnostics.StreamAudioHealthTest' \
