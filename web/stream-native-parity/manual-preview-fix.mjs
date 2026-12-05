@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 const app=readFileSync('app.js','utf8');
 new Function(app);
 for(const required of [
- 'Web 56.0.5-rc1',
+ 'Web 56.0.9-smart-rc1',
  'function retryRetiredPreview(',
  'function retireVodBeforeUpgrade(',
  'function liveHlsBufferBudget(',
