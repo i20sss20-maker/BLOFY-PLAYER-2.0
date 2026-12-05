@@ -32,6 +32,9 @@ test('manual commentary adjustment is limited to a real seekable audio range',()
  const target=new Function(app.slice(a,b)+';return commentarySeekTarget')();
  const audio={paused:false,seeking:false,currentTime:15,seekable:{length:1,start:()=>10,end:()=>20}};
  assert.equal(target(audio,1),16);assert.equal(target(audio,-1),14);
+ assert.equal(target(audio,.5),15.5);assert.equal(target(audio,-.5),14.5);
+ assert.equal(target({...audio,currentTime:10},-.5),null);
+ assert.equal(target({...audio,currentTime:19.7},.5),null);
  assert.equal(target(audio,30),null);
  assert.equal(target({...audio,paused:true},1),null);
  assert.equal(target({...audio,seeking:true},1),null);
@@ -79,12 +82,13 @@ test('return from external playback waits for both retirements before reopening 
 
 test('dedicated commentator controls appear only on live and preserve original audio',()=>{
  const app=readFileSync('app.js','utf8');
- assert.ok(app.includes("(isLive?playerControl('player-commentary'"));
- assert.ok(app.includes('(isLive?\'<button class="btn secondary" id="player-commentary-more"'));
+ assert.ok(app.includes("playerControl('player-commentary','microphone','المعلقين')"));
+ assert.ok(!app.includes('id="player-commentary-more"'));
+ assert.match(app,/smart-commentary-search/);
  assert.match(app,/function openCommentaryChoices\(origin\)/);
  assert.match(app,/String\(state.id\)!==channel\|\|epoch!==commentaryEpoch/);
  assert.match(app,/video\.muted=old\.originalMuted/);
- assert.match(app,/commentarySeekTarget\(active\.audio,-1\)!==null/);
+ assert.match(app,/commentarySeekTarget\(active\.audio,-\.5\)!==null/);
 });
 
 test('local Arabic subtitle files convert to safe WebVTT without external resources',()=>{
@@ -125,6 +129,6 @@ test('live TimeShift and picture seeking removed while commentary and VOD remain
  const app=readFileSync('app.js','utf8');
  assert.doesNotMatch(app,/player-timeshift|player-live-buffer|mobile-player-timing|openLiveTiming|adjustCommentaryPicture|liveTimeshiftTarget|setLiveTimeshiftMode/);
  assert.match(app,/video.addEventListener\('seeking',stopCommentary\)/);
- assert.match(app,/commentarySeekTarget\(active.audio,-1\)/);
+ assert.match(app,/commentarySeekTarget\(active.audio,-\.5\)/);
  assert.match(app,/player-skip-forward/);
 });
