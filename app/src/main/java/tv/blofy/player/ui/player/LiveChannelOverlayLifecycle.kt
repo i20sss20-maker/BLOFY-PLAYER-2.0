@@ -54,6 +54,11 @@ import java.util.WeakHashMap
  * stays attached and keeps rendering while the channel list is visible. Channel selection reuses
  * PlayerActivity's established numeric zapping path instead of introducing a second playback path.
  */
+internal interface LiveHudActions {
+    fun openCommentaryFromHud()
+    fun openSearchFromHud()
+}
+
 class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
     private val bindings = WeakHashMap<PlayerActivity, LiveWindowCallback>()
 
@@ -94,7 +99,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
     private class LiveWindowCallback(
         private val activity: PlayerActivity,
         val delegate: Window.Callback,
-    ) : Window.Callback by delegate {
+    ) : Window.Callback by delegate, LiveHudActions {
         private var dialog: AlertDialog? = null
         // Search is a dedicated window, not an EditText inside the channel navigation pane.
         private var searchDialog: AlertDialog? = null
@@ -314,8 +319,8 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
             }
             val hint = TextView(activity).apply {
                 text = copy(
-                    "→ الصوت مباشرة  •  OK تشغيل  •  BACK إغلاق",
-                    "RIGHT audio  •  OK tune  •  BACK close"
+                    "OK تشغيل القناة  •  BACK إغلاق",
+                    "OK tune  •  BACK close"
                 )
                 textSize = 10f
                 typeface = BlofyTvDesign.BodyTypeface
@@ -461,34 +466,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 // Channel rows scroll above the controls. Both are in this one
                 // translucent panel, not in separate floating HUD windows.
                 addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                if (BuildConfig.CODE_ONLY_LOGIN) {
-                    // Reserve a fixed, scrollable remote-control footer so 38
-                    // direct audio buttons never shrink the channel list.
-                    val actions = buildAttachedActions {
-                        val visible = (list.layoutManager as? LinearLayoutManager)
-                            ?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
-                        val target = adapter.indexOfKey(lastFocusedChannelKey)
-                            .takeIf { it >= 0 } ?: visible
-                        list.scrollToPosition(target)
-                        list.post {
-                            list.findViewHolderForAdapterPosition(target)?.itemView?.requestFocus()
-                                ?: list.requestFocus()
-                        }
-                    }
-                    list.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
-                        override fun onChildViewAttachedToWindow(view: View) {
-                            view.setOnKeyListener { _, keyCode, event ->
-                                if (event.action == KeyEvent.ACTION_DOWN &&
-                                    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                                    (actions.tag as? View)?.requestFocus() == true
-                                } else false
-                            }
-                        }
-                        override fun onChildViewDetachedFromWindow(view: View) = Unit
-                    })
-                    addView(actions, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(76)))
-                }
+
             }
 
             if (BuildConfig.CODE_ONLY_LOGIN && tabs.childCount > 0) {
@@ -906,174 +884,73 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
          * Flat LIVE controls. Voices are buttons inside this SAME ScrollView;
          * no folder picker, no nested dialogs and no player restart.
          */
-        private fun buildAttachedActions(onChannels: () -> Unit): ScrollView {
+        override fun openSearchFromHud() {
+            if (activity.isFinishing || activity.isDestroyed) return
+            activity.dismissLiveAudioControls()
+            openSearchWindow(emptyList())
+        }
+
+        override fun openCommentaryFromHud() {
+            if (!BuildConfig.CODE_ONLY_LOGIN || activity.isFinishing || activity.isDestroyed) return
+            close()
             val scroller = ScrollView(activity).apply {
-                isFillViewport = false
+                isFillViewport = true
                 isVerticalScrollBarEnabled = true
                 overScrollMode = View.OVER_SCROLL_NEVER
-                background = null
-                descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             }
-            val footer = LinearLayout(activity).apply {
+            val body = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = activity.resources.configuration.layoutDirection
-                setPadding(dp(8), dp(3), dp(8), dp(4))
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = BlofyTvDesign.glassSurface(dp(20).toFloat())
             }
-            // The compact bottom bar is fixed, while channel rows above it
-            // keep the remaining available height. Only expanding the audio
-            // menu makes this single footer taller.
-            fun resizeActions(requestedDp: Int) {
-                scroller.post {
-                    val params = scroller.layoutParams ?: return@post
-                    val screenH = activity.resources.displayMetrics.heightPixels
-                    val safePx = (screenH * 0.55f).toInt()
-                    val heightPx = if (requestedDp <= 80) dp(requestedDp)
-                        else minOf(dp(requestedDp), safePx)
-                    if (params.height != heightPx) {
-                        params.height = heightPx
-                        scroller.layoutParams = params
-                    }
-                }
-            }
-            fun resetScroll() { scroller.post { scroller.scrollTo(0, 0) } }
-            fun addHeading(caption: String) {
-                footer.addView(TextView(activity).apply {
-                    text = caption
-                    textSize = 11.5f
-                    setTextColor(BlofyTvDesign.TextSecondary)
-                    typeface = BlofyTvDesign.HeadingTypeface
-                    setPadding(dp(9), dp(3), dp(9), dp(2))
-                }, LinearLayout.LayoutParams(-1, dp(22)))
-            }
-            fun button(label: String, onTap: () -> Unit): TextView {
-                val result = TextView(activity).apply {
-                    id = View.generateViewId()
+            scroller.addView(body, ViewGroup.LayoutParams(-1, -2))
+            fun heading(label: String) {
+                body.addView(TextView(activity).apply {
                     text = label
-                    contentDescription = label
-                    textSize = 12.5f
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    setTextColor(Color.WHITE)
-                    typeface = BlofyTvDesign.HeadingTypeface
-                    gravity = Gravity.CENTER
-                    setPadding(dp(7), 0, dp(7), 0)
-                    isFocusable = true
-                    isClickable = true
-                    fun shape(focused: Boolean) = GradientDrawable().apply {
-                        cornerRadius = dp(10).toFloat()
-                        setColor(if (focused) 0xFF60428D.toInt() else 0xEF272238.toInt())
-                        setStroke(dp(if (focused) 2 else 1),
-                            if (focused) 0xFFCFADFF.toInt() else 0xFF5E4787.toInt())
-                    }
-                    background = shape(false)
-                    setOnFocusChangeListener { view, focused ->
-                        view.background = shape(focused)
-                        view.animate().cancel()
-                        view.animate().alpha(if (focused) 1f else 0.92f)
-                            .setDuration(90L).start()
-                    }
-                    setOnClickListener { onTap() }
-                    setOnKeyListener { _, keyCode, event ->
-                        if (event.action == KeyEvent.ACTION_DOWN &&
-                            keyCode == KeyEvent.KEYCODE_DPAD_LEFT && !audioPickerOpen) {
-                            onChannels()
-                            true
-                        } else false
-                    }
-                }
-                footer.addView(result, LinearLayout.LayoutParams(-1, dp(38)).apply {
-                    bottomMargin = dp(4)
-                })
-                return result
+                    BlofyTvDesign.applyHeading(this)
+                    textSize = 13f
+                    setPadding(dp(8), dp(9), dp(8), dp(5))
+                }, LinearLayout.LayoutParams(-1, -2))
             }
-
-            fun showActions(expanded: Boolean) {
-                audioPickerOpen = false
-                footer.removeAllViews()
-                addHeading(copy("BLOFY • التحكم بالبث", "BLOFY • LIVE CONTROLS"))
-                fun actionLabel(action: LiveChannelPanelAction): String = when (action) {
-                    LiveChannelPanelAction.BLOFY_AUDIO -> copy("♫ المعلق", "♫ Commentary")
-                    LiveChannelPanelAction.FAVORITE -> copy("☆ المفضلة", "☆ Favorite")
-                    LiveChannelPanelAction.EPG -> copy("▣ الآن والقادم", "▣ Now and next")
-                    LiveChannelPanelAction.MORE -> if (expanded)
-                        copy("⌃ إخفاء الخيارات", "⌃ Close options")
-                        else copy("⚙ المزيد", "⚙ More")
-                    LiveChannelPanelAction.AUDIO_TRACKS ->
-                        copy("◉ صوت القناة", "◉ Original audio tracks")
-                    LiveChannelPanelAction.SUBTITLES -> copy("CC الترجمة", "CC Subtitles")
-                    LiveChannelPanelAction.VIDEO_QUALITY -> copy("▣ الجودة", "▣ Quality")
-                    LiveChannelPanelAction.STREAM_INFO ->
-                        copy("ⓘ معلومات البث", "ⓘ Stream info")
-                    LiveChannelPanelAction.RECONNECT -> copy("↻ إعادة الاتصال", "↻ Reconnect")
-                }
-                fun addAction(action: LiveChannelPanelAction): TextView = button(actionLabel(action)) {
-                    when (action) {
-                        LiveChannelPanelAction.BLOFY_AUDIO -> {
-                            resizeActions(360)
-                            showInlineArabicVoices(footer, scroller, ::button, ::addHeading) {
-                                showActions(false)
-                            }
-                        }
-                        LiveChannelPanelAction.MORE -> {
-                            showActions(!expanded)
-                            footer.post { (scroller.tag as? View)?.requestFocus() }
-                        }
-                        else -> {
-                            close()
-                            if (!activity.openLivePanelAction(action)) {
-                                Toast.makeText(activity,
-                                    copy("تعذر فتح هذا الخيار", "Unable to open control"),
-                                    Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                }
-                if (!expanded) {
-                    // Two permanently reachable controls at the BOTTOM of the
-                    // channel list; never scroll through channels to reach audio.
-                    val audioControl = addAction(LiveChannelPanelAction.BLOFY_AUDIO)
-                    val moreControl = addAction(LiveChannelPanelAction.MORE)
-                    footer.removeView(audioControl)
-                    footer.removeView(moreControl)
-                    val bar = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutDirection = View.LAYOUT_DIRECTION_LTR
-                        gravity = Gravity.CENTER_VERTICAL
-                        addView(audioControl, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                            marginEnd = dp(5)
-                        })
-                        addView(moreControl, LinearLayout.LayoutParams(0, dp(42), 1f))
-                    }
-                    footer.addView(bar, LinearLayout.LayoutParams(-1, dp(45)))
-                    // LEFT from "more" goes to audio; LEFT from audio
-                    // returns to the last highlighted channel row.
-                    moreControl.setOnKeyListener { _, code, event ->
-                        if (event.action == KeyEvent.ACTION_DOWN &&
-                            code == KeyEvent.KEYCODE_DPAD_LEFT) {
-                            audioControl.requestFocus()
-                        } else false
-                    }
-                    audioControl.nextFocusRightId = moreControl.id
-                    moreControl.nextFocusLeftId = audioControl.id
-                    scroller.tag = audioControl
-                    resizeActions(76)
-                } else {
-                    LiveChannelPanelPolicy.actions(BuildConfig.CODE_ONLY_LOGIN, true)
-                        .forEach(::addAction)
-                    scroller.tag = footer.getChildAt(1)
-                    resizeActions(255)
-                }
-                resetScroll()
+            fun button(label: String, click: () -> Unit): TextView = TextView(activity).apply {
+                id = View.generateViewId()
+                text = label
+                contentDescription = label
+                BlofyTvDesign.applyLabel(this)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(8), 0, dp(8), 0)
+                isFocusable = true
+                isClickable = true
+                BlofyTvDesign.installTvFocus(this, dp(12).toFloat(), 1f)
+                setOnClickListener { click() }
+                body.addView(this, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
             }
-            restoreMainActions = {
-                showActions(false)
-                footer.post {
-                    if (dialog?.isShowing == true) (scroller.tag as? View)?.requestFocus()
+            val created = AlertDialog.Builder(activity).setView(scroller).create()
+            created.setCanceledOnTouchOutside(true)
+            created.setOnDismissListener {
+                if (dialog === created) {
+                    dialog = null
+                    audioPickerOpen = false
+                    restoreMainActions = null
+                    if (!activity.isFinishing && !activity.isDestroyed) activity.focusCommentaryHud()
                 }
             }
-            showActions(false)
-            scroller.addView(footer, ViewGroup.LayoutParams(-1, -2))
-            return scroller
+            dialog = created
+            created.show()
+            created.window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setBackgroundDrawableResource(android.R.color.transparent)
+                setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                val metrics = activity.resources.displayMetrics
+                setLayout(minOf(dp(560), (metrics.widthPixels * .92f).toInt()),
+                    minOf(dp(570), (metrics.heightPixels * .78f).toInt()))
+            }
+            restoreMainActions = { created.dismiss() }
+            showInlineArabicVoices(body, scroller, ::button, ::heading) { created.dismiss() }
         }
 
         /** One click starts a specific commentary track. Header labels are not
@@ -1148,8 +1025,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                     else choices
 
                 footer.removeAllViews()
-                addHeading(copy("✦  BLOFY  •  الصوتيات المباشرة",
-                    "✦  BLOFY  •  LIVE AUDIO"))
+                addHeading(copy("المعلقين • BLOFY", "Commentary • BLOFY"))
                 addButton(copy("↩  العودة للتحكم", "↩  Back to live controls"), returnHome)
                 addButton(copy("🔊  استعادة صوت القناة", "🔊  Use original channel audio")) {
                     pendingButton?.isEnabled = true
