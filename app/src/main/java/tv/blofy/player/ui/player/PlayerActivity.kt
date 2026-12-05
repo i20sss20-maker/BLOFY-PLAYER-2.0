@@ -144,6 +144,7 @@ open class PlayerActivity : ContentAccessActivity() {
     private var commentaryButton: AppCompatImageButton? = null
     private var liveFormatInfo: TextView? = null
     private var commentaryCaption: TextView? = null
+    private var liveDock: LinearLayout? = null
     private lateinit var audioButton: AppCompatImageButton
     private lateinit var subtitleButton: AppCompatImageButton
     private lateinit var qualityButton: AppCompatImageButton
@@ -727,6 +728,9 @@ open class PlayerActivity : ContentAccessActivity() {
                 val arabic = streamUiLanguage().startsWith("ar", ignoreCase = true)
                 fun label(ar: String, en: String) = if (arabic) ar else en
                 val epg = controlButton(R.drawable.cinema_live, label("دليل البرامج", "Guide")) { showCurrentLiveEpg() }
+                val channels = controlButton(R.drawable.cinema_live, label("القنوات", "Channels")) {
+                    (window.callback as? LiveHudActions)?.openChannelsFromHud()
+                }
                 val search = controlButton(R.drawable.cinema_search, label("بحث", "Search")) {
                     (window.callback as? LiveHudActions)?.openSearchFromHud()
                 }
@@ -744,16 +748,17 @@ open class PlayerActivity : ContentAccessActivity() {
                     setPadding(dp(8), dp(7), dp(8), dp(7))
                     background = BlofyTvDesign.glassSurface(dp(18).toFloat())
                 }
-                val controls = listOfNotNull(epg, favoriteButton, search, more, last, qualityButton, subtitleButton, audioButton, commentaryButton, playPauseButton)
-                val ordered = if (arabic) controls else controls.reversed()
+                liveDock = dock
+                val controls = listOfNotNull(channels, commentaryButton, audioButton, playPauseButton, epg, last, favoriteButton, subtitleButton, qualityButton, search, more)
+                val ordered = if (arabic) controls.reversed() else controls
                 ordered.forEachIndexed { index, view ->
-                    val width = if (isTv) minOf(76, ((resources.configuration.screenWidthDp - 96) / ordered.size).coerceAtLeast(48)) else 76
+                    val width = liveDockCellWidth(ordered.size)
                     val cell = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER
                         clipChildren = false
                     }
-                    cell.addView(view, LinearLayout.LayoutParams(dp(48), dp(44)))
+                    cell.addView(view, LinearLayout.LayoutParams(dp(48), dp(48)))
                     cell.addView(TextView(this).apply {
                         text = view.contentDescription
                         BlofyTvDesign.applyCaption(this)
@@ -768,8 +773,12 @@ open class PlayerActivity : ContentAccessActivity() {
                     view.nextFocusUpId = view.id
                     view.nextFocusDownId = view.id
                 }
-                if (isTv) hud.addView(dock, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-                else hud.addView(CinemaStyle.actionStrip(this, dock).apply { isHorizontalScrollBarEnabled = true })
+                hud.addView(CinemaStyle.actionStrip(this, dock).apply {
+                    isHorizontalScrollBarEnabled = true
+                    isFillViewport = false
+                    descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                    layoutDirection = if (arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
             } else if (isTv) {
                 hud.removeView(playbackControls)
                 val previousEpisode = if (kind == KIND_EPISODE) options.getChildAt(3) else null
@@ -848,11 +857,29 @@ open class PlayerActivity : ContentAccessActivity() {
         }
     }
 
+    private fun liveDockCellWidth(count: Int): Int {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val safeInsets = ((controlInsets.left + controlInsets.right) / density).toInt()
+        val available = resources.configuration.screenWidthDp - (if (isTv) 96 else 48) - safeInsets
+        return if (isTv) (available / count.coerceAtLeast(1) - 2).coerceIn(60, 80) else 76
+    }
+
     private fun updateHudLayout() {
         if (!::hud.isInitialized) return
         val horizontal = dp(if (isTv) 36 else 16)
         hud.setPadding(horizontal + controlInsets.left, dp(if (isTv) 30 else 12) + controlInsets.top,
             horizontal + controlInsets.right, dp(if (isTv) 18 else 12) + controlInsets.bottom)
+        liveDock?.let { row ->
+            val width = dp(liveDockCellWidth(row.childCount))
+            for (index in 0 until row.childCount) {
+                val cell = row.getChildAt(index)
+                val params = cell.layoutParams
+                if (params.width != width) {
+                    params.width = width
+                    cell.layoutParams = params
+                }
+            }
+        }
         touchPlaybackControls?.let { row ->
             for (index in 0 until row.childCount) {
                 row.getChildAt(index).layoutParams = controlSize(if (index == 1) 100 else 76).apply {
@@ -903,7 +930,7 @@ open class PlayerActivity : ContentAccessActivity() {
                 controlHint.text = ""
             }
         }
-        setOnClickListener { action() }
+        setOnClickListener { keepHudVisible(); action() }
     }
 
     private fun togglePlayPause() {
