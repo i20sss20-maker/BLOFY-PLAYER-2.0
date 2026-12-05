@@ -1970,18 +1970,23 @@ open class PlayerActivity : ContentAccessActivity() {
         updateLiveFormatInfo()
     }
 
-    internal fun inlineArabicDelaySeconds(): Int =
-        arabicAudioSession?.takeIf { it.isActive }?.delaySeconds ?: 0
+    internal fun inlineArabicDelaySeconds(): Int = inlineArabicDelayMillis() / 1000
+
+    internal fun inlineArabicDelayMillis(): Int =
+        arabicAudioSession?.takeIf { it.isActive }?.delayMillis ?: 0
 
     /** Inline remote-control sync keys: no second file/folder/dialog. */
-    internal fun adjustInlineArabicSync(delta: Int): Int {
+    internal fun adjustInlineArabicSync(delta: Int): Int =
+        adjustInlineArabicSyncMillis((delta.toLong() * 1000L).coerceIn(-30000L, 30000L).toInt()) / 1000
+
+    internal fun adjustInlineArabicSyncMillis(delta: Int): Int {
         val controller = arabicAudioSession?.takeIf { it.isActive } ?: return 0
         if (delta == 0) controller.resetDelay()
-        else controller.adjustDelay(delta)
+        else controller.adjustDelayMillis(delta)
         controller.currentTrackId?.let { id ->
-            StreamAudioPreferenceStore.save(this, currentStreamId, id, controller.delaySeconds)
+            StreamAudioPreferenceStore.saveMillis(this, currentStreamId, id, controller.delayMillis)
         }
-        return controller.delaySeconds
+        return controller.delayMillis
     }
 
     internal fun playInlineArabicAudio(
@@ -2096,8 +2101,8 @@ open class PlayerActivity : ContentAccessActivity() {
                     // A mere click/loading state is not proof of playable audio.
                     // Store a preferred voice only after companion playback starts.
                     arabicAudioSession?.takeIf { it.currentTrackId == choice.id }?.let {
-                        StreamAudioPreferenceStore.save(this, currentStreamId,
-                            choice.id, it.delaySeconds)
+                        StreamAudioPreferenceStore.saveMillis(this, currentStreamId,
+                            choice.id, it.delayMillis)
                     }
                     updateLiveFormatInfo()
                     onPlaybackState?.invoke(true)
@@ -2109,7 +2114,7 @@ open class PlayerActivity : ContentAccessActivity() {
             choice.copy(initialDelaySeconds = saved.delaySeconds) else choice
         arabicAudioSession?.stop()
         arabicAudioSession = controller
-        controller.start(preferred)
+        controller.start(preferred, saved?.takeIf { it.trackId == choice.id }?.delayMillis)
         if (showControls) showArabicAudioControls()
     }
 
@@ -2124,8 +2129,8 @@ open class PlayerActivity : ContentAccessActivity() {
         }
         fun refresh() {
             label.text = (controller.currentLabel ?: "") + "\n" +
-                if (english) "Audio delay: +${controller.delaySeconds}s (0–30s)"
-                else "تأخير الصوت: +${controller.delaySeconds} ثانية (0–30)"
+                if (english) "Audio delay: +${String.format(Locale.US, "%.1f", controller.delayMillis / 1000.0)}s (0–30s)"
+                else "تأخير الصوت: +${String.format(Locale.US, "%.1f", controller.delayMillis / 1000.0)} ثانية (0–30)"
         }
         refresh()
         val row = LinearLayout(this).apply {
@@ -2139,18 +2144,18 @@ open class PlayerActivity : ContentAccessActivity() {
                 setOnClickListener {
                     change()
                     controller.currentTrackId?.let { id ->
-                        StreamAudioPreferenceStore.save(this@PlayerActivity,
-                            currentStreamId, id, controller.delaySeconds)
+                        StreamAudioPreferenceStore.saveMillis(this@PlayerActivity,
+                            currentStreamId, id, controller.delayMillis)
                     }
                     refresh()
                 }
             }, LinearLayout.LayoutParams(0, dp(54), 1f))
         }
         addAction(if (english) "Advance −1s" else "تقديم −1ث") {
-            controller.adjustDelay(-1)
+            controller.adjustDelayMillis(-500)
         }
         addAction(if (english) "Delay +1s" else "تأخير +1ث") {
-            controller.adjustDelay(1)
+            controller.adjustDelayMillis(500)
         }
         addAction(if (english) "Reset" else "تصفير") {
             controller.resetDelay()
