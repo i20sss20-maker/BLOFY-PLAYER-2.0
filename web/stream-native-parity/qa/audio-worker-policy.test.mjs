@@ -22,3 +22,14 @@ test('independent audio capacity is bounded and one account cannot hold duplicat
  assert.ok(a&&b);assert.equal(slots.acquire('one'),null);assert.equal(slots.acquire('three'),null);
  a();assert.ok(slots.acquire('three'));b();assert.equal(slots.snapshot().active,1);
 });
+
+test('self-hosted worker origin is restricted to exact approved hostnames',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const start=source.indexOf('function localWorkerOrigin('),end=source.indexOf('\nconst MEDIA_WORKER',start);
+ const get=new Function(source.slice(start,end).replace('raw:string,hosts:string[]','raw,hosts')+';return localWorkerOrigin')();
+ const allow=['blofy-ai-production'];
+ assert.equal(get('http://blofy-ai-production:8080',allow),'http://blofy-ai-production:8080');
+ for(const value of ['https://blofy-ai-production:8080','http://evil.invalid','http://blofy-ai-production:8080/path','http://user@blofy-ai-production:8080','http://blofy-ai-production.evil.invalid'])assert.equal(get(value,allow),null);
+ assert.doesNotMatch(source,/up\.railway\.app|\.railway\.internal/);
+});
