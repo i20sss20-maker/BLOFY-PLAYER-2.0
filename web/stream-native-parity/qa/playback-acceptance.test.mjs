@@ -103,7 +103,7 @@ test('UI and CI integration: real-player stats only, account-partitioned report,
  assert.doesNotMatch(app,/id="last-long-playback-test"/);
  assert.doesNotMatch(app,/api\('POST','\/api\/acceptance/);
  assert.match(server,/p==='\/playback-acceptance\.js'/);
- assert.match(html,/<script src="\/playback-acceptance\.js\?v=56\.0\.5-rc1"><\/script>/);
+ assert.match(html,/<script src="\/playback-acceptance\.js\?v=56\.0\.9-smart-rc1"><\/script>/);
  assert.match(docker,/COPY .*playback-acceptance\.js/);
  assert.match(worker,/\/playback-acceptance\.js/);
 });
