@@ -11,6 +11,10 @@ internal object ArabicSidecarTimingPolicy {
 
     fun clamp(seconds: Int): Int = seconds.coerceIn(0, MAX_DELAY_SECONDS)
 
+    fun clampMillis(ms: Long): Int = ms.coerceIn(0L, MAX_DELAY_SECONDS * 1000L).toInt()
+
+    fun adjustMillis(current: Int, delta: Int): Int = clampMillis(current.toLong() + delta.toLong())
+
     fun adjust(current: Int, delta: Int): Int =
         (current.toLong() + delta.toLong()).coerceIn(0L, MAX_DELAY_SECONDS.toLong()).toInt()
 
