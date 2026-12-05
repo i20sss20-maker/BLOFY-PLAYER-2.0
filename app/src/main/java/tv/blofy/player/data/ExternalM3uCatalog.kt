@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 /** Device-local M3U import. No BLOFY bearer, URL rewrite or portal call. */
 internal object ExternalM3uCatalog {
-    private const val MAX_BYTES = 16 * 1024 * 1024L
+    private const val MAX_BYTES = 64 * 1024 * 1024L
     private const val MAX_ITEMS = 100_000
     private val attribute = Regex("""([\w-]+)="([^"]*)"""")
     private val client = OkHttpClient.Builder()
@@ -31,21 +31,49 @@ internal object ExternalM3uCatalog {
     fun load(provider: ProviderEntity): Catalog {
         val raw = provider.password
         require(origin(raw) == provider.baseUrl) { "Playlist source changed" }
-        client.newCall(Request.Builder().url(raw).header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*").build())
-            .execute().use { response ->
-                check(response.isSuccessful) { "Playlist request failed" }
-                val body = checkNotNull(response.body) { "Empty playlist" }
-                check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
-                val source = body.source()
-                check(!source.request(MAX_BYTES + 1)) { "Playlist too large" }
-                return parse(provider.id, raw, source.readUtf8())
-            }
+        var target = requireNotNull(raw.toHttpUrlOrNull())
+        repeat(4) {
+            client.newCall(Request.Builder().url(target).header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*").build())
+                .execute().use { response ->
+                    if (response.code in setOf(301, 302, 303, 307, 308)) {
+                        val next = response.header("Location")?.let(target::resolve)
+                        check(next != null && PlaylistUrlPolicy.isValid(next.toString()) &&
+                            next.host == target.host && next.fragment == null &&
+                            (!target.isHttps || next.isHttps) &&
+                            (next.port == target.port || !target.isHttps && next.isHttps && next.port == 443)) { "Unsafe playlist redirect" }
+                        target = next
+                        return@repeat
+                    }
+                    check(response.isSuccessful) { "Playlist request failed: HTTP ${response.code}" }
+                    val body = checkNotNull(response.body) { "Empty playlist" }
+                    check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
+                    val source = body.source()
+                    var consumed = 0L
+                    val lines = sequence {
+                        while (!source.exhausted()) {
+                            val end = source.indexOf(10.toByte(), 0L, 16_385L)
+                            val line = if (end >= 0) source.readUtf8LineStrict(16_384L) else {
+                                check(!source.request(16_385L)) { "Playlist line too long" }
+                                source.readUtf8()
+                            }
+                            consumed += line.toByteArray(Charsets.UTF_8).size + 2L
+                            check(consumed <= MAX_BYTES) { "Playlist too large" }
+                            yield(line)
+                        }
+                    }.iterator()
+                    return parseLines(provider.id, target.toString(), lines)
+                }
+        }
+        error("Too many playlist redirects")
     }
 
     fun parse(providerId: String, base: String, text: String): Catalog {
-        require(text.length.toLong() <= MAX_BYTES) { "Playlist too large" }
+        require(text.toByteArray(Charsets.UTF_8).size.toLong() <= MAX_BYTES) { "Playlist too large" }
+        return parseLines(providerId, base, text.lineSequence().iterator())
+    }
+
+    private fun parseLines(providerId: String, base: String, lines: Iterator<String>): Catalog {
         val root = requireNotNull(base.toHttpUrlOrNull())
-        val lines = text.removePrefix("\uFEFF").lineSequence().iterator()
         val header = lines.asSequence().firstOrNull { it.isNotBlank() }?.trim()?.removePrefix("\uFEFF").orEmpty()
         require(header.equals("#EXTM3U", true) || header.startsWith("#EXTM3U ", true) || header.startsWith("#EXTM3U\t", true)) { "Invalid M3U catalog" }
         val categories = linkedMapOf<String, CategoryEntity>()
