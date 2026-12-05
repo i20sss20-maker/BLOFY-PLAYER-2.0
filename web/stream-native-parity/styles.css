@@ -1344,3 +1344,16 @@ html[data-blofy-device="touch"] .app.screen-appear{animation:none;transform:none
   max-height:100%;
  }
 }
+
+/* SMART PLAYER: same compact labelled bottom controls as the Android client. */
+.native-stream-hud .player-resolution-badge:not([hidden]){display:inline-block!important;color:#b2f2e7;background:rgba(16,44,54,.84);padding:3px 7px;border-radius:7px;font-size:12px}
+.native-stream-hud .native-player-dock{box-sizing:border-box;max-width:100%;width:auto;gap:5px;padding:8px;border:1px solid rgba(124,205,198,.27);background:rgba(12,31,39,.9);border-radius:18px;overflow-x:auto;justify-content:flex-start}
+.native-stream-hud .native-player-dock .native-player-control,.native-stream-hud .native-player-dock .native-player-control.native-player-primary{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;flex:0 0 74px;width:74px;height:70px;min-height:70px;padding:5px 3px;gap:5px;color:#edfdfb;border:1px solid rgba(124,205,198,.23);border-radius:12px;background:rgba(16,44,54,.84)}
+.native-stream-hud .native-player-dock .native-player-control:focus,.native-stream-hud .native-player-dock .native-player-control:focus-visible{color:#fff;background:#17656d;border-color:#e8fff9;outline:2px solid #b2f2e7;outline-offset:-2px}
+.native-stream-hud .native-player-control .native-player-icon{width:23px;height:23px;flex:none}
+.smart-control-caption{font-size:10px;line-height:14px;text-align:center;white-space:normal;max-height:28px;overflow:hidden;width:100%;word-break:break-word}
+.smart-match-mode .native-player-dock #player-subtitles,.smart-match-mode .native-player-dock #player-favorite,.smart-match-mode .native-player-dock #player-dock-guide,.smart-match-mode .native-player-dock #player-dock-search{display:none!important}
+.smart-channel-search,.smart-commentary-search{box-sizing:border-box;width:100%;min-height:46px;flex:none;margin:5px 0 8px;padding:10px;font-size:16px;color:#edfdfb;background:#102c36;border:1px solid #4c8390;border-radius:10px}
+.native-channel-item[hidden],.native-player-choice-item[hidden]{display:none!important}
+@media(max-width:730px){html[data-blofy-device="touch"] .native-stream-hud .native-player-dock .native-player-control{flex-basis:70px;width:70px;min-height:70px}.native-stream-hud .native-player-dock{width:100%}}
+@media(max-height:420px){.native-stream-hud .native-player-dock .native-player-control{height:60px;min-height:60px}.smart-control-caption{font-size:10px;line-height:12px;max-height:24px}}
