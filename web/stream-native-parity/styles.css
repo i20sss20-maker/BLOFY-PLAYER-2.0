@@ -1383,3 +1383,15 @@ html[data-blofy-device="tv"] .detail-content .detail-actions .btn{min-height:48p
 .smart-pin-card :focus{outline:2px solid #b2f2e7;outline-offset:2px}
 .smart-pin-status{margin:0;color:#f5c9af;min-height:20px;font-size:13px}
 @media(max-height:420px){.smart-pin-card{gap:7px;padding:12px;max-height:94vh}.smart-pin-card .input,.smart-pin-card .btn{min-height:42px}}
+
+
+/* R20: keep selection dialogs usable on short screens and TV browsers. */
+.native-player-choice-panel{box-sizing:border-box;overflow:hidden}
+.native-player-choice-card{box-sizing:border-box;max-width:100%;max-height:100%;min-height:0;overflow:hidden;background:linear-gradient(145deg,#12313d,#07151e)}
+.native-player-choice-head{flex:0 0 auto}
+.native-player-choice-items{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.native-player-choice-item{flex:0 0 auto;min-height:48px;white-space:normal;overflow-wrap:break-word}
+.native-player-choice-item:focus{background:#17656d;outline:2px solid #e8fffc;outline-offset:-2px}
+.native-stream-hud .native-player-dock{background:rgba(7,20,28,.94);border-color:rgba(124,205,198,.33)}
+.native-stream-hud .native-player-dock .native-player-control.native-player-primary{background:#17656d;border-color:#5abfb8}
+@media(max-height:420px){.native-player-choice-card{padding:8px}.native-player-choice-head{padding-bottom:5px}.smart-commentary-search{min-height:36px;margin:3px 0;padding:5px}.native-player-choice-items{padding-top:5px;gap:4px}.native-player-choice-item{min-height:40px;padding:8px 12px}}

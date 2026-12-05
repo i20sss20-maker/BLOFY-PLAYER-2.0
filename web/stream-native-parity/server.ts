@@ -24,6 +24,12 @@ import {audioWorkerHost} from './audio-worker-policy.mjs';
 import {createAdmission,readBoundedJson,sessionFailure,createPlaybackMetrics} from './web-security-controls.mjs';
 const HTML=await Bun.file(new URL('./index.html',import.meta.url)).text()
 const ORIGIN='https://blofyplayer.com';
+// Self-hosted workers only. Never forward bearer credentials to arbitrary URLs.
+function localWorkerOrigin(raw:string,hosts:string[]){
+ try{const u=new URL(raw);return u.protocol==='http:'&&hosts.includes(u.hostname)&&!u.username&&!u.password&&u.pathname==='/'&&!u.search&&!u.hash?u.origin:null}catch{return null}
+}
+const MEDIA_WORKER=localWorkerOrigin(String(Bun.env.VIDAA_COMPAT_URL||'http://blofy-stream-web-media.local:8080'),['blofy-stream-web-media.local','blofy-smart-media-production','vidaa-compat','blofy-vidaa-compat-production']);
+const AI_WORKER=localWorkerOrigin(String(Bun.env.BLOFY_NATIVE_AI_ORIGIN||''),['blofy-ai-production','blofy-ai.local','blofy-ai-stage']);
 const SYNTHETIC_PROJECT=Bun.env.RAILWAY_PROJECT_ID==='9501c37d-dd0c-44b5-90c6-5cb170d4e689';
 const PLAYLIST_ORIGINS=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'?externalPlaylistOrigins(Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_ORIGINS||''):[];
 const USER_PLAYLIST_ORIGIN=Bun.env.BLOFY_WEB_EXTERNAL_PLAYLIST_QA==='1'&&Bun.env.BLOFY_WEB_USER_ORIGIN_QA==='1';
@@ -359,11 +365,12 @@ if(p==='/vendor/hls.min.js'&&method==='GET'){
 
 const h=auth(req);if(!h)return json(401,{ok:false,error:'activation_required'});
 if(p==='/api/ai/translate'&&method==='POST'){
+ if(!AI_WORKER)return json(503,{ok:false,error:'ai_worker_not_configured'});
  const input=await readBoundedJson(req,18000);if(!input.ok)return json(input.status,{ok:false,error:'invalid_request'});
  const overview=typeof input.value?.overview==='string'?input.value.overview.trim():'';
  if(!overview||overview.length>3900)return json(400,{ok:false,error:'invalid_overview'});
  try{
-  const response=await fetch('https://blofy-ai-gateway-production.up.railway.app/v1/translate',{
+  const response=await fetch(AI_WORKER+'/v1/translate',{
    method:'POST',redirect:'manual',headers:{'Content-Type':CT,'Authorization':h.Authorization,'Accept':'application/json','Cache-Control':'no-store'},
    body:JSON.stringify({title:'',overview,locale:'ar'}),signal:AbortSignal.timeout(24000)
   });
@@ -375,11 +382,12 @@ if(p==='/api/ai/translate'&&method==='POST'){
  }catch{return json(503,{ok:false,error:'translation_unavailable'})}
 }
 if(p==='/api/ai/chat'&&method==='POST'){
+ if(!AI_WORKER)return json(503,{ok:false,error:'ai_worker_not_configured'});
  const input=await readBoundedJson(req,22000);if(!input.ok)return json(input.status,{ok:false,error:'invalid_request'});
  const turns=input.value?.messages;
  if(!Array.isArray(turns)||!turns.length||turns.length>9||turns.at(-1)?.role!=='user'||turns.some(x=>!x||!['user','assistant'].includes(x.role)||typeof x.content!=='string'||!x.content.trim()||x.content.length>1600))return json(400,{ok:false,error:'invalid_chat'});
  try{
-  const response=await fetch('https://blofy-ai-gateway-production.up.railway.app/v1/chat',{
+  const response=await fetch(AI_WORKER+'/v1/chat',{
    method:'POST',redirect:'manual',headers:{'Content-Type':CT,'Authorization':h.Authorization,'Accept':'application/json','Cache-Control':'no-store'},
    body:JSON.stringify({messages:turns.map(x=>({role:x.role,content:x.content})),locale:input.value.locale==='en'?'en':'ar'}),signal:AbortSignal.timeout(30000)
   });
@@ -391,6 +399,7 @@ if(p==='/api/ai/chat'&&method==='POST'){
  }catch{return json(503,{ok:false,error:'chat_unavailable'})}
 }
 if(p==='/api/ai/interpret'&&method==='POST'){
+ if(!AI_WORKER)return json(503,{ok:false,error:'ai_worker_not_configured'});
  // Same authenticated first-party gateway used by native STREAM Android.
  // Credentials remain server-side in the encrypted HttpOnly session cookie.
  if(!h)return json(401,{ok:false,error:'activation_required'});
@@ -399,7 +408,7 @@ if(p==='/api/ai/interpret'&&method==='POST'){
  const text=String(payload.text||'').trim().slice(0,160),locale=payload.locale==='en'?'en':'ar';
  if(text.length<3||text.length>160)return json(400,{ok:false,error:'invalid_ai_query'});
  try{
-  const endpoint='https://blofy-ai-gateway-production.up.railway.app/v1/search/interpret';
+  const endpoint=AI_WORKER+'/v1/search/interpret';
   const response=await fetch(endpoint,{method:'POST',redirect:'manual',headers:{
    'Content-Type':'application/json; charset=utf-8','Authorization':h.Authorization,'Accept':'application/json',
    'Cache-Control':'no-store'},body:JSON.stringify({text,locale}),signal:AbortSignal.timeout(24000)});
@@ -422,9 +431,9 @@ if(p==='/api/health/media'&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  // Authenticated read-only status; do not expose the media gateway secret.
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^[a-f0-9]{64}$/i.test(secret))return json(503,{ok:false,player:'unconfigured'});
+ if(!MEDIA_WORKER||!/^[a-f0-9]{64}$/i.test(secret))return json(503,{ok:false,player:'unconfigured'});
  try{
-  const res=await fetch('http://blofy-stream-web-media.railway.internal:8080/health',
+  const res=await fetch(MEDIA_WORKER+'/health',
    {headers:{'X-Compat-Secret':secret},redirect:'manual',signal:AbortSignal.timeout(12000)});
   if(!res.ok)return json(503,{ok:false,player:'unavailable'});
   const info=await res.json();
@@ -524,12 +533,12 @@ if(p.startsWith('/api/vodfull/')&&(method==='GET'||method==='POST')){
  const sid=rawSid.toLowerCase();
  if(method==='POST'&&match[6]!=='stop'||method==='GET'&&match[6]==='stop')return json(405,{error:'method_not_allowed'});
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'vod_worker_not_configured'});
+ if(!MEDIA_WORKER||!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'vod_worker_not_configured'});
  const prefetch=match[6]==='index.m3u8'?Math.max(0,Math.min(duration-2,parseInt(u.searchParams.get('at')||'0',10)||0)):0;
  const params=new URLSearchParams();
  if(sid)params.set('sid',sid);
  if(match[6]==='index.m3u8')params.set('at',String(prefetch));
- const target='http://blofy-stream-web-media.railway.internal:8080/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
+ const target=MEDIA_WORKER+'/vodfull/'+match.slice(1).join('/')+'?'+params.toString();
  try{
   const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:req.signal});
   if(response.status>=300&&response.status<400)return json(502,{error:'vod_worker_redirect_rejected'});
@@ -544,9 +553,9 @@ if(p.startsWith('/api/vod/')&&(method==='GET'||method==='POST')){
  if(method==='POST'&&match[6]!=='stop')return json(405,{error:'invalid_method'});
  if(method==='GET'&&match[6]==='stop')return json(405,{error:'invalid_method'});
  const start=Number(match[5]);if(!Number.isSafeInteger(start)||start>172800)return json(400,{error:'invalid_vod_start'});
- const host='http://blofy-stream-web-media.railway.internal:8080';
+ const host=MEDIA_WORKER;
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'vod_worker_not_configured'});
+ if(!MEDIA_WORKER||!/^[a-f0-9]{64}$/i.test(secret))return json(503,{error:'vod_worker_not_configured'});
  const target=host+'/vod/'+match[1]+'/'+match[2]+'/'+match[3]+'/'+match[4]+'/'+match[5]+'/'+match[6];
  try{
   const response=await fetch(target,{method,headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:req.signal});
@@ -559,8 +568,8 @@ if(p.startsWith('/api/hls/')&&method==='POST'){
  if(!h)return json(401,{error:'activation_required'});
  const m=p.match(/^\/api\/hls\/(live|movie|series)\/([1-9][0-9]{0,14})\/(ts|mkv|mp4|avi|mov)\/([0-3])\/(?:sid-([a-f0-9]{32})\/)?(?:(compat|ultra)\/)?stop$/);
  if(!m)return json(400,{error:'invalid_hls_stop'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||''),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
+ const host=MEDIA_WORKER,secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
+ if(!host||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
  try{
   const r=await fetch(host+'/hls/'+m[1]+'/'+m[2]+'/'+m[3]+'/'+m[4]+'/'+(m[5]?'sid-'+m[5]+'/':'')+(m[6]?m[6]+'/':'')+'stop',{method:'POST',headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret},redirect:'manual',signal:AbortSignal.timeout(3000)});
   return json(r.ok||r.status===404?200:502,{ok:r.ok||r.status===404});
@@ -570,8 +579,8 @@ if(p.startsWith('/api/hls/')&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  const match=p.match(/^\/api\/hls\/(live|movie|series)\/([1-9][0-9]{0,14})\/(ts|mkv|mp4|avi|mov)\/([0-3])\/(?:sid-([a-f0-9]{32})\/)?(?:(compat|ultra)\/)?(index\.m3u8|seg-[0-9]{6}\.ts)$/);
  if(!match)return json(400,{error:'invalid_hls_path'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||''),secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
+ const host=MEDIA_WORKER,secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
+ if(!host||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'hls_worker_not_configured'});
  const target=host+'/hls/'+match[1]+'/'+match[2]+'/'+match[3]+'/'+match[4]+'/'+(match[5]?'sid-'+match[5]+'/':'')+(match[6]?match[6]+'/':'')+match[7];
  try{
   const response=await fetch(target,{method:'GET',headers:{'Authorization':h.Authorization,'X-Compat-Secret':secret,'Accept':match[7]==='index.m3u8'?'application/vnd.apple.mpegurl':'video/mp2t'},redirect:'manual',signal:req.signal});
@@ -607,8 +616,8 @@ if(p.startsWith('/api/hls/')&&method==='GET'){
 if(p==='/api/compatible/health'&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  try{
-  const host=String(Bun.env.VIDAA_COMPAT_URL||'');
-  if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host))return json(503,{error:'compat_not_configured'});
+  const host=MEDIA_WORKER;
+  if(!host)return json(503,{error:'compat_not_configured'});
   const r=await fetch(host+'/health',{redirect:'manual',signal:AbortSignal.timeout(5000)});
   if(!r.ok)return json(503,{error:'compat_worker_unavailable'});
   const data=await r.json();return json(data.ok?200:503,{ok:!!data.ok,ffmpegAvailable:!!data.ffmpegAvailable,activeJobs:data.activeJobs,capacity:data.limit,
@@ -632,9 +641,9 @@ if(p.indexOf('/api/compatible/')===0&&method==='GET'){
  if(!h)return json(401,{error:'activation_required'});
  const match=p.match(/^\/api\/compatible\/(live|movie|series)\/([1-9][0-9]{0,14})\.(ts|mkv|mp4|avi|mov)$/);
  if(!match)return json(400,{error:'invalid_compat_media'});
- const host=String(Bun.env.VIDAA_COMPAT_URL||'');
+ const host=MEDIA_WORKER;
  const secret=String(Bun.env.VIDAA_COMPAT_KEY||'');
- if(!/^http:\/\/(?:blofy-vidaa-(?:media-compat-pilot|hls-dynamic)|blofy-stream-web-media)\.railway\.internal:8080$/.test(host)||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'compat_unavailable'});
+ if(!host||!/^[a-f0-9]{64}$/.test(secret))return json(503,{error:'compat_unavailable'});
  const mode=u.searchParams.get('mode')==='video'?'video':'audio';
  const track=u.searchParams.get('track')||'0';
  if(!/^[0-3]$/.test(track))return json(400,{error:'invalid_audio_track'});

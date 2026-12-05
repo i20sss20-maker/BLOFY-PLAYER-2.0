@@ -42,3 +42,15 @@ test('evicted category loads again while repeated requests share the new read',(
  f.calls[0].cb(200,{items:[{id:42}],hasMore:false});
  assert.equal(delivered,2);assert.ok(f.S.loaded['movie:10']);
 });
+
+test('catalog authorization failure confirms the real session and ignores stale accounts',()=>{
+ const S={userVerified:true,accountEpoch:1},calls=[],logouts=[];
+ const ctx=vm.createContext({S,accountSwitching:false,api:(m,p,x,cb)=>calls.push(cb),login:x=>logouts.push(x)});
+ const start=source.indexOf('var catalogAuthCheck=null;'),end=source.indexOf('function categories(',start);
+ vm.runInContext(source.slice(start,end),ctx);
+ ctx.confirmCatalogSession();ctx.confirmCatalogSession();assert.equal(calls.length,1);
+ calls.shift()(503,{});assert.equal(logouts.length,0);
+ ctx.confirmCatalogSession();calls.shift()(200,{active:true});assert.equal(logouts.length,0);
+ ctx.confirmCatalogSession();S.accountEpoch++;calls.shift()(401,{});assert.equal(logouts.length,0);
+ ctx.confirmCatalogSession();calls.shift()(401,{});assert.equal(logouts.length,1);
+});
