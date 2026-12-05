@@ -141,7 +141,7 @@ function useProfile(id,legacy){
  if(!/^[a-f0-9]{24}$/.test(String(id||'')))return false;
  migrateLegacyProfile(id,legacy);
  var changed=S.profileKey!==id;
- if(changed){S.accountEpoch++;if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];resetCatalogRefresh()}
+ if(changed){closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;S.accountEpoch++;if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];resetCatalogRefresh()}
  S.profileKey=id;
  S.library=readJson(profileStorageKey('favorites'),{});
  S.watch=readJson(profileStorageKey('watch'),{});
@@ -217,6 +217,7 @@ window.addEventListener('storage',function(e){
 });
 function login(message){
  clearOfflineGrant();
+ closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;
  S.accountEpoch++;S.downloadPending=null;resetCatalogRefresh();
  cleanupPlayer();S.route='login';S.userVerified=false;S.history=[];
  S.profileKey='';S.library={};S.watch={};S.favoriteItems={};S.recentSearches=[];S.lastPlaybackDiag=null;S.lastLongPlaybackTest=null;
@@ -407,6 +408,7 @@ function pushBrowserStep(route,opts){
  }catch(e){}
 }
 function navigate(route,opts,replace){
+ if(route!==S.route){closeWebParentalDialog();S.parentalGrant=null}
  if(S.route==='downloads'||S.route==='offline')closeOfflineVideo();
  if(S.route==='search'&&route!=='search')cancelSearch();
  if(route!==S.route)rememberView();
@@ -1988,6 +1990,7 @@ function webParentalAllowed(id){
  var grant=S.parentalGrant;
  return !!(grant&&grant.epoch===S.accountEpoch&&grant.channel===String(id)&&Date.now()<grant.until)
 }
+function closeWebParentalDialog(){if(S.parentalDialog){try{S.parentalDialog.remove()}catch(e){}S.parentalDialog=null}}
 function webParentalPrompt(setup,done){
  if(S.parentalDialog&&S.parentalDialog.isConnected)return;
  var rec=webParentalRecord(),epoch=S.accountEpoch,route=S.route,profile=S.profileKey;
@@ -2012,7 +2015,7 @@ function webParentalPrompt(setup,done){
   submit.disabled=true;inputs[0].value='';if(setup)inputs[1].value='';
   webPinHash(pin,salt).then(function(hash){
    if(!current()){close();return}
-   if(setup){var saved={salt:salt,hash:hash,live:[]};profileSave('parentalLocal',saved);if(!webParentalRecord()){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
+   if(setup){var saved={salt:salt,hash:hash,live:rec?rec.live.slice():[]};profileSave('parentalLocal',saved);if(!webParentalRecord()){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
    if(hash!==rec.hash){var attempts=limit&&limit.epoch===epoch?(limit.count||0)+1:1;S.parentalAttempts={epoch:epoch,count:attempts>=5?0:attempts,until:attempts>=5?Date.now()+60000:0};notice.textContent='رمز غير صحيح.';submit.disabled=false;inputs[0].focus();return}
    S.parentalAttempts=null;close();done()
   }).catch(function(){if(current()){notice.textContent='تعذر التحقق من الرمز.';submit.disabled=false}else close()})
@@ -2035,8 +2038,8 @@ function settingsScreen(){
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
  var parentalButton=document.getElementById('smart-parental'),parentalLabel=document.getElementById('smart-parental-label'),parentalClear=document.getElementById('smart-parental-clear');
- function updateParental(){var rec=webParentalRecord();parentalLabel.textContent=rec?'مفعّل • '+rec.live.length+' قناة':'غير مفعّل';parentalClear.hidden=!rec;parentalButton.disabled=!!rec;parentalButton.title=rec?'رمز الحماية مفعّل':'إنشاء رمز الحماية'}
- updateParental();parentalButton.onclick=function(){if(!webParentalRecord())webParentalPrompt(true,updateParental)};
+ function updateParental(){var rec=webParentalRecord();parentalLabel.textContent=rec?'مفعّل • '+rec.live.length+' قناة':'غير مفعّل';parentalClear.hidden=!rec;parentalButton.title=rec?'تغيير رمز الحماية':'إنشاء رمز الحماية'}
+ updateParental();parentalButton.onclick=function(){if(!webParentalRecord())webParentalPrompt(true,updateParental);else webParentalPrompt(false,function(){webParentalPrompt(true,updateParental)})};
  parentalClear.onclick=function(){var rec=webParentalRecord();if(!rec)return;webParentalPrompt(false,function(){rec.live=[];profileSave('parentalLocal',rec);S.parentalGrant=null;updateParental()})};
  var performanceButton=document.getElementById('smart-performance'),performanceLabel=document.getElementById('smart-performance-label');
  function updatePerformance(){performanceLabel.textContent=smartLightMode()?'خفيف':'ذكي (تلقائي)';document.documentElement.setAttribute('data-smart-performance',smartLightMode()?'light':'auto')}
