@@ -1093,6 +1093,7 @@ function beginPreview(item){
  if(!video||!item||S.route!=='live')return;
  var id=itemId(item,'live'),key='live/'+id+'/ts/0';
  if(String(S.selected)!==String(id))return;
+ if(!webParentalAllowed(id)){if(S.play&&S.play.preview)cleanupPlayer();if(box)box.textContent='القناة مقفلة؛ افتح المشغل وأدخل رمز PIN.';return}
  if(S.livePreview===id&&S.play&&S.play.preview&&S.play.video===video){
   if(video.paused&&(S.play.ready||S.play.autoplayBlocked)){try{var p=video.play();if(p&&p.catch)p.catch(function(){})}catch(e){}}
   return
@@ -1967,15 +1968,76 @@ function checkCatalogVersion(){
   }else S.catalogVersionPending=null
  })
 }
+// Local browser parental control. No PIN is transmitted to the server.
+function webParentalRecord(){
+ var rec=S.profileKey?readJson(profileStorageKey('parentalLocal'),null):null;
+ return rec&&/^[a-f0-9]{32}$/.test(rec.salt||'')&&/^[a-f0-9]{64}$/.test(rec.hash||'')&&Array.isArray(rec.live)?rec:null
+}
+function webParentalCrypto(){return !!(window.crypto&&crypto.subtle&&crypto.getRandomValues&&window.TextEncoder)}
+function webPinHash(pin,salt){
+ if(!webParentalCrypto())return Promise.reject(Error('unsupported'));
+ var bytes=new Uint8Array(16);
+ for(var i=0;i<bytes.length;i++)bytes[i]=parseInt(salt.slice(i*2,i*2+2),16);
+ return crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveBits']).then(function(key){
+  return crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes,iterations:120000,hash:'SHA-256'},key,256)
+ }).then(function(bits){return Array.prototype.map.call(new Uint8Array(bits),function(b){return ('0'+b.toString(16)).slice(-2)}).join('')})
+}
+function webParentalLocked(id){var rec=webParentalRecord();return !!(rec&&rec.live.indexOf(String(id))>=0)}
+function webParentalAllowed(id){
+ if(!webParentalLocked(id))return true;
+ var grant=S.parentalGrant;
+ return !!(grant&&grant.epoch===S.accountEpoch&&grant.channel===String(id)&&Date.now()<grant.until)
+}
+function webParentalPrompt(setup,done){
+ if(S.parentalDialog&&S.parentalDialog.isConnected)return;
+ var rec=webParentalRecord(),epoch=S.accountEpoch,route=S.route,profile=S.profileKey;
+ if(!profile||!webParentalCrypto()){var message='حماية PIN تحتاج متصفحًا يدعم التشفير الآمن.';if(S.route==='player')playerStatus(message,true);else setStatus(message,true);return}
+ if(!setup&&!rec)return;
+ var overlay=document.createElement('div');overlay.className='smart-pin-overlay';overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label','حماية القنوات');
+ overlay.innerHTML='<form class="smart-pin-card"><strong>'+(setup?'إنشاء رمز حماية':'أدخل رمز الحماية')+'</strong><p class="small muted">رمز من 4 إلى 8 أرقام</p><input class="input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="رمز PIN" required>'+(setup?'<input class="input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="تأكيد الرمز" placeholder="تأكيد الرمز" required>':'')+'<p role="status" class="smart-pin-status"></p><button class="btn" type="submit">تأكيد</button><button class="btn secondary smart-pin-cancel" type="button">إلغاء</button></form>';
+ var origin=document.activeElement,form=overlay.querySelector('form'),inputs=form.querySelectorAll('input'),notice=form.querySelector('.smart-pin-status'),submit=form.querySelector('[type=submit]');
+ S.parentalDialog=overlay;document.body.appendChild(overlay);
+ function current(){return overlay.isConnected&&S.accountEpoch===epoch&&S.profileKey===profile&&S.route===route}
+ function close(){overlay.remove();if(S.parentalDialog===overlay)S.parentalDialog=null;if(origin&&origin.isConnected)origin.focus()}
+ overlay.querySelector('.smart-pin-cancel').onclick=close;
+ overlay.addEventListener('keydown',function(e){if(e.keyCode===27||e.keyCode===461||e.keyCode===10009){e.preventDefault();e.stopPropagation();close()}});
+ form.onsubmit=function(e){
+  e.preventDefault();if(!current()||submit.disabled){if(!current())close();return}
+  var pin=inputs[0].value;
+  if(!/^\d{4,8}$/.test(pin)||setup&&pin!==inputs[1].value){notice.textContent=setup?'أدخل الرمز نفسه مرتين (4–8 أرقام).':'أدخل 4–8 أرقام.';return}
+  var limit=S.parentalAttempts;
+  if(!setup&&limit&&limit.epoch===epoch&&limit.until>Date.now()){notice.textContent='محاولات كثيرة؛ أعد المحاولة بعد دقيقة.';return}
+  var salt=rec&&rec.salt;
+  if(setup){salt=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)),function(b){return ('0'+b.toString(16)).slice(-2)}).join('')}
+  submit.disabled=true;inputs[0].value='';if(setup)inputs[1].value='';
+  webPinHash(pin,salt).then(function(hash){
+   if(!current()){close();return}
+   if(setup){var saved={salt:salt,hash:hash,live:[]};profileSave('parentalLocal',saved);if(!webParentalRecord()){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
+   if(hash!==rec.hash){var attempts=limit&&limit.epoch===epoch?(limit.count||0)+1:1;S.parentalAttempts={epoch:epoch,count:attempts>=5?0:attempts,until:attempts>=5?Date.now()+60000:0};notice.textContent='رمز غير صحيح.';submit.disabled=false;inputs[0].focus();return}
+   S.parentalAttempts=null;close();done()
+  }).catch(function(){if(current()){notice.textContent='تعذر التحقق من الرمز.';submit.disabled=false}else close()})
+ };
+ inputs[0].focus()
+}
+function webParentalUnlock(id,done){
+ if(webParentalAllowed(id)){done();return}
+ var epoch=S.accountEpoch,channel=String(id);
+ webParentalPrompt(false,function(){if(S.accountEpoch!==epoch)return;S.parentalGrant={epoch:epoch,channel:channel,until:Date.now()+300000};done()})
+}
 function pictureFitMode(value){return value==='zoom'?'cover':value==='fill'?'fill':'contain'}
 function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="smart-performance">أداء الجهاز <span id="smart-performance-label"></span></button><p class="customer-setting-feedback">الوضع الخفيف يقلل حجم التخزين المؤقت في المشغلات التي يديرها الويب. يطبق عند التشغيل التالي.</p><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
+ '<section class="customer-setting-group"><h3>حماية الأطفال (هذا المتصفح)</h3><button class="customer-setting-row" id="smart-parental">رمز قفل القنوات <span id="smart-parental-label"></span></button><button class="customer-setting-row" id="smart-parental-clear">إلغاء جميع أقفال القنوات</button><p class="customer-setting-feedback">الحماية محلية على هذا المتصفح للقنوات التي تختارها من المشغل. ليست قيدًا على السيرفر أو الأجهزة الأخرى.</p></section>'+
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
+ var parentalButton=document.getElementById('smart-parental'),parentalLabel=document.getElementById('smart-parental-label'),parentalClear=document.getElementById('smart-parental-clear');
+ function updateParental(){var rec=webParentalRecord();parentalLabel.textContent=rec?'مفعّل • '+rec.live.length+' قناة':'غير مفعّل';parentalClear.hidden=!rec;parentalButton.disabled=!!rec;parentalButton.title=rec?'رمز الحماية مفعّل':'إنشاء رمز الحماية'}
+ updateParental();parentalButton.onclick=function(){if(!webParentalRecord())webParentalPrompt(true,updateParental)};
+ parentalClear.onclick=function(){var rec=webParentalRecord();if(!rec)return;webParentalPrompt(false,function(){rec.live=[];profileSave('parentalLocal',rec);S.parentalGrant=null;updateParental()})};
  var performanceButton=document.getElementById('smart-performance'),performanceLabel=document.getElementById('smart-performance-label');
  function updatePerformance(){performanceLabel.textContent=smartLightMode()?'خفيف':'ذكي (تلقائي)';document.documentElement.setAttribute('data-smart-performance',smartLightMode()?'light':'auto')}
  updatePerformance();performanceButton.onclick=function(){profileSave('smartPerformance',smartLightMode()?'auto':'light');updatePerformance()};
@@ -3996,6 +4058,7 @@ function playerControl(id,icon,label,primary){
 }
 
 function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
+ if(kind==='live'&&!webParentalAllowed(id)){webParentalUnlock(id,function(){openPlayer(kind,id,extension,name,from,replacePlayerHistory)});return}
  if(S.previewFocusTimer){clearTimeout(S.previewFocusTimer);S.previewFocusTimer=null}
  if(S.autoPreviewTimer){clearTimeout(S.autoPreviewTimer);S.autoPreviewTimer=null}
  var item=findItem(kind,id)||S.item&&S.item.data,ext=String(extension||item&&item.container_extension||(kind==='live'?'ts':'mp4')).toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
@@ -4112,7 +4175,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  '<section class="player-more-panel" id="player-more-panel" hidden aria-label="خيارات إضافية">'+
  (isLive?'':'<button class="btn secondary" id="player-skip-forward5">+5 دقائق</button><button class="btn secondary" id="player-jump-toggle" aria-controls="player-jump-panel" aria-expanded="false">↪ الانتقال لدقيقة</button><button class="btn secondary" id="player-restart">↺ من البداية</button><button class="btn secondary" id="player-speed"'+(isLive?' hidden disabled':'')+'>السرعة 1×</button>')+
 
- (isLive?'<button class="btn secondary" id="player-match-mode" type="button" aria-pressed="false">وضع المباريات</button><button class="btn secondary" id="player-match-guide" type="button">دليل البرامج</button><button class="btn secondary" id="player-match-search" type="button">بحث القنوات</button><button class="btn secondary" id="player-match-favorite" type="button">المفضلة</button><button class="btn secondary" id="player-match-subtitles" type="button">الترجمة</button><button class="btn secondary" id="player-external" type="button">تشغيل خارجي</button><button class="btn secondary" id="player-guide-toggle" type="button" aria-expanded="false">دليل البرامج</button>':'')+
+ (isLive?'<button class="btn secondary" id="player-parental-lock" type="button">حماية القناة PIN</button><button class="btn secondary" id="player-match-mode" type="button" aria-pressed="false">وضع المباريات</button><button class="btn secondary" id="player-match-guide" type="button">دليل البرامج</button><button class="btn secondary" id="player-match-search" type="button">بحث القنوات</button><button class="btn secondary" id="player-match-favorite" type="button">المفضلة</button><button class="btn secondary" id="player-match-subtitles" type="button">الترجمة</button><button class="btn secondary" id="player-external" type="button">تشغيل خارجي</button><button class="btn secondary" id="player-guide-toggle" type="button" aria-expanded="false">دليل البرامج</button>':'')+
  (isLive?'':'<button class="btn secondary" id="player-info-toggle" aria-expanded="false" aria-controls="player-info-panel">ⓘ معلومات المحتوى</button>')+'</section>'+
  (isLive?'':'<section class="player-info-panel" id="player-info-panel" hidden><strong>تفاصيل المحتوى</strong>'+
  (attributes?'<div class="player-info-meta">'+esc(attributes)+'</div>':'')+'<p>'+esc(overview||'لا يتوفر وصف تفصيلي من مصدر المحتوى حاليًا.')+'</p></section>')+
@@ -4235,6 +4298,8 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  bindDockShortcut('player-match-guide','player-guide-toggle');
  bindDockShortcut('player-match-favorite','player-favorite');
  bindDockShortcut('player-match-subtitles','player-subtitles');
+ var parentalLockButton=document.getElementById('player-parental-lock');
+ if(parentalLockButton)parentalLockButton.onclick=function(){var rec=webParentalRecord(),channel=String(state.id);if(!rec){playerStatus('أنشئ رمز PIN من الإعدادات أولًا.');return}if(!/^[1-9][0-9]{0,14}$/.test(channel))return;webParentalPrompt(false,function(){if(S.playerView!==state||String(state.id)!==channel)return;var locked=rec.live.indexOf(channel)>=0;if(!locked&&rec.live.length>=1000){playerStatus('وصلت إلى حد القنوات المقفلة محليًا.');return}rec.live=rec.live.filter(function(x){return x!==channel});if(!locked)rec.live.push(channel);profileSave('parentalLocal',rec);S.parentalGrant=null;playerStatus(locked?'تم إلغاء قفل القناة.':'تم قفل القناة للمشاهدة التالية.')})};
  var matchModeButton=document.getElementById('player-match-mode');
  if(matchModeButton){
   function applyMatchMode(enabled){document.getElementById('player-root').classList.toggle('smart-match-mode',enabled);matchModeButton.setAttribute('aria-pressed',String(enabled));matchModeButton.textContent=enabled?'إلغاء وضع المباريات':'وضع المباريات'}
@@ -5640,6 +5705,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   }
   function selectFullscreenChannel(requestedId){
    if(S.route!=='player'||S.playerView!==state)return;
+   if(!webParentalAllowed(requestedId)){webParentalUnlock(requestedId,function(){selectFullscreenChannel(requestedId)});return}
    if(state.externalMode){returnFromExternal(function(){selectFullscreenChannel(requestedId)});return}
    var items=liveItems(),next=items.find(function(item){return itemId(item,'live')===String(requestedId)});
    if(!next){playerStatus('هذه القناة ليست في القائمة المحمّلة؛ ارجع للقائمة لعرض المزيد.');return}
@@ -5861,6 +5927,7 @@ function clickHandler(event){
  if(node.hasAttribute('data-reload')){delete S.loaded[keyOf(node.getAttribute('data-reload'),S.cat[node.getAttribute('data-reload')])];catalog(node.getAttribute('data-reload'))}
 }
 function directional(e){
+ if(S.parentalDialog&&S.parentalDialog.isConnected)return;
  var code=e.keyCode||e.which||({ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Enter:13,Escape:27,Backspace:8,GoBack:461,Back:461}[e.key]||0);
  var editable=e.target&&((e.target.tagName==='INPUT'&&e.target.type!=='range')||
   /^(TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable);
