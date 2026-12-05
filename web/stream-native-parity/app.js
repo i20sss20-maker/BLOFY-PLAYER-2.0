@@ -5884,7 +5884,7 @@ function directional(e){
  }
  if(S.route==='player'&&(!editable||document.activeElement&&document.activeElement.id==='seek')){
   var p=S.playerView,active=document.activeElement;
-  if(p&&p.kind==='live'&&(code===18||code===93||e.key==='ContextMenu')&&p.revealControls){e.preventDefault();p.revealControls();var commentaryControl=document.getElementById('player-commentary')||document.getElementById('player-audio');if(commentaryControl)commentaryControl.focus();return}
+  if(p&&p.kind==='live'&&(code===93||e.key==='ContextMenu'||e.key==='Menu')&&p.revealControls){e.preventDefault();p.revealControls();var commentaryControl=document.getElementById('player-commentary')||document.getElementById('player-audio');if(commentaryControl)commentaryControl.focus();return}
   if(code===13&&p&&p.kind==='live'&&p.openChannels&&(!active||active===document.body||active===p.video)){
    e.preventDefault();p.openChannels();return
   }
