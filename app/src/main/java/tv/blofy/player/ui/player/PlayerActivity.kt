@@ -2151,10 +2151,10 @@ open class PlayerActivity : ContentAccessActivity() {
                 }
             }, LinearLayout.LayoutParams(0, dp(54), 1f))
         }
-        addAction(if (english) "Advance −1s" else "تقديم −1ث") {
+        addAction(if (english) "Advance −0.5s" else "تقديم −0.5ث") {
             controller.adjustDelayMillis(-500)
         }
-        addAction(if (english) "Delay +1s" else "تأخير +1ث") {
+        addAction(if (english) "Delay +0.5s" else "تأخير +0.5ث") {
             controller.adjustDelayMillis(500)
         }
         addAction(if (english) "Reset" else "تصفير") {
