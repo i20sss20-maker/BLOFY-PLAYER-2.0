@@ -972,6 +972,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
             audioPickerOpen = true
             val allVoices = mutableListOf<StreamArabicAudioCatalog.Track>()
             var favoritesOnly = false
+            var voiceQuery = ""
             var pendingButton: TextView? = null
             var pendingId: String? = null
             val baseColor = BlofyTvDesign.TextSecondary
@@ -1021,8 +1022,10 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 val choices = StreamAudioQuickPickPolicy.arrange(
                     allVoices, savedFavorites, lastGood, failed
                 ) { it.id }
-                val visible = if (favoritesOnly) choices.filter { it.id in savedFavorites }
-                    else choices
+                val visible = choices.filter { voice ->
+                    (!favoritesOnly || voice.id in savedFavorites) &&
+                        LiveChannelPanelPolicy.matchesSearch(voice.label, voiceQuery)
+                }
 
                 footer.removeAllViews()
                 addHeading(copy("المعلقين • BLOFY", "Commentary • BLOFY"))
@@ -1088,6 +1091,25 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                     activity.adjustInlineArabicSync(0)
                     updateSync()
                 }
+                addButton(if (voiceQuery.isBlank()) copy("بحث عن معلق", "Find a commentator")
+                    else copy("بحث: ", "Search: ") + voiceQuery) {
+                    val input = EditText(activity).apply {
+                        setSingleLine(true)
+                        setText(voiceQuery)
+                        hint = copy("اسم المعلق", "Commentator name")
+                    }
+                    AlertDialog.Builder(activity).setTitle(copy("بحث عن معلق", "Find a commentator"))
+                        .setView(input)
+                        .setPositiveButton(copy("بحث", "Search")) { _, _ ->
+                            voiceQuery = input.text.toString().trim()
+                            render(focusFirstVoice = true)
+                        }
+                        .setNeutralButton(copy("مسح", "Clear")) { _, _ ->
+                            voiceQuery = ""
+                            render(focusFirstVoice = true)
+                        }
+                        .setNegativeButton(copy("إلغاء", "Cancel"), null).show()
+                }
                 val filterButton = addButton(
                     if (favoritesOnly) copy("☆  جميع المعلقين", "☆  Show all voices")
                     else copy("★  المفضلة فقط", "★  Favorites only")
@@ -1102,7 +1124,8 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                     return
                 }
                 if (visible.isEmpty()) {
-                    addHeading(copy("ما ثبتت معلقين. افتح الكل واضغط ☆ لحفظ المفضل.",
+                    addHeading(if (voiceQuery.isNotBlank()) copy("لا توجد نتائج مطابقة", "No matching commentators")
+                        else copy("ما ثبتت معلقين. افتح الكل واضغط ☆ لحفظ المفضل.",
                         "No favorites yet. Show all, then press ☆ to pin a voice."))
                 }
 
