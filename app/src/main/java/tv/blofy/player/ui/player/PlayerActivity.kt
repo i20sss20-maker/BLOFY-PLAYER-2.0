@@ -362,9 +362,9 @@ open class PlayerActivity : ContentAccessActivity() {
             }
             override fun onTracksChanged(tracks: Tracks) {
                 if (sessionReleased) return
+                updateLiveFormatInfo()
                 if (kind == KIND_LIVE) {
                     reportStreamAudioHealth()
-                    updateLiveFormatInfo()
                     return
                 }
                 val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -533,7 +533,7 @@ open class PlayerActivity : ContentAccessActivity() {
             setPadding(0, 0, 0, dp(6))
         }
         hud.addView(titleView)
-        if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE) {
+        if (BuildConfig.CODE_ONLY_LOGIN) {
             liveFormatInfo = TextView(this).apply {
                 BlofyTvDesign.applyCaption(this)
                 setTextColor(BlofyTvDesign.PurpleSoft)
@@ -815,7 +815,13 @@ open class PlayerActivity : ContentAccessActivity() {
                     view.nextFocusUpId = playPauseButton.id
                     view.nextFocusDownId = playPauseButton.id
                 }
-                hud.addView(dock, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                if (BuildConfig.CODE_ONLY_LOGIN) {
+                    hud.addView(CinemaStyle.actionStrip(this, dock).apply {
+                        isHorizontalScrollBarEnabled = true
+                        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                } else hud.addView(dock, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
             } else {
                 for (index in 0 until options.childCount) {
                     options.getChildAt(index).layoutParams = (options.getChildAt(index).layoutParams as LinearLayout.LayoutParams).apply {
@@ -823,7 +829,32 @@ open class PlayerActivity : ContentAccessActivity() {
                         weight = 0f
                     }
                 }
-                hud.addView(CinemaStyle.actionStrip(this, options).apply { isHorizontalScrollBarEnabled = true })
+                if (BuildConfig.CODE_ONLY_LOGIN) {
+                    val captions = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutDirection = resources.configuration.layoutDirection
+                        gravity = Gravity.CENTER
+                    }
+                    val buttons = (0 until options.childCount).map(options::getChildAt)
+                    options.removeAllViews()
+                    buttons.forEach { button ->
+                        val cell = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                        }
+                        cell.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)))
+                        cell.addView(TextView(this).apply {
+                            text = button.contentDescription
+                            BlofyTvDesign.applyCaption(this)
+                            textSize = 10f
+                            gravity = Gravity.CENTER
+                            maxLines = 2
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }, LinearLayout.LayoutParams(-1, dp(30)))
+                        captions.addView(cell, LinearLayout.LayoutParams(dp(76), -2))
+                    }
+                    hud.addView(CinemaStyle.actionStrip(this, captions).apply { isHorizontalScrollBarEnabled = true })
+                } else hud.addView(CinemaStyle.actionStrip(this, options).apply { isHorizontalScrollBarEnabled = true })
             }
         }
 
@@ -1276,7 +1307,7 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun updateLiveFormatInfo() {
-        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+        if (!BuildConfig.CODE_ONLY_LOGIN || sessionReleased ||
             !::session.isInitialized) return
         val format = session.player.videoFormat
         val parts = mutableListOf<String>()
@@ -1474,7 +1505,7 @@ open class PlayerActivity : ContentAccessActivity() {
         hud.visibility = View.VISIBLE
         hudOverlay.visibility = View.VISIBLE
         if (kind != KIND_LIVE) updateProgressUi()
-        else updateLiveFormatInfo()
+        updateLiveFormatInfo()
         playPauseButton.requestFocus()
     }
 
