@@ -10,8 +10,8 @@ test('audio slot stays occupied until explicit process release',()=>{
 test('only known audio containers and exact private worker routes are accepted',()=>{
  assert.equal(audioContainer('Video/MP2T; charset=binary'),'video/mp2t');
  for(const v of ['text/html','application/json','application/octet-stream','audio/x-unknown'])assert.equal(audioContainer(v),null);
- assert.equal(audioWorkerHost('isolated'),'http://blofy-stream-web-audio.railway.internal:8080');
- assert.equal(audioWorkerHost(''),'http://blofy-stream-web-media.railway.internal:8080');
+ assert.equal(audioWorkerHost('isolated'),'http://blofy-stream-web-audio.local:8080');
+ assert.equal(audioWorkerHost(''),'http://blofy-stream-web-media.local:8080');
  assert.equal(audioWorkerHost('http://127.0.0.1'),null);
 });
 
