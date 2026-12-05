@@ -20,7 +20,7 @@ export function audioContainer(raw){
  return ['video/mp2t','audio/ogg','audio/flac','audio/mpeg','audio/aac','audio/aacp','audio/mp4'].includes(mime)?mime:null
 }
 export function audioWorkerHost(mode){
- if(mode==='isolated')return 'http://blofy-stream-web-audio.railway.internal:8080';
- if(mode===''||mode==='shared')return 'http://blofy-stream-web-media.railway.internal:8080';
+ if(mode==='isolated')return 'http://blofy-stream-web-audio.local:8080';
+ if(mode===''||mode==='shared')return 'http://blofy-stream-web-media.local:8080';
  return null
 }
