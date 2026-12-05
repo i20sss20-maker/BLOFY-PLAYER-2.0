@@ -2047,7 +2047,7 @@ function settingsScreen(){
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
- '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
+ '<p class="customer-version">BLOFY STREAM · Web 56.0.9-smart-rc1</p></div>');
  var parentalButton=document.getElementById('smart-parental'),parentalLabel=document.getElementById('smart-parental-label'),parentalClear=document.getElementById('smart-parental-clear');
  function updateParental(){var rec=webParentalRecord();parentalLabel.textContent=rec?'مفعّل • '+rec.live.length+' قناة':'غير مفعّل';parentalClear.hidden=!rec;parentalButton.title=rec?'تغيير رمز الحماية':'إنشاء رمز الحماية'}
  updateParental();parentalButton.onclick=function(){if(!webParentalRecord())webParentalPrompt(true,updateParental);else webParentalPrompt(false,function(){webParentalPrompt(true,updateParental)})};
@@ -2080,7 +2080,7 @@ function settingsScreen(){
   // Bypass a restored WebKit document with a fresh navigation. Never clear
   // localStorage, cookies, account data, or caches belonging to other apps.
   var target=new URL('/',window.location.origin);
-  target.searchParams.set('shell','56.0.5-rc1');
+  target.searchParams.set('shell','56.0.9-smart-rc1');
   target.searchParams.set('refresh',String(Date.now()));
   try{window.location.replace(target.href)}catch(e){window.location.reload()}
  };
