@@ -46,7 +46,8 @@ internal object ExternalM3uCatalog {
         require(text.length.toLong() <= MAX_BYTES) { "Playlist too large" }
         val root = requireNotNull(base.toHttpUrlOrNull())
         val lines = text.removePrefix("\uFEFF").lineSequence().iterator()
-        require(lines.hasNext() && lines.next().trim().let { it == "#EXTM3U" || it.startsWith("#EXTM3U ") }) { "Invalid M3U catalog" }
+        val header = lines.asSequence().firstOrNull { it.isNotBlank() }?.trim()?.removePrefix("\uFEFF").orEmpty()
+        require(header.equals("#EXTM3U", true) || header.startsWith("#EXTM3U ", true) || header.startsWith("#EXTM3U\t", true)) { "Invalid M3U catalog" }
         val categories = linkedMapOf<String, CategoryEntity>()
         val streams = linkedMapOf<String, StreamEntity>()
         var name: String? = null
@@ -55,7 +56,7 @@ internal object ExternalM3uCatalog {
             val line = raw.trim()
             if (line.startsWith("#EXT-X-", true)) error("HLS manifest is not a catalog")
             if (line.length > 8192) { name = null; continue }
-            if (line.startsWith("#EXTINF:")) {
+            if (line.startsWith("#EXTINF:", true)) {
                 var quoted = false
                 val comma = line.indices.firstOrNull { index ->
                     if (line[index] == '"') quoted = !quoted
