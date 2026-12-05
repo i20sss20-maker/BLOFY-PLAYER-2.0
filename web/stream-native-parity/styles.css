@@ -1357,3 +1357,19 @@ html[data-blofy-device="touch"] .app.screen-appear{animation:none;transform:none
 .native-channel-item[hidden],.native-player-choice-item[hidden]{display:none!important}
 @media(max-width:730px){html[data-blofy-device="touch"] .native-stream-hud .native-player-dock .native-player-control{flex-basis:70px;width:70px;min-height:70px}.native-stream-hud .native-player-dock{width:100%}}
 @media(max-height:420px){.native-stream-hud .native-player-dock .native-player-control{height:60px;min-height:60px}.smart-control-caption{font-size:10px;line-height:12px;max-height:24px}}
+
+/* SMART home & cinema surfaces: same teal contrast and consistent focus. */
+#home-content .story-row{display:flex;flex-wrap:wrap;margin:0 -4px;gap:0}
+#home-content .story-row .story{box-sizing:border-box;flex:1 1 140px;min-width:140px;min-height:76px;margin:4px;padding:12px;border:1px solid rgba(124,205,198,.28);border-radius:13px;background:#102c36;color:#edfdfb}
+#home-content .story strong{display:block;font-size:15px;line-height:1.4}
+#home-content .story small{display:block;color:#b2d6d6;font-size:12px;line-height:1.45;margin-top:5px}
+#home-content .story:focus,#home-content .poster:focus,.detail-actions .btn:focus,.customer-setting-row:focus{outline:2px solid #b2f2e7;outline-offset:-2px;border-color:#b2f2e7}
+.detail-body .detail-title{overflow-wrap:break-word;word-break:normal;color:#edfdfb}
+.detail-content .detail-actions .btn{min-height:46px;border-radius:12px;white-space:normal}
+.detail-content .detail-actions .btn.secondary,.detail-metadata{border:1px solid rgba(124,205,198,.28);background:#102c36;color:#edfdfb}
+.detail-metadata{border-radius:13px;padding:10px 14px}
+.detail-plot{max-width:100%;overflow-wrap:break-word;white-space:normal}
+.customer-setting-row{min-height:48px}
+@media(max-width:600px){#home-content .story-row .story{flex:1 1 42%;min-width:0;max-width:none;min-height:70px}#home-content .story strong{font-size:13px}.detail-content .detail-actions .btn{flex:1 1 130px;font-size:13px}.detail-title{font-size:24px}}
+html[data-blofy-device="tv"] #home-content .story-row .story{flex:1 1 145px;min-height:82px}
+html[data-blofy-device="tv"] .detail-content .detail-actions .btn{min-height:48px}
