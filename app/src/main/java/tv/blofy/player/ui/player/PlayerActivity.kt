@@ -181,7 +181,10 @@ open class PlayerActivity : ContentAccessActivity() {
     private var currentEpisode = 0
 
     private val hideHudRunnable = Runnable {
-        if (::hud.isInitialized && !isFinishing) hideHud()
+        if (::hud.isInitialized && !isFinishing && hud.visibility == View.VISIBLE) {
+            if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE && !hasWindowFocus()) keepHudVisible()
+            else hideHud()
+        }
     }
 
     private val progressRunnable = object : Runnable {
@@ -1411,7 +1414,7 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun hideHud() {
-        keepHudVisible()
+        hud.removeCallbacks(hideHudRunnable)
         hud.visibility = View.GONE
         hudOverlay.visibility = View.GONE
         playerView.requestFocus()
