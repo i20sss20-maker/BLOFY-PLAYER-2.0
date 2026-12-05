@@ -78,3 +78,15 @@ test('series deduplication uses series identity, not an unrelated stream field',
  ]});
  assert.deepEqual(Array.from(f.S.loaded['series:search'].items,x=>x.series_id),[201,202]);
 });
+
+test('failed server search falls back only to matching loaded titles, not unrelated items',()=>{
+ const f=fixture();f.S.loaded['movie:all'].items=[{id:88,name:'The Matrix'},{id:89,name:'Unrelated'}];
+ f.search('Matrix');f.calls[0].cb(200,{items:[]});f.calls[1].cb(503,null);f.calls[2].cb(200,{items:[]});
+ assert.deepEqual(Array.from(f.S.loaded['movie:search'].items,x=>x.id),[88]);
+ assert.match(f.status.textContent,/المكتبة المحمّلة فقط/);
+});
+test('search response from an old account cannot populate the new account',()=>{
+ const f=fixture();f.S.accountEpoch=1;f.search('Matrix');f.S.accountEpoch=2;
+ f.calls[1].cb(200,{items:[{id:88,name:'The Matrix'}]});
+ assert.equal(f.S.loaded['movie:search'],undefined);
+});
