@@ -141,6 +141,7 @@ open class PlayerActivity : ContentAccessActivity() {
     private lateinit var titleView: TextView
     private lateinit var epgView: TextView
     private lateinit var channelNumberView: TextView
+    private var commentaryButton: AppCompatImageButton? = null
     private lateinit var audioButton: AppCompatImageButton
     private lateinit var subtitleButton: AppCompatImageButton
     private lateinit var qualityButton: AppCompatImageButton
@@ -601,8 +602,8 @@ open class PlayerActivity : ContentAccessActivity() {
             visibility = View.VISIBLE
             text = if (isTv && kind == KIND_LIVE) {
                 if (streamUiLanguage().startsWith("ar", ignoreCase = true))
-                    "MENU / ↑ الصوتيات   •   OK القنوات"
-                else "MENU / UP Audio   •   OK Channels"
+                    "MENU / ↑ أدوات المشغل   •   OK القنوات"
+                else "MENU / UP Playback controls   •   OK Channels"
             } else ""
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -700,7 +701,56 @@ open class PlayerActivity : ContentAccessActivity() {
                     controlSize(76)
                 )
             }
-            if (isTv) {
+            if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE) {
+                hud.removeView(playbackControls)
+                options.removeAllViews()
+                playbackControls.removeAllViews()
+                val arabic = streamUiLanguage().startsWith("ar", ignoreCase = true)
+                fun label(ar: String, en: String) = if (arabic) ar else en
+                val epg = controlButton(R.drawable.cinema_live, label("دليل البرامج", "Guide")) { showCurrentLiveEpg() }
+                val search = controlButton(R.drawable.cinema_search, label("بحث", "Search")) {
+                    (window.callback as? LiveHudActions)?.openSearchFromHud()
+                }
+                val more = controlButton(R.drawable.cinema_settings, label("المزيد", "More")) { showLiveMoreOptions() }
+                commentaryButton = if (ownsBlofyAudio()) controlButton(R.drawable.player_audio, label("المعلقين", "Commentary")) {
+                    val router = window.callback as? LiveHudActions
+                    if (router != null) router.openCommentaryFromHud() else showArabicAudioMenu()
+                } else null
+                val dock = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    clipChildren = false
+                    setPadding(dp(8), dp(7), dp(8), dp(7))
+                    background = BlofyTvDesign.glassSurface(dp(18).toFloat())
+                }
+                val controls = listOfNotNull(epg, favoriteButton, search, more, qualityButton, subtitleButton, audioButton, commentaryButton, playPauseButton)
+                val ordered = if (arabic) controls else controls.reversed()
+                ordered.forEachIndexed { index, view ->
+                    val width = if (isTv) minOf(76, ((resources.configuration.screenWidthDp - 96) / ordered.size).coerceAtLeast(48)) else 76
+                    val cell = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        clipChildren = false
+                    }
+                    cell.addView(view, LinearLayout.LayoutParams(dp(48), dp(44)))
+                    cell.addView(TextView(this).apply {
+                        text = view.contentDescription
+                        BlofyTvDesign.applyCaption(this)
+                        textSize = 10f
+                        gravity = Gravity.CENTER
+                        maxLines = 2
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(-1, dp(30)))
+                    dock.addView(cell, LinearLayout.LayoutParams(dp(width), -2).apply { marginEnd = dp(2) })
+                    view.nextFocusLeftId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, -1)].id
+                    view.nextFocusRightId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, 1)].id
+                    view.nextFocusUpId = view.id
+                    view.nextFocusDownId = view.id
+                }
+                if (isTv) hud.addView(dock, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                else hud.addView(CinemaStyle.actionStrip(this, dock).apply { isHorizontalScrollBarEnabled = true })
+            } else if (isTv) {
                 hud.removeView(playbackControls)
                 val previousEpisode = if (kind == KIND_EPISODE) options.getChildAt(3) else null
                 val nextEpisode = if (kind == KIND_EPISODE) options.getChildAt(4) else null
@@ -815,8 +865,13 @@ open class PlayerActivity : ContentAccessActivity() {
         minimumWidth = dp(48); minimumHeight = dp(48)
         fun surface(focused: Boolean) = GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
-            setColor(if (focused) 0xFF744AC2.toInt() else if (icon == R.drawable.player_pause) 0xFF4E317C.toInt() else 0xB31B1A20.toInt())
-            setStroke(dp(1), if (focused) 0xFFE2D0FF.toInt() else 0x404D455A)
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                setColor(if (focused) 0xFF17656D.toInt() else 0xCC102C36.toInt())
+                setStroke(dp(if (focused) 2 else 1), if (focused) BlofyTvDesign.FocusStroke else 0x664C8390)
+            } else {
+                setColor(if (focused) 0xFF744AC2.toInt() else if (icon == R.drawable.player_pause) 0xFF4E317C.toInt() else 0xB31B1A20.toInt())
+                setStroke(dp(1), if (focused) 0xFFE2D0FF.toInt() else 0x404D455A)
+            }
         }
         background = surface(false)
         setOnFocusChangeListener { view, focused ->
@@ -1142,8 +1197,26 @@ open class PlayerActivity : ContentAccessActivity() {
             isFinishing || isDestroyed || !::hud.isInitialized || !::audioButton.isInitialized)
             return false
         showHud()
-        audioButton.requestFocus()
+        (commentaryButton ?: audioButton).requestFocus()
         return true
+    }
+
+    internal fun focusCommentaryHud() {
+        if (sessionReleased || isFinishing || isDestroyed || kind != KIND_LIVE) return
+        showHud()
+        (commentaryButton ?: audioButton).requestFocus()
+    }
+
+    private fun showLiveMoreOptions() {
+        val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
+        val labels = if (english) arrayOf("Stream information", "Reconnect") else arrayOf("معلومات البث", "إعادة الاتصال")
+        AlertDialog.Builder(this).setTitle(if (english) "More" else "المزيد")
+            .setItems(labels) { _, which ->
+                if (!sessionReleased && !isFinishing) when (which) {
+                    0 -> showCurrentLiveDiagnostics()
+                    1 -> retryPlayback()
+                }
+            }.show()
     }
 
     /** Actions from the unified vertical live-channel panel. Only STREAM uses this entrypoint.
