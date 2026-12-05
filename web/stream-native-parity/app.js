@@ -619,7 +619,7 @@ function home(){
    var focus=hadScreen&&S.keyboardMode&&target.contains(document.activeElement)?
     (document.activeElement.id?['id',document.activeElement.id]:focusIdentity(document.activeElement)):null;
    if(hadScreen)rememberView();
-   target.innerHTML=hero+watch+shelfMovies+shelfSeries+shortcuts;
+   target.innerHTML=hero+shortcuts+watch+shelfMovies+shelfSeries;
    restoreView('home',focus);
    enrichPosters('movie',film.slice(0,12));enrichPosters('series',show.slice(0,12))
   }
@@ -1941,11 +1941,14 @@ function pictureFitMode(value){return value==='zoom'?'cover':value==='fill'?'fil
 function settingsScreen(){
  shell('الإعدادات','<div class="customer-settings">'+
  '<section class="customer-setting-group"><h3>اشتراكي والمكتبة</h3><button class="customer-setting-row" id="subscription-status">اشتراكي <span>‹</span></button><p id="subscription-feedback" class="customer-setting-feedback" role="status" aria-live="polite"></p><button class="customer-setting-row" id="refresh-content">تحديث المحتوى <span>↻</span></button><p id="refresh-progress" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
- '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
+ '<section class="customer-setting-group"><h3>المشاهدة</h3><button class="customer-setting-row" id="smart-performance">أداء الجهاز <span id="smart-performance-label"></span></button><p class="customer-setting-feedback">الوضع الخفيف يقلل حجم التخزين المؤقت في المشغلات التي يديرها الويب. يطبق عند التشغيل التالي.</p><button class="customer-setting-row" id="picture-fit">حجم الصورة <span id="picture-fit-label"></span></button><button class="customer-setting-row" id="auto-next-episode">تشغيل الحلقة التالية تلقائيًا <span id="auto-next-label"></span></button></section>'+
  '<section class="customer-setting-group"><h3>التطبيق</h3><button class="customer-setting-row" id="install-blofy-web">طريقة إضافة BLOFY</button> <button class="btn secondary" type="button" id="refresh-web-shell">تحديث نسخة الويب</button><p id="install-blofy-help" class="customer-setting-feedback" role="status" aria-live="polite"></p></section>'+
  '<section class="customer-setting-group"><h3>الحساب</h3><button class="customer-setting-row" data-go="favorites">المفضلة <span>‹</span></button><button class="customer-setting-row" id="clear-watch-history">مسح سجل المشاهدة <span>‹</span></button><button class="customer-setting-row" id="switch-saved-login" hidden>تبديل الاشتراك <span>‹</span></button><button class="customer-setting-row customer-logout" id="logout">تسجيل الخروج <span>‹</span></button></section>'+
  '<p id="page-status" class="customer-setting-feedback" role="status" aria-live="polite"></p>'+
  '<p class="customer-version">BLOFY STREAM · Web 56.0.5-rc1</p></div>');
+ var performanceButton=document.getElementById('smart-performance'),performanceLabel=document.getElementById('smart-performance-label');
+ function updatePerformance(){performanceLabel.textContent=smartLightMode()?'خفيف':'ذكي (تلقائي)';document.documentElement.setAttribute('data-smart-performance',smartLightMode()?'light':'auto')}
+ updatePerformance();performanceButton.onclick=function(){profileSave('smartPerformance',smartLightMode()?'auto':'light');updatePerformance()};
  var switchButton=document.getElementById('switch-saved-login');
  api('GET','/api/login-modes',null,function(st,data){
   if(st!==200||!data||data.savedLogins!==true||!switchButton.isConnected)return;
@@ -2418,11 +2421,13 @@ function liveTransientRetryMs(attempt){
 }
 // Match the Android device-aware memory budget without changing HLS live
 // sync distance. These are HLS.js buffer targets, not hard browser RAM caps.
-function liveHlsBufferBudget(ua,memoryGb){
- var constrained=(Number(memoryGb)>0&&Number(memoryGb)<=2)||
+function liveHlsBufferBudget(ua,memoryGb,light){
+ var constrained=light===true||(Number(memoryGb)>0&&Number(memoryGb)<=2)||
   /VIDAA|Hisense|SRAF\/|SmartTV|Tizen|WebOS|Web0S|Android 9(?:[;.) ]|$)/i.test(String(ua||''));
  return constrained?{forward:28,back:12,bytes:16*1024*1024}:{forward:35,back:20,bytes:32*1024*1024}
 }
+function smartLightMode(){return !!S.profileKey&&readJson(profileStorageKey('smartPerformance'),'auto')==='light'}
+function smartVodBufferBudget(ua,memoryGb,light){var p=liveHlsBufferBudget(ua,memoryGb,light);return p.bytes<=16*1024*1024?{forward:24,max:36,bytes:16*1024*1024,back:12}:{forward:36,max:70,bytes:32*1024*1024,back:25}}
 function hlsRemuxWorkerSupported(){
  // MPEG-TS remuxing can block scrolling and remote response on desktop.
  // Keep legacy VIDAA/Android TV on the known main-thread compatibility path.
@@ -3385,7 +3390,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    status('تعذر تحميل مشغّل HLS أو المتصفح لا يدعم MSE.');return
   }
   try{
-   var bufferProfile=liveBufferProfile(preview),budget=liveHlsBufferBudget(navigator.userAgent,navigator.deviceMemory);
+   var bufferProfile=liveBufferProfile(preview),budget=liveHlsBufferBudget(navigator.userAgent,navigator.deviceMemory,smartLightMode());
    var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,liveSyncDurationCount:bufferProfile.sync,liveMaxLatencyDurationCount:Infinity,maxBufferLength:Math.min(bufferProfile.buffer,budget.forward),maxMaxBufferLength:Math.min(preview?25:45,budget.forward),maxBufferSize:budget.bytes,backBufferLength:Math.min(preview?8:15,budget.back),maxBufferHole:1.5,maxLiveSyncPlaybackRate:1,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});record.engine=engine;
    engine.on(window.Hls.Events.LEVEL_LOADED,function(event,data){
     if(!alive()||record.reconnecting||!liveSequenceRegressed(record,data&&data.details))return;
@@ -3748,8 +3753,9 @@ function playFullVod(video,kind,id,ext,track,duration,state,ready){
    fail('المتصفح لا يدعم تشغيل ملفات HLS القابلة للتقديم.');return
   }
   try{
-   var hls=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,startPosition:state.resume||0,maxBufferLength:36,
-    maxMaxBufferLength:70,maxBufferHole:1,fragLoadingTimeOut:68000,manifestLoadingTimeOut:30000,
+   var budget=smartVodBufferBudget(navigator.userAgent,navigator.deviceMemory,smartLightMode());
+   var hls=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,startPosition:state.resume||0,maxBufferLength:budget.forward,
+    maxMaxBufferLength:budget.max,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxBufferHole:1,fragLoadingTimeOut:68000,manifestLoadingTimeOut:30000,
     fragLoadingMaxRetry:2,manifestLoadingMaxRetry:2});
    rec.engine=hls;
    video.onloadedmetadata=function(){
@@ -3906,7 +3912,8 @@ function playVodSegments(video,kind,id,ext,track,start,state,ready){
    fail('تعذر تحميل مشغّل HLS أو المتصفح لا يدعم MSE.');return
   }
   try{
-   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,startPosition:0,liveSyncDurationCount:4,liveMaxLatencyDurationCount:12,maxBufferLength:40,maxBufferHole:1.5,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});
+   var budget=smartVodBufferBudget(navigator.userAgent,navigator.deviceMemory,smartLightMode());
+   var engine=new window.Hls({enableWorker:hlsRemuxWorkerSupported(),lowLatencyMode:false,startPosition:0,liveSyncDurationCount:4,liveMaxLatencyDurationCount:12,maxBufferLength:budget.forward,maxMaxBufferLength:budget.max,maxBufferSize:budget.bytes,backBufferLength:budget.back,maxBufferHole:1.5,manifestLoadingTimeOut:30000,fragLoadingTimeOut:30000});
    rec.engine=engine;
    engine.on(window.Hls.Events.MANIFEST_PARSED,function(){
     if(!alive())return;try{var p=video.play();if(p&&p.catch)p.catch(function(){playerStatus('اضغط ▶ لتشغيل الفيلم')})}catch(e){}
