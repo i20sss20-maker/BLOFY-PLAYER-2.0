@@ -463,13 +463,27 @@ window.addEventListener('popstate',function(event){
   }else back()
  }finally{handlingBrowserPop=false}
 });
+// A catalog upstream 401 is not proof that the browser session expired.
+var catalogAuthCheck=null;
+function confirmCatalogSession(){
+ if(!S.userVerified||S.loggingOut||accountSwitching)return;
+ var epoch=S.accountEpoch;
+ if(catalogAuthCheck&&catalogAuthCheck.epoch===epoch)return;
+ var check={epoch:epoch};catalogAuthCheck=check;
+ api('GET','/api/session',null,function(st,data){
+  if(catalogAuthCheck!==check)return;
+  catalogAuthCheck=null;
+  if(epoch!==S.accountEpoch||!S.userVerified||S.loggingOut||accountSwitching)return;
+  if(st===401||(st===200&&data&&data.active===false))login('انتهت جلسة الاشتراك');
+ })
+}
 function categories(kind,done){
  if(S.cats[kind]){done(S.cats[kind]);return}
  if(S.catsInflight[kind]){S.catsInflight[kind].push(done);return}
  S.catsInflight[kind]=[done];
  api('GET','/api/catalog?action=get_'+(kind==='movie'?'vod':kind)+'_categories',null,function(st,result){
   var waiting=S.catsInflight[kind]||[];delete S.catsInflight[kind];
-  if(st===401){login('انتهت جلسة الاشتراك');return}
+  if(st===401)confirmCatalogSession();
   if(st===200&&Array.isArray(result))S.cats[kind]=result;
   for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
  })
@@ -480,8 +494,8 @@ function pageRequest(kind,cat,offset,limit,cb,query,fresh){
  if(query)endpoint+='&query='+enc(query);
  if(fresh)endpoint+='&fresh=1';
  return api('GET',endpoint,null,function(st,result){
-  if(st===401){login('انتهت جلسة الاشتراك');return}
-  cb(st,result&&Array.isArray(result.items)?result:null)
+  if(st===401)confirmCatalogSession();
+  cb(st===401?503:st,result&&Array.isArray(result.items)?result:null)
  })
 }
 function keyOf(kind,cat){return kind+':'+(cat||'all')}
@@ -3301,19 +3315,18 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    if(record.progressWatchdog)clearInterval(record.progressWatchdog);
    if(record.stableTimer)clearTimeout(record.stableTimer);
    var attempt=record.recoveryAttempt||0;
-   if(attempt>=4){
-    if(preview)status('تعذر تشغيل المعاينة؛ اختر القناة مجددًا.');
-    else playerStatus('تعذر الاتصال بالقناة. أعد المحاولة.',true);
-    return
-   }
-   status('جار استعادة اتصال البث في تطبيق الشاشة الرئيسية…');
+   if(preview&&attempt>=4){
+     status('تعذر تشغيل المعاينة؛ اختر القناة مجددًا.');
+     return
+    }
+    status(attempt>=4?'انقطع البث مؤقتًا؛ ستتم استعادته تلقائيًا…':'جار استعادة اتصال البث…');
    function recoverInstalledNative(){
     record.retryTimer=null;
     if(!alive()||!video.isConnected)return;
-    if(document.hidden||navigator.onLine===false||!preview&&S.playerView&&S.playerView.userPaused){
+    if(!liveRecoveryAllowed(!preview&&S.playerView&&S.playerView.userPaused,document.hidden,navigator.onLine===false,!preview&&S.playerView&&S.playerView.externalMode)){
      record.retryTimer=setTimeout(recoverInstalledNative,3000);return
     }
-    playHls(video,kind,id,extension,track,statusElement,preview,Math.min(attempt+1,4))
+    playHls(video,kind,id,extension,track,statusElement,preview,attempt>=4?0:attempt+1)
    }
    record.retryTimer=setTimeout(recoverInstalledNative,liveSessionRetryDelay(attempt,0));
    return
