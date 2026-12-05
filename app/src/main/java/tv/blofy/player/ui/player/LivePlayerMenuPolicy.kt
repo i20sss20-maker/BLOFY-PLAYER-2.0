@@ -4,8 +4,8 @@ import android.view.KeyEvent
 
 /**
  * Explicit live-TV remote routing. A short OK opens the channel list while
- * STREAM opens a dedicated channel window for MENU/OK/UP/DOWN only while
- * the player HUD is hidden; HUD navigation remains inside its focused controls.
+ * STREAM separates channel navigation (OK/GUIDE) from playback tools
+ * (MENU/UP/DOWN). HUD navigation remains inside its focused controls.
  * Original PLAYER keeps its existing in-player controls. Visible controls
  * still own focused OK/DPAD navigation.
  */
@@ -19,11 +19,9 @@ internal object LivePlayerMenuPolicy {
         if (channelDialogVisible) return LivePlayerMenuAction.PASS_THROUGH
         return when (keyCode) {
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU ->
-                if (unifiedChannelPanel) LivePlayerMenuAction.SHOW_CHANNEL_LIST
-                else LivePlayerMenuAction.SHOW_AUDIO_CONTROLS
+                LivePlayerMenuAction.SHOW_AUDIO_CONTROLS
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN ->
                 if (hudVisible) LivePlayerMenuAction.PASS_THROUGH
-                else if (unifiedChannelPanel) LivePlayerMenuAction.SHOW_CHANNEL_LIST
                 else LivePlayerMenuAction.SHOW_AUDIO_CONTROLS
             KeyEvent.KEYCODE_GUIDE -> LivePlayerMenuAction.SHOW_CHANNEL_LIST
             KeyEvent.KEYCODE_SEARCH -> if (unifiedChannelPanel) LivePlayerMenuAction.SHOW_SEARCH_WINDOW
