@@ -82,6 +82,9 @@ jobs:
           assert sum(row.endswith("  " + loader) for row in expected) == 1
           overrides = {
               loader: "93944ef2bf72ef3133db5d596a494f3cc7d7f0e3",
+              "app/src/main/java/tv/blofy/player/ui/search/StreamAiSearchClient.kt": "430a4e68c56fc2747b3788e35edc096df01ef02b",
+              "app/src/main/java/tv/blofy/player/ui/details/StreamAiTranslationClient.kt": "6beca059cddcfbf3adc0418a1ce680e648941c05",
+              "app/src/main/java/tv/blofy/player/ui/library/DownloadsActivity.kt": "d2465da353bcba82e67efb22156415fed2eff1eb",
               "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "2834b2d2fa88ba5ecb81bf323f78d63f9043d942",
               "app/src/main/java/tv/blofy/player/ui/settings/ParentalSettingsActivity.kt": "5b0a3a2f38438f42afc7b80560eb31fd24c3c746",
               "app/src/main/java/tv/blofy/player/ui/player/ArabicSidecarTimingPolicy.kt": "b4d3db064e5969b79f5197a72f6f32def208b1e3",
