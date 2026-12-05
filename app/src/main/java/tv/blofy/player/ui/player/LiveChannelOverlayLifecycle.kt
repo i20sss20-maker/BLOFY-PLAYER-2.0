@@ -57,6 +57,7 @@ import java.util.WeakHashMap
 internal interface LiveHudActions {
     fun openCommentaryFromHud()
     fun openSearchFromHud()
+    fun openChannelsFromHud()
 }
 
 class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
@@ -884,6 +885,12 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
          * Flat LIVE controls. Voices are buttons inside this SAME ScrollView;
          * no folder picker, no nested dialogs and no player restart.
          */
+        override fun openChannelsFromHud() {
+            if (activity.isFinishing || activity.isDestroyed) return
+            activity.dismissLiveAudioControls()
+            openChannelList()
+        }
+
         override fun openSearchFromHud() {
             if (activity.isFinishing || activity.isDestroyed) return
             activity.dismissLiveAudioControls()
@@ -927,7 +934,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 isClickable = true
                 BlofyTvDesign.installTvFocus(this, dp(12).toFloat(), 1f)
                 setOnClickListener { click() }
-                body.addView(this, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+                body.addView(this, LinearLayout.LayoutParams(-1, dp(if (DeviceClass.isTv(activity)) 42 else 50)).apply { bottomMargin = dp(5) })
             }
             val created = AlertDialog.Builder(activity).setView(scroller).create()
             created.setCanceledOnTouchOutside(true)
