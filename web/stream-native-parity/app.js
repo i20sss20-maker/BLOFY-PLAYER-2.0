@@ -1999,11 +1999,22 @@ function webParentalPrompt(setup,done){
  var overlay=document.createElement('div');overlay.className='smart-pin-overlay';overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label','حماية القنوات');
  overlay.innerHTML='<form class="smart-pin-card"><strong>'+(setup?'إنشاء رمز حماية':'أدخل رمز الحماية')+'</strong><p class="small muted">رمز من 4 إلى 8 أرقام</p><input class="input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="رمز PIN" required>'+(setup?'<input class="input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="تأكيد الرمز" placeholder="تأكيد الرمز" required>':'')+'<p role="status" class="smart-pin-status"></p><button class="btn" type="submit">تأكيد</button><button class="btn secondary smart-pin-cancel" type="button">إلغاء</button></form>';
  var origin=document.activeElement,form=overlay.querySelector('form'),inputs=form.querySelectorAll('input'),notice=form.querySelector('.smart-pin-status'),submit=form.querySelector('[type=submit]');
- S.parentalDialog=overlay;document.body.appendChild(overlay);
+ S.parentalDialog=overlay;
+ var fullscreen=document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement;
+ var host=fullscreen&&fullscreen.tagName!=='VIDEO'?fullscreen:document.body;host.appendChild(overlay);
  function current(){return overlay.isConnected&&S.accountEpoch===epoch&&S.profileKey===profile&&S.route===route}
  function close(){overlay.remove();if(S.parentalDialog===overlay)S.parentalDialog=null;if(origin&&origin.isConnected)origin.focus()}
  overlay.querySelector('.smart-pin-cancel').onclick=close;
- overlay.addEventListener('keydown',function(e){if(e.keyCode===27||e.keyCode===461||e.keyCode===10009){e.preventDefault();e.stopPropagation();close()}});
+ overlay.addEventListener('keydown',function(e){
+  var code=e.keyCode||e.which;
+  if(code===27||code===461||code===10009||code===8&&e.target.tagName!=='INPUT'){e.preventDefault();e.stopPropagation();close();return}
+  if(code===9||code===38||code===40||((code===37||code===39)&&e.target.tagName!=='INPUT')){
+   var controls=Array.prototype.slice.call(form.querySelectorAll('input:not([disabled]),button:not([disabled])'));
+   if(!controls.length)return;
+   var at=controls.indexOf(document.activeElement),step=code===38||code===37||code===9&&e.shiftKey?-1:1;
+   e.preventDefault();e.stopPropagation();controls[at<0?0:(at+step+controls.length)%controls.length].focus()
+  }
+ });
  form.onsubmit=function(e){
   e.preventDefault();if(!current()||submit.disabled){if(!current())close();return}
   var pin=inputs[0].value;
@@ -2015,7 +2026,7 @@ function webParentalPrompt(setup,done){
   submit.disabled=true;inputs[0].value='';if(setup)inputs[1].value='';
   webPinHash(pin,salt).then(function(hash){
    if(!current()){close();return}
-   if(setup){var saved={salt:salt,hash:hash,live:rec?rec.live.slice():[]};profileSave('parentalLocal',saved);if(!webParentalRecord()){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
+   if(setup){var saved={salt:salt,hash:hash,live:rec?rec.live.slice():[]};profileSave('parentalLocal',saved);var check=webParentalRecord();if(!check||check.hash!==saved.hash||check.salt!==saved.salt){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
    if(hash!==rec.hash){var attempts=limit&&limit.epoch===epoch?(limit.count||0)+1:1;S.parentalAttempts={epoch:epoch,count:attempts>=5?0:attempts,until:attempts>=5?Date.now()+60000:0};notice.textContent='رمز غير صحيح.';submit.disabled=false;inputs[0].focus();return}
    S.parentalAttempts=null;close();done()
   }).catch(function(){if(current()){notice.textContent='تعذر التحقق من الرمز.';submit.disabled=false}else close()})
