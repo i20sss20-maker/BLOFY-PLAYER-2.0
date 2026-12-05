@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import android.widget.Button
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -210,6 +211,23 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         addSection(page, copy("المشاهدة", "Playback"))
+        addCard(actionCard(copy("أداء الجهاز", "Device performance"),
+            if (DeviceClass.lightModeEnabled(this)) copy("خفيف • تقليل استهلاك الذاكرة", "Light • reduced memory use")
+            else copy("ذكي • يختار حسب الجهاز تلقائيًا", "Smart • automatic device profile")) {
+            AlertDialog.Builder(this)
+                .setTitle(copy("أداء الجهاز", "Device performance"))
+                .setSingleChoiceItems(arrayOf(copy("ذكي (تلقائي)", "Smart (automatic)"),
+                    copy("خفيف للأجهزة الضعيفة", "Light for limited devices")),
+                    if (DeviceClass.lightModeEnabled(this)) 1 else 0) { dialog, selected ->
+                    DeviceClass.setLightMode(this, selected == 1)
+                    dialog.dismiss()
+                    Toast.makeText(this, copy("يطبق عند فتح الشاشة أو تشغيل المحتوى التالي",
+                        "Applies when reopening screens or starting the next playback session"), Toast.LENGTH_LONG).show()
+                    recreate()
+                }
+                .setNegativeButton(copy("إلغاء", "Cancel"), null)
+                .show()
+        })
         addCard(cycleSetting(copy("حجم الصورة", "Picture fit"), RuntimeSettings.KEY_ASPECT,
             arrayOf("fit", "zoom", "fill"),
             arrayOf(copy("ملاءمة", "Fit"), copy("تكبير", "Zoom"), copy("ملء", "Fill"))))
