@@ -1710,6 +1710,8 @@ function searchScreen(){
 }
 function searchNow(q,token){
  if(token!==S.searchToken||S.route!=='search')return;
+ var epoch=S.accountEpoch;
+ function current(){return token===S.searchToken&&S.route==='search'&&epoch===S.accountEpoch}
  var old=S.searchRequests||[];S.searchRequests=[];
  for(var j=0;j<old.length;j++)try{old[j].abort()}catch(e){}
  var kinds=S.searchKind==='all'?['live','movie','series']:[S.searchKind],
@@ -1717,7 +1719,7 @@ function searchNow(q,token){
  // Keep only the current search results, not every result ever browsed.
  ['live','movie','series'].forEach(function(k){delete S.loaded[keyOf(k,'search')]});
  function draw(){
-  if(token!==S.searchToken||S.route!=='search')return;
+  if(!current())return;
   var output=document.getElementById('search-result'),status=document.getElementById('search-status');
   if(!output||!status)return;
   var count=0,html=kinds.map(function(kind){
@@ -1727,22 +1729,38 @@ function searchNow(q,token){
   output.innerHTML=html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':'');
   var buttons=output.querySelectorAll?output.querySelectorAll('[data-search-more]'):[];
   for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!offset)return;delete more[k];pending++;draw();load(k,offset)};
-  status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • تعذر البحث في بعض الأقسام':'')
+  status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • بعض نتائج البحث قد تكون من المكتبة المحمّلة فقط':'')
  }
  function score(item){
   var query=aiTitleKey(q),words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
   names.forEach(function(name){if(name===query)best=Math.max(best,1000);else if(name.indexOf(query+' ')===0)best=Math.max(best,800);else if((' '+name+' ').indexOf(' '+query+' ')>=0)best=Math.max(best,650);else if(name.indexOf(query)>=0)best=Math.max(best,500);else if(words.every(function(w){return name.indexOf(w)>=0}))best=Math.max(best,300)});
   return best
  }
+ function cachedMatches(k){
+  var seen=Object.create(null),result=[],keys=Object.keys(S.loaded),checked=0;
+  for(var i=0;i<keys.length&&checked<4000;i++){
+   if(keys[i].indexOf(k+':')!==0||keys[i]===keyOf(k,'search'))continue;
+   var items=S.loaded[keys[i]]&&S.loaded[keys[i]].items||[];
+   for(var j=0;j<items.length&&checked<4000;j++,checked++){
+    var item=items[j];if(!item||score(item)<=0)continue;
+    var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');
+    if(!id||seen[id])continue;seen[id]=true;result.push(item)
+   }
+  }
+  return result.sort(function(a,b){return score(b)-score(a)}).slice(0,48)
+ }
  function load(k,offset){
   var xhr=pageRequest(k,'all',offset,48,function(st,p){
-   if(token!==S.searchToken||S.route!=='search')return;
+   if(!current())return;
    pending--;
    if(st===200&&p){
     var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return true;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
-   }else failed++;
+   }else{
+    failed++;
+    if(!offset&&!responses[k].length){responses[k]=cachedMatches(k);if(responses[k].length)S.loaded[keyOf(k,'search')]={items:responses[k]}}
+   }
    draw()
   },q);
   if(xhr)S.searchRequests.push(xhr)
