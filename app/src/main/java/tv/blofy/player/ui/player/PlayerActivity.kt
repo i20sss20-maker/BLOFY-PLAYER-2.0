@@ -1347,6 +1347,36 @@ open class PlayerActivity : ContentAccessActivity() {
         updateHudLayout()
     }
 
+    private fun showLiveChannelProtection() {
+        if (sessionReleased || currentContentKey.isBlank()) return
+        val key = currentContentKey
+        val english = streamUiLanguage() != "ar"
+        fun label(ar: String, en: String) = if (english) en else ar
+        if (!tv.blofy.player.core.security.ParentalGate.hasPin(this)) {
+            AlertDialog.Builder(this)
+                .setTitle(label("حماية القناة", "Channel protection"))
+                .setMessage(label("اضبط رمز الحماية أولًا من الإعدادات.", "Set a parental PIN in settings first."))
+                .setPositiveButton(label("حسنًا", "OK"), null).show()
+            return
+        }
+        lifecycleScope.launch {
+            val item = dao.stream(key) ?: return@launch
+            if (isFinishing || sessionReleased || key != currentContentKey || item.providerId != providerId) return@launch
+            tv.blofy.player.core.security.ParentalGate.requirePin(this@PlayerActivity) {
+                lifecycleScope.launch {
+                    if (isFinishing || sessionReleased || key != currentContentKey) return@launch
+                    val latest = dao.stream(key) ?: return@launch
+                    if (latest.providerId != providerId) return@launch
+                    dao.setLockedByIdentity(providerId, KIND_LIVE, latest.remoteId, !latest.locked)
+                    Toast.makeText(this@PlayerActivity,
+                        if (latest.locked) label("تم إلغاء قفل القناة", "Channel unlocked")
+                        else label("تم قفل القناة للمشاهدة التالية", "Channel locked for next playback"),
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun showLiveMoreOptions() {
         val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
         fun label(ar: String, en: String) = if (english) en else ar
@@ -1357,7 +1387,8 @@ open class PlayerActivity : ContentAccessActivity() {
             label("دليل البرامج", "Guide"),
             label("المفضلة", "Favorites"),
             label("الترجمة", "Subtitles"),
-            label("بحث عن قناة", "Find a channel")
+            label("بحث عن قناة", "Find a channel"),
+            label("حماية القناة برمز PIN", "Channel PIN protection")
         )
         AlertDialog.Builder(this).setTitle(label("المزيد", "More"))
             .setItems(labels) { _, which ->
@@ -1374,6 +1405,7 @@ open class PlayerActivity : ContentAccessActivity() {
                     4 -> toggleFavorite()
                     5 -> showTrackDialog(C.TRACK_TYPE_TEXT)
                     6 -> (window.callback as? LiveHudActions)?.openSearchFromHud()
+                    7 -> showLiveChannelProtection()
                 }
             }.show()
     }
@@ -1471,6 +1503,11 @@ open class PlayerActivity : ContentAccessActivity() {
             connectivity.getNetworkCapabilities(connectivity.activeNetwork)
                 ?.linkDownstreamBandwidthKbps?.takeIf { it > 0 }
         }.getOrNull()
+        val device = tv.blofy.player.core.device.StreamDeviceCompatibility.current(this)
+        val profile = if (device.lowMemory) (if (english) "Constrained memory" else "ذاكرة محدودة")
+            else (if (english) "Standard" else "قياسي")
+        val technical = if (english) "\nDevice profile: $profile • Android API ${device.sdk}\nBuffer target: ${device.playerTargetBufferBytes / (1024 * 1024)} MiB\nBuffer range: ${device.playerMinBufferMs / 1000}–${device.playerMaxBufferMs / 1000}s\nPrimary engine: Media3"
+            else "\nملف الجهاز: $profile • Android API ${device.sdk}\nهدف ذاكرة التخزين: ${device.playerTargetBufferBytes / (1024 * 1024)} MiB\nنطاق البفر: ${device.playerMinBufferMs / 1000}–${device.playerMaxBufferMs / 1000} ثانية\nالمحرك الأساسي: Media3"
         val report = if (english) {
             "Playback: $state\nResolution: $size\nVideo: ${video?.sampleMimeType ?: "Unknown"}" +
                 "\nAudio: ${audio?.sampleMimeType ?: "Unknown"}" +
@@ -1488,7 +1525,7 @@ open class PlayerActivity : ContentAccessActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle(if (english) "Stream information" else "معلومات البث")
-            .setMessage(report)
+            .setMessage(report + technical)
             .setPositiveButton(if (english) "Close" else "إغلاق", null)
             .show()
     }
