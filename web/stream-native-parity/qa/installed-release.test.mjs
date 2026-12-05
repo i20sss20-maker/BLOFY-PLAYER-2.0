@@ -291,3 +291,22 @@ test('evicted live fragment never seeks a healthy picture and recovery waits for
  assert.equal(video.currentTime,123);
  video.paused=true;assert.equal(recover(record,engine,video,30000),'waiting');
 });
+
+test('SMART local PIN uses salted PBKDF2 and channel-specific account-scoped grants',async()=>{
+ const {webcrypto,pbkdf2Sync}=await import('node:crypto');
+ const a=app.indexOf('function webParentalRecord()'),b=app.indexOf('function closeWebParentalDialog()',a);
+ assert.ok(a>=0&&b>a);
+ const salt='0123456789abcdef0123456789abcdef',hash=pbkdf2Sync('2468',Buffer.from(salt,'hex'),120000,32,'sha256').toString('hex');
+ const S={profileKey:'fixture',accountEpoch:1},record={salt,hash,live:['101','102']};
+ const policy=new Function('S','readJson','profileStorageKey','window','crypto','TextEncoder',app.slice(a,b)+';return {hash:webPinHash,allowed:webParentalAllowed}')(S,()=>record,x=>x,{crypto:webcrypto,TextEncoder},webcrypto,TextEncoder);
+ assert.equal(await policy.hash('2468',salt),hash);
+ assert.notEqual(await policy.hash('2469',salt),hash);
+ assert.equal(policy.allowed('101'),false);assert.equal(policy.allowed('999'),true);
+ S.parentalGrant={epoch:1,channel:'101',until:Date.now()+60000};
+ assert.equal(policy.allowed('101'),true);assert.equal(policy.allowed('102'),false);
+ S.accountEpoch++;assert.equal(policy.allowed('101'),false);
+ S.parentalGrant={epoch:2,channel:'101',until:Date.now()-1000};assert.equal(policy.allowed('101'),false);
+ assert.match(app,/if\(!webParentalAllowed\(id\)\)\{if\(S.play&&S.play.preview\)cleanupPlayer\(\)/);
+ assert.match(app,/kind==='live'&&!webParentalAllowed\(id\)/);
+ assert.match(app,/if\(!webParentalAllowed\(requestedId\)\)/);
+});
