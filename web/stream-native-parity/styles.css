@@ -1373,3 +1373,13 @@ html[data-blofy-device="touch"] .app.screen-appear{animation:none;transform:none
 @media(max-width:600px){#home-content .story-row .story{flex:1 1 42%;min-width:0;max-width:none;min-height:70px}#home-content .story strong{font-size:13px}.detail-content .detail-actions .btn{flex:1 1 130px;font-size:13px}.detail-title{font-size:24px}}
 html[data-blofy-device="tv"] #home-content .story-row .story{flex:1 1 145px;min-height:82px}
 html[data-blofy-device="tv"] .detail-content .detail-actions .btn{min-height:48px}
+
+/* Local parental PIN: compact modal, no hidden background controls. */
+.smart-pin-overlay{position:fixed;inset:0;z-index:2147483000;background:rgba(0,12,17,.88);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;overflow:auto;direction:rtl}
+.smart-pin-card{width:100%;max-width:360px;box-sizing:border-box;max-height:90vh;overflow:auto;margin:auto;padding:22px;border:1px solid #427e86;border-radius:20px;background:#102c36;color:#edfdfb;display:flex;flex-direction:column;gap:12px}
+.smart-pin-card strong{font-size:20px;color:#edfdfb}
+.smart-pin-card .input{box-sizing:border-box;width:100%;min-height:48px;font-size:18px;text-align:center;letter-spacing:4px;direction:ltr}
+.smart-pin-card .btn{min-height:48px}
+.smart-pin-card :focus{outline:2px solid #b2f2e7;outline-offset:2px}
+.smart-pin-status{margin:0;color:#f5c9af;min-height:20px;font-size:13px}
+@media(max-height:420px){.smart-pin-card{gap:7px;padding:12px;max-height:94vh}.smart-pin-card .input,.smart-pin-card .btn{min-height:42px}}
