@@ -64,7 +64,9 @@ test('phone orientation and player chrome remain compact',()=>{
  assert.match(css,/\.native-stream-hud \.mobile-player-actions,[\s\S]*?\.player-mode-badge\{display:none\}/);
  assert.match(css,/\.player-live-guide\.phone-guide-open\{display:block/);
  assert.match(app,/id="player-guide-toggle"/);
- assert.match(app,/data-blofy-input'\)==='touch'\?3200:3800/);
+ assert.match(app,/\},isLive\?7000:3200\)/);
+ assert.match(css,/\.native-stream-hud \.native-player-dock\{[^}]*overflow-x:auto/);
+ assert.match(css,/\.smart-control-caption\{/);
  assert.match(app,/enrichPosters\('movie',film.slice\(0,12\)\);enrichPosters\('series',show.slice\(0,12\)\)/);
 });
 
