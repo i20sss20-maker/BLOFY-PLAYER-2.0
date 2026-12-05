@@ -67,7 +67,7 @@ internal class StreamArabicAudioSession(
     private var audio: ExoPlayer? = null
     private var track: StreamArabicAudioCatalog.Track? = null
     private var originalVolume = 1f
-    private var delay = 0
+    private var delayMs = 0
     private var started = false
     private var waiting = false
     private var holdPending = false
@@ -86,15 +86,16 @@ internal class StreamArabicAudioSession(
     val isAudible: Boolean get() = audio?.isPlaying == true
     val currentLabel: String? get() = track?.label
     val currentTrackId: String? get() = track?.id
-    val delaySeconds: Int get() = delay
+    val delaySeconds: Int get() = delayMs / 1000
+    val delayMillis: Int get() = delayMs
 
-    fun start(item: StreamArabicAudioCatalog.Track) {
+    fun start(item: StreamArabicAudioCatalog.Track, initialDelayMillis: Int? = null) {
         stop()
         if (!StreamArabicAudioCatalog.playableUrl(item.playbackUrl)) return
         originalVolume = video.volume
         track = item
-        delay = ArabicSidecarTimingPolicy.clamp(item.initialDelaySeconds)
-        effectiveDelayMs = delay * 1000.0
+        delayMs = ArabicSidecarTimingPolicy.clampMillis(initialDelayMillis?.toLong() ?: item.initialDelaySeconds * 1000L)
+        effectiveDelayMs = delayMs.toDouble()
         syncRate = 1f
         val version = ++generation
         playbackAnnounced = false
@@ -203,7 +204,7 @@ internal class StreamArabicAudioSession(
         startupHandler.postDelayed({
             if (version == generation && !companion.isPlaying)
                 failAndRestore(FailureReason.TIMEOUT)
-        }, 18_000L + delay * 1_000L)
+        }, 18_000L + delayMs.toLong())
         onPrimaryPlaybackChanged()
     }
 
@@ -249,11 +250,11 @@ internal class StreamArabicAudioSession(
                     started = true
                     companion.playWhenReady = true
                 }
-            }, delay * 1_000L)
+            }, delayMs.toLong())
         } else {
             companion.playWhenReady = true
             if (syncRate == 1f &&
-                kotlin.math.abs(delay * 1000.0 - effectiveDelayMs) > 150.0) {
+                kotlin.math.abs(delayMs.toDouble() - effectiveDelayMs) > 150.0) {
                 scheduleLiveSync(companion)
             }
         }
@@ -272,7 +273,7 @@ internal class StreamArabicAudioSession(
 
     private fun scheduleLiveSync(companion: ExoPlayer) {
         settleSyncClock()
-        val targetMs = delay * 1000.0
+        val targetMs = delayMs.toDouble()
         val gapMs = targetMs - effectiveDelayMs
         handler.removeCallbacksAndMessages(null)
         val version = generation
@@ -311,13 +312,15 @@ internal class StreamArabicAudioSession(
     }
 
     /** + delays the voice; - advances it. Never seek a live-only feed into the future. */
-    fun adjustDelay(deltaSeconds: Int): Boolean {
+    fun adjustDelay(deltaSeconds: Int): Boolean = adjustDelayMillis((deltaSeconds.toLong() * 1000L).coerceIn(-30000L, 30000L).toInt())
+
+    fun adjustDelayMillis(deltaMillis: Int): Boolean {
         val companion = audio ?: return false
-        val next = ArabicSidecarTimingPolicy.adjust(delay, deltaSeconds)
-        if (next == delay) return false
-        delay = next
+        val next = ArabicSidecarTimingPolicy.adjustMillis(delayMs, deltaMillis)
+        if (next == delayMs) return false
+        delayMs = next
         if (!started) {
-            effectiveDelayMs = delay * 1000.0
+            effectiveDelayMs = delayMs.toDouble()
             if (waiting) {
                 handler.removeCallbacksAndMessages(null)
                 waiting = false
@@ -337,7 +340,7 @@ internal class StreamArabicAudioSession(
     }
 
     fun resetDelay() {
-        adjustDelay(-delay)
+        adjustDelayMillis(-delayMs)
     }
 
     private fun failAndRestore(reason: FailureReason) {
@@ -367,6 +370,6 @@ internal class StreamArabicAudioSession(
         effectiveDelayMs = 0.0
         syncRate = 1f
         syncRateSinceMs = 0L
-        delay = 0
+        delayMs = 0
     }
 }
