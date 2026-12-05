@@ -994,7 +994,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 setPadding(dp(9), dp(3), dp(9), dp(4))
             }
             fun updateSync() {
-                val value = activity.inlineArabicDelaySeconds()
+                val value = String.format(java.util.Locale.US, "%.1f", activity.inlineArabicDelayMillis() / 1000.0)
                 sync.text = copy("⏱ تأخير المعلق: +${value}ث  •  − تقديم / + تأخير تدريجي",
                     "⏱ Commentary delay: +${value}s  •  − advance / + gradually delay")
             }
@@ -1058,8 +1058,8 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                             paintStatus(copy("شغّل صوتية أولًا لضبط التوقيت.",
                                 "Select a playing voice before adjusting sync."), null)
                         } else {
-                            val before = activity.inlineArabicDelaySeconds()
-                            val after = activity.adjustInlineArabicSync(delta)
+                            val before = activity.inlineArabicDelayMillis()
+                            val after = activity.adjustInlineArabicSyncMillis(delta)
                             updateSync()
                             val message = when {
                                 before == after -> copy(
@@ -1081,14 +1081,14 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                         marginEnd = dp(3)
                     })
                 }
-                addQuickSync("−5ث", -5)
-                addQuickSync("−1ث", -1)
-                addQuickSync("+1ث", 1)
-                addQuickSync("+5ث", 5)
+                addQuickSync("−5", -5000)
+                addQuickSync("−0.5", -500)
+                addQuickSync("+0.5", 500)
+                addQuickSync("+5", 5000)
                 footer.addView(syncButtons, LinearLayout.LayoutParams(-1, dp(45)))
                 addButton(copy("⟲ إعادة المزامنة إلى 0 ثانية",
                     "⟲ Reset audio offset to 0s")) {
-                    activity.adjustInlineArabicSync(0)
+                    activity.adjustInlineArabicSyncMillis(0)
                     updateSync()
                 }
                 addButton(if (voiceQuery.isBlank()) copy("بحث عن معلق", "Find a commentator")
