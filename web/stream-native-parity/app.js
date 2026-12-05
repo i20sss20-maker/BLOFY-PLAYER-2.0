@@ -1530,8 +1530,8 @@ function offlineOnlyScreen(){
  document.getElementById('offline-reconnect').onclick=function(){closeOfflineVideo();S.route='boot';bootSession(0)};
  drawOfflineDownloads(grant.profile,true);return true
 }
-function offerDeviceDownload(kind,id,ext,name){
- offlineMessage('المشاهدة داخل التطبيق غير متاحة لهذه الصيغة أو الجهاز. يمكنك حفظ الملف في تنزيلات جهازك.');
+function offerDeviceDownload(kind,id,ext,name,reason){
+ offlineMessage(reason||'المشاهدة داخل التطبيق غير متاحة لهذه الصيغة أو الجهاز. يمكنك حفظ الملف في تنزيلات جهازك.');
  var el=document.getElementById('offline-status')||document.getElementById('web-download-message');
  if(!el)return;var button=document.createElement('button');button.type='button';button.className='btn secondary';button.textContent='حفظ على الجهاز';button.onclick=function(){button.disabled=true;requestWebDownload(kind,id,ext,name)};el.appendChild(button)
 }
@@ -1552,15 +1552,19 @@ async function saveOfflineDownload(kind,id,ext,name){
   if(info.active!==true||info.profileKey!==profile)throw Error('auth');
   rememberOfflineGrant(profile,info.expiresAt);if(!offlineGrant())throw Error('auth');
   if(offlineRows(profile).length>=20)throw Error('quota');
-  folder=await offlineFolder(profile);check();
+  try{folder=await offlineFolder(profile)}catch(e){check();throw Error('storage_unsupported')}check();
   var nonce=new Uint8Array(12);crypto.getRandomValues(nonce);
   fileName=kind+'-'+id+'-'+Array.from(nonce,function(x){return ('0'+x.toString(16)).slice(-2)}).join('')+'.mp4';
   var handle=await folder.getFileHandle(fileName,{create:true});
   if(typeof handle.createWritable!=='function'){offerDeviceDownload(kind,id,ext,name);return}
   var response=await fetch(webDownloadPath(kind,id,ext),{credentials:'same-origin',cache:'no-store',signal:ctrl.signal});check();
+  if(response.status===401||response.status===403)throw Error('auth');
+  if(response.status===429)throw Error('busy');
+  if(response.status===503)throw Error('disabled');
   if(response.status!==200||!response.body||!response.headers.get('content-disposition')||!/^attachment;/i.test(response.headers.get('content-disposition')))throw Error('source');
   var total=Number(response.headers.get('content-length'));
-  if(!Number.isSafeInteger(total)||total<1||total>OFFLINE_MAX_BYTES)throw Error('size');
+  if(!Number.isSafeInteger(total)||total<1)throw Error('size');
+  if(total>OFFLINE_MAX_BYTES)throw Error('large');
   if(navigator.storage.estimate){var estimate=await navigator.storage.estimate();if(Number.isFinite(estimate.quota)&&Number.isFinite(estimate.usage)&&estimate.quota-estimate.usage<total+1048576)throw Error('quota')}
   writer=await handle.createWritable();reader=response.body.getReader();
   var written=0,last=-1;
@@ -1571,7 +1575,15 @@ async function saveOfflineDownload(kind,id,ext,name){
   localStorage.setItem('blofy_web_offline_v1:'+profile,JSON.stringify(rows.slice(0,20)));committed=true;
   offlineMessage('اكتمل التنزيل. افتح التنزيلات للمشاهدة دون إنترنت.');
   if(S.route==='downloads')drawOfflineDownloads(profile,false)
- }catch(e){if(S.accountEpoch===epoch&&S.profileKey===profile)offlineMessage(ctrl.signal.aborted?'تم إلغاء التنزيل.':e.message==='quota'||e.name==='QuotaExceededError'?'مساحة التخزين غير كافية. احذف بعض التنزيلات.':e.message==='size'?'حجم الملف غير مدعوم أو التنزيل غير مكتمل.':e.message==='auth'?'تعذر التحقق من الاشتراك.':'تعذر حفظ الفيلم كاملًا. حاول مجددًا عند توفر الاتصال.')}
+ }catch(e){
+  if(S.accountEpoch===epoch&&S.profileKey===profile){
+   if(!ctrl.signal.aborted&&(e.message==='large'||e.message==='storage_unsupported')){
+    if(reader)try{await reader.cancel()}catch(ignore){}
+    ctrl.abort();
+    offerDeviceDownload(kind,id,ext,name,e.message==='large'?'الملف أكبر من حد التخزين داخل الويب (2 GB). يمكنك محاولة حفظه مباشرة على جهازك.':'المتصفح لا يسمح بالحفظ داخل BLOFY؛ استخدم تنزيلات الجهاز.');
+   }else offlineMessage(ctrl.signal.aborted?'تم إلغاء التنزيل.':e.message==='quota'||e.name==='QuotaExceededError'?'مساحة التخزين غير كافية. احذف بعض التنزيلات.':e.message==='size'?'حجم الملف غير معروف أو التنزيل غير مكتمل.':e.message==='auth'?'تعذر التحقق من الاشتراك.':e.message==='busy'?'يوجد تنزيل آخر أو السيرفر مشغول. حاول لاحقًا.':e.message==='disabled'?'التنزيل غير متاح مؤقتًا على السيرفر.':'تعذر حفظ الملف كاملًا. تحقق من الاتصال أو أعد المحاولة لاحقًا.')
+  }
+ }
  finally{try{if(reader)await reader.cancel()}catch(e){}try{if(writer)await writer.abort()}catch(e){}if(!committed&&folder&&fileName)try{await folder.removeEntry(fileName)}catch(e){}ctrl.abort();if(offlineTransfer===task){offlineTransfer=null;var progress=document.getElementById('offline-progress'),cancel=document.getElementById('offline-cancel');if(progress)progress.hidden=true;if(cancel)cancel.hidden=true}}
 }
 function downloadsScreen(){
@@ -1822,7 +1834,7 @@ function aiScreen(){
   '<button class="chip" data-ai-prompt="رشح لي مسلسل كوميدي">مسلسلات كوميدية</button>'+
   '<button class="chip" data-ai-prompt="اقترح فيلم رعب جديد">أفلام رعب جديدة</button></div>'+
   '<div class="ai-compose"><textarea class="input" id="ai-text" maxlength="1600" rows="2" placeholder="اكتب سؤالك…" autocomplete="off"></textarea>'+
-  '<button class="btn" id="ai-send">إرسال</button></div><button class="btn secondary" id="ai-new">محادثة جديدة</button>'+
+  '<button class="btn" id="ai-send">إرسال</button></div><button class="btn secondary" id="ai-new">محادثة جديدة</button> <button class="btn secondary" data-go="search">البحث المباشر في المكتبة</button>'+
   '<p class="muted small">الذكاء الاصطناعي قد يخطئ. الترشيحات المتاحة تُتحقق من مكتبتك قبل عرضها.</p></section>');
  function render(){
   if(S.route!=='ai')return;
