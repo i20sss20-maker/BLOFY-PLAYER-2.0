@@ -447,6 +447,24 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
             }
             visibleCount = count
 
+            val commentaryFooter = TextView(activity).apply {
+                id = View.generateViewId()
+                text = copy("🎙 المعلقين", "Commentary")
+                contentDescription = text
+                textSize = 14f
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isClickable = true
+                BlofyTvDesign.applyLabel(this)
+                BlofyTvDesign.installTvFocus(this, dp(12).toFloat(), 1f)
+                setOnClickListener { openCommentaryFromHud() }
+                setOnKeyListener { _, key, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN && key == KeyEvent.KEYCODE_DPAD_UP) {
+                        val target = LiveChannelPanelPolicy.initialChannelIndex(displayedChannels, lastChannelFocusKey, currentChannelKey, StreamEntity::key)
+                        target >= 0 && TwoPaneFocusGuard.focusItem(list, target)
+                    } else false
+                }
+            }
             val panel = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = activity.resources.configuration.layoutDirection
@@ -467,7 +485,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 // Channel rows scroll above the controls. Both are in this one
                 // translucent panel, not in separate floating HUD windows.
                 addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
+                if (BuildConfig.CODE_ONLY_LOGIN) addView(commentaryFooter, LinearLayout.LayoutParams(-1, dp(48)).apply { setMargins(dp(6), dp(4), dp(6), dp(6)) })
             }
 
             if (BuildConfig.CODE_ONLY_LOGIN && tabs.childCount > 0) {
@@ -506,7 +524,16 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
                     // Explicit row scrolling consumes repeat presses; Android's generic
                     // focusSearch would otherwise jump to header Search on older TV boxes.
-                    TwoPaneFocusGuard.handleGrid(event, list)
+                    if (BuildConfig.CODE_ONLY_LOGIN && event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !list.canScrollVertically(1)) {
+                        val focused = list.findFocus()?.let(list::findContainingViewHolder)?.bindingAdapterPosition
+                        if (focused == displayedChannels.lastIndex) commentaryFooter.requestFocus()
+                        else TwoPaneFocusGuard.handleGrid(event, list)
+                    } else TwoPaneFocusGuard.handleGrid(event, list)
+                }
+                else if (BuildConfig.CODE_ONLY_LOGIN && event.action == KeyEvent.ACTION_DOWN && keyCode in listOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU)) {
+                    rememberOpeningRemoteKey(keyCode)
+                    openCommentaryFromHud()
+                    true
                 }
                 else if (keyCode != KeyEvent.KEYCODE_BACK) false
                 else when (event.action) {
