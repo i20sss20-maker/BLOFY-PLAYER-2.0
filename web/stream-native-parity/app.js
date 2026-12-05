@@ -291,6 +291,7 @@ function login(message){
   }
   if(st===200&&v.external===true){externalReady=true;var external=document.getElementById('external-playlist-entry');if(external)external.hidden=false;notice.textContent='يمكن الدخول إلى مصادر Xtream وM3U الخارجية.';updateModeButtons(false)}
   if(st===200&&v.direct===true){directReady=true;notice.textContent=externalReady?'لاشتراكات المزود الخارجي اختر رابط المصادر الخارجية أدناه.':'دخول اشتراكات BLOFY المؤهلة فقط.';updateModeButtons(false)}
+  if(st!==200){notice.textContent='تعذر التحقق من طرق الدخول مؤقتًا. حاول تحديث الصفحة؛ الدخول بالكود متاح.'}
  });
  setTimeout(function(){if(S.route==='login'&&mode==='code')(document.getElementById('activation-code')||{focus:function(){}}).focus()},70)
 }
@@ -474,7 +475,7 @@ function confirmCatalogSession(){
   if(catalogAuthCheck!==check)return;
   catalogAuthCheck=null;
   if(epoch!==S.accountEpoch||!S.userVerified||S.loggingOut||accountSwitching)return;
-  if(st===401||(st===200&&data&&data.active===false))login('انتهت جلسة الاشتراك');
+  if(st===401||st===403||(st===200&&data&&data.active===false))login('انتهت جلسة الاشتراك');
  })
 }
 function categories(kind,done){
@@ -1604,7 +1605,7 @@ async function saveOfflineDownload(kind,id,ext,name){
  finally{try{if(reader)await reader.cancel()}catch(e){}try{if(writer)await writer.abort()}catch(e){}if(!committed&&folder&&fileName)try{await folder.removeEntry(fileName)}catch(e){}ctrl.abort();if(offlineTransfer===task){offlineTransfer=null;var progress=document.getElementById('offline-progress'),cancel=document.getElementById('offline-cancel');if(progress)progress.hidden=true;if(cancel)cancel.hidden=true}}
 }
 function downloadsScreen(){
- shell('التنزيلات','<section class="downloads-page"><p class="small muted">الملفات المحفوظة بالكامل للمشاهدة دون إنترنت.</p><div id="offline-space" class="small muted"></div><div class="row offline-filters"><button class="btn secondary" id="offline-all">الكل</button><button class="btn secondary" id="offline-active">قيد التنزيل</button><button class="btn secondary" id="offline-ready">جاهزة</button></div><div id="offline-status" role="status" aria-live="polite"></div><progress id="offline-progress" max="100" value="0" hidden></progress><button class="btn secondary" id="offline-cancel" hidden>إلغاء التنزيل الجاري</button><div id="offline-player"></div><div id="offline-library"></div><p class="small muted">تجديد صلاحية المشاهدة بالاتصال مرة كل 24 ساعة.</p></section>');
+ shell('التنزيلات','<section class="downloads-page"><p class="small muted">الملفات المحفوظة بالكامل للمشاهدة دون إنترنت.</p><div id="offline-space" class="small muted"></div><div class="row offline-filters"><button class="btn secondary" id="offline-all">الكل</button><button class="btn secondary" id="offline-active">قيد التنزيل</button><button class="btn secondary" id="offline-ready">جاهزة</button></div><div id="offline-status" role="status" aria-live="polite"></div><progress id="offline-progress" max="100" value="0" hidden></progress><button class="btn secondary" id="offline-cancel" hidden>إلغاء التنزيل الجاري</button><div id="offline-player"></div><div id="offline-library"></div><section id="web-download-history"></section><p class="small muted">تجديد صلاحية المشاهدة بالاتصال مرة كل 24 ساعة.</p></section>');
  var profile=S.profileKey,filter='all',library=document.getElementById('offline-library'),space=document.getElementById('offline-space');
  var saved=offlineRows(profile).reduce(function(sum,row){return sum+row.size},0);space.textContent='المساحة المستخدمة: '+Math.round(saved/1048576)+' ميغابايت';
  if(navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(function(info){if(space.isConnected&&Number.isFinite(info.quota)&&Number.isFinite(info.usage))space.textContent+=' • المتاحة تقريبًا: '+Math.max(0,Math.floor((info.quota-info.usage)/1048576))+' ميغابايت'}).catch(function(){});
@@ -1612,7 +1613,13 @@ function downloadsScreen(){
  ['all','active','ready'].forEach(function(key){document.getElementById('offline-'+key).onclick=function(){setFilter(key)}});
  setFilter('all');if(offlineTransfer)offlineMessage('جار تنزيل '+offlineTransfer.name+' • '+offlineTransfer.pct+'٪');
  document.getElementById('offline-cancel').onclick=function(){if(offlineTransfer)offlineTransfer.ctrl.abort()};
- drawOfflineDownloads(S.profileKey,false);restoreView('downloads')
+ drawOfflineDownloads(S.profileKey,false);
+ var history=document.getElementById('web-download-history'),requests=webDownloadHistory();
+ if(history&&requests.length){
+  history.innerHTML='<h3>طلبات الحفظ على الجهاز</h3><p class="small muted">هذه طلبات حفظ وليست ملفات مؤكدة الاكتمال. افتح تنزيلات المتصفح لمتابعتها.</p>'+requests.map(function(row){return '<div class="download-row"><strong>'+esc(row.name)+'</strong><span>'+esc(String(row.ext).toUpperCase())+' • طلب حفظ</span></div>'}).join('')
+ }
+ if(!offlineSupported()&&!offlineTransfer)offlineMessage('هذا المتصفح لا يدعم الحفظ داخل التطبيق. يمكنك حفظ الملفات في تنزيلات جهازك.');
+ restoreView('downloads')
 }
 function requestWebDownload(kind,id,ext,name){
  var url=webDownloadPath(kind,id,ext);
