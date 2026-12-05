@@ -82,7 +82,7 @@ jobs:
           assert sum(row.endswith("  " + loader) for row in expected) == 1
           overrides = {
               loader: "93944ef2bf72ef3133db5d596a494f3cc7d7f0e3",
-              "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "3e484d5b1f207a4afa3f7c60265e34163c0be156",
+              "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "8d936a2efdd18c1053ef8a7774d71428ea8bd033",
               "app/src/main/java/tv/blofy/player/ui/player/ArabicSidecarTimingPolicy.kt": "b4d3db064e5969b79f5197a72f6f32def208b1e3",
               "app/src/main/java/tv/blofy/player/ui/player/StreamArabicAudioSession.kt": "be70307dcd43b347970a1dc1864076ccb041a520",
               "app/src/main/java/tv/blofy/player/ui/player/StreamAudioPreferenceStore.kt": "9b63765d8c2142bbb4ed548ac5bbdd64d058444f",
@@ -139,6 +139,7 @@ jobs:
             --tests 'tv.blofy.player.ui.player.PlayerLifecycleTest' \
             --tests 'tv.blofy.player.ui.player.LivePlayerMenuPolicyTest' \
             --tests 'tv.blofy.player.ui.player.ArabicSidecarTimingPolicyTest' \
+            --tests 'tv.blofy.player.core.device.*' \
             --tests 'tv.blofy.player.core.playback.PlaybackFallbackResumeTest' \
             --tests 'tv.blofy.player.core.playback.LiveCleanEndRecoveryPolicyTest' \
             --tests 'tv.blofy.player.core.diagnostics.StreamAudioHealthTest' \
