@@ -1,7 +1,7 @@
 name: STREAM original UI backend QA
 on:
   push:
-    branches: [fix/stream-original-ui-20261204, fix/stream-original-direct-login-4k-20261204]
+    branches: [fix/stream-original-ui-20261204, fix/stream-original-direct-login-4k-20261204, fix/stream-smart-player-20261205]
     paths: ['app/**', 'tools/build_media3_ffmpeg.sh', 'tools/build_stream_mpv_lgpl.sh', 'tools/stream-mpv/**', '.github/workflows/stream-original-ui-backend-qa.yml']
   workflow_dispatch:
 permissions:
@@ -82,7 +82,7 @@ jobs:
           assert sum(row.endswith("  " + loader) for row in expected) == 1
           overrides = {
               loader: "93944ef2bf72ef3133db5d596a494f3cc7d7f0e3",
-              "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "7bc051df2a135458e21857837c8f344bab2cd0f8",
+              "app/src/main/java/tv/blofy/player/ui/player/LiveChannelOverlayLifecycle.kt": "4cfd8b249266dfd1bcfac3322e3aee8610763c3b",
               "app/src/main/java/tv/blofy/player/ui/player/LivePlayerMenuPolicy.kt": "632bc5c93f16d1b6fb5b7f82d5bad2aed764d100",
           }
           assert all(sum(row.endswith("  " + path) for row in expected) == 1 for path in overrides)
