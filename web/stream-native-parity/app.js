@@ -4349,11 +4349,11 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  if(qualityButton)qualityButton.onclick=function(){
   var engine=S.play&&S.play.engine,levels=engine&&engine.levels||[];
   if(!engine||!levels.length){playerStatus('المصدر يحدد جودة الفيديو؛ لا توجد دقات متعددة قابلة للاختيار.');return}
-  var current=Number(engine.currentLevel),next=current<0?0:current+1;
-  if(next>=levels.length)next=-1;
-  try{engine.currentLevel=next}catch(err){playerStatus('تعذر تغيير جودة هذا المصدر.');return}
-  var level=next>=0?levels[next]:null,quality=next===-1?'جودة تلقائية':('جودة '+(level.height?level.height+'p':'المستوى '+(next+1)));
-  playerStatus(quality);qualityButton.title=quality
+  var playback=S.play,channel=String(state.id);
+  function chooseQuality(index){if(S.playerView!==state||S.play!==playback||String(state.id)!==channel||playback.engine!==engine)return;try{engine.currentLevel=index;qualityButton.title=index<0?'جودة تلقائية':'جودة '+(levels[index].height?levels[index].height+'p':'المستوى '+(index+1));refreshVideoResolution()}catch(err){playerStatus('تعذر تغيير جودة هذا المصدر.')}}
+  var options=[{name:'تلقائي',selected:engine.autoLevelEnabled===true||Number(engine.currentLevel)<0,select:function(){chooseQuality(-1)}}];
+  levels.slice(0,32).forEach(function(level,index){var name=level.height?level.height+'p':'المستوى '+(index+1);if(Number(level.bitrate)>0)name+=' • '+(Number(level.bitrate)/1000000).toFixed(1)+' Mbps';options.push({name:name,selected:engine.autoLevelEnabled!==true&&Number(engine.currentLevel)===index,select:function(){chooseQuality(index)}})});
+  showPlayerChoices('جودة الفيديو',options,qualityButton)
  };
  var infoToggle=document.getElementById('player-info-toggle');
  if(infoToggle)infoToggle.onclick=function(){
@@ -4799,7 +4799,9 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   el.textContent='المعروض '+w+'×'+h+' • '+grade+
    (src?' • المصدر '+src:(copyMode&&h<690?' • المصدر نفسه SD':''))+
    (srcH>=690&&h<690?' • تحويل خفّض الدقة':'');
-  el.title='دقة الصورة التي يعرضها المتصفح، وليس جودة المصدر المعلنة';
+  var engine=S.play&&S.play.video===video&&S.play.engine,level=engine&&engine.levels&&engine.levels[Number(engine.currentLevel)];
+  if(level){var attrs=level.attrs||{},fps=Number(attrs['FRAME-RATE']||level.frameRate),range=String(attrs['VIDEO-RANGE']||level.videoRange||'').toUpperCase();if(Number.isFinite(fps)&&fps>0&&fps<=240)el.textContent+=' • '+fps.toFixed(1)+' FPS (المصدر)';if(range==='PQ'||range==='HLG')el.textContent+=' • HDR '+range+' (المصدر)'}
+  el.title='الدقة المعروضة مقاسة من الفيديو؛ معدل الإطارات وHDR من بيانات المصدر عندما يعلنها.';
   el.hidden=false
  }
  video.addEventListener('loadedmetadata',refreshVideoResolution);
@@ -5310,6 +5312,7 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    if(commentary!==record||S.playerView!==state||video.paused||document.hidden){if(commentary===record)stopCommentary();return}
    clearTimeout(record.timer);record.timer=null;commentaryRetryAfter=0;record.audible=true;record.hasPlayed=true;video.muted=true;
    refreshCommentaryCaption();
+   if(S.profileKey){var last=readJson(profileStorageKey('lastCommentary'),{});if(!last||typeof last!=='object'||Array.isArray(last))last={};var key=String(state.id);if(/^[1-9][0-9]{0,14}$/.test(key)){var saved={};Object.keys(last).filter(function(k){return k!==key&&/^[1-9][0-9]{0,14}$/.test(k)&&/^anis-[a-z0-9-]{1,54}$/.test(last[k])}).slice(-63).forEach(function(k){saved[k]=last[k]});saved[key]=track.id;profileSave('lastCommentary',saved)}}
    commentaryNotice('المعلق: '+String(track.label||'').slice(0,80))
   };
   audio.onerror=audio.onended=fail;
@@ -5349,11 +5352,14 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
   api('GET','/api/commentary?channel='+enc(channel),null,function(st,data){
    if(S.route!=='player'||S.playerView!==state||String(state.id)!==channel||epoch!==commentaryEpoch||intent!==choiceIntent||account!==S.accountEpoch||document.hidden)return;
    var list=[{name:'الصوت الأصلي للقناة',selected:!commentary,select:stopCommentary}];
-   if(st===200&&data&&Array.isArray(data.tracks))data.tracks.slice(0,64).forEach(function(track){
-    if(track&&typeof track.label==='string'&&/^anis-[a-z0-9-]{1,54}$/.test(track.id))list.push({name:track.label,commentaryTrack:true,selected:!!commentary&&commentary.audible&&commentary.id===track.id,select:function(){startCommentary(track)}})
+   var last=S.profileKey?readJson(profileStorageKey('lastCommentary'),{}):{},lastId=last&&last[channel],favorites=S.profileKey?readJson(profileStorageKey('commentaryFavorites'),[]):[];
+   favorites=Array.isArray(favorites)?favorites.filter(function(x){return /^anis-[a-z0-9-]{1,54}$/.test(x)}).slice(0,32):[];
+   if(st===200&&data&&Array.isArray(data.tracks))data.tracks.slice(0,64).filter(function(track){return track&&typeof track.label==='string'&&/^anis-[a-z0-9-]{1,54}$/.test(track.id)}).sort(function(a,b){function rank(t){return (favorites.indexOf(t.id)>=0?2:0)+(t.id===lastId?1:0)}return rank(b)-rank(a)}).forEach(function(track){
+    list.push({name:(favorites.indexOf(track.id)>=0?'★ ':'')+track.label+(track.id===lastId?' • آخر اختيار':''),commentaryTrack:true,selected:!!commentary&&commentary.audible&&commentary.id===track.id,select:function(){startCommentary(track)}})
    });
    if(commentary&&commentary.audible){
     var active=commentary;
+    if(S.profileKey)list.push({name:favorites.indexOf(active.id)>=0?'إزالة المعلق من المفضلة':'إضافة المعلق إلى المفضلة',selected:false,select:function(){if(commentary!==active||!active.audible)return;var index=favorites.indexOf(active.id);if(index>=0)favorites.splice(index,1);else favorites.unshift(active.id);profileSave('commentaryFavorites',favorites.slice(0,32));commentaryNotice('تم حفظ تفضيلات المعلقين')}});
     function adjust(delta){
      if(commentary!==active||!active.audible)return;
      var target=commentarySeekTarget(active.audio,delta);
