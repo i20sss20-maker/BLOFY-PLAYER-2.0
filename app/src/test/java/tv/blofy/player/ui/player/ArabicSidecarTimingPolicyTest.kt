@@ -4,6 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ArabicSidecarTimingPolicyTest {
+    @Test fun halfSecondOffsetsRemainBoundedAndConverge() {
+        assertEquals(500, ArabicSidecarTimingPolicy.adjustMillis(0, 500))
+        assertEquals(1000, ArabicSidecarTimingPolicy.adjustMillis(500, 500))
+        assertEquals(0, ArabicSidecarTimingPolicy.adjustMillis(500, -500))
+        assertEquals(0, ArabicSidecarTimingPolicy.adjustMillis(0, -500))
+        assertEquals(30000, ArabicSidecarTimingPolicy.adjustMillis(29800, 500))
+        assertEquals(30000, ArabicSidecarTimingPolicy.adjustMillis(Int.MAX_VALUE, Int.MAX_VALUE))
+        val rate = ArabicSidecarTimingPolicy.SLOW_DOWN_RATE
+        val time = ArabicSidecarTimingPolicy.wallTimeToSyncMs(500.0, rate)
+        assertEquals(2500.0, time.toDouble(), 3.0)
+        assertEquals(500.0, ArabicSidecarTimingPolicy.estimatedOffsetMs(0.0, time, rate), 1.0)
+    }
+
     @Test fun delayIsBoundedForNonseekableLiveSources() {
         assertEquals(0, ArabicSidecarTimingPolicy.adjust(0, -1))
         assertEquals(1, ArabicSidecarTimingPolicy.adjust(0, 1))
