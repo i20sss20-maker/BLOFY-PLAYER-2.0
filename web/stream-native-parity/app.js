@@ -5691,33 +5691,46 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    if(S.route!=='player'||S.playerView!==state)return;
    var panel=document.getElementById('player-channel-panel'),items=liveItems();
    if(!panel)return;
-   var chosen=String(id);
+   var chosen=String(id),epoch=S.accountEpoch,visibleLimit=150;
    panel.innerHTML='<div class="native-channel-heading"><strong>القنوات</strong>'+
     '<button class="native-channel-close" id="player-channel-close" type="button">✕ إغلاق</button></div>'+
-    '<input type="search" id="smart-channel-search" class="input smart-channel-search" autocomplete="off" aria-label="بحث القنوات" placeholder="بحث في القنوات المحمّلة">'+
-    '<div class="native-channel-items">'+(items.length?items.slice(0,150).map(function(ch){
-     var cid=itemId(ch,'live'),selected=cid===chosen;
-     return '<button class="native-channel-item'+(selected?' selected':'')+'" data-player-channel="'+esc(cid)+'">'+
-      (art(ch)?safeImg(ch,'native-channel-art'):'<span class="native-channel-art native-channel-empty">◉</span>')+
-      '<span>'+esc(title(ch))+'</span>'+(selected?'<span class="native-channel-now">يعمل الآن</span>':'')+'</button>'
-    }).join(''):'<div class="info">لا توجد قنوات محمّلة في هذا التصنيف.</div>')+'</div>'+
-    (items.length>150?'<p class="small muted">لعرض بقية القنوات، افتح القائمة الرئيسية.</p>':'');
+    '<input type="search" id="smart-channel-search" class="input smart-channel-search" autocomplete="off" maxlength="75" aria-label="بحث القنوات" placeholder="بحث في القنوات المحمّلة">'+
+    '<div class="native-channel-items" id="smart-channel-results"></div>'+
+    '<p class="small muted" id="smart-channel-count" role="status"></p>';
    panel.hidden=false;
    var toggle=document.getElementById('player-channels-toggle');if(toggle)toggle.setAttribute('aria-expanded','true');
    var root=document.getElementById('player-root');if(root)root.classList.remove('controls-hidden');
    var close=document.getElementById('player-channel-close');
    if(close)close.onclick=function(){closeLiveChannels();if(video)video.focus()};
-   Array.prototype.forEach.call(panel.querySelectorAll('[data-player-channel]'),function(button){
-    button.onclick=function(){
-     selectFullscreenChannel(button.getAttribute('data-player-channel'));
-     closeLiveChannels();
-     if(video)video.focus()
-    }
-   });
-   var searchInput=panel.querySelector('#smart-channel-search');
-   if(searchInput)searchInput.oninput=function(){var q=String(searchInput.value||'').trim().toLowerCase();Array.prototype.forEach.call(panel.querySelectorAll('.native-channel-item'),function(button){button.hidden=String(button.textContent||'').toLowerCase().indexOf(q)<0})};
+   var searchInput=panel.querySelector('#smart-channel-search'),results=panel.querySelector('#smart-channel-results'),count=panel.querySelector('#smart-channel-count');
+   function current(){return S.route==='player'&&S.playerView===state&&S.accountEpoch===epoch&&!panel.hidden}
+   function render(focusId){
+    if(!current())return;
+    var q=aiTitleKey(searchInput.value||''),seen=Object.create(null),matches=items.filter(function(ch){
+     var cid=itemId(ch,'live');
+     if(!cid||seen[cid])return false;seen[cid]=true;
+     return !q||aiTitleKey(title(ch)).indexOf(q)>=0
+    });
+    var rows=matches.slice(0,visibleLimit);
+    results.innerHTML=rows.length?rows.map(function(ch){
+     var cid=itemId(ch,'live'),selected=cid===chosen;
+     return '<button type="button" class="native-channel-item'+(selected?' selected':'')+'" data-player-channel="'+esc(cid)+'">'+
+      (art(ch)?safeImg(ch,'native-channel-art'):'<span class="native-channel-art native-channel-empty">◉</span>')+
+      '<span>'+esc(title(ch))+'</span>'+(selected?'<span class="native-channel-now">يعمل الآن</span>':'')+'</button>'
+    }).join(''):'<div class="info">لا توجد نتائج في القنوات المحمّلة لهذا التصنيف.</div>';
+    if(matches.length>rows.length)results.innerHTML+='<button type="button" class="btn secondary" id="smart-channel-more">عرض المزيد من القنوات</button>';
+    count.textContent=rows.length+' / '+matches.length+' من القنوات المحمّلة';
+    Array.prototype.forEach.call(results.querySelectorAll('[data-player-channel]'),function(button){
+     button.onclick=function(){if(!current())return;selectFullscreenChannel(button.getAttribute('data-player-channel'));closeLiveChannels();video.focus()};
+     if(focusId&&button.getAttribute('data-player-channel')===focusId)button.focus()
+    });
+    var more=results.querySelector('#smart-channel-more');
+    if(more)more.onclick=function(){var next=matches[rows.length];visibleLimit+=150;render(next&&itemId(next,'live'))}
+   }
+   if(searchInput)searchInput.oninput=function(){visibleLimit=150;render(null)};
+   render(null);
    var selectedButton=panel.querySelector('.native-channel-item.selected')||panel.querySelector('.native-channel-item');
-   if(search&&searchInput)searchInput.focus();else if(selectedButton){selectedButton.focus();selectedButton.scrollIntoView({block:'nearest'})}
+   if(search&&searchInput)searchInput.focus();else if(selectedButton){selectedButton.focus();selectedButton.scrollIntoView({block:'nearest'})}else if(searchInput)searchInput.focus()
   }
   var lastChannel=document.getElementById('player-last-channel');
   if(lastChannel)lastChannel.onclick=function(){if(state.previousLiveId)selectFullscreenChannel(state.previousLiveId);else playerStatus('لا توجد قناة سابقة في جلسة المشاهدة الحالية.')};
