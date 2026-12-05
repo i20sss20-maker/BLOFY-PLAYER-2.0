@@ -142,6 +142,8 @@ open class PlayerActivity : ContentAccessActivity() {
     private lateinit var epgView: TextView
     private lateinit var channelNumberView: TextView
     private var commentaryButton: AppCompatImageButton? = null
+    private var liveFormatInfo: TextView? = null
+    private var commentaryCaption: TextView? = null
     private lateinit var audioButton: AppCompatImageButton
     private lateinit var subtitleButton: AppCompatImageButton
     private lateinit var qualityButton: AppCompatImageButton
@@ -341,6 +343,10 @@ open class PlayerActivity : ContentAccessActivity() {
                 updatePlayPauseLabel()
             }
 
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                updateLiveFormatInfo()
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!sessionReleased) {
                     arabicAudioSession?.onPrimaryPlaybackChanged()
@@ -352,6 +358,7 @@ open class PlayerActivity : ContentAccessActivity() {
                 if (sessionReleased) return
                 if (kind == KIND_LIVE) {
                     reportStreamAudioHealth()
+                    updateLiveFormatInfo()
                     return
                 }
                 val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -520,6 +527,15 @@ open class PlayerActivity : ContentAccessActivity() {
             setPadding(0, 0, 0, dp(6))
         }
         hud.addView(titleView)
+        if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE) {
+            liveFormatInfo = TextView(this).apply {
+                BlofyTvDesign.applyCaption(this)
+                setTextColor(BlofyTvDesign.PurpleSoft)
+                textSize = 12f
+                setPadding(0, 0, 0, dp(8))
+                maxLines = 2
+            }.also { hud.addView(it) }
+        }
 
         epgView = TextView(this).apply {
             textSize = 15f
@@ -712,6 +728,7 @@ open class PlayerActivity : ContentAccessActivity() {
                     (window.callback as? LiveHudActions)?.openSearchFromHud()
                 }
                 val more = controlButton(R.drawable.cinema_settings, label("المزيد", "More")) { showLiveMoreOptions() }
+                val last = controlButton(R.drawable.player_previous, label("آخر قناة", "Last channel")) { returnToLastLiveChannel() }
                 commentaryButton = if (ownsBlofyAudio()) controlButton(R.drawable.player_audio, label("المعلقين", "Commentary")) {
                     val router = window.callback as? LiveHudActions
                     if (router != null) router.openCommentaryFromHud() else showArabicAudioMenu()
@@ -724,7 +741,7 @@ open class PlayerActivity : ContentAccessActivity() {
                     setPadding(dp(8), dp(7), dp(8), dp(7))
                     background = BlofyTvDesign.glassSurface(dp(18).toFloat())
                 }
-                val controls = listOfNotNull(epg, favoriteButton, search, more, qualityButton, subtitleButton, audioButton, commentaryButton, playPauseButton)
+                val controls = listOfNotNull(epg, favoriteButton, search, more, last, qualityButton, subtitleButton, audioButton, commentaryButton, playPauseButton)
                 val ordered = if (arabic) controls else controls.reversed()
                 ordered.forEachIndexed { index, view ->
                     val width = if (isTv) minOf(76, ((resources.configuration.screenWidthDp - 96) / ordered.size).coerceAtLeast(48)) else 76
@@ -741,7 +758,7 @@ open class PlayerActivity : ContentAccessActivity() {
                         gravity = Gravity.CENTER
                         maxLines = 2
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(-1, dp(30)))
+                    }.also { if (view === commentaryButton) commentaryCaption = it }, LinearLayout.LayoutParams(-1, dp(30)))
                     dock.addView(cell, LinearLayout.LayoutParams(dp(width), -2).apply { marginEnd = dp(2) })
                     view.nextFocusLeftId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, -1)].id
                     view.nextFocusRightId = ordered[PlayerHudKeyPolicy.wrappedHorizontalIndex(index, ordered.size, 1)].id
@@ -1207,6 +1224,49 @@ open class PlayerActivity : ContentAccessActivity() {
         (commentaryButton ?: audioButton).requestFocus()
     }
 
+    private fun returnToLastLiveChannel() {
+        if (sessionReleased || kind != KIND_LIVE) return
+        val previous = RecentChannelStore.keys(this, providerId).firstOrNull { it != currentContentKey }
+        if (previous == null) {
+            Toast.makeText(this, if (streamUiLanguage() == "ar") "لا توجد قناة سابقة" else "No previous channel", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val provider = dao.provider(providerId) ?: return@launch
+            val target = dao.stream(previous) ?: return@launch
+            if (!sessionReleased && !isFinishing && target.kind == KIND_LIVE &&
+                target.providerId == providerId) playLiveStream(provider, target)
+        }
+    }
+
+    private fun updateLiveFormatInfo() {
+        if (!BuildConfig.CODE_ONLY_LOGIN || kind != KIND_LIVE || sessionReleased ||
+            !::session.isInitialized) return
+        val format = session.player.videoFormat
+        val parts = mutableListOf<String>()
+        if (format != null) {
+            if (format.width > 0 && format.height > 0) {
+                parts += "${format.width} × ${format.height}"
+            }
+            if (format.frameRate > 0f && format.frameRate.isFinite()) {
+                parts += String.format(Locale.US, "%.1f fps", format.frameRate)
+            }
+            when (format.colorInfo?.colorTransfer) {
+                C.COLOR_TRANSFER_ST2084 -> parts += "HDR (PQ)"
+                C.COLOR_TRANSFER_HLG -> parts += "HDR (HLG)"
+            }
+            val bitrate = format.averageBitrate.takeIf { it > 0 }
+            if (bitrate != null) {
+                val value = String.format(Locale.US, "%.1f Mbps", bitrate / 1_000_000.0)
+                parts += if (streamUiLanguage() == "ar") "معدل المصدر: $value" else "Source bitrate: $value"
+            }
+        }
+        liveFormatInfo?.text = parts.joinToString("  •  ")
+        liveFormatInfo?.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
+        val active = arabicAudioSession?.takeIf { it.isAudible }?.currentLabel
+        commentaryCaption?.text = active ?: if (streamUiLanguage() == "ar") "المعلقين" else "Commentary"
+    }
+
     private fun showLiveMoreOptions() {
         val english = !streamUiLanguage().startsWith("ar", ignoreCase = true)
         val labels = if (english) arrayOf("Stream information", "Reconnect") else arrayOf("معلومات البث", "إعادة الاتصال")
@@ -1346,6 +1406,7 @@ open class PlayerActivity : ContentAccessActivity() {
         hud.visibility = View.VISIBLE
         hudOverlay.visibility = View.VISIBLE
         if (kind != KIND_LIVE) updateProgressUi()
+        else updateLiveFormatInfo()
         playPauseButton.requestFocus()
     }
 
@@ -1357,7 +1418,12 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun keepHudVisible() {
-        if (::hud.isInitialized) hud.removeCallbacks(hideHudRunnable)
+        if (::hud.isInitialized) {
+            hud.removeCallbacks(hideHudRunnable)
+            if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE) {
+                hud.postDelayed(hideHudRunnable, 7_000L)
+            }
+        }
     }
 
     private fun actionableFocusedHudControl(): View? {
@@ -1455,6 +1521,8 @@ open class PlayerActivity : ContentAccessActivity() {
         // A new channel must never inherit the previous channel's audio URL.
         arabicAudioSession?.stop()
         arabicAudioSession = null
+        liveFormatInfo?.visibility = View.GONE
+        commentaryCaption?.text = if (streamUiLanguage() == "ar") "المعلقين" else "Commentary"
         val profile = providerProfile(provider)
         liveProvider = provider
         currentStreamId = stream.remoteId
@@ -1476,7 +1544,7 @@ open class PlayerActivity : ContentAccessActivity() {
         refreshFavoriteState()
         requestShortEpgRefresh(provider, stream)
         observeEpg()
-        if (hud.visibility != View.VISIBLE) showHudBriefly()
+        if (hud.visibility != View.VISIBLE && !BuildConfig.CODE_ONLY_LOGIN) showHudBriefly()
     }
 
     private fun showCachedChannelPosition(remoteId: String) {
@@ -1600,10 +1668,13 @@ open class PlayerActivity : ContentAccessActivity() {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
     private fun showHudBriefly() {
-        // STREAM live uses its unified attached channel/actions sidebar.
-        // Never flash the legacy detached bottom HUD over that experience.
         if (BuildConfig.CODE_ONLY_LOGIN && kind == KIND_LIVE) {
-            if (::hud.isInitialized && hud.visibility == View.VISIBLE) hideHud()
+            if (!isTv || hud.visibility == View.VISIBLE) {
+                hud.visibility = View.VISIBLE
+                hudOverlay.visibility = View.VISIBLE
+                updateLiveFormatInfo()
+                keepHudVisible()
+            }
             return
         }
         keepHudVisible()
@@ -1893,6 +1964,7 @@ open class PlayerActivity : ContentAccessActivity() {
         if (kind != KIND_LIVE || sessionReleased) return
         arabicAudioSession?.stop()
         arabicAudioSession = null
+        updateLiveFormatInfo()
     }
 
     internal fun inlineArabicDelaySeconds(): Int =
@@ -2012,6 +2084,7 @@ open class PlayerActivity : ContentAccessActivity() {
                         if (english) " Original audio restored." else " رجع صوت القناة الأصلي.",
                         Toast.LENGTH_LONG
                     ).show()
+                    updateLiveFormatInfo()
                     onPlaybackState?.invoke(false)
                 }
             },
@@ -2023,6 +2096,7 @@ open class PlayerActivity : ContentAccessActivity() {
                         StreamAudioPreferenceStore.save(this, currentStreamId,
                             choice.id, it.delaySeconds)
                     }
+                    updateLiveFormatInfo()
                     onPlaybackState?.invoke(true)
                 }
             }
