@@ -4,6 +4,9 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.google.gson.stream.JsonReader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import tv.blofy.player.core.text.ArabicSearchNormalizer
@@ -48,6 +51,34 @@ class PlaylistManager(
         onSectionComplete: suspend (String) -> Unit = {},
         onProgress: suspend (PlaylistSyncProgress) -> Unit = {}
     ): PlaylistSyncResult {
+        if (provider.providerType.equals("m3u", true)) {
+            require(!externalCatalog) { "M3U is not a CONNECT catalog" }
+            onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1))
+            val stagingId = UUID.randomUUID().toString()
+            var promoted = false
+            try {
+                var processed = 0
+                ExternalM3uCatalog.loadBatches(provider, stagingId) { batch ->
+                    currentCoroutineContext().ensureActive()
+                    dao.upsertCategories(batch.categories)
+                    // Cross-batch duplicates must not create duplicate search entries.
+                    dao.applyChangedCatalogRows(batch.streams)
+                    processed += batch.streams.size
+                    onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, processedItems = processed))
+                }
+                val count = dao.streamCountForProvider(stagingId)
+                check(count > 0) { "Empty M3U catalog" }
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    dao.promoteM3uImport(stagingId, provider.id)
+                    promoted = true
+                }
+                onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, 100))
+                return PlaylistSyncResult(count)
+            } finally {
+                if (!promoted) withContext(NonCancellable) { dao.discardStagedCatalog(stagingId) }
+            }
+        }
         require(provider.providerType.equals("xtream", true)) { "Xtream provider required" }
         require((externalCatalog && provider.baseUrl == ExternalXtreamCatalogTransport.ORIGIN &&
             provider.username.isEmpty() && provider.password.isEmpty()) ||

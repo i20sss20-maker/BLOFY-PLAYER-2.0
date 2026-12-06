@@ -27,6 +27,7 @@ object ContentUrlResolver {
     /** Single source of truth used by both Live preview and full-screen playback. */
     fun liveRoute(provider: ProviderEntity, profile: ProviderProfile, stream: StreamEntity): LiveRoute {
         recentRoutes[provider.id] = RouteContext(provider, profile)
+        if (m3uProvider(provider)) return LiveRoute(requireM3uUrl(stream.directSource), null)
         if (nativeExternal(provider)) {
             val routes = nativeLiveRoutes(provider.id, stream.remoteId, profile.liveFormat.extension)
             return LiveRoute(routes.first(), routes.getOrNull(1), routes.drop(1))
@@ -39,6 +40,7 @@ object ContentUrlResolver {
 
     /** Ordered routes for one item. Preserve signed paths/queries; never invent a CDN path. */
     fun recoveryUrls(provider: ProviderEntity, profile: ProviderProfile, stream: StreamEntity): List<String> {
+        if (m3uProvider(provider)) return listOfNotNull(stream.directSource.safeContextFreeFallback())
         if (nativeExternal(provider)) return nativeStreamRoutes(provider.id, profile.liveFormat.extension, stream)
         if (codeEdition(provider)) return listOfNotNull(when (stream.kind) {
             "live" -> codeMedia("live",stream.remoteId,"ts")
@@ -59,7 +61,8 @@ object ContentUrlResolver {
     }
 
     fun recoveryUrls(provider: ProviderEntity, episode: EpisodeEntity): List<String> =
-        if (nativeExternal(provider)) listOf(NativeExternalMediaTransport.route(provider.id,"series",episode.remoteId,episode.extension))
+        if (m3uProvider(provider)) listOfNotNull(episode.directSource.safeContextFreeFallback())
+        else if (nativeExternal(provider)) listOf(NativeExternalMediaTransport.route(provider.id,"series",episode.remoteId,episode.extension))
         else if (codeEdition(provider)) listOf(codeMedia("series",episode.remoteId,episode.extension))
         else listOfNotNull(
         primaryDirectSource(provider.baseUrl, episode.directSource),
@@ -68,6 +71,8 @@ object ContentUrlResolver {
     ).distinct()
 
     fun recoveryUrls(stream: StreamEntity): List<String> {
+        if (recentRoutes[stream.providerId]?.provider?.let(::m3uProvider) == true)
+            return listOfNotNull(stream.directSource.safeContextFreeFallback())
         if (BuildConfig.CODE_ONLY_LOGIN && NativeExternalMediaTransport.isExternal(stream.providerId))
             return nativeStreamRoutes(stream.providerId, recentRoutes[stream.providerId]?.liveProfile?.liveFormat?.extension ?: "ts", stream)
         if (BuildConfig.CODE_ONLY_LOGIN) return listOf(codeMedia(
@@ -79,6 +84,8 @@ object ContentUrlResolver {
     }
 
     fun recoveryUrls(episode: EpisodeEntity): List<String> {
+        if (recentRoutes[episode.providerId]?.provider?.let(::m3uProvider) == true)
+            return listOfNotNull(episode.directSource.safeContextFreeFallback())
         if (BuildConfig.CODE_ONLY_LOGIN && NativeExternalMediaTransport.isExternal(episode.providerId))
             return listOf(NativeExternalMediaTransport.route(episode.providerId,"series",episode.remoteId,episode.extension))
         if (BuildConfig.CODE_ONLY_LOGIN) return listOf(codeMedia("series",episode.remoteId,episode.extension))
@@ -91,6 +98,7 @@ object ContentUrlResolver {
 
     fun movie(provider: ProviderEntity, stream: StreamEntity): String {
         recentRoutes[provider.id] = RouteContext(provider, recentRoutes[provider.id]?.liveProfile)
+        if (m3uProvider(provider)) return requireM3uUrl(stream.directSource)
         if (nativeExternal(provider)) return NativeExternalMediaTransport.route(provider.id,"movie",stream.remoteId,stream.extension?:"mp4")
         if (codeEdition(provider)) return codeMedia("movie",stream.remoteId,stream.extension?:"mp4")
         return primaryDirectSource(provider.baseUrl, stream.directSource) ?: canonicalMovie(provider, stream)
@@ -98,6 +106,7 @@ object ContentUrlResolver {
 
     fun episode(provider: ProviderEntity, episode: EpisodeEntity): String {
         recentRoutes[provider.id] = RouteContext(provider, recentRoutes[provider.id]?.liveProfile)
+        if (m3uProvider(provider)) return requireM3uUrl(episode.directSource)
         if (nativeExternal(provider)) return NativeExternalMediaTransport.route(provider.id,"series",episode.remoteId,episode.extension)
         if (codeEdition(provider)) return codeMedia("series",episode.remoteId,episode.extension)
         return primaryDirectSource(provider.baseUrl, episode.directSource) ?: canonicalEpisode(provider, episode)
@@ -251,6 +260,11 @@ object ContentUrlResolver {
             episode.remoteId,
             episode.extension
         )
+
+    private fun m3uProvider(provider: ProviderEntity) = provider.providerType.equals("m3u", true)
+
+    private fun requireM3uUrl(value: String?): String =
+        requireNotNull(value.safeContextFreeFallback()) { "Invalid M3U media URL" }
 
     private fun primaryDirectSource(providerBaseUrl: String, directSource: String?): String? {
         val value = directSource.validHttpUrl() ?: return null
