@@ -12,6 +12,23 @@ object RatingDisplay {
     fun catalog(rating: Any?, fiveBased: Any?): String? =
         (score(rating) ?: score(fiveBased, 5.0))?.let { String.format(Locale.US, "%.1f", it) }
 
-    fun badge(raw: Any?): String? =
-        score(raw)?.let { String.format(Locale.US, "★ %.1f/10", it) }
+    fun origin(raw: Any?): String? = when (raw?.toString()?.trim()?.lowercase(Locale.ROOT)) {
+        "imdb" -> "imdb"
+        "tmdb" -> "tmdb"
+        "provider" -> "provider"
+        else -> null
+    }
+
+    fun sourceLabel(source: String?): String = when (origin(source)) {
+        "imdb" -> "IMDb"
+        "tmdb" -> "TMDB"
+        else -> "★"
+    }
+
+    fun badge(raw: Any?, source: String? = null): String? =
+        score(raw)?.let { String.format(Locale.US, "%s %.1f/10", sourceLabel(source), it) }
+
+    // Explicit provenance is valid only alongside a usable score from the same response.
+    fun catalogOrigin(raw: Any?, rating: Any?, fiveBased: Any?): String? =
+        origin(raw)?.takeIf { catalog(rating, fiveBased) != null }
 }

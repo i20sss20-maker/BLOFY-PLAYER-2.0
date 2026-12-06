@@ -212,6 +212,21 @@ interface BlofyDao {
     @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId AND rowid > :afterRowId ORDER BY rowid LIMIT :limit")
     suspend fun catalogPageAfterInCategory(providerId: String, kind: String, categoryId: String, afterRowId: Long, limit: Int): List<StreamEntity>
 
+    /** Highest rated visible items across the selected provider, not just recent entries.
+     * The result is bounded; no catalog list is materialized in the application.
+     */
+    @Query("""
+        SELECT s.* FROM streams s
+        WHERE s.providerId = :providerId AND s.kind = :kind AND s.locked = 0
+          AND s.rating IS NOT NULL
+          AND REPLACE(TRIM(s.rating), ',', '.') NOT GLOB '*[^0-9.]*'
+          AND CAST(REPLACE(s.rating, ',', '.') AS REAL) BETWEEN 6.0 AND 10.0
+          AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.providerId = s.providerId
+              AND c.kind = s.kind AND c.remoteId = s.categoryId AND c.hidden = 1)
+        ORDER BY CAST(REPLACE(s.rating, ',', '.') AS REAL) DESC, s.rowid ASC LIMIT :limit
+    """)
+    suspend fun highestRated(providerId: String, kind: String, limit: Int): List<StreamEntity>
+
     /** Optional user-selected sort, bounded to a single 64-poster page. */
     @RawQuery
     suspend fun catalogSortedPage(query: SupportSQLiteQuery): List<StreamEntity>

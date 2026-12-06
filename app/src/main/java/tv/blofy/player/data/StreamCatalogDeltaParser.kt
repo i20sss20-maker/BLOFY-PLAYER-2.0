@@ -64,7 +64,10 @@ internal object StreamCatalogDeltaParser {
             genre = data.text("genre") ?: old?.genre,
             releaseDate = data.text("releaseDate") ?: old?.releaseDate,
             year = data.text("year") ?: old?.year,
-            rating = data.text("rating") ?: old?.rating,
+            rating = if (data.containsKey("rating") || data.containsKey("effective_rating") || data.containsKey("rating_5based"))
+                tv.blofy.player.data.metadata.RatingDisplay.catalog(data["effective_rating"] ?: data["rating"], data["rating_5based"]) else old?.rating,
+            ratingOrigin = if (data.containsKey("rating") || data.containsKey("effective_rating") || data.containsKey("rating_5based"))
+                tv.blofy.player.data.metadata.RatingDisplay.catalogOrigin(data["rating_origin"], data["effective_rating"] ?: data["rating"], data["rating_5based"]) else old?.ratingOrigin,
             duration = data.text("episode_run_time") ?: old?.duration,
             backdrop = backdrop,
             archiveEnabled = data.text("tv_archive")?.let { it == "1" || it == "true" }

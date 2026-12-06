@@ -237,7 +237,12 @@ class PosterStreamAdapter(
         holder.title.text = presentation.title
         holder.itemView.contentDescription = presentation.title
         bindGenreLine(holder, item, presentation.badges)
-        holder.rating.text = tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating).orEmpty()
+        holder.rating.text = tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin).orEmpty()
+        holder.rating.setTextColor(when (item.ratingOrigin) {
+            "imdb" -> 0xFFF5C518.toInt()
+            "tmdb" -> 0xFF90CEA1.toInt()
+            else -> Color.WHITE
+        })
         holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
         renderFocus(holder, holder.itemView.hasFocus())
         holder.artworkCandidates = artworkCandidates(item)
