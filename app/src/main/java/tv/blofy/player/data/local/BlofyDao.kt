@@ -553,6 +553,26 @@ interface BlofyDao {
         rebuildSearchIndex(providerId, kind, streams)
     }
 
+    /** Publish a fully downloaded M3U snapshot atomically without touching account identity. */
+    @Transaction
+    suspend fun promoteM3uImport(stagingId: String, targetId: String) {
+        check(stagingId != targetId && streamCountForProvider(stagingId) > 0)
+        val flags = listOf("live", "movie", "series").flatMap { persistedStreamFlags(targetId, it) }
+        inheritStagedCategoryFlags(stagingId, targetId)
+        clearProviderCategories(targetId)
+        clearProviderStreams(targetId)
+        clearProviderEpisodes(targetId)
+        clearSearchIndex(targetId)
+        promoteStagedCategoriesInPlace(stagingId, targetId)
+        promoteStagedStreamsInPlace(stagingId, targetId)
+        for (saved in flags) {
+            if (saved.favorite) setFavoriteByIdentity(targetId, saved.kind, saved.remoteId, true)
+            if (saved.locked) setLockedByIdentity(targetId, saved.kind, saved.remoteId, true)
+        }
+        promoteStagedSearchIndexInPlace(stagingId, targetId)
+        deleteProvider(stagingId)
+    }
+
     @Transaction
     suspend fun replaceM3uCatalog(
         providerId: String,

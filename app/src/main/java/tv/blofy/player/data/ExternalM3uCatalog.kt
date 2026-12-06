@@ -1,9 +1,13 @@
 package tv.blofy.player.data
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.BufferedSource
 import tv.blofy.player.core.url.PlaylistUrlPolicy
 import tv.blofy.player.data.local.CategoryEntity
 import tv.blofy.player.data.local.ProviderEntity
@@ -13,13 +17,16 @@ import java.util.concurrent.TimeUnit
 
 /** Device-local M3U import. No BLOFY bearer, URL rewrite or portal call. */
 internal object ExternalM3uCatalog {
-    private const val MAX_BYTES = 16 * 1024 * 1024L
-    private const val MAX_ITEMS = 100_000
+    private const val MAX_BYTES = 512 * 1024 * 1024L
+    private const val MAX_ITEMS = 1_000_000
+    private const val MAX_CATEGORIES = 20_000
+    private const val MAX_LINE_BYTES = 8192L
+    private const val BATCH_SIZE = 256
     private val attribute = Regex("""([\w-]+)="([^"]*)"""")
     private val client = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(120, TimeUnit.SECONDS).build()
+        .callTimeout(15, TimeUnit.MINUTES).build()
 
     data class Catalog(val categories: List<CategoryEntity>, val streams: List<StreamEntity>)
 
@@ -29,11 +36,17 @@ internal object ExternalM3uCatalog {
         return url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
     }
 
-    fun load(provider: ProviderEntity): Catalog {
+    suspend fun loadBatches(
+        provider: ProviderEntity,
+        stagingId: String,
+        onBatch: suspend (Catalog) -> Unit
+    ) {
+        val context = currentCoroutineContext()
         val raw = provider.password
         require(origin(raw) == provider.baseUrl) { "Playlist source changed" }
         var current = requireNotNull(raw.toHttpUrlOrNull())
         repeat(5) {
+            context.ensureActive()
             client.newCall(Request.Builder().url(current)
                 .header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*")
                 .header("User-Agent", "VLC/3.0.16 LibVLC/3.0.16").build())
@@ -46,9 +59,9 @@ internal object ExternalM3uCatalog {
                         check(response.isSuccessful) { "Playlist HTTP ${response.code}" }
                         val body = checkNotNull(response.body) { "Empty playlist" }
                         check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
-                        val source = body.source()
-                        check(!source.request(MAX_BYTES + 1)) { "Playlist too large" }
-                        return parse(provider.id, current.toString(), source.readUtf8())
+                        val reader = BoundedLines(body.source())
+                        parseBatches(stagingId, current.toString(), reader::next, onBatch)
+                        return
                     }
                 }
         }
@@ -60,18 +73,61 @@ internal object ExternalM3uCatalog {
             from.host == to.host && (!from.isHttps || to.isHttps) &&
             (from.port == to.port || (!from.isHttps && to.isHttps && from.port == 80 && to.port == 443))
 
-    fun parse(providerId: String, base: String, text: String): Catalog {
-        require(text.length.toLong() <= MAX_BYTES) { "Playlist too large" }
-        val root = requireNotNull(base.toHttpUrlOrNull())
-        val lines = text.removePrefix("\uFEFF").lineSequence().dropWhile { it.isBlank() }.iterator()
-        require(lines.hasNext() && lines.next().trim().let { it.equals("#EXTM3U", true) ||
-            it.startsWith("#EXTM3U ", true) || it.startsWith("#EXTM3U\t", true) }) { "Invalid M3U catalog" }
+    // In-memory convenience for small fixtures; production imports use loadBatches.
+    fun parse(providerId: String, base: String, text: String): Catalog = runBlocking {
+        val lines = text.lineSequence().iterator()
         val categories = linkedMapOf<String, CategoryEntity>()
         val streams = linkedMapOf<String, StreamEntity>()
+        parseBatches(providerId, base, { if (lines.hasNext()) lines.next() else null }) { batch ->
+            batch.categories.forEach { categories[it.key] = it }
+            batch.streams.forEach { streams[it.key] = it }
+        }
+        Catalog(categories.values.toList(), streams.values.toList())
+    }
+
+    private class BoundedLines(private val source: BufferedSource) {
+        private var consumed = 0L
+        fun next(): String? {
+            val newline = source.indexOf(10.toByte(), 0L, MAX_LINE_BYTES + 2)
+            val size = if (newline >= 0) newline + 1 else {
+                check(!source.request(MAX_LINE_BYTES + 1)) { "Playlist line too long" }
+                source.buffer.size
+            }
+            if (size == 0L) return null
+            check(size <= MAX_LINE_BYTES + 2) { "Playlist line too long" }
+            consumed += size
+            check(consumed <= MAX_BYTES) { "Playlist too large" }
+            return source.readUtf8Line()
+        }
+    }
+
+    internal suspend fun parseBatches(
+        providerId: String, base: String, nextLine: () -> String?, onBatch: suspend (Catalog) -> Unit
+    ) {
+        val context = currentCoroutineContext()
+        val root = requireNotNull(base.toHttpUrlOrNull())
+        var header: String?
+        do {
+            context.ensureActive()
+            header = nextLine()?.removePrefix("\uFEFF")?.trim()
+        } while (header != null && header.isBlank())
+        require(header != null && (header.equals("#EXTM3U", true) ||
+            header.startsWith("#EXTM3U ", true) || header.startsWith("#EXTM3U\t", true))) { "Invalid M3U catalog" }
+        val categories = linkedMapOf<String, CategoryEntity>()
+        val newCategories = mutableListOf<CategoryEntity>()
+        val streams = linkedMapOf<String, StreamEntity>()
+        var processed = 0
+        suspend fun flush() {
+            if (streams.isEmpty() && newCategories.isEmpty()) return
+            onBatch(Catalog(newCategories.toList(), streams.values.toList()))
+            streams.clear()
+            newCategories.clear()
+        }
         var name: String? = null
         var attrs = emptyMap<String, String>()
-        for (raw in lines) {
-            val line = raw.trim()
+        while (true) {
+            context.ensureActive()
+            val line = nextLine()?.trim() ?: break
             if (line.startsWith("#EXT-X-", true)) error("HLS manifest is not a catalog")
             if (line.length > 8192) { name = null; continue }
             if (line.startsWith("#EXTINF:", true)) {
@@ -102,20 +158,26 @@ internal object ExternalM3uCatalog {
             val group = attrs["group-title"].orEmpty().trim().take(120).ifBlank { if (kind == "live") "Live" else "VOD" }
             val categoryId = digest("$kind|$group")
             val categoryKey = "$providerId:$kind:$categoryId"
-            categories.getOrPut(categoryKey) { CategoryEntity(categoryKey, providerId, categoryId, kind, group, categories.size) }
+            categories.getOrPut(categoryKey) {
+                check(categories.size < MAX_CATEGORIES) { "Playlist category limit" }
+                CategoryEntity(categoryKey, providerId, categoryId, kind, group, categories.size).also(newCategories::add)
+            }
             val id = digest(media)
             val key = "$providerId:$kind:$id"
+            check(++processed <= MAX_ITEMS) { "Playlist entry limit" }
             if (key in streams) continue
-            check(streams.size < MAX_ITEMS) { "Playlist entry limit" }
             val logo = attrs["tvg-logo"]?.let(root::resolve)?.toString()?.takeIf { PlaylistUrlPolicy.isValid(it) }
             streams[key] = StreamEntity(key = key, providerId = providerId, remoteId = id,
                 categoryId = categoryId, kind = kind, name = title, icon = logo, extension = ext,
                 directSource = media, epgChannelId = attrs["tvg-id"]?.take(160),
                 rating = if (kind == "movie") tv.blofy.player.data.metadata.RatingDisplay.catalog(
-                    attrs["rating"], attrs["rating_5based"]) else null)
+                    attrs["rating"], attrs["rating_5based"]) else null,
+                ratingOrigin = if (kind == "movie") tv.blofy.player.data.metadata.RatingDisplay.catalogOrigin(
+                    attrs["rating-origin"] ?: attrs["rating_origin"], attrs["rating"], attrs["rating_5based"]) else null)
+            if (streams.size >= BATCH_SIZE) flush()
         }
-        check(streams.isNotEmpty()) { "No playable playlist entries" }
-        return Catalog(categories.values.toList(), streams.values.toList())
+        check(processed > 0) { "No playable playlist entries" }
+        flush()
     }
 
     private fun digest(value: String): String =

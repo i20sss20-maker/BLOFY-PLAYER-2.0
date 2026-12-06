@@ -4,6 +4,9 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.google.gson.stream.JsonReader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import tv.blofy.player.core.text.ArabicSearchNormalizer
@@ -43,13 +46,30 @@ class PlaylistManager(
     ): PlaylistSyncResult {
         if (provider.providerType.equals("m3u", true)) {
             onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1))
-            val catalog = ExternalM3uCatalog.load(provider)
-            currentCoroutineContext().ensureActive()
-            val flags = PreviousStreamFlags(dao.persistedStreamFlags(provider.id, "live") +
-                dao.persistedStreamFlags(provider.id, "movie"))
-            dao.replaceM3uCatalog(provider.id, catalog.categories, flags.applyTo(catalog.streams), emptyList())
-            onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, 100))
-            return PlaylistSyncResult(catalog.streams.size)
+            val stagingId = UUID.randomUUID().toString()
+            var promoted = false
+            try {
+                var processed = 0
+                ExternalM3uCatalog.loadBatches(provider, stagingId) { batch ->
+                    currentCoroutineContext().ensureActive()
+                    dao.upsertCategories(batch.categories)
+                    // Cross-batch duplicates must not create duplicate search entries.
+                    dao.applyChangedCatalogRows(batch.streams)
+                    processed += batch.streams.size
+                    onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, processedItems = processed))
+                }
+                val count = dao.streamCountForProvider(stagingId)
+                check(count > 0) { "Empty M3U catalog" }
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    dao.promoteM3uImport(stagingId, provider.id)
+                    promoted = true
+                }
+                onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U, 1, 1, 100))
+                return PlaylistSyncResult(count)
+            } finally {
+                if (!promoted) withContext(NonCancellable) { dao.discardStagedCatalog(stagingId) }
+            }
         }
         require(provider.providerType.equals("xtream", true)) { "Xtream provider required" }
         require((BuildConfig.CODE_ONLY_LOGIN && provider.baseUrl.trimEnd('/')==StreamCodeSession.HOST && provider.username.isEmpty() && provider.password.isEmpty()) ||
