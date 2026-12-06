@@ -1,5 +1,6 @@
 package tv.blofy.player.data
 
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,22 +32,40 @@ internal object ExternalM3uCatalog {
     fun load(provider: ProviderEntity): Catalog {
         val raw = provider.password
         require(origin(raw) == provider.baseUrl) { "Playlist source changed" }
-        client.newCall(Request.Builder().url(raw).header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*").build())
-            .execute().use { response ->
-                check(response.isSuccessful) { "Playlist request failed" }
-                val body = checkNotNull(response.body) { "Empty playlist" }
-                check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
-                val source = body.source()
-                check(!source.request(MAX_BYTES + 1)) { "Playlist too large" }
-                return parse(provider.id, raw, source.readUtf8())
-            }
+        var current = requireNotNull(raw.toHttpUrlOrNull())
+        repeat(5) {
+            client.newCall(Request.Builder().url(current)
+                .header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*")
+                .header("User-Agent", "VLC/3.0.16 LibVLC/3.0.16").build())
+                .execute().use { response ->
+                    if (response.code in setOf(301, 302, 303, 307, 308)) {
+                        val next = response.header("Location")?.let(current::resolve)
+                        check(next != null && permittedRedirect(current, next)) { "Playlist redirect not permitted" }
+                        current = next
+                    } else {
+                        check(response.isSuccessful) { "Playlist HTTP ${response.code}" }
+                        val body = checkNotNull(response.body) { "Empty playlist" }
+                        check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
+                        val source = body.source()
+                        check(!source.request(MAX_BYTES + 1)) { "Playlist too large" }
+                        return parse(provider.id, current.toString(), source.readUtf8())
+                    }
+                }
+        }
+        error("Too many playlist redirects")
     }
+
+    internal fun permittedRedirect(from: HttpUrl, to: HttpUrl): Boolean =
+        PlaylistUrlPolicy.isValid(to.toString()) && to.fragment == null &&
+            from.host == to.host && (!from.isHttps || to.isHttps) &&
+            (from.port == to.port || (!from.isHttps && to.isHttps && from.port == 80 && to.port == 443))
 
     fun parse(providerId: String, base: String, text: String): Catalog {
         require(text.length.toLong() <= MAX_BYTES) { "Playlist too large" }
         val root = requireNotNull(base.toHttpUrlOrNull())
-        val lines = text.removePrefix("\uFEFF").lineSequence().iterator()
-        require(lines.hasNext() && lines.next().trim().let { it == "#EXTM3U" || it.startsWith("#EXTM3U ") }) { "Invalid M3U catalog" }
+        val lines = text.removePrefix("\uFEFF").lineSequence().dropWhile { it.isBlank() }.iterator()
+        require(lines.hasNext() && lines.next().trim().let { it.equals("#EXTM3U", true) ||
+            it.startsWith("#EXTM3U ", true) || it.startsWith("#EXTM3U\t", true) }) { "Invalid M3U catalog" }
         val categories = linkedMapOf<String, CategoryEntity>()
         val streams = linkedMapOf<String, StreamEntity>()
         var name: String? = null
@@ -55,7 +74,7 @@ internal object ExternalM3uCatalog {
             val line = raw.trim()
             if (line.startsWith("#EXT-X-", true)) error("HLS manifest is not a catalog")
             if (line.length > 8192) { name = null; continue }
-            if (line.startsWith("#EXTINF:")) {
+            if (line.startsWith("#EXTINF:", true)) {
                 var quoted = false
                 val comma = line.indices.firstOrNull { index ->
                     if (line[index] == '"') quoted = !quoted
@@ -91,7 +110,9 @@ internal object ExternalM3uCatalog {
             val logo = attrs["tvg-logo"]?.let(root::resolve)?.toString()?.takeIf { PlaylistUrlPolicy.isValid(it) }
             streams[key] = StreamEntity(key = key, providerId = providerId, remoteId = id,
                 categoryId = categoryId, kind = kind, name = title, icon = logo, extension = ext,
-                directSource = media, epgChannelId = attrs["tvg-id"]?.take(160))
+                directSource = media, epgChannelId = attrs["tvg-id"]?.take(160),
+                rating = if (kind == "movie") tv.blofy.player.data.metadata.RatingDisplay.catalog(
+                    attrs["rating"], attrs["rating_5based"]) else null)
         }
         check(streams.isNotEmpty()) { "No playable playlist entries" }
         return Catalog(categories.values.toList(), streams.values.toList())

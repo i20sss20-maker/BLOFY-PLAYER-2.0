@@ -237,7 +237,7 @@ class PosterStreamAdapter(
         holder.title.text = presentation.title
         holder.itemView.contentDescription = presentation.title
         bindGenreLine(holder, item, presentation.badges)
-        holder.rating.text = item.rating?.takeIf(String::isNotBlank)?.let { "★ $it" }.orEmpty()
+        holder.rating.text = tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating).orEmpty()
         holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
         renderFocus(holder, holder.itemView.hasFocus())
         holder.artworkCandidates = artworkCandidates(item)

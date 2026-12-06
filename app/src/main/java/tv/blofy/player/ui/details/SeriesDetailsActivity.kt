@@ -148,8 +148,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     if (seasons > 0) add(resources.getQuantityString(R.plurals.details_seasons_count_plural, seasons, seasons))
                     if (allEpisodes.isNotEmpty()) add(resources.getQuantityString(R.plurals.details_episodes_count_plural, allEpisodes.size, allEpisodes.size))
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
-                    metadata?.rating?.let { add("★ %.1f/10".format(java.util.Locale.US, it)) }
-                        ?: stream.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
+                    (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating)
+                        ?: tv.blofy.player.data.metadata.RatingDisplay.badge(metadata?.rating))?.let(::add)
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }
