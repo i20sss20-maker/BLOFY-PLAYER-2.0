@@ -24,6 +24,8 @@ import kotlinx.coroutines.withContext
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
+import tv.blofy.player.core.identity.LocalM3uSession
+import tv.blofy.player.data.ExternalM3uCatalog
 import tv.blofy.player.core.identity.PortalPlaylistClient
 import tv.blofy.player.core.identity.BlofySubscriberClient
 import tv.blofy.player.core.url.PlaylistUrlPolicy
@@ -44,7 +46,7 @@ class PlaylistActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val m3u = BuildConfig.CODE_ONLY_LOGIN && intent.getBooleanExtra(EXTRA_M3U, false) &&
             intent.getBooleanExtra(EXTRA_DIRECT_FORM, false) && !intent.hasExtra(EXTRA_PROVIDER_ID) &&
-            tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)
+            LocalM3uSession.canSelect(this)
         if (BuildConfig.CODE_ONLY_LOGIN && !m3u) {
             startActivity(Intent(this, tv.blofy.player.ui.login.CodeOnlyLoginActivity::class.java))
             finish()
@@ -133,10 +135,10 @@ class PlaylistActivity : AppCompatActivity() {
                 val provider = withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao(); val existing = editingProviderId?.let { dao.provider(it) }
                     val type = if (m3u) "m3u" else "xtream"
-                    val normalizedBaseUrl = if (m3u) tv.blofy.player.data.ExternalM3uCatalog.origin(baseUrl) else baseUrl.trimEnd('/')
-                    val id = if (m3u) tv.blofy.player.core.identity.LocalM3uSession.idFor(baseUrl)
+                    val normalizedBaseUrl = if (m3u) ExternalM3uCatalog.origin(baseUrl) else baseUrl.trimEnd('/')
+                    val id = if (m3u) LocalM3uSession.idFor(baseUrl)
                         else existing?.id ?: UUID.nameUUIDFromBytes("$type|$normalizedBaseUrl|$user".toByteArray()).toString()
-                    if (m3u) check(tv.blofy.player.core.identity.LocalM3uSession.canSelect(applicationContext))
+                    if (m3u) check(LocalM3uSession.canSelect(applicationContext))
                     val next = ProviderEntity(id, playlistName, normalizedBaseUrl, if (m3u) "" else user, if (m3u) baseUrl else pass, type,
                         existing?.liveFormat ?: "ts", existing?.preferredTransport ?: "cronet", existing?.preferredEngine ?: "media3", existing?.allowCrossProtocolRedirects ?: true, true, System.currentTimeMillis())
                     val hasCatalog = dao.hasCatalog(id)
@@ -147,7 +149,7 @@ class PlaylistActivity : AppCompatActivity() {
                         // Do not perform a huge first import inside this form. Persist the provider and
                         // let CatalogLoadingActivity own progress, cancellation and section checkpoints.
                         CatalogSyncState.markPending(applicationContext, id)
-                        dao.saveAndActivateProvider(next)
+                        if (m3u) dao.upsertProvider(next.copy(enabled = false)) else dao.saveAndActivateProvider(next)
                     } else if (sourceChanged) {
                         // Existing healthy libraries keep the staged replacement path so a failed edit
                         // cannot destroy the last known-good catalog.
@@ -163,7 +165,7 @@ class PlaylistActivity : AppCompatActivity() {
                         } finally { if (!promoted) withContext(NonCancellable) { dao.discardStagedCatalog(staging.id) } }
                         CatalogSyncState.markReady(applicationContext, id)
                     } else {
-                        dao.saveAndActivateProvider(next)
+                        if (m3u) dao.upsertProvider(next.copy(enabled = dao.activeProviderId() == id)) else dao.saveAndActivateProvider(next)
                         CatalogSyncState.markReady(applicationContext, id)
                     }
                     val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim(); if (!m3u && endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }

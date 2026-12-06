@@ -466,7 +466,9 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 !CatalogSyncState.isReady(applicationContext, providerId) || !dao.hasStreamsForProvider(providerId)
             }
         }
-        val pendingSource = if (firstLoad) null else withContext(Dispatchers.IO) {
+        val localM3u = tv.blofy.player.core.identity.LocalM3uSession.matches(target)
+        if (localM3u) check(tv.blofy.player.core.identity.LocalM3uSession.canSelect(applicationContext))
+        val pendingSource = if (firstLoad || localM3u) null else withContext(Dispatchers.IO) {
             PortalPlaylistClient.pendingSource(applicationContext, dao, providerId)
         }
         val source = pendingSource ?: target
@@ -517,6 +519,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
             percent.text = "…"
             val commit: suspend () -> Unit = {
                 persistence.commit {
+                    if (localM3u) check(tv.blofy.player.core.identity.LocalM3uSession.canSelect(applicationContext))
                     if (firstLoad) {
                         dao.activateImportedProvider(target)
                     } else if (explicitSourceReplacement) {
