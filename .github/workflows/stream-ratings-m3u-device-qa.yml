@@ -1,0 +1,57 @@
+name: STREAM ratings and M3U device QA
+on:
+  push:
+    branches: [fix/stream-m3u-rating-display-20261206]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 34]
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      ANDROID_I_WANT_MY_TCG: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Set up SDK and isolated test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          sed -i 's/testBuildType = if (securityR8Enabled) "release" else "debug"/testBuildType = "streamCodeDemo"/' app/build.gradle.kts
+          grep -Fq 'testBuildType = "streamCodeDemo"' app/build.gradle.kts
+      - name: Run Android device checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          ram-size: 2048M
+          disk-size: 4096M
+          emulator-boot-timeout: 720
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: gradle --no-daemon --max-workers=2 -PBLOFY_ACTIVATION_BASE_URL=http://127.0.0.1:9 -PBLOFY_UPDATE_BASE_URL=http://127.0.0.1:9 -Pandroid.testInstrumentationRunnerArguments.class=tv.blofy.player.ui.StreamRatingsM3uDeviceTest connectedStreamCodeDemoAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stream-ratings-device-api-${{ matrix.api }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: warn
+          retention-days: 14

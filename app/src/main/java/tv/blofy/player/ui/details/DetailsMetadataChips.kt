@@ -42,7 +42,7 @@ internal object DetailsMetadataChips {
             .take(12)
             .forEach { value ->
                 row.addView(TextView(host.context).apply {
-                    text = value
+                    text = tv.blofy.player.ui.common.RatingBadgeStyle.render(value)
                     textSize = 12f
                     typeface = BlofyTvDesign.MediumTypeface
                     setTextColor(BlofyTvDesign.PurpleSoft)

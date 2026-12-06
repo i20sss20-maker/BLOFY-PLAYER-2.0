@@ -176,6 +176,7 @@ internal object ExternalM3uCatalog {
                     attrs["rating-origin"] ?: attrs["rating_origin"], attrs["rating"], attrs["rating_5based"]) else null)
             if (streams.size >= BATCH_SIZE) flush()
         }
+        check(name == null) { "Incomplete playlist entry" }
         check(processed > 0) { "No playable playlist entries" }
         flush()
     }
