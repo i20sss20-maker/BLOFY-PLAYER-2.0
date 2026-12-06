@@ -618,6 +618,16 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 // phase without exposing upstream URLs or account credentials.
                 val contentPhase = lastContentStage
                 val safeReason = when {
+                    contentPhase == PlaylistSyncStage.M3U -> getString(when (tv.blofy.player.data.CatalogRefreshFailureReason.code(error)) {
+                        "AUTH" -> R.string.m3u_error_auth
+                        "SOURCE_NOT_FOUND" -> R.string.m3u_error_not_found
+                        "TIMEOUT", "NETWORK", "DNS", "TLS" -> R.string.m3u_error_network
+                        "SERVER", "RATE_LIMIT" -> R.string.m3u_error_server
+                        "PLAYLIST_LIMIT" -> R.string.m3u_error_limit
+                        "PLAYLIST_REDIRECT" -> R.string.m3u_error_redirect
+                        "BAD_RESPONSE", "INCOMPLETE" -> R.string.m3u_error_invalid
+                        else -> R.string.catalog_section_failed
+                    })
                     contentPhase != null && error is IllegalStateException &&
                         error.message == getString(R.string.catalog_section_failed) ->
                         getString(R.string.catalog_section_failed)

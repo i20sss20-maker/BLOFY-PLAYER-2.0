@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Playlist access denied. Check the subscription and URL.</string>
+    <string name="m3u_error_not_found">Playlist link not found.</string>
+    <string name="m3u_error_network">Could not connect to the playlist server.</string>
+    <string name="m3u_error_server">Playlist server is busy or unavailable.</string>
+    <string name="m3u_error_limit">Playlist exceeds the supported import limits.</string>
+    <string name="m3u_error_redirect">The playlist redirects to an unapproved address.</string>
+    <string name="m3u_error_invalid">Invalid or incomplete M3U catalog. Use a playlist link, not an individual channel.</string>
+</resources>

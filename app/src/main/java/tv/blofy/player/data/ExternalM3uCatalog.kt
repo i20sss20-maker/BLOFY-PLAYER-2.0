@@ -56,7 +56,7 @@ internal object ExternalM3uCatalog {
                         check(next != null && permittedRedirect(current, next)) { "Playlist redirect not permitted" }
                         current = next
                     } else {
-                        check(response.isSuccessful) { "Playlist HTTP ${response.code}" }
+                        if (!response.isSuccessful) throw M3uHttpFailure(response.code)
                         val body = checkNotNull(response.body) { "Empty playlist" }
                         check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
                         val reader = BoundedLines(body.source())

@@ -12,6 +12,15 @@ import retrofit2.HttpException
 import retrofit2.Response
 
 class CatalogRefreshFailureReasonTest {
+    @Test fun m3uFailuresAreSafeAndSpecific() {
+        assertEquals("AUTH", CatalogRefreshFailureReason.code(M3uHttpFailure(403)))
+        assertEquals("SOURCE_NOT_FOUND", CatalogRefreshFailureReason.code(M3uHttpFailure(404)))
+        assertEquals("SERVER", CatalogRefreshFailureReason.code(M3uHttpFailure(503)))
+        assertEquals("PLAYLIST_LIMIT", CatalogRefreshFailureReason.code(IllegalStateException("Playlist too large")))
+        assertEquals("PLAYLIST_REDIRECT", CatalogRefreshFailureReason.code(IllegalStateException("Playlist redirect not permitted")))
+        assertEquals("BAD_RESPONSE", CatalogRefreshFailureReason.code(IllegalArgumentException("Invalid M3U catalog")))
+    }
+
     private fun http(code: Int) =
         HttpException(Response.error<Unit>(code, "not available".toResponseBody()))
 
