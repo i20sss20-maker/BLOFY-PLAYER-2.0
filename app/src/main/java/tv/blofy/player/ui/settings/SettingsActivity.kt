@@ -258,6 +258,23 @@ class SettingsActivity : AppCompatActivity() {
             ))
             .setNegativeButton(copy("إلغاء", "Cancel"), null)
             .setPositiveButton(copy("تسجيل الخروج", "Sign out")) { _, _ ->
+                if (tv.blofy.player.core.identity.LocalM3uSession.hint(applicationContext) != null) {
+                    lifecycleScope.launch {
+                        try {
+                            tv.blofy.player.core.identity.LocalM3uSession.signOut(applicationContext)
+                            StartupEntryState.clear(applicationContext)
+                            startActivity(Intent(this@SettingsActivity, CodeOnlyLoginActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            finish()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            android.widget.Toast.makeText(this@SettingsActivity,
+                                copy("تعذر تسجيل الخروج. حاول مجددًا.", "Could not sign out. Try again."),
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return@setPositiveButton
+                }
                 if (!StreamCodeSession.isClaimed(applicationContext) &&
                     NativeExternalCatalogSession.hasStaged(applicationContext)) {
                     lifecycleScope.launch {
@@ -600,6 +617,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showStreamSubscription() {
+        if (tv.blofy.player.core.identity.LocalM3uSession.hint(applicationContext) != null) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.stream_ui_subscription_title))
+                .setMessage(copy("قائمة M3U خارجية؛ الصلاحية يحددها مزود القائمة.", "External M3U playlist; validity is managed by its provider."))
+                .setPositiveButton(getString(R.string.stream_ui_ok), null).show()
+            return
+        }
         if (!StreamCodeSession.isClaimed(applicationContext) &&
             NativeExternalCatalogSession.hasStaged(applicationContext)) {
             lifecycleScope.launch {
@@ -762,6 +785,12 @@ class SettingsActivity : AppCompatActivity() {
                 "Finish the first playlist setup, then refresh content here."
             )
             updateSyncStatus()
+            return
+        }
+        if (BuildConfig.CODE_ONLY_LOGIN && tv.blofy.player.core.identity.LocalM3uSession.matches(active)) {
+            startActivity(Intent(this, tv.blofy.player.ui.login.CatalogLoadingActivity::class.java)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_PROVIDER_ID, active.id)
+                .putExtra(tv.blofy.player.ui.login.CatalogLoadingActivity.EXTRA_FORCE_REFRESH, true))
             return
         }
         if (BuildConfig.CODE_ONLY_LOGIN && NativeExternalMediaTransport.isExternal(active.id)) {

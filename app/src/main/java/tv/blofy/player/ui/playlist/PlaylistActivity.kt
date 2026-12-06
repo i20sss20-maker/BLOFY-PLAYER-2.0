@@ -42,7 +42,10 @@ import java.util.UUID
 class PlaylistActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.CODE_ONLY_LOGIN) {
+        val m3u = BuildConfig.CODE_ONLY_LOGIN && intent.getBooleanExtra(EXTRA_M3U, false) &&
+            intent.getBooleanExtra(EXTRA_DIRECT_FORM, false) && !intent.hasExtra(EXTRA_PROVIDER_ID) &&
+            tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)
+        if (BuildConfig.CODE_ONLY_LOGIN && !m3u) {
             startActivity(Intent(this, tv.blofy.player.ui.login.CodeOnlyLoginActivity::class.java))
             finish()
             return
@@ -59,11 +62,11 @@ class PlaylistActivity : AppCompatActivity() {
             setPadding(dp(if (phone) 22 else 54), dp(if (phone) 24 else 28), dp(if (phone) 22 else 54), dp(if (phone) 24 else 28))
             background = AppCompatResources.getDrawable(this@PlaylistActivity, R.drawable.blofy_home_background)
         }
-        root.addView(ImageView(this).apply { setImageResource(R.drawable.blofy_logo); scaleType = ImageView.ScaleType.CENTER_INSIDE }, LinearLayout.LayoutParams(dp(if (phone) 150 else 170), dp(if (phone) 72 else 76)))
+        root.addView(ImageView(this).apply { setImageResource(if (m3u) R.drawable.stream_logo else R.drawable.blofy_logo); scaleType = ImageView.ScaleType.CENTER_INSIDE }, LinearLayout.LayoutParams(dp(if (phone) 150 else 170), dp(if (phone) 72 else 76)))
         root.addView(TextView(this).apply {
             text = getString(if (editingProviderId == null) R.string.playlist_form_add_server else R.string.playlist_form_edit_server); textSize = if (phone) 25f else 30f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
-        root.addView(TextView(this).apply { text = "Xtream Codes"; textSize = if (phone) 13f else 15f; setTextColor(0xFFB8ABC7.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(16)) })
+        root.addView(TextView(this).apply { text = if (m3u) "M3U" else "Xtream Codes"; textSize = if (phone) 13f else 15f; setTextColor(0xFFB8ABC7.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(16)) })
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; layoutDirection = resources.configuration.layoutDirection
@@ -90,7 +93,7 @@ class PlaylistActivity : AppCompatActivity() {
             if (passwordField) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val name = field(getString(R.string.playlist_form_name_hint))
-        val url = field(getString(R.string.playlist_form_url_hint))
+        val url = field(if (m3u) getString(R.string.m3u_playlist_url) else getString(R.string.playlist_form_url_hint), m3u)
         val username = field(getString(R.string.playlist_form_username_hint))
         val password = field(getString(R.string.playlist_form_password_hint), true)
         listOf(name, url).forEach { panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(if (phone) 62 else 64)).apply { topMargin = dp(9) }) }
@@ -105,7 +108,7 @@ class PlaylistActivity : AppCompatActivity() {
                 else -> { transportNotice.setText(R.string.playlist_form_https_preferred); transportNotice.setTextColor(0xFFB78CFF.toInt()) }
             }
         }
-        listOf(username, password).forEach { panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(if (phone) 62 else 64)).apply { topMargin = dp(9) }) }
+        if (!m3u) listOf(username, password).forEach { panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(if (phone) 62 else 64)).apply { topMargin = dp(9) }) }
         val status = TextView(this).apply { setTextColor(0xFFB78CFF.toInt()); gravity = Gravity.START; setPadding(0, dp(12), 0, dp(2)) }
         panel.addView(status)
 
@@ -119,7 +122,7 @@ class PlaylistActivity : AppCompatActivity() {
             if (validation == PlaylistUrlPolicy.Result.INVALID) { status.setText(R.string.playlist_form_url_invalid); return }
             if (validation == PlaylistUrlPolicy.Result.USER_INFO_NOT_ALLOWED) { status.setText(R.string.playlist_form_userinfo_not_allowed); return }
             if (validation == PlaylistUrlPolicy.Result.UNSAFE_HOST) { status.setText(R.string.playlist_form_host_unsafe); return }
-            if (user.isBlank() || pass.isBlank()) { status.setText(R.string.playlist_form_credentials_required); return }
+            if (!m3u && (user.isBlank() || pass.isBlank())) { status.setText(R.string.playlist_form_credentials_required); return }
             if (validation == PlaylistUrlPolicy.Result.HTTP_CLEAR_TEXT && confirmedHttpUrl != baseUrl) {
                 AlertDialog.Builder(this@PlaylistActivity).setTitle(R.string.playlist_form_http_dialog_title).setMessage(R.string.playlist_form_http_dialog_message)
                     .setNegativeButton(R.string.playlist_form_back, null).setPositiveButton(R.string.playlist_form_continue) { _, _ -> confirmedHttpUrl = baseUrl; lifecycleScope.launch { persist(connectAfter) } }.show(); return
@@ -129,10 +132,12 @@ class PlaylistActivity : AppCompatActivity() {
             try {
                 val provider = withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao(); val existing = editingProviderId?.let { dao.provider(it) }
-                    val type = "xtream"
-                    val normalizedBaseUrl = baseUrl.trimEnd('/')
-                    val id = existing?.id ?: UUID.nameUUIDFromBytes("$type|$normalizedBaseUrl|$user".toByteArray()).toString()
-                    val next = ProviderEntity(id, playlistName, normalizedBaseUrl, user, pass, type,
+                    val type = if (m3u) "m3u" else "xtream"
+                    val normalizedBaseUrl = if (m3u) tv.blofy.player.data.ExternalM3uCatalog.origin(baseUrl) else baseUrl.trimEnd('/')
+                    val id = if (m3u) tv.blofy.player.core.identity.LocalM3uSession.idFor(baseUrl)
+                        else existing?.id ?: UUID.nameUUIDFromBytes("$type|$normalizedBaseUrl|$user".toByteArray()).toString()
+                    if (m3u) check(tv.blofy.player.core.identity.LocalM3uSession.canSelect(applicationContext))
+                    val next = ProviderEntity(id, playlistName, normalizedBaseUrl, if (m3u) "" else user, if (m3u) baseUrl else pass, type,
                         existing?.liveFormat ?: "ts", existing?.preferredTransport ?: "cronet", existing?.preferredEngine ?: "media3", existing?.allowCrossProtocolRedirects ?: true, true, System.currentTimeMillis())
                     val hasCatalog = dao.hasCatalog(id)
                     val cacheReady = hasCatalog && CatalogSyncState.isReady(applicationContext, id)
@@ -161,7 +166,7 @@ class PlaylistActivity : AppCompatActivity() {
                         dao.saveAndActivateProvider(next)
                         CatalogSyncState.markReady(applicationContext, id)
                     }
-                    val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim(); if (endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }
+                    val endpoint = BuildConfig.ACTIVATION_BASE_URL.trim(); if (!m3u && endpoint.isNotBlank()) runCatching { PortalPlaylistClient.pushProvider(applicationContext, endpoint, next) }
                     next
                 }
                 setResult(RESULT_OK); status.text = getString(if (connectAfter) R.string.playlist_form_saved_entering else R.string.playlist_form_saved)
@@ -192,9 +197,9 @@ class PlaylistActivity : AppCompatActivity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = resources.configuration.layoutDirection; gravity = Gravity.CENTER }
         val saveConnect = action(getString(R.string.playlist_form_save_connect), true, true); val saveOnly = action(getString(R.string.playlist_form_save), false, false)
         actions.addView(saveConnect, LinearLayout.LayoutParams(if (phone) 0 else dp(300), dp(if (phone) 62 else 66), if (phone) 1f else 0f).apply { marginStart = dp(8) })
-        actions.addView(saveOnly, LinearLayout.LayoutParams(if (phone) 0 else dp(220), dp(if (phone) 62 else 66), if (phone) 1f else 0f))
+        if (!m3u) actions.addView(saveOnly, LinearLayout.LayoutParams(if (phone) 0 else dp(220), dp(if (phone) 62 else 66), if (phone) 1f else 0f))
         panel.addView(actions, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (phone) 72 else 76)).apply { topMargin = dp(12) })
-        setContentView(root); name.requestFocus()
+        setContentView(if (m3u) android.widget.ScrollView(this).apply { isFillViewport = true; addView(root) } else root); name.requestFocus()
 
         if (editingProviderId != null) lifecycleScope.launch {
             saveConnect.isEnabled = false
@@ -229,5 +234,5 @@ class PlaylistActivity : AppCompatActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    companion object { const val EXTRA_PROVIDER_ID = "provider_id"; const val EXTRA_DIRECT_FORM = "direct_form" }
+    companion object { const val EXTRA_PROVIDER_ID = "provider_id"; const val EXTRA_DIRECT_FORM = "direct_form"; const val EXTRA_M3U = "local_m3u" }
 }

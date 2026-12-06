@@ -179,7 +179,11 @@ class CatalogLoadingActivity : AppCompatActivity() {
                         // STREAM always enters from the saved server catalogue immediately.
                         if (!BuildConfig.CODE_ONLY_LOGIN) awaitEntryReadyCache(providerId)
                         openHome(providerId)
-                    } else if (BuildConfig.CODE_ONLY_LOGIN && forceRefresh && hasCachedCatalog) {
+                    } else if (BuildConfig.CODE_ONLY_LOGIN && forceRefresh && hasCachedCatalog &&
+                        !withContext(Dispatchers.IO) {
+                            tv.blofy.player.core.identity.LocalM3uSession.matches(
+                                BlofyDatabase.get(applicationContext).dao().provider(providerId))
+                        }) {
                         // STREAM 56 refresh from Settings uses the same login
                         // loader UI, but NOT the obsolete 95% full-catalog Room
                         // replacement. Server-side delta pages commit quietly.
@@ -588,6 +592,16 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 // phase without exposing upstream URLs or account credentials.
                 val contentPhase = lastContentStage
                 val safeReason = when {
+                    contentPhase == PlaylistSyncStage.M3U -> getString(when (tv.blofy.player.data.CatalogRefreshFailureReason.code(error)) {
+                        "AUTH" -> R.string.m3u_error_auth
+                        "SOURCE_NOT_FOUND" -> R.string.m3u_error_not_found
+                        "TIMEOUT", "NETWORK", "DNS", "TLS" -> R.string.m3u_error_network
+                        "SERVER", "RATE_LIMIT" -> R.string.m3u_error_server
+                        "PLAYLIST_LIMIT" -> R.string.m3u_error_limit
+                        "PLAYLIST_REDIRECT" -> R.string.m3u_error_redirect
+                        "BAD_RESPONSE", "INCOMPLETE" -> R.string.m3u_error_invalid
+                        else -> R.string.catalog_section_failed
+                    })
                     contentPhase != null && error is IllegalStateException &&
                         error.message == getString(R.string.catalog_section_failed) ->
                         getString(R.string.catalog_section_failed)
@@ -678,7 +692,11 @@ class CatalogLoadingActivity : AppCompatActivity() {
     private suspend fun openHome(providerId: String) {
         progressPulseJob?.cancel()
         withContext(Dispatchers.IO) {
-            BlofyDatabase.get(applicationContext).dao().activateExistingProvider(providerId)
+            val dao = BlofyDatabase.get(applicationContext).dao()
+            val localM3u = tv.blofy.player.core.identity.LocalM3uSession.matches(dao.provider(providerId))
+            if (localM3u) check(tv.blofy.player.core.identity.LocalM3uSession.canSelect(applicationContext))
+            dao.activateExistingProvider(providerId)
+            if (localM3u) tv.blofy.player.core.identity.LocalM3uSession.rememberCommitted(applicationContext, providerId)
         }
         // The durable worker owns deep metadata/episode/artwork enrichment. It survives process
         // death and resumes from a disk checkpoint without blocking entry into Home.

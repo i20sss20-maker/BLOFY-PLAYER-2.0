@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">تعذر الوصول إلى القائمة. تحقق من الاشتراك والرابط.</string>
+    <string name="m3u_error_not_found">رابط القائمة غير موجود.</string>
+    <string name="m3u_error_network">تعذر الاتصال بسيرفر القائمة.</string>
+    <string name="m3u_error_server">سيرفر القائمة مشغول أو غير متاح.</string>
+    <string name="m3u_error_limit">القائمة تتجاوز حدود الاستيراد المدعومة.</string>
+    <string name="m3u_error_redirect">رابط القائمة يحوّل إلى عنوان غير مسموح.</string>
+    <string name="m3u_error_invalid">قائمة M3U غير صالحة أو غير مكتملة. استخدم رابط القائمة وليس قناة واحدة.</string>
+    <string name="m3u_sign_in">الدخول برابط M3U</string>
+    <string name="m3u_playlist_url">رابط قائمة M3U</string>
+</resources>

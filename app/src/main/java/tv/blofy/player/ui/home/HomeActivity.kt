@@ -161,7 +161,8 @@ class HomeActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (BuildConfig.CODE_ONLY_LOGIN && !StreamCodeSession.isClaimed(this) &&
-            !NativeExternalCatalogSession.hasStaged(this)) {
+            !NativeExternalCatalogSession.hasStaged(this) &&
+            tv.blofy.player.core.identity.LocalM3uSession.hint(this) == null) {
             startActivity(Intent(this, CodeOnlyLoginActivity::class.java))
             finish()
             return
@@ -211,7 +212,8 @@ class HomeActivity : AppCompatActivity() {
                 val provider = withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().providersStored().first().firstOrNull() }
                 if (provider == null || (BuildConfig.CODE_ONLY_LOGIN &&
                     !StreamCodeSession.isClaimed(this@HomeActivity) &&
-                    NativeExternalCatalogSession.activeId(applicationContext) != provider.id)) {
+                    NativeExternalCatalogSession.activeId(applicationContext) != provider.id &&
+                    tv.blofy.player.core.identity.LocalM3uSession.activeId(applicationContext) != provider.id)) {
                     returnToLogin()
                     return@launch
                 }

@@ -73,6 +73,10 @@ class SplashActivity : AppCompatActivity() {
                     kotlinx.coroutines.withTimeoutOrNull(1500L) {
                         tv.blofy.player.core.identity.NativeExternalCatalogSession.activeId(applicationContext)
                     } != null) HomeActivity::class.java
+                else if (tv.blofy.player.core.identity.LocalM3uSession.hint(this@SplashActivity) != null &&
+                    kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                        tv.blofy.player.core.identity.LocalM3uSession.activeId(applicationContext)
+                    } != null) HomeActivity::class.java
                 else CodeOnlyLoginActivity::class.java
             } else if (StartupEntryState.shouldOpenHome(this@SplashActivity)) {
                 HomeActivity::class.java

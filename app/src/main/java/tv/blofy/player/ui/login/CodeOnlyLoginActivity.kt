@@ -85,7 +85,16 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         buildPremiumScreen()
         if (StreamCodeSession.isClaimed(this)) restoreSession()
         else if (NativeExternalCatalogSession.hasStaged(this)) restoreNativeExternal()
-        else focusFirst()
+        else {
+            focusFirst()
+            if (tv.blofy.player.core.identity.LocalM3uSession.hint(this) != null) lifecycleScope.launch {
+                val id = tv.blofy.player.core.identity.LocalM3uSession.activeId(applicationContext)
+                if (id != null && !busy && !isFinishing && !isDestroyed) {
+                    startActivity(Intent(this@CodeOnlyLoginActivity, HomeActivity::class.java))
+                    finish()
+                }
+            }
+        }
     }
 
     private fun buildPremiumScreen() {
@@ -255,8 +264,33 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 50 else 46)).apply {
                 topMargin = dp(18)
             })
+        val m3uButton = Button(this).apply {
+            id = View.generateViewId()
+            text = getString(R.string.m3u_sign_in)
+            isAllCaps = false
+            textSize = if (isTv) 16f else 14f
+            typeface = BlofyTvDesign.preferredTypeface(this)
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            stateListAnimator = null
+            isFocusable = true
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy && tv.blofy.player.core.identity.LocalM3uSession.canSelect(this@CodeOnlyLoginActivity)) {
+                    startActivity(Intent(this@CodeOnlyLoginActivity, tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                        .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
+                        .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
+                }
+            }
+        }
+        panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
+        languageButton.nextFocusDownId = m3uButton.id
+        m3uButton.nextFocusUpId = languageButton.id
 
         codeInput.nextFocusDownId = submitButton.id
         submitButton.nextFocusUpId = codeInput.id
