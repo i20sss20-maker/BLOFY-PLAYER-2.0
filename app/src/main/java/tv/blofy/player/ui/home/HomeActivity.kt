@@ -627,13 +627,13 @@ class HomeActivity : AppCompatActivity() {
         }
         val bidi = android.text.BidiFormatter.getInstance(uiDirection == View.LAYOUT_DIRECTION_RTL)
         heroMeta?.apply {
-            text = buildList {
+            text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
                 item.year?.takeIf(String::isNotBlank)?.let(::add)
                 tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
                 item.genre?.substringBefore(',')?.trim()?.takeIf(String::isNotBlank)?.let(::add)
                 addAll(qualityBadges(item).filter { it != "NEW" }.take(3))
                 add(if (item.kind == "series") getString(R.string.home_series_type) else getString(R.string.home_movie_type))
-            }.joinToString("   •   ") { bidi.unicodeWrap(it) }
+            }.joinToString("   •   ") { bidi.unicodeWrap(it) })
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
         }
         heroSubtitle?.apply {
@@ -891,11 +891,11 @@ class HomeActivity : AppCompatActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(10))
             addView(TextView(this@HomeActivity).apply { text = ContentPresentation.of(item).title; textSize = 12.2f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); maxLines = 2; setTextColor(Color.WHITE); gravity = Gravity.START })
             addView(TextView(this@HomeActivity).apply {
-                text = buildList {
+                text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
                     item.year?.takeIf(String::isNotBlank)?.let(::add)
                     tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
                     episodeHint(item.name)?.let(::add)
-                }.joinToString("  •  ")
+                }.joinToString("  •  "))
                 textSize = 10.2f; maxLines = 1; setTextColor(0xFFD9C5EC.toInt()); gravity = Gravity.START
             })
         }

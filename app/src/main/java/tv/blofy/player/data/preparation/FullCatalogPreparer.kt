@@ -296,7 +296,7 @@ object FullCatalogPreparer {
             ProviderMetadataCache.write(app, provider.id, stream.key, metadata)
             ProviderMetadataCache.markDetailFetched(app, stream.key, provider.id)
             if (metadata != null) db.openHelper.writableDatabase.execSQL(
-                "UPDATE streams SET icon=COALESCE(?,icon),backdrop=COALESCE(?,backdrop),plot=COALESCE(?,plot),genre=COALESCE(?,genre),releaseDate=COALESCE(?,releaseDate),rating=COALESCE(?,rating),duration=COALESCE(?,duration) WHERE `key`=?",
+                "UPDATE streams SET icon=COALESCE(?,icon),backdrop=COALESCE(?,backdrop),plot=COALESCE(?,plot),genre=COALESCE(?,genre),releaseDate=COALESCE(?,releaseDate),rating=COALESCE(NULLIF(rating,''),?),duration=COALESCE(?,duration) WHERE `key`=?",
                 arrayOf(metadata.posterUrl, metadata.backdropUrl, metadata.overview,
                     metadata.genres.takeIf { it.isNotEmpty() }?.joinToString(", "), metadata.releaseDate,
                     metadata.rating?.toString(), metadata.runtimeMinutes?.toString(), stream.key)

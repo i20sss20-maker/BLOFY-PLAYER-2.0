@@ -37,6 +37,8 @@ class StreamRatingsM3uDeviceTest {
             assertEquals(0, dao.streamCountForProvider("stage"))
             assertEquals(3, dao.streamCountForProvider("account"))
             assertEquals(true, dao.stream(old.key)?.favorite)
+            assertEquals(1000L, dao.watchState(old.key)?.positionMs)
+            assertEquals(5000L, dao.watchState(old.key)?.durationMs)
             assertEquals("imdb", dao.stream(old.key)?.ratingOrigin)
             assertEquals(listOf("9.3", "8.7"), dao.highestRated("account", "movie", 100).map { it.rating })
         } finally { db.close() }

@@ -6,6 +6,23 @@ import tv.blofy.player.data.local.CategoryEntity
 import tv.blofy.player.data.local.StreamEntity
 
 class StreamCatalogDeltaParserTest {
+    @org.junit.Test fun ratingSourceIsClearedWhenNewScoreHasNoProvenance() {
+        val first = StreamCatalogDeltaParser.item("p", "movie", mapOf(
+            "stream_id" to 1, "name" to "Fixture", "rating" to "9.3", "rating_origin" to "imdb"
+        ))!!
+        org.junit.Assert.assertEquals("imdb", first.ratingOrigin)
+        val updated = StreamCatalogDeltaParser.item("p", "movie", mapOf(
+            "stream_id" to 1, "name" to "Fixture", "rating" to "8.7"
+        ), first)!!
+        org.junit.Assert.assertEquals("8.7", updated.rating)
+        org.junit.Assert.assertNull(updated.ratingOrigin)
+        val partial = StreamCatalogDeltaParser.item("p", "movie", mapOf(
+            "stream_id" to 1, "name" to "Fixture changed"
+        ), first)!!
+        org.junit.Assert.assertEquals("imdb", partial.ratingOrigin)
+        org.junit.Assert.assertEquals("9.3", partial.rating)
+    }
+
     private val providerId = "active-code-provider"
 
     @Test fun updatedMoviePreservesFavoriteAndLockedStateWithoutExposingSourceCredentials() {
