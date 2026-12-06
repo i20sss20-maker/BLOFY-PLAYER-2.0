@@ -19,6 +19,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47603490043")"
+          test "$(jq -r .head_sha <<<"$previous")" = 'c7529bc84499ac8bf3d3f274faa118c8ae5cd738'
+          test "$(jq -r .conclusion <<<"$previous")" = success
           for attempt in $(seq 1 100); do
             ready=1
             for run in 47602990952 47602991007; do
@@ -82,26 +85,6 @@ jobs:
           grep -Fxq 'config_gpl=0' build/ffmpeg-native/build-info.txt
           grep -Fxq 'config_nonfree=0' build/ffmpeg-native/build-info.txt
           grep -Fxq 'page_size_compatible=16384' build/ffmpeg-native/build-info.txt
-      - name: Re-run critical STREAM tests before signing
-        shell: bash
-        run: |
-          set -euo pipefail
-          gradle --no-daemon --max-workers=2 -PBLOFY_ACTIVATION_BASE_URL=http://127.0.0.1:9 -PBLOFY_UPDATE_BASE_URL=http://127.0.0.1:9 testStreamCodeOnlyUnitTest \
-            --tests 'tv.blofy.player.data.CatalogRefreshCommitPolicyTest' \
-            --tests 'tv.blofy.player.data.preparation.CatalogLoadPersistenceTest' \
-            --tests 'tv.blofy.player.ui.player.LiveChannelPanelPolicyTest' \
-            --tests 'tv.blofy.player.ui.player.LivePlayerMenuPolicyTest' \
-            --tests 'tv.blofy.player.core.remote.FocusCheckpointStoreTest' \
-            --tests 'tv.blofy.player.ui.library.DownloadTransferPolicyTest' \
-            --tests 'tv.blofy.player.data.CatalogAutoRefreshPolicyTest' \
-            --tests 'tv.blofy.player.data.CatalogRefreshCheckpointTest' \
-            --tests 'tv.blofy.player.data.CatalogRefreshProgressTest' \
-            --tests 'tv.blofy.player.data.CatalogSectionRetryTest' \
-             --tests 'tv.blofy.player.core.diagnostics.StreamCustomerTextTest' \
-             --tests 'tv.blofy.player.ui.settings.StreamCatalogRefreshRouteTest' \
-             --tests 'tv.blofy.player.ui.settings.StreamCatalogRefreshUiPolicyTest' \
-             --tests 'tv.blofy.player.data.StreamCatalogRetryPolicyTest' \
-             --tests 'tv.blofy.player.data.StreamCatalogRefreshCadenceTest'
       - name: Sign full BLOFY STREAM with original owner certificate
         shell: bash
         env:
@@ -162,40 +145,52 @@ jobs:
           mkdir -p build/encrypted-owner-qa
           cat > "$RUNNER_TEMP/recipient.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
-          MIIEOTCCAqGgAwIBAgIUC44R1XpLefPHVx+Az82JMOCDvEowDQYJKoZIhvcNAQEL
-          BQAwLDEqMCgGA1UEAwwhQkxPRlkgU1RSRUFNIFFBIGFydGlmYWN0IGRlbGl2ZXJ5
-          MB4XDTI2MTIwNjAzMjgyOFoXDTI3MDEwNTAzMjgyOFowLDEqMCgGA1UEAwwhQkxP
-          RlkgU1RSRUFNIFFBIGFydGlmYWN0IGRlbGl2ZXJ5MIIBojANBgkqhkiG9w0BAQEF
-          AAOCAY8AMIIBigKCAYEAp+3LxZEC78RZQzsa39dhH7y0eZi/TrvjT0+A688OfYtF
-          PtXMfLoXcSUpY34zBORQJJCg3suuj/foLdh1rBxy8Lo5jLMpGvL5+S51/iy5eJNQ
-          fuCmLf5VKs5LXhimXFcGJNhIe+lY6BK0P55S2tlQT/Hrsy4luBfEkRFCm48Vyiyk
-          gQAr8cmllBykTbqp4J5XrVbMMqeTDgvlZm//M+ywYcCYi0zS2hFHsmGmDJs/6Z4Y
-          9omymagprFXJqEN/UpAW8rWiqy//0cnplGDf/dWNDmdTt5W3BxBtl7V7ghjkgOnc
-          Z8SwVHtuC88Q0S7x7o1h28G4UzudWk+ZupaNRCY+03jMoMPD99z4t60uWMVLdV5D
-          oolahPOM76oRgKaS+y3Vg+uNeBUQ06Du4UZCm9XH2YHbq+Zcs7aofPIZCsVyBLD9
-          1objJLkzg9dI8M12D2GH9kx1rmsGM1XkJxaDh7eEA7UhxTSDVZNHWjzINC6vPwGP
-          XfwkFanasIT7pjxdUOTnAgMBAAGjUzBRMB0GA1UdDgQWBBRcreEpXtMjWALhYGQk
-          Ojxb5KN9pzAfBgNVHSMEGDAWgBRcreEpXtMjWALhYGQkOjxb5KN9pzAPBgNVHRMB
-          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQA+b993NWOg5b8ijIkaXO5g5lkC
-          B3rYZfPRU5ZPOmgMJGN0rzScdWETZSCa6nSEkVjtDpKb2jeA4g8/pPwXB6AjgDdv
-          jPE+aPz5A2BfciQLCQ1oxiycqdqTl6guJVvKbbRKNZ+GDSNkuHyyZsr5c6ADd7KR
-          QNbH1ch8zZwNU4pA+MFuAJMfcOvD1zfpd3uYUp18PyBIoTxy7laP8QE08lN+OTuL
-          sVN8ElJRnuGfvm9vh+9CRK6hIkO1k6FIEOiNhPDKuMwRnbMcgyijRYD7wZhBErHC
-          SHQR+Bw6aSflTdZ8LpEhuqsVT8ygiVZcP5vgIzIU/UXuCvpHAy+9LVUFBigI9Aa0
-          yoCFLkoIqcCMWHBRtxAwssGgVBcynsOdCZLP6oyHf4fhrigIJiLlUgx7tdla7rsz
-          z4cLRE2ZnaSC14ITzSmMuqXrmLEVN1fHS+3AF6EoqsClHQcbmt/VzwSHJn7RkeXc
-          TeJuLedFIPBd7jhs5eCI4uhPsdyBB13QgPRj/dE=
+          MIIEQTCCAqmgAwIBAgIUEkcNsIpiyC6sdG6pfC9WtyeiznowDQYJKoZIhvcNAQEL
+          BQAwMDEuMCwGA1UEAwwlQkxPRlkgU1RSRUFNIDU2MTIgcHJpdmF0ZSBRQSBkZWxp
+          dmVyeTAeFw0yNjEyMDYwNDUyMzNaFw0yNzAxMDUwNDUyMzNaMDAxLjAsBgNVBAMM
+          JUJMT0ZZIFNUUkVBTSA1NjEyIHByaXZhdGUgUUEgZGVsaXZlcnkwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQDH0bqWWdbMqaMTAd0PFg89qt8RHKyRUMWd
+          MDzkzqTofDq8MnGSNVVLj5DPWylgeUiFZeVMVGGdNvFFjHPg4DZP95GGlsfZJc6T
+          ROvenL/uRngpX33P4bp+/XmmWTP3tYfIUfRnF5PbySACx3gAsZpgYMHwvzmywrlT
+          PqwkG2JW31khZTw2ciPh8MHFyR6RDkFcwUhtOWG+sksAzsC70DtS8ok8VuzCxsqs
+          Uy9pH3AYRU9EN7xYSFDmUtn//pShj1niIvUSFZtRBPXbVgtGdTggW0jatA+mhzfo
+          Ogag4woV2RfCkHaLW9bOUkHJzfpIStpnbLePfpU09L2H77EdrXyDtlqhCuqk/Wwl
+          Y5C9ANBjIWDh8NbX82vUuOGUfLwm2dgYXLBIhpyzFTUXLAdJbHXDNmgC37d2dKrQ
+          zBDFJsZHJ8Hv538ZT2hXPpKWJSq3Fqam9NkYaJ7FplRRBxdRmOiqRk0CbYR6MtT9
+          tZH/c43PTfpMyx+rcucWhTnfDoTqdPUCAwEAAaNTMFEwHQYDVR0OBBYEFNCjoMDA
+          uy1acCacsqO+tmF290iFMB8GA1UdIwQYMBaAFNCjoMDAuy1acCacsqO+tmF290iF
+          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBADkvE4W3HN5pW8ZM
+          9oSL1DNGPYKfM8W5sunJjIbbjMt+0UfsDRCvWvxiaTukxchBjCxjUSRE8P7gIc2E
+          /PBapHUb+K5lkEJyY6zTZ9+J2k+ST/FMAmBM6XezjVlrenlVIa9wMH0U9fZ1w8rJ
+          CJ4YwY2kVtgQSk4AZd8z35EjdnL7Hv8n+5xdKMArhfiDTY9MMNtWLcTP+XWmJqUq
+          ZCS1vTyLfzYG02EFEl8dfOvbTGquiHpt4To5ur4jGo+6jyP0X43P2F4uOuVRjWIs
+          Fd1GzbsgHIbr9cW9jgjSrwi0wDIft3AiOa69RN9wF1gdRsQwCWmQMDNnCnXfW8MA
+          WqSG61gXPQDFeNeFIMC43rDj4m5QtXctVnrjPkc0gxFXxf/dXFeiUgj6Am+NfyLi
+          2d/kdTQoVkEWTSIlGHkSKmqUZncc1Y6mRPlkR8WpNFSm3AwoBmwPcL5mxjKK/08B
+          IZJ1sn7GY2pmZVUPUg2wfFYRhA7bRHSrQf+lzFeM7hG9BpRgsQ==
           -----END CERTIFICATE-----
           CERT
-          tar -czf "$RUNNER_TEMP/stream-owner-bundle.tar.gz" -C build owner-signed-qa ffmpeg-native/compliance
+          tar -czf "$RUNNER_TEMP/stream-owner-bundle.tar.gz" -C build owner-signed-qa
+          mkdir -p build/encrypted-owner-compliance
+          tar -czf "$RUNNER_TEMP/stream-owner-compliance.tar.gz" -C build ffmpeg-native/compliance
+          openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/stream-owner-compliance.tar.gz" -outform DER -out build/encrypted-owner-compliance/BLOFY-STREAM-56.0.12-compliance.cms -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          rm -f "$RUNNER_TEMP/stream-owner-compliance.tar.gz"
+          (cd build/encrypted-owner-compliance && sha256sum *.cms > SHA256SUMS)
           openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/stream-owner-bundle.tar.gz" -outform DER -out build/encrypted-owner-qa/BLOFY-STREAM-56.0.12-owner.cms -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           rm -f "$RUNNER_TEMP/stream-owner-bundle.tar.gz"
           (cd build/encrypted-owner-qa && sha256sum *.cms > SHA256SUMS)
       - name: Upload encrypted owner QA bundle only
         uses: actions/upload-artifact@v4
         with:
-          name: BLOFY-STREAM-56.0.12-ENCRYPTED-OWNER-QA
+          name: BLOFY-STREAM-56.0.12-PRIVATE-APK-TRANSFER
           path: build/encrypted-owner-qa/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload encrypted LGPL compliance materials separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-STREAM-56.0.12-PRIVATE-COMPLIANCE
+          path: build/encrypted-owner-compliance/
           if-no-files-found: error
           retention-days: 7
       - name: Remove temporary signing secrets
