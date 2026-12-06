@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-internal const val BLOFY_DATABASE_VERSION = 14
+internal const val BLOFY_DATABASE_VERSION = 15
 
 @Database(
     entities = [
@@ -259,6 +259,12 @@ abstract class BlofyDatabase : RoomDatabase() {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     // Add an identity index without rewriting saved rows or their rowids.
                     db.execSQL("CREATE INDEX IF NOT EXISTS `index_streams_providerId_kind_remoteId` ON `streams` (`providerId`, `kind`, `remoteId`)")
+                }
+            },
+            object : Migration(14, 15) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    // Add nullable provenance; never guess a source for existing scores.
+                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `ratingOrigin` TEXT")
                 }
             }
         )

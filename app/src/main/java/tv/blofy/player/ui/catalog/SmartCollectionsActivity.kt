@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,6 +29,8 @@ class SmartCollectionsActivity : AppCompatActivity() {
     private lateinit var titleView: TextView
     private lateinit var subtitleView: TextView
     private lateinit var countView: TextView
+    private var collectionJob: Job? = null
+    private var ratedKind = "movie"
     private val mode by lazy { intent.getStringExtra(EXTRA_MODE).orEmpty().ifBlank { MODE_TOP_RATED } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +76,23 @@ class SmartCollectionsActivity : AppCompatActivity() {
         header.addView(countView, LinearLayout.LayoutParams(-2, dp(38)))
         root.addView(header)
 
+        if (mode == MODE_TOP_RATED) {
+            val filters = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf("movie" to R.string.stream_top_movies, "series" to R.string.stream_top_series).forEach { (kind, label) ->
+                filters.addView(android.widget.Button(this).apply {
+                    text = getString(label)
+                    isAllCaps = false
+                    isFocusable = true
+                    setOnClickListener {
+                        ratedKind = kind
+                        titleView.text = getString(label)
+                        loadItems()
+                    }
+                }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            }
+            root.addView(filters)
+        }
+
         val grid = RecyclerView(this).apply {
             val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
             val columns = when {
@@ -97,17 +117,23 @@ class SmartCollectionsActivity : AppCompatActivity() {
         titleView.text = labels.first
         subtitleView.text = labels.second
 
-        lifecycleScope.launch {
+        if (mode == MODE_TOP_RATED) titleView.text = getString(R.string.stream_top_movies)
+        loadItems()
+    }
+
+    private fun loadItems() {
+        collectionJob?.cancel()
+        val requestedKind = ratedKind
+        collectionJob = lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val provider = withContext(Dispatchers.IO) { dao.providers().first().firstOrNull() } ?: run { finish(); return@launch }
+            val provider = withContext(Dispatchers.IO) { dao.providersStored().first().firstOrNull() } ?: run { finish(); return@launch }
             val items = withContext(Dispatchers.IO) {
-                val all = dao.latestHomeStreams(provider.id, 1600)
-                select(mode, all)
+                if (mode == MODE_TOP_RATED) dao.highestRated(provider.id, requestedKind, 100)
+                else select(mode, dao.latestHomeStreams(provider.id, 1600))
             }
             adapter.replace(items)
             countView.text = getString(R.string.smart_collection_count, items.size)
             ArtworkLoader.prefetch(this@SmartCollectionsActivity, items.take(24).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
-            grid.post { if (adapter.itemCount > 0) grid.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
         }
     }
 

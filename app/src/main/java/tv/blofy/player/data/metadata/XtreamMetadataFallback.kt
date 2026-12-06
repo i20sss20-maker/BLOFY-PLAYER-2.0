@@ -100,10 +100,11 @@ object XtreamMetadataFallback {
             splitValues(text(source, "writer", "writers")).take(3).forEach { add(ProviderMetadata.Credit(it, "الكاتب")) }
         }.distinctBy { it.name to it.job }
 
-        val rating = number(source["rating"])?.takeIf { it <= 10 }
-            ?: number(source["rating_5based"])?.takeIf { it <= 5 }?.times(2)
-            ?: number(source["vote_average"])?.takeIf { it <= 10 }
-            ?: number(stream.rating)?.takeIf { it <= 10 }
+        val rating = RatingDisplay.score(stream.rating)
+            ?: RatingDisplay.score(source["effective_rating"])
+            ?: RatingDisplay.score(source["rating"])
+            ?: RatingDisplay.score(source["rating_5based"], 5.0)
+            ?: RatingDisplay.score(source["vote_average"])
         val releaseDate = text(source, "releasedate", "release_date", "releaseDate", "first_air_date")
             .ifBlank { stream.releaseDate.orEmpty() }.ifBlank { null }
         val durationMinutes = durationMinutes(source, stream)

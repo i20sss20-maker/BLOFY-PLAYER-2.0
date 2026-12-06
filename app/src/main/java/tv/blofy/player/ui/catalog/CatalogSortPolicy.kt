@@ -27,7 +27,7 @@ internal object CatalogSortPolicy {
         require(mode != Mode.SOURCE) { "SOURCE uses the indexed keyset DAO query" }
         val order = when (mode) {
             Mode.NEWEST -> "COALESCE(s.addedAt, 0) DESC, s.rowid ASC"
-            Mode.RATING -> "CAST(COALESCE(NULLIF(s.rating, ''), '0') AS REAL) DESC, s.rowid ASC"
+            Mode.RATING -> "CASE WHEN REPLACE(TRIM(s.rating), ',', '.') NOT GLOB '*[^0-9.]*' AND CAST(REPLACE(s.rating, ',', '.') AS REAL) BETWEEN 0.01 AND 10.0 THEN CAST(REPLACE(s.rating, ',', '.') AS REAL) ELSE 0 END DESC, s.rowid ASC"
             Mode.YEAR -> "CAST(COALESCE(NULLIF(s.year, ''), SUBSTR(s.releaseDate,1,4), '0') AS INTEGER) DESC, s.rowid ASC"
             Mode.SOURCE -> error("Unreachable")
         }

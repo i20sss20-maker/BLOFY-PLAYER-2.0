@@ -140,8 +140,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     (metadata?.releaseDate?.take(4) ?: stream.year)?.takeIf(String::isNotBlank)?.let(::add)
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
                         ?: stream.duration?.takeIf(String::isNotBlank)?.let(::add)
-                    metadata?.rating?.let { add("★ %.1f/10".format(java.util.Locale.US, it)) }
-                        ?: stream.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
+                    (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating, stream.ratingOrigin)
+                        ?: tv.blofy.player.data.metadata.RatingDisplay.badge(metadata?.rating))?.let(::add)
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }

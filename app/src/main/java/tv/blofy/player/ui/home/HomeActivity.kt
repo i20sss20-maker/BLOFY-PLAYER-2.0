@@ -442,6 +442,8 @@ class HomeActivity : AppCompatActivity() {
         val watchStates: Map<String, WatchStateEntity>,
         val latest: List<StreamEntity>,
         val topRated: List<StreamEntity>,
+        val topMovies: List<StreamEntity> = emptyList(),
+        val topSeries: List<StreamEntity> = emptyList(),
         val topTen: List<StreamEntity>,
         val arabic: List<StreamEntity>,
         val ultraHd: List<StreamEntity>,
@@ -496,7 +498,9 @@ class HomeActivity : AppCompatActivity() {
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "comedy") else emptyList()
                 val dramaMovies = if (BuildConfig.CODE_ONLY_LOGIN)
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "drama") else emptyList()
-                val rated = (if (BuildConfig.CODE_ONLY_LOGIN) smartCandidates else all)
+                val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) dao.highestRated(provider.id, "movie", 12) else emptyList()
+                val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) dao.highestRated(provider.id, "series", 12) else emptyList()
+                val rated = (if (BuildConfig.CODE_ONLY_LOGIN) topMovies + topSeries else all)
                     .asSequence().filter { ratingValue(it.rating) > 0.0 }
                     .sortedByDescending { ratingValue(it.rating) }.take(24).toList()
                 val arabic = if (BuildConfig.CODE_ONLY_LOGIN) emptyList() else all.filter { hasArabic(it.name) || hasArabic(it.genre.orEmpty()) || it.genre.orEmpty().contains("arab", true) }.take(20)
@@ -524,6 +528,8 @@ class HomeActivity : AppCompatActivity() {
                     watchStates = history.watchStates,
                     latest = latest.take(22),
                     topRated = rated,
+                    topMovies = topMovies,
+                    topSeries = topSeries,
                     topTen = rated.take(10).ifEmpty { latest.take(10) },
                     arabic = arabic,
                     ultraHd = ultra,
@@ -634,7 +640,7 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun ratingValue(raw: String?): Double = raw?.replace(',', '.')?.toDoubleOrNull()?.let { if (it <= 5.0) it * 2.0 else it } ?: 0.0
+    private fun ratingValue(raw: String?): Double = tv.blofy.player.data.metadata.RatingDisplay.score(raw) ?: 0.0
     private fun hasArabic(value: String): Boolean = value.any { it in '\u0600'..'\u06FF' }
 
     private fun renderHero(item: StreamEntity) {
@@ -645,13 +651,13 @@ class HomeActivity : AppCompatActivity() {
         }
         val bidi = android.text.BidiFormatter.getInstance(uiDirection == View.LAYOUT_DIRECTION_RTL)
         heroMeta?.apply {
-            text = buildList {
+            text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
                 item.year?.takeIf(String::isNotBlank)?.let(::add)
-                item.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
+                tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
                 item.genre?.substringBefore(',')?.trim()?.takeIf(String::isNotBlank)?.let(::add)
                 addAll(qualityBadges(item).filter { it != "NEW" }.take(3))
                 add(if (item.kind == "series") getString(R.string.home_series_type) else getString(R.string.home_movie_type))
-            }.joinToString("   •   ") { bidi.unicodeWrap(it) }
+            }.joinToString("   •   ") { bidi.unicodeWrap(it) })
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
         }
         heroSubtitle?.apply {
@@ -743,8 +749,10 @@ class HomeActivity : AppCompatActivity() {
                 getString(R.string.stream_home_genre_hint), "drama", data.providerId, data.genreDrama)
             if (data.recentlyWatched.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_recent),
                 getString(R.string.stream_home_recent_hint), "recent", data.providerId, data.recentlyWatched)
-            if (data.topRated.isNotEmpty()) addShelf(feed, getString(R.string.home_top_rated),
-                getString(R.string.home_top_rated_subtitle), "top", data.providerId, data.topRated)
+            if (data.topMovies.isNotEmpty()) addShelf(feed, getString(R.string.stream_top_movies),
+                getString(R.string.home_top_rated_subtitle), "top_movies", data.providerId, data.topMovies)
+            if (data.topSeries.isNotEmpty()) addShelf(feed, getString(R.string.stream_top_series),
+                getString(R.string.home_top_rated_subtitle), "top_series", data.providerId, data.topSeries)
             if (data.ultraHd.isNotEmpty()) addShelf(feed, "4K • UHD",
                 getString(R.string.home_4k_subtitle), "4k", data.providerId, data.ultraHd)
         } else {
@@ -907,11 +915,11 @@ class HomeActivity : AppCompatActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(10))
             addView(TextView(this@HomeActivity).apply { text = ContentPresentation.of(item).title; textSize = 12.2f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); maxLines = 2; setTextColor(Color.WHITE); gravity = Gravity.START })
             addView(TextView(this@HomeActivity).apply {
-                text = buildList {
+                text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
                     item.year?.takeIf(String::isNotBlank)?.let(::add)
-                    item.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
+                    tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
                     episodeHint(item.name)?.let(::add)
-                }.joinToString("  •  ")
+                }.joinToString("  •  "))
                 textSize = 10.2f; maxLines = 1; setTextColor(0xFFD9C5EC.toInt()); gravity = Gravity.START
             })
         }
@@ -984,7 +992,7 @@ class HomeActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL or Gravity.START; layoutDirection = uiDirection; setPadding(dp(28), dp(18), dp(28), dp(18))
                 addView(TextView(this@HomeActivity).apply { text = if (BuildConfig.CODE_ONLY_LOGIN) getString(R.string.stream_ui_featured) else "BLOFY FEATURED"; textSize = 11.5f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); setTextColor(PURPLE_BRIGHT); gravity = Gravity.START })
                 addView(TextView(this@HomeActivity).apply { text = ContentPresentation.of(item).title; textSize = 27f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); setTextColor(Color.WHITE); gravity = Gravity.START; maxLines = 1 })
-                addView(TextView(this@HomeActivity).apply { text = buildList { item.year?.let(::add); item.rating?.let { add("★ $it") }; item.genre?.substringBefore(',')?.let(::add) }.joinToString("   •   "); textSize = 12.5f; setTextColor(TEXT_SECONDARY); gravity = Gravity.START })
+                addView(TextView(this@HomeActivity).apply { text = buildList { item.year?.let(::add); tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add); item.genre?.substringBefore(',')?.let(::add) }.joinToString("   •   "); textSize = 12.5f; setTextColor(TEXT_SECONDARY); gravity = Gravity.START })
                 addView(TextView(this@HomeActivity).apply { text = item.plot?.take(150) ?: getString(R.string.home_featured_fallback); textSize = 13f; setTextColor(TEXT_SECONDARY); gravity = Gravity.START; maxLines = 2; setPadding(0, dp(5), 0, 0) })
             }
             addView(copy, FrameLayout.LayoutParams(-1, -1))
