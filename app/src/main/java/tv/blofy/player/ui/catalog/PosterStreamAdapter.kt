@@ -51,7 +51,7 @@ class PosterStreamAdapter(
 
     private fun bindRating(holder: Holder, item: StreamEntity) {
         val central = universalRatings[item.key]?.takeIf { it.second > android.os.SystemClock.elapsedRealtime() }?.first
-        holder.rating.text = central ?: item.rating?.takeIf(String::isNotBlank)?.let { "★ $it" }.orEmpty()
+        holder.rating.text = central ?: tv.blofy.player.data.metadata.UniversalMetadataIdentity.sourceRating(item.rating)?.let { "★ $it" }.orEmpty()
         holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
     }
 
