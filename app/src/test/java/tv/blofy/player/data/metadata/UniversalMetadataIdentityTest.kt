@@ -1,0 +1,31 @@
+package tv.blofy.player.data.metadata
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class UniversalMetadataIdentityTest {
+    @Test fun knownQualityPrefixRemovedButPartNumberPreserved() {
+        assertEquals(UniversalMetadataIdentity.Identity("The Godfather",1972),
+            UniversalMetadataIdentity.build("4K-SC - The Godfather (1972)",null,null,null))
+        assertEquals(UniversalMetadataIdentity.Identity("The Godfather: Part II",1974),
+            UniversalMetadataIdentity.build("The Godfather: Part II (1974)",null,null,null))
+    }
+    @Test fun observedNfPrefixIsRemovedOnlyForLookup() {
+        assertEquals(UniversalMetadataIdentity.Identity("Higher Power",2018),
+            UniversalMetadataIdentity.build("NF - Higher Power",null,null,"2018-05-11"))
+        assertNull(UniversalMetadataIdentity.build("NF - Higher Power",null,null,null))
+        assertEquals(UniversalMetadataIdentity.Identity("NF Story",2018),
+            UniversalMetadataIdentity.build("NF Story (2018)",null,null,null))
+    }
+    @Test fun dateFallbackAndConflicts() {
+        assertEquals(1977, UniversalMetadataIdentity.build("Close Encounters of the Third Kind","0",null,"1977-11-16")?.year)
+        assertNull(UniversalMetadataIdentity.build("The Godfather (1972)","1974",null,null))
+        assertNull(UniversalMetadataIdentity.build("https://example.invalid/movie", "1977",null,null))
+    }
+    @Test fun sourceRatingOnlyDisplaysValidNonzeroValue() {
+        assertNull(UniversalMetadataIdentity.sourceRating("0"))
+        assertNull(UniversalMetadataIdentity.sourceRating("NaN"))
+        assertNull(UniversalMetadataIdentity.sourceRating("12"))
+        assertEquals("8.7",UniversalMetadataIdentity.sourceRating("8.689"))
+    }
+}
