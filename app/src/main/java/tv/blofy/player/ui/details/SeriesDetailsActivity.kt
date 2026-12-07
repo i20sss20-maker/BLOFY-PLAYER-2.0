@@ -33,7 +33,6 @@ import tv.blofy.player.data.local.ProviderEntity
 import tv.blofy.player.data.local.StreamEntity
 import tv.blofy.player.data.metadata.ProviderMetadataCache
 import tv.blofy.player.ui.catalog.RelatedSeriesPolicy
-import tv.blofy.player.core.identity.PortalPlaylistClient
 import tv.blofy.player.data.metadata.XtreamMetadataFallback
 import tv.blofy.player.ui.catalog.ArtworkLoader
 import tv.blofy.player.ui.common.BlofyTvDesign
@@ -42,6 +41,7 @@ import tv.blofy.player.ui.player.PlayerActivity
 import tv.blofy.player.ui.series.EpisodesActivity
 
 class SeriesDetailsActivity : ContentAccessActivity() {
+    private var mediaConnectionJob: Job? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var relatedSeriesJob: Job? = null
@@ -62,18 +62,13 @@ class SeriesDetailsActivity : ContentAccessActivity() {
 
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val provider = try {
-                PortalPlaylistClient.ensureSubscriberConnection(
-                    applicationContext,
-                    BuildConfig.ACTIVATION_BASE_URL,
-                    dao,
-                    providerId
-                )
-            } catch (_: Throwable) {
-                Toast.makeText(this@SeriesDetailsActivity, "تعذر تحديث اتصال مشترك BLOFY. أعد فتح القائمة.", Toast.LENGTH_LONG).show()
+            // The authorized local catalog is sufficient to render details immediately.
+            // Do not block the screen on portal migration or network availability.
+            val provider = withContext(Dispatchers.IO) { dao.provider(providerId) } ?: run {
+                Toast.makeText(this@SeriesDetailsActivity, "الاشتراك غير موجود في القائمة", Toast.LENGTH_LONG).show()
                 finish()
                 return@launch
-            } ?: run { finish(); return@launch }
+            }
             val stream = dao.stream(contentKey) ?: run { finish(); return@launch }
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.series(provider, stream)
@@ -251,14 +246,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             }
 
             val episodes = actionButton(getString(R.string.details_seasons_episodes), primary == null) {
-                startActivity(Intent(this@SeriesDetailsActivity, EpisodesActivity::class.java).apply {
-                    putExtra(EpisodesActivity.EXTRA_PROVIDER_ID, providerId)
-                    putExtra(EpisodesActivity.EXTRA_SERIES_ID, stream.remoteId)
-                    verifiedSeriesMetadata?.tmdbId?.let { putExtra(EpisodesActivity.EXTRA_TMDB_ID,it) }
-                    putExtra(EpisodesActivity.EXTRA_COUNTRIES,verifiedSeriesMetadata?.countries.orEmpty().take(2).joinToString(" / "))
-                    putExtra(EpisodesActivity.EXTRA_SERIES_NAME, stream.name)
-                    putExtra(EpisodesActivity.EXTRA_SERIES_ART, metadata?.backdropUrl ?: stream.backdrop ?: stream.icon)
-                })
+                openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
             }
             if (primary == null) primary = episodes
             actions.addView(episodes, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(8) })
@@ -280,14 +268,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     gravity=Gravity.START
                 }
                 libraryActions.addView(actionButton(getString(R.string.stream_download_episode)) {
-                    startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
-                        putExtra(EpisodesActivity.EXTRA_PROVIDER_ID,providerId)
-                        putExtra(EpisodesActivity.EXTRA_SERIES_ID,stream.remoteId)
-                        verifiedSeriesMetadata?.tmdbId?.let { putExtra(EpisodesActivity.EXTRA_TMDB_ID,it) }
-                        putExtra(EpisodesActivity.EXTRA_COUNTRIES,verifiedSeriesMetadata?.countries.orEmpty().take(2).joinToString(" / "))
-                        putExtra(EpisodesActivity.EXTRA_SERIES_NAME,stream.name)
-                        putExtra(EpisodesActivity.EXTRA_SERIES_ART,metadata?.backdropUrl ?: stream.backdrop ?: stream.icon)
-                    })
+                    openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
                 }, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginEnd=dp(9) })
                 panel.addView(libraryActions,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(10)})
             }
@@ -408,7 +389,30 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         }
     }
 
+    private fun openEpisodes(providerId: String,stream: StreamEntity,verified: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?,backdrop: String?) {
+        if(mediaConnectionJob?.isActive == true) return
+        mediaConnectionJob = lifecycleScope.launch {
+            DetailsConnection.resolve(this@SeriesDetailsActivity,providerId,true) ?: return@launch
+            startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
+                putExtra(EpisodesActivity.EXTRA_PROVIDER_ID,providerId)
+                putExtra(EpisodesActivity.EXTRA_SERIES_ID,stream.remoteId)
+                verified?.tmdbId?.let { putExtra(EpisodesActivity.EXTRA_TMDB_ID,it) }
+                putExtra(EpisodesActivity.EXTRA_COUNTRIES,verified?.countries.orEmpty().take(2).joinToString(" / "))
+                putExtra(EpisodesActivity.EXTRA_SERIES_NAME,stream.name)
+                putExtra(EpisodesActivity.EXTRA_SERIES_ART,verified?.backdropUrl ?: backdrop ?: stream.backdrop ?: stream.icon)
+            })
+        }
+    }
+
     private fun launchEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
+        if(mediaConnectionJob?.isActive == true) return
+        mediaConnectionJob = lifecycleScope.launch {
+            val connected = DetailsConnection.resolve(this@SeriesDetailsActivity,provider.id,true) ?: return@launch
+            launchConnectedEpisode(connected,episode,resume)
+        }
+    }
+
+    private fun launchConnectedEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, ContentUrlResolver.episode(provider, episode))
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, episode.key)
