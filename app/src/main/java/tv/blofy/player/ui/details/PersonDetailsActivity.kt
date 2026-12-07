@@ -30,6 +30,8 @@ class PersonDetailsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val personName = intent.getStringExtra(EXTRA_NAME).orEmpty()
         val suppliedProfile = intent.getStringExtra(EXTRA_PROFILE)
+        val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID,0)
+        val compact = resources.configuration.screenWidthDp < 600
         if (personName.isBlank()) { finish(); return }
         val uiDirection = resources.configuration.layoutDirection
 
@@ -37,7 +39,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = uiDirection
             gravity = Gravity.TOP
-            setPadding(dp(48), dp(36), dp(48), dp(32))
+            setPadding(dp(if(compact) 14 else 48),dp(if(compact) 14 else 36),dp(if(compact) 14 else 48),dp(28))
             background = AppCompatResources.getDrawable(this@PersonDetailsActivity, R.drawable.blofy_home_background)
         }
         root.addView(TextView(this).apply {
@@ -50,7 +52,7 @@ class PersonDetailsActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(-1, dp(30)))
 
         val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if(compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             layoutDirection = uiDirection
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(22), dp(22), dp(26), dp(22))
@@ -89,7 +91,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             })
             addView(TextView(this@PersonDetailsActivity).apply {
                 text = personName
-                textSize = 36f
+                textSize = if(compact) 25f else 36f
                 typeface = BlofyTvDesign.DisplayTypeface
                 setTextColor(Color.WHITE)
                 gravity = Gravity.END
@@ -105,9 +107,34 @@ class PersonDetailsActivity : AppCompatActivity() {
                 setLineSpacing(0f, 1.18f)
                 maxLines = 4
             })
-        }, LinearLayout.LayoutParams(0, dp(206), 1f))
+        }, if(compact) LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,dp(206),1f))
 
-        root.addView(panel, LinearLayout.LayoutParams(-1, dp(250)).apply { topMargin = dp(8) })
+        root.addView(panel, LinearLayout.LayoutParams(-1, if(compact) -2 else dp(250)).apply { topMargin = dp(8) })
+        val profileFacts = TextView(this).apply {
+            textSize = 14f
+            typeface = BlofyTvDesign.BodyTypeface
+            setTextColor(BlofyTvDesign.TextSecondary)
+            setLineSpacing(0f,1.24f)
+            setPadding(dp(16),dp(14),dp(16),dp(14))
+            background = BlofyTvDesign.glassSurface(dp(16).toFloat(),false)
+            visibility = android.view.View.GONE
+        }
+        root.addView(profileFacts,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
+        if(tmdbId>0) lifecycleScope.launch {
+            val detail = tv.blofy.player.data.metadata.UniversalMetadataClient.fetchPerson(tmdbId) ?: return@launch
+            if(isFinishing || isDestroyed) return@launch
+            detail.profileUrl?.let { ArtworkLoader.load(portrait,it) }
+            val ar=androidx.core.os.ConfigurationCompat.getLocales(resources.configuration).get(0)?.language=="ar"
+            val facts=buildList {
+                detail.birthday?.let { add((if(ar) "تاريخ الميلاد: " else "Born: ")+it) }
+                detail.placeOfBirth?.let { add((if(ar) "مكان الميلاد: " else "Birthplace: ")+it) }
+                detail.biography?.let { add(it) }
+            }
+            if(facts.isNotEmpty()) {
+                profileFacts.text=(listOf("TMDB")+facts).joinToString("\n\n")
+                profileFacts.visibility=android.view.View.VISIBLE
+            }
+        }
         val filmography = LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
             setPadding(0,dp(12),0,dp(14))
@@ -199,5 +226,6 @@ class PersonDetailsActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_NAME = "person_name"
         const val EXTRA_PROFILE = "person_profile"
+        const val EXTRA_TMDB_ID = "person_tmdb_id"
     }
 }
