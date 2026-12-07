@@ -108,7 +108,7 @@ internal object UniversalMetadataClient {
 
     suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
-        val identity = UniversalMetadataIdentity.build(stream.name,stream.year,stream.releaseDate,detail?.releaseDate) ?: return@withContext null
+        val identity = UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate) ?: return@withContext null
         val title = identity.title
         val year = identity.year
         if (!enabled()) return@withContext null
