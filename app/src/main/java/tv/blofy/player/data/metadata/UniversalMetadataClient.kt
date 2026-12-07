@@ -34,6 +34,14 @@ internal object UniversalMetadataClient {
             array.optString(i).trim().take(100).takeIf(String::isNotBlank)
         }
     }
+    private fun studios(o: JSONObject?, key: String): List<ProviderMetadata.Studio> {
+        val array = o?.optJSONArray(key) ?: return emptyList()
+        return (0 until minOf(array.length(),16)).mapNotNull { i ->
+            val item = array.optJSONObject(i) ?: return@mapNotNull null
+            val name = text(item,"name",120) ?: return@mapNotNull null
+            ProviderMetadata.Studio(name,image(item,"logoUrl"))
+        }.distinctBy { it.name }
+    }
     private val configMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var configUntil = 0L
     @Volatile private var providerAvailable = false
@@ -134,8 +142,12 @@ internal object UniversalMetadataClient {
                 ProviderMetadata.Metadata(kind=stream.kind,title=title,overview=text(tmdb,"overview",5500),
                     rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
                     genres=strings(tmdb,"genres"),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
-                    logoUrl=null,cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
-                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null)
+                    logoUrl=image(tmdb,"logoUrl"),cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null,
+                    studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
+                    certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
+                    revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 })
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
@@ -146,7 +158,7 @@ internal object UniversalMetadataClient {
         extra.copy(title=base?.title?.takeIf(String::isNotBlank) ?: extra.title,overview=extra.overview ?: base?.overview,rating=base?.rating,
             releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
-            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=base?.logoUrl,trailerUrl=base?.trailerUrl,
+            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=base?.trailerUrl,
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
             crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
             countries=base?.countries.orEmpty(),originalLanguage=base?.originalLanguage,status=base?.status,networks=base?.networks.orEmpty())
