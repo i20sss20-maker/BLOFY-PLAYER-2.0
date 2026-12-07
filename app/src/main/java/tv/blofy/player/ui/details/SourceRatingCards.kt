@@ -43,16 +43,17 @@ internal object SourceRatingCards {
         host.visibility = if (ratings.isEmpty()) View.GONE else View.VISIBLE
         val context = host.context
         val ar = ConfigurationCompat.getLocales(context.resources.configuration).get(0)?.language == "ar"
+        val compact = context.resources.configuration.screenWidthDp < 600
         for (rating in ratings) {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.START
-                setPadding(dp(context,12),dp(context,9),dp(context,12),dp(context,9))
+                setPadding(dp(context,if(compact) 8 else 12),dp(context,10),dp(context,if(compact) 8 else 12),dp(context,10))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context,14).toFloat()
                     colors = intArrayOf(0xE50D1017.toInt(), if (rating.source == "IMDb") 0xE525210E.toInt() else 0xE50C2928.toInt())
                     orientation = GradientDrawable.Orientation.TL_BR
-                    setStroke(dp(context,1),rating.accent)
+                    setStroke(dp(context,1),0xFF35404D.toInt())
                 }
                 isFocusable = false
             }
@@ -71,7 +72,11 @@ internal object SourceRatingCards {
             }
             val score = TextView(context).apply {
                 text = String.format(Locale.US,"%.1f / 10",rating.score)
-                textSize = 22f
+                maxLines = 1
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    setAutoSizeTextTypeUniformWithConfiguration(12,if(compact) 19 else 24,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+                }
+                textSize = if(compact) 19f else 24f
                 setTypeface(Typeface.DEFAULT,Typeface.BOLD)
                 setTextColor(Color.WHITE)
                 textDirection = View.TEXT_DIRECTION_LTR
