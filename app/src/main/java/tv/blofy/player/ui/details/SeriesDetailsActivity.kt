@@ -79,6 +79,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 XtreamMetadataFallback.series(provider, stream)
             }
 
+            var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null
             ArtworkLoader.loadPriority(backdrop, listOf(metadata?.backdropUrl, stream.backdrop, stream.icon))
             ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
 
@@ -253,6 +254,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 startActivity(Intent(this@SeriesDetailsActivity, EpisodesActivity::class.java).apply {
                     putExtra(EpisodesActivity.EXTRA_PROVIDER_ID, providerId)
                     putExtra(EpisodesActivity.EXTRA_SERIES_ID, stream.remoteId)
+                    verifiedSeriesMetadata?.tmdbId?.let { putExtra(EpisodesActivity.EXTRA_TMDB_ID,it) }
+                    putExtra(EpisodesActivity.EXTRA_COUNTRIES,verifiedSeriesMetadata?.countries.orEmpty().take(2).joinToString(" / "))
                     putExtra(EpisodesActivity.EXTRA_SERIES_NAME, stream.name)
                     putExtra(EpisodesActivity.EXTRA_SERIES_ART, metadata?.backdropUrl ?: stream.backdrop ?: stream.icon)
                 })
@@ -280,6 +283,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
                         putExtra(EpisodesActivity.EXTRA_PROVIDER_ID,providerId)
                         putExtra(EpisodesActivity.EXTRA_SERIES_ID,stream.remoteId)
+                        verifiedSeriesMetadata?.tmdbId?.let { putExtra(EpisodesActivity.EXTRA_TMDB_ID,it) }
+                        putExtra(EpisodesActivity.EXTRA_COUNTRIES,verifiedSeriesMetadata?.countries.orEmpty().take(2).joinToString(" / "))
                         putExtra(EpisodesActivity.EXTRA_SERIES_NAME,stream.name)
                         putExtra(EpisodesActivity.EXTRA_SERIES_ART,metadata?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     })
@@ -307,6 +312,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 castContainer, provider, stream) { updated ->
                     showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
+                    verifiedSeriesMetadata = updated?.takeIf { it.tmdbMatched }
                     SourceRatingCards.update(ratingCards,updated)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
