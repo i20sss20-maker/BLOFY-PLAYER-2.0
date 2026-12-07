@@ -82,7 +82,7 @@ class SearchActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(44), dp(30), dp(44), dp(32))
-            background = AppCompatResources.getDrawable(this@SearchActivity, R.drawable.blofy_home_background)
+            background = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SearchActivity, R.drawable.blofy_home_background))
         }
         root.addView(TextView(this).apply {
             text = "BLOFY SEARCH"
