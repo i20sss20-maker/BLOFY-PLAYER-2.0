@@ -534,7 +534,7 @@ class EpisodesActivity : ContentAccessActivity() {
                 val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(stream,cachedDetail)
                 val matched = found?.takeIf { it.tmdbMatched }?.tmdbId ?: return@launch
                 matchedSeriesTmdbId = matched
-                seriesCountries = found.countries.take(2).joinToString(" / ")
+                seriesCountries = found?.countries.orEmpty().take(2).joinToString(" / ")
                 updateStatus()
                 matched
             }
