@@ -295,12 +295,12 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
             }
-            panel.addView(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             val relatedContainer = LinearLayout(this@SeriesDetailsActivity).apply {
                 orientation=LinearLayout.VERTICAL
                 tag="blofy_related_series"
             }
-            panel.addView(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
+            layout.addLowerSection(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
             showRelatedSeries(dao,provider.id,stream,metadata?.genres.orEmpty(),relatedContainer)
             ProviderDetailsBinding(this@SeriesDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
