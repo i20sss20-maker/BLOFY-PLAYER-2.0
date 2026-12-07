@@ -22,7 +22,7 @@ internal object StreamAiTranslationClient {
         data class Ready(val value: Translation) : Outcome()
         data class Unavailable(val reason: Problem) : Outcome()
     }
-    private const val URL = "https://blofy-ai-gateway-production.up.railway.app/v1/translate"
+    private val URL = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/translate"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
         .callTimeout(26, TimeUnit.SECONDS)
