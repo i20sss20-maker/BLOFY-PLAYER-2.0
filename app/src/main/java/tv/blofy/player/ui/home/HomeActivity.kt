@@ -101,6 +101,7 @@ class HomeActivity : AppCompatActivity() {
     private var heroProviderId: String? = null
     private var heroArtwork: ImageView? = null
     private var heroKicker: TextView? = null
+    private var heroRatingRow: LinearLayout? = null
     private var heroTitle: TextView? = null
     private var heroMeta: TextView? = null
     private var heroSubtitle: TextView? = null
@@ -646,7 +647,8 @@ class HomeActivity : AppCompatActivity() {
     private fun hasArabic(value: String): Boolean = value.any { it in '\u0600'..'\u06FF' }
 
     private fun renderHero(item: StreamEntity) {
-        heroKicker?.text = getString(if (item.kind == "series") R.string.home_new_series else R.string.home_new_movie)
+        heroKicker?.text = if(tv.blofy.player.ui.common.StreamAppearance.cinema) "BLOFY STREAM • CINEMA MODE" else getString(if (item.kind == "series") R.string.home_new_series else R.string.home_new_movie)
+        renderHeroRatings(item)
         heroTitle?.apply {
             text = ContentPresentation.of(item).title
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
@@ -655,7 +657,7 @@ class HomeActivity : AppCompatActivity() {
         heroMeta?.apply {
             text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
                 item.year?.takeIf(String::isNotBlank)?.let(::add)
-                tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
+                if(!tv.blofy.player.ui.common.StreamAppearance.cinema) tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
                 item.genre?.substringBefore(',')?.trim()?.takeIf(String::isNotBlank)?.let(::add)
                 addAll(qualityBadges(item).filter { it != "NEW" }.take(3))
                 add(if (item.kind == "series") getString(R.string.home_series_type) else getString(R.string.home_movie_type))
@@ -670,19 +672,47 @@ class HomeActivity : AppCompatActivity() {
         heroPrimary?.text = getString(if (item.kind == "series") R.string.home_view_series else R.string.home_watch_now)
         heroArtwork?.let {
             it.animate().cancel()
-            it.alpha = .10f
+            it.alpha = if(tv.blofy.player.ui.common.TvUiTuning.reducedMotion(this)) .88f else .10f
             ArtworkLoader.loadPriority(it,
                 listOf(item.backdrop) +
                     displayedHomeData?.artwork?.get(item.key).orEmpty().asReversed() +
                     listOf(item.icon))
-            it.animate().alpha(.88f).setDuration(330).start()
+            if(!tv.blofy.player.ui.common.TvUiTuning.reducedMotion(this)) it.animate().alpha(.88f).setDuration(330).start()
         }
         heroContent?.apply {
             animate().cancel()
+            if(tv.blofy.player.ui.common.TvUiTuning.reducedMotion(this@HomeActivity)) {alpha=1f;translationY=0f;return@apply}
             alpha = .78f
             translationY = dp(10).toFloat()
             animate().alpha(1f).translationY(0f).setDuration(220).start()
         }
+    }
+
+    private fun renderHeroRatings(item: StreamEntity) {
+        val row=heroRatingRow ?: return
+        row.removeAllViews()
+        row.visibility=if(tv.blofy.player.ui.common.StreamAppearance.cinema) View.VISIBLE else View.GONE
+        if(row.visibility!=View.VISIBLE) return
+        val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(item.key)
+        val raw=tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
+        val imdb=scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }
+        val tmdb=scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
+        val values=if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
+            else listOfNotNull(raw?.let { (item.ratingOrigin ?: "") to it })
+        values.forEach { (source,value) ->
+            row.addView(TextView(this).apply {
+                val number=String.format(java.util.Locale.US,"%.1f / 10",value)
+                textSize=12f
+                setTextColor(Color.WHITE)
+                typeface=BlofyTvDesign.HeadingTypeface
+                val attached=tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,source,compact=true)
+                text=if(attached) number else tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number
+                gravity=Gravity.CENTER_VERTICAL
+                setPadding(dp(8),dp(5),dp(8),dp(5))
+                background=roundedColor(0xE2191324.toInt(),8,0xFF6C487E.toInt())
+            },LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(6)})
+        }
+        if(values.isEmpty()) row.visibility=View.GONE
     }
 
     private fun renderHeroDots() {
@@ -978,7 +1008,7 @@ class HomeActivity : AppCompatActivity() {
                 ratingJob=lifecycleScope.launch {
                     kotlinx.coroutines.delay(400L)
                     val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterRatings(item)
-                    if(view.isAttachedToWindow) bindHomeRatings(scores)
+                    if(view.isAttachedToWindow) {bindHomeRatings(scores);if(heroItem?.key==item.key) renderHeroRatings(item)}
                 }
                 FocusMemory.save(this@HomeActivity, SCREEN_KEY, key)
                 heroItem = item
@@ -1496,7 +1526,7 @@ class HomeActivity : AppCompatActivity() {
         }.also { content.addView(it) }
         heroTitle = TextView(this@HomeActivity).apply {
             text = getString(R.string.home_all_content)
-            textSize = if (layoutSpec.compact || compactTv) 24f else 28f
+            textSize = if (layoutSpec.compact || compactTv) 24f else if(tv.blofy.player.ui.common.StreamAppearance.cinema) 34f else 28f
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true); setTextColor(Color.WHITE)
             gravity = Gravity.START; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false; setPadding(0, dp(5), 0, 0)
@@ -1507,10 +1537,16 @@ class HomeActivity : AppCompatActivity() {
             isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(5), 0, 0)
         }.also { content.addView(it) }
+        heroRatingRow=LinearLayout(this@HomeActivity).apply {
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            layoutDirection=View.LAYOUT_DIRECTION_LTR
+            visibility=View.GONE
+        }.also {content.addView(it,LinearLayout.LayoutParams(-2,-2).apply {topMargin=dp(5)})}
         heroSubtitle = TextView(this@HomeActivity).apply {
             text = getString(R.string.home_all_content_subtitle); textSize = 12f
             setTextColor(TEXT_SECONDARY); gravity = Gravity.START
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            maxLines = if(tv.blofy.player.ui.common.StreamAppearance.cinema && !layoutSpec.compact) 2 else 1; ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(6), 0, dp(7))
         }.also { content.addView(it) }
         heroDots = LinearLayout(this@HomeActivity).apply {
