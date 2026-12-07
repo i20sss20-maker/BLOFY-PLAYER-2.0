@@ -89,7 +89,13 @@ internal class ProviderDetailsBinding(
                 val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN &&
                     currentIdentity != null && resolved?.tmdbMatched != true && UniversalMetadataClient.creditsMayBeAvailable())
                 feedback.visibility = if (retry) View.VISIBLE else View.GONE
-                feedback.setText(R.string.details_metadata_retry)
+                val visible = resolved?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata
+                val hasDetails = !visible?.overview.isNullOrBlank() || !stream.plot.isNullOrBlank() ||
+                    visible?.cast?.isNotEmpty() == true || visible?.imdbRating != null || visible?.tmdbRating != null
+                if (hasDetails) {
+                    val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
+                    feedback.text = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
+                } else feedback.setText(R.string.details_metadata_retry)
                 feedback.isEnabled = retry
             }
         }
