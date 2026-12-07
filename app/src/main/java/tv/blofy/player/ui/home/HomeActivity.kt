@@ -145,7 +145,7 @@ class HomeActivity : AppCompatActivity() {
         if (!BuildConfig.CODE_ONLY_LOGIN || !homeResumed || discoveryJob?.isActive == true || discoveryContainer != null) return
         val feed = homeFeed ?: return
         discoveryJob = lifecycleScope.launch {
-            val shelves = withContext(Dispatchers.IO) {
+            val shelves = try { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 val result = mutableListOf<Pair<String,List<StreamEntity>>>()
                 for (mode in listOf("daily","weekly","top_rated")) {
@@ -163,7 +163,8 @@ class HomeActivity : AppCompatActivity() {
                     if (local.isNotEmpty()) result.add(mode to local.distinctBy { it.key }.take(18))
                 }
                 if (dao.activeProviderId() == data.providerId) result else emptyList()
-            }
+            } } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { return@launch }
             if (!homeResumed || isFinishing || isDestroyed || displayedHomeData !== data || homeFeed !== feed || shelves.isEmpty()) return@launch
             val container = LinearLayout(this@HomeActivity).apply { orientation = LinearLayout.VERTICAL }
             val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
