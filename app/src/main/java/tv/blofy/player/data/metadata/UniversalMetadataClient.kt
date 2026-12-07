@@ -130,14 +130,14 @@ internal object UniversalMetadataClient {
                 val cast = if (people == null) emptyList() else (0 until minOf(people.length(), 24)).mapNotNull { i ->
                     val person = people.optJSONObject(i) ?: return@mapNotNull null
                     val personName = text(person, "name", 120) ?: return@mapNotNull null
-                    ProviderMetadata.Person(person.optInt("id", personName.hashCode()), personName, text(person,"character",120), image(person,"profileUrl"))
+                    ProviderMetadata.Person(person.optInt("id", personName.hashCode()), personName, text(person,"character",120), image(person,"profileUrl"), person.optInt("id").takeIf { it > 0 })
                 }
                 val credits = tmdb?.optJSONArray("crew")
                 val crew = if (credits == null) emptyList() else (0 until minOf(credits.length(), 16)).mapNotNull { i ->
                     val person = credits.optJSONObject(i) ?: return@mapNotNull null
                     val personName = text(person, "name", 120) ?: return@mapNotNull null
                     val job = text(person, "job", 80) ?: return@mapNotNull null
-                    ProviderMetadata.Credit(personName, job, image(person,"profileUrl"))
+                    ProviderMetadata.Credit(personName, job, image(person,"profileUrl"),person.optInt("id").takeIf { it > 0 })
                 }
                 ProviderMetadata.Metadata(kind=stream.kind,title=title,overview=text(tmdb,"overview",5500),
                     rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
@@ -151,6 +151,48 @@ internal object UniversalMetadataClient {
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+    }
+
+    data class EpisodeInfo(val number: Int, val title: String?, val overview: String?, val stillUrl: String?,
+        val rating: Double?, val runtimeMinutes: Int?, val airDate: String?)
+    data class SeasonInfo(val number: Int, val posterUrl: String?, val name: String?, val episodes: Map<Int,EpisodeInfo>)
+    data class PersonInfo(val name: String, val biography: String?, val birthday: String?, val placeOfBirth: String?, val profileUrl: String?)
+
+    private suspend fun enrichment(payload: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
+        if (!BuildConfig.CODE_ONLY_LOGIN || !enabled() || !tmdbAvailable) return@withContext null
+        try {
+            val request = Request.Builder().url(ENDPOINT).post(payload.toString().toRequestBody(mediaType)).build()
+            client.newCall(request).awaitResponse().use { response ->
+                val source = response.body?.source() ?: return@withContext null
+                if (!response.isSuccessful || source.request(262145L)) return@withContext null
+                val body = JSONObject(source.readUtf8())
+                if (body.optString("status") != "ready" || body.optString("source") != "tmdb") null
+                else body.optJSONObject("data")
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
+    suspend fun fetchSeason(tmdbId: Int, season: Int): SeasonInfo? {
+        if (tmdbId <= 0 || season !in 0..500) return null
+        val d = enrichment(JSONObject().put("action","season").put("tmdbId",tmdbId).put("season",season)) ?: return null
+        if (d.optInt("tmdbId") != tmdbId || d.optInt("season",-1) != season) return null
+        val episodes = d.optJSONArray("episodes")
+        val items = if (episodes == null) emptyMap() else (0 until minOf(episodes.length(),200)).mapNotNull { i ->
+            val e = episodes.optJSONObject(i) ?: return@mapNotNull null
+            val number = e.optInt("episode").takeIf { it > 0 } ?: return@mapNotNull null
+            number to EpisodeInfo(number,text(e,"title",200),text(e,"overview",700),image(e,"stillUrl"),
+                rating(e),e.optInt("runtimeMinutes").takeIf { it in 1..2000 },text(e,"airDate",20))
+        }.toMap()
+        return SeasonInfo(season,image(d,"posterUrl"),text(d,"name",120),items)
+    }
+
+    suspend fun fetchPerson(tmdbId: Int): PersonInfo? {
+        if (tmdbId <= 0) return null
+        val d = enrichment(JSONObject().put("action","person").put("tmdbId",tmdbId)) ?: return null
+        if (d.optInt("id") != tmdbId) return null
+        return PersonInfo(text(d,"name",120) ?: return null,text(d,"biography",5000),
+            text(d,"birthday",20),text(d,"placeOfBirth",200),image(d,"profileUrl"))
     }
 
     /** Overlay is transient: server licensing can be changed without leaving persistent licensed fields behind. */
