@@ -191,7 +191,7 @@ class HomeActivity : AppCompatActivity() {
             tag = "blofy_home_opening"
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = if(BuildConfig.CODE_ONLY_LOGIN) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF1B1426.toInt(),0xFF10121C.toInt(),0xFF080A10.toInt())) else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
             addView(ProgressBar(this@HomeActivity))
             addView(TextView(this@HomeActivity).apply {
                 text = getString(R.string.home_preparing_library)
@@ -1102,7 +1102,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun buildTvHome(): FrameLayout {
         val root = FrameLayout(this).apply {
-            background = if(BuildConfig.CODE_ONLY_LOGIN) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF1B1426.toInt(),0xFF10121C.toInt(),0xFF080A10.toInt())) else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
             layoutDirection = uiDirection
         }
         val shell = LinearLayout(this).apply {
@@ -1700,7 +1700,7 @@ class HomeActivity : AppCompatActivity() {
         setStroke(dp(1), if (BuildConfig.CODE_ONLY_LOGIN) 0xFF287D84.toInt() else 0xFF7F56A0.toInt())
     }
     private fun featuredSurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 18)
-    private fun posterSurface(focused: Boolean) = GradientDrawable(GradientDrawable.Orientation.TL_BR,if(focused) intArrayOf(0xFF332143.toInt(),0xFF13141D.toInt()) else intArrayOf(0xFF191622.toInt(),0xFF10131C.toInt())).apply {cornerRadius=dp(10).toFloat();setStroke(dp(if(focused) 2 else 1),if(focused) 0xFFE6C8FF.toInt() else 0x36FFFFFF)}
+    private fun posterSurface(focused: Boolean) = CinemaStyle.surface(this,focused,radiusDp=10)
     private fun storySurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 14)
     private fun compactTile(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 16)
     private fun skeletonSurface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -1716,9 +1716,9 @@ class HomeActivity : AppCompatActivity() {
     companion object {
         private const val SCREEN_KEY = "home"
         private const val HERO_ROTATION_MS = 8_000L
-        private val PURPLE_BRIGHT = if (BuildConfig.CODE_ONLY_LOGIN) 0xFF46E4D0.toInt() else Color.rgb(184, 160, 237)
-        private val TEXT_PRIMARY = if (BuildConfig.CODE_ONLY_LOGIN) 0xFFF1FFFB.toInt() else Color.rgb(249, 247, 252)
-        private val TEXT_SECONDARY = if (BuildConfig.CODE_ONLY_LOGIN) 0xFFD6F2F1.toInt() else Color.rgb(224, 216, 232)
-        private val TEXT_MUTED = if (BuildConfig.CODE_ONLY_LOGIN) 0xFFA6C5CB.toInt() else Color.rgb(154, 162, 177)
+        private val PURPLE_BRIGHT get() = if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFF46E4D0.toInt() else Color.rgb(184, 160, 237)
+        private val TEXT_PRIMARY get() = if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFFF1FFFB.toInt() else Color.rgb(249, 247, 252)
+        private val TEXT_SECONDARY get() = if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFFD6F2F1.toInt() else Color.rgb(224, 216, 232)
+        private val TEXT_MUTED get() = if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFFA6C5CB.toInt() else Color.rgb(154, 162, 177)
     }
 }
