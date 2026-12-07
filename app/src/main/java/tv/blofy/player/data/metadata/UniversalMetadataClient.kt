@@ -1,0 +1,153 @@
+package tv.blofy.player.data.metadata
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import tv.blofy.player.BuildConfig
+import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.core.network.BlofyActivationDns
+import tv.blofy.player.data.local.StreamEntity
+import java.util.concurrent.TimeUnit
+
+/** Read-only metadata transport. Never accepts provider credentials or playback URLs. */
+internal object UniversalMetadataClient {
+    private val ENDPOINT = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/metadata/v1/resolve"
+    private val client = OkHttpClient.Builder()
+        .dns(BlofyActivationDns)
+        .connectTimeout(5, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    private val mediaType = "application/json; charset=utf-8".toMediaType()
+    private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
+    private fun rating(o: JSONObject?) = o?.optDouble("rating")?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
+    private fun text(o: JSONObject?, key: String, max: Int = 500) =
+        o?.optString(key)?.trim()?.take(max)?.takeIf { it.isNotBlank() && it != "null" }
+    private fun image(o: JSONObject?, key: String) =
+        text(o, key, 1000)?.takeIf { it.startsWith("https://") }
+    private fun strings(o: JSONObject?, key: String): List<String> {
+        val array = o?.optJSONArray(key) ?: return emptyList()
+        return (0 until minOf(array.length(), 30)).mapNotNull { i ->
+            array.optString(i).trim().take(100).takeIf(String::isNotBlank)
+        }
+    }
+    private val configMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var configUntil = 0L
+    @Volatile private var providerAvailable = false
+    @Volatile private var configConfirmed = false
+    @Volatile private var tmdbAvailable = false
+
+    /** A disabled provider is not a transient connection failure. */
+    fun creditsMayBeAvailable(): Boolean =
+        android.os.SystemClock.elapsedRealtime() >= configUntil || !configConfirmed || tmdbAvailable
+    private suspend fun enabled(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < configUntil) return providerAvailable
+        configMutex.lock()
+        try {
+            if (android.os.SystemClock.elapsedRealtime() < configUntil) return providerAvailable
+            configConfirmed = false
+            tmdbAvailable = false
+            providerAvailable = try {
+                val request = Request.Builder().url(ENDPOINT.substringBeforeLast('/') + "/config").get().build()
+                client.newCall(request).awaitResponse().use { response ->
+                    val source = response.body?.source()
+                    if (!response.isSuccessful || source == null || source.request(8193L)) false
+                    else {
+                        val cfg = JSONObject(source.readUtf8())
+                        val providers = cfg.optJSONObject("providers")
+                        val active = cfg.optBoolean("enabled")
+                        configConfirmed = cfg.has("enabled") && providers != null
+                        tmdbAvailable = active && providers?.optBoolean("tmdb") == true
+                        active && (tmdbAvailable || providers?.optBoolean("imdb") == true)
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
+            return providerAvailable
+        } finally { configMutex.unlock() }
+    }
+
+    data class Discovery(val kind: String, val title: String, val originalTitle: String?, val year: Int)
+
+    suspend fun discover(kind: String, mode: String): List<Discovery> = withContext(Dispatchers.IO) {
+        if (kind !in setOf("movie","series") || mode !in setOf("daily","weekly","top_rated") || !enabled())
+            return@withContext emptyList()
+        try {
+            val payload = JSONObject().put("action", "discover").put("kind",kind).put("mode",mode)
+            val request = Request.Builder().url(ENDPOINT).post(payload.toString().toRequestBody(mediaType)).build()
+            client.newCall(request).awaitResponse().use { response ->
+                val source = response.body?.source()
+                if (!response.isSuccessful || source == null || source.request(65537L)) return@withContext emptyList()
+                val root = JSONObject(source.readUtf8())
+                if (root.optString("status") != "ready" || root.optString("source") != "tmdb") return@withContext emptyList()
+                val items = root.optJSONArray("items") ?: return@withContext emptyList()
+                (0 until minOf(items.length(),20)).mapNotNull { index ->
+                    val item = items.optJSONObject(index) ?: return@mapNotNull null
+                    val title = text(item,"title",200) ?: return@mapNotNull null
+                    val year = item.optInt("year").takeIf { it in 1888..2100 } ?: return@mapNotNull null
+                    if (item.optString("kind") != kind) return@mapNotNull null
+                    Discovery(kind,title,text(item,"originalTitle",200),year)
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptyList() }
+    }
+
+    suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
+        if (stream.kind !in setOf("movie", "series")) return@withContext null
+        val identity = UniversalMetadataIdentity.build(stream.name,stream.year,stream.releaseDate,detail?.releaseDate) ?: return@withContext null
+        val title = identity.title
+        val year = identity.year
+        if (!enabled()) return@withContext null
+        try {
+            val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
+            val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
+                .header("Accept", "application/json").build()
+            client.newCall(request).awaitResponse().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val source = response.body?.source() ?: return@withContext null
+                if (source.request(262145L)) return@withContext null
+                val root = JSONObject(source.readUtf8())
+                if (root.optString("status") != "matched") return@withContext null
+                val results = root.optJSONObject("results") ?: return@withContext null
+                val tmdb = results.optJSONObject("tmdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                val imdb = results.optJSONObject("imdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                if (tmdb == null && imdb == null) return@withContext null
+                val people = tmdb?.optJSONArray("cast")
+                val cast = if (people == null) emptyList() else (0 until minOf(people.length(), 24)).mapNotNull { i ->
+                    val person = people.optJSONObject(i) ?: return@mapNotNull null
+                    val personName = text(person, "name", 120) ?: return@mapNotNull null
+                    ProviderMetadata.Person(person.optInt("id", personName.hashCode()), personName, text(person,"character",120), image(person,"profileUrl"))
+                }
+                val credits = tmdb?.optJSONArray("crew")
+                val crew = if (credits == null) emptyList() else (0 until minOf(credits.length(), 16)).mapNotNull { i ->
+                    val person = credits.optJSONObject(i) ?: return@mapNotNull null
+                    val personName = text(person, "name", 120) ?: return@mapNotNull null
+                    val job = text(person, "job", 80) ?: return@mapNotNull null
+                    ProviderMetadata.Credit(personName, job, image(person,"profileUrl"))
+                }
+                ProviderMetadata.Metadata(kind=stream.kind,title=title,overview=text(tmdb,"overview",5500),
+                    rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
+                    genres=strings(tmdb,"genres"),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
+                    logoUrl=null,cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null)
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
+    /** Overlay is transient: server licensing can be changed without leaving persistent licensed fields behind. */
+    fun overlay(base: ProviderMetadata.Metadata?, extra: ProviderMetadata.Metadata): ProviderMetadata.Metadata =
+        extra.copy(title=base?.title?.takeIf(String::isNotBlank) ?: extra.title,overview=extra.overview ?: base?.overview,rating=base?.rating,
+            releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
+            genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
+            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=base?.logoUrl,trailerUrl=base?.trailerUrl,
+            cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
+            crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
+            countries=base?.countries.orEmpty(),originalLanguage=base?.originalLanguage,status=base?.status,networks=base?.networks.orEmpty())
+}
