@@ -40,7 +40,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             layoutDirection = uiDirection
             gravity = Gravity.TOP
             setPadding(dp(if(compact) 14 else 48),dp(if(compact) 14 else 36),dp(if(compact) 14 else 48),dp(28))
-            background = AppCompatResources.getDrawable(this@PersonDetailsActivity, R.drawable.blofy_home_background)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF191222.toInt(),0xFF0B0D15.toInt(),0xFF080A10.toInt()))
         }
         root.addView(TextView(this).apply {
             text = "BLOFY  •  CAST"
@@ -56,7 +56,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             layoutDirection = uiDirection
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(22), dp(22), dp(26), dp(22))
-            background = BlofyTvDesign.glassSurface(dp(24).toFloat(), false)
+            background = tv.blofy.player.ui.common.ContentScreenStyle.detailsPanel(this@PersonDetailsActivity)
             elevation = dp(5).toFloat()
         }
         val portraitFrame = LinearLayout(this).apply {
@@ -82,7 +82,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             layoutDirection = uiDirection
             addView(TextView(this@PersonDetailsActivity).apply {
-                text = getString(R.string.person_server_identity)
+                text = "TMDB • BLOFY CINEMA"
                 textSize = 12.5f
                 typeface = BlofyTvDesign.MediumTypeface
                 setTextColor(BlofyTvDesign.PurpleSoft)
@@ -99,7 +99,8 @@ class PersonDetailsActivity : AppCompatActivity() {
                 setPadding(0, dp(4), 0, dp(10))
             })
             addView(TextView(this@PersonDetailsActivity).apply {
-                text = getString(R.string.person_server_only_note)
+                text = "" 
+                visibility = android.view.View.GONE
                 textSize = 14f
                 typeface = BlofyTvDesign.BodyTypeface
                 setTextColor(BlofyTvDesign.TextSecondary)
@@ -116,7 +117,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             setTextColor(BlofyTvDesign.TextSecondary)
             setLineSpacing(0f,1.24f)
             setPadding(dp(16),dp(14),dp(16),dp(14))
-            background = BlofyTvDesign.glassSurface(dp(16).toFloat(),false)
+            background = tv.blofy.player.ui.common.ContentScreenStyle.detailsPanel(this@PersonDetailsActivity)
             visibility = android.view.View.GONE
         }
         root.addView(profileFacts,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
@@ -131,7 +132,7 @@ class PersonDetailsActivity : AppCompatActivity() {
                 detail.biography?.let { add(it) }
             }
             if(facts.isNotEmpty()) {
-                profileFacts.text=(listOf("TMDB")+facts).joinToString("\n\n")
+                profileFacts.text=(facts).joinToString("\n")
                 profileFacts.visibility=android.view.View.VISIBLE
             }
         }
