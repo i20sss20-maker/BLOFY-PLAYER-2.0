@@ -40,7 +40,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             layoutDirection = uiDirection
             gravity = Gravity.TOP
             setPadding(dp(if(compact) 14 else 48),dp(if(compact) 14 else 36),dp(if(compact) 14 else 48),dp(28))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF191222.toInt(),0xFF0B0D15.toInt(),0xFF080A10.toInt()))
+            background = tv.blofy.player.ui.common.StreamAppearance.background()
         }
         root.addView(TextView(this).apply {
             text = "BLOFY  •  CAST"
