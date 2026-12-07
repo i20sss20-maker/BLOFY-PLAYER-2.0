@@ -61,7 +61,6 @@ internal object UniversalMetadataClient {
      * budget with details; no full catalog scans, no disk persistence of licensed scores. */
     suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
         if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
-        if (UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null) return null
         posterMutex.lock()
         try {
             val entry = synchronized(posterCache) { posterCache[stream.key] }
@@ -69,7 +68,10 @@ internal object UniversalMetadataClient {
             val wait = nextPosterRequest-android.os.SystemClock.elapsedRealtime()
             if (wait > 0) kotlinx.coroutines.delay(wait)
             nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
-            val result = fetch(stream)?.let { PosterRatings(it.imdbRating,it.tmdbRating) }
+            val detail = if(UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null)
+                withContext(Dispatchers.IO) { tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) } }
+                else null
+            val result = fetch(stream,detail)?.let { PosterRatings(it.imdbRating,it.tmdbRating) }
             rememberPosterRatings(stream.key,result,if(result==null) 30_000L else 300_000L)
             return result
         } finally { posterMutex.unlock() }
