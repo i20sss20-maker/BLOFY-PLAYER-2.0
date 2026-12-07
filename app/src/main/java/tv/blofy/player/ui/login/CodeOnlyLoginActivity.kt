@@ -108,7 +108,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(horizontalPad), dp(32), dp(horizontalPad), dp(32))
         }
-        val baseDrawable = AppCompatResources.getDrawable(this, R.drawable.blofy_home_background)
+        val baseDrawable = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this, R.drawable.blofy_home_background))
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
