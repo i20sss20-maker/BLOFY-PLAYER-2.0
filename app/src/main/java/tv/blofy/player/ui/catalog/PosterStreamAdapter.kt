@@ -173,6 +173,24 @@ class PosterStreamAdapter(
             }
         }
         frame.addView(rating, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(7); marginEnd = dp(7) })
+        val newBadge = TextView(parent.context).apply {
+            text = "NEW"
+            textSize = if (tv) 10.5f else 9f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            letterSpacing = 0.06f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(0xFFDC354B.toInt())
+            }
+        }
+        frame.addView(newBadge, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply {
+            topMargin = dp(7)
+            marginStart = dp(7)
+        })
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val title = TextView(parent.context).apply {
             textSize = if(tv) 13f else 11.5f
@@ -197,7 +215,7 @@ class PosterStreamAdapter(
             includeFontPadding = false
         }
         root.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)))
-        return Holder(root, image, title, meta, rating, dp(14).toFloat(), dp(1))
+        return Holder(root, image, title, meta, rating, newBadge, dp(14).toFloat(), dp(1))
     }
 
     /** Refresh one metadata line without resetting images, scroll, or remote focus. */
@@ -241,7 +259,9 @@ class PosterStreamAdapter(
         holder.itemView.tag = item.key
         val presentation = ContentPresentation.of(item)
         holder.title.text = presentation.title
-        holder.itemView.contentDescription = presentation.title
+        val fresh = NewContentBadgePolicy.show(item.kind, item.addedAt, System.currentTimeMillis())
+        holder.newBadge.visibility = if (fresh) View.VISIBLE else View.GONE
+        holder.itemView.contentDescription = if (fresh) "${presentation.title} • NEW" else presentation.title
         bindGenreLine(holder, item, presentation.badges)
         holder.rating.text = tv.blofy.player.ui.common.RatingBadgeStyle.render(
             tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin).orEmpty())
@@ -320,6 +340,7 @@ class PosterStreamAdapter(
         val title: TextView,
         val meta: TextView,
         val rating: TextView,
+        val newBadge: TextView,
         val radius: Float,
         val stroke: Int
     ) : RecyclerView.ViewHolder(itemView) {
