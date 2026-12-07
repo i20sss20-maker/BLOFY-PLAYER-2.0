@@ -30,7 +30,9 @@ import tv.blofy.player.ui.common.ContentScreenStyle
 /** Touch screens keep the primary action outside the scrolling synopsis. */
 internal class DetailsLayout(private val activity: AppCompatActivity) {
     val isTv = DeviceClass.isTv(activity)
-    private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 800
+    private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
+    private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
+    private val railWidth = if (compactCinemaTv) 64 else 88
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
@@ -174,14 +176,14 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(88),-1))
+        shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
         val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val hero = FrameLayout(activity).apply {
             minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
             setBackgroundColor(0xFF080A10.toInt())
         }
         // Poster is a fallback under the landscape art, not a second floating panel.
-        val fallbackWidth = ((activity.resources.configuration.screenWidthDp-88)*.39f).toInt()
+        val fallbackWidth = ((activity.resources.configuration.screenWidthDp-railWidth)*.39f).toInt()
         hero.addView(poster,FrameLayout.LayoutParams(dp(fallbackWidth),-1,Gravity.RIGHT or Gravity.TOP))
         backdrop.alpha = 1f
         hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
@@ -199,9 +201,10 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             gravity = Gravity.TOP
         }
         info.background = null
-        info.setPadding(dp(26),dp(20),dp(10),dp(14))
-        foreground.addView(info,LinearLayout.LayoutParams(0,-2,57f))
-        foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,43f))
+        info.setPadding(dp(if (compactCinemaTv) 14 else 26),dp(20),dp(10),dp(14))
+        val infoWeight = if (compactCinemaTv) 72f else 57f
+        foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
+        foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
         hero.addView(foreground,FrameLayout.LayoutParams(-1,-2))
         page.addView(hero,LinearLayout.LayoutParams(-1,-2))
         page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
