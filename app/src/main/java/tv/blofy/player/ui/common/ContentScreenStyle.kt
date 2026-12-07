@@ -12,6 +12,10 @@ object ContentScreenStyle {
     fun actionBackground(context: Context, primary: Boolean, focused: Boolean) = GradientDrawable(
         GradientDrawable.Orientation.LEFT_RIGHT,
         when {
+            StreamAppearance.ocean && primary -> intArrayOf(0xFFD3FFF6.toInt(),0xFF46E4D0.toInt())
+            StreamAppearance.ocean && focused -> intArrayOf(0xFF1A6470.toInt(),0xFF0E3A46.toInt())
+            StreamAppearance.ocean -> intArrayOf(0xFF10303B.toInt(),0xFF09242E.toInt())
+            StreamAppearance.lite -> intArrayOf(if(primary) CinemaStyle.Accent else CinemaStyle.Surface,if(primary) CinemaStyle.Accent else CinemaStyle.Surface)
             primary && focused -> intArrayOf(0xFFF4E9FF.toInt(), 0xFFDCC1FF.toInt())
             primary -> intArrayOf(0xFFE0C7FF.toInt(), 0xFFB983EF.toInt())
             focused -> intArrayOf(0xA06F48A0.toInt(), 0x7A452A63.toInt())
@@ -22,7 +26,7 @@ object ContentScreenStyle {
         cornerRadius = 18f * d
         setStroke(
             ((if (focused) 2 else 1) * d).toInt(),
-            if (focused) 0xFFF0DFFF.toInt() else 0x55FFFFFF
+            if (focused) StreamAppearance.focusStroke else 0x55FFFFFF
         )
     }
 
@@ -63,7 +67,11 @@ object ContentScreenStyle {
 
     fun softSurface(context: Context, focused: Boolean = false, radiusDp: Int = 14) = GradientDrawable(
         GradientDrawable.Orientation.LEFT_RIGHT,
-        if (focused) {
+        if(StreamAppearance.ocean) {
+            if(focused) intArrayOf(0xFF174D5C.toInt(),0xFF10303B.toInt()) else intArrayOf(0xFF10303B.toInt(),0xFF09242E.toInt())
+        } else if(StreamAppearance.lite) {
+            intArrayOf(CinemaStyle.Surface,CinemaStyle.Surface)
+        } else if (focused) {
             intArrayOf(0xA35A3B74.toInt(), 0x7B34204D.toInt(), 0x4A160F23.toInt())
         } else {
             intArrayOf(0x30291B39, 0x21171027, 0x16100B19)
@@ -73,13 +81,13 @@ object ContentScreenStyle {
         cornerRadius = radiusDp * d
         setStroke(
             (1f * d).toInt().coerceAtLeast(1),
-            if (focused) 0x669D75C2.toInt() else 0x12FFFFFF
+            if (focused) StreamAppearance.focusStroke else 0x12FFFFFF
         )
     }
 
     fun detailsPanel(context: Context) = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
-        intArrayOf(
+        if(StreamAppearance.ocean) intArrayOf(0xFF10303B.toInt(),0xFF09242E.toInt()) else if(StreamAppearance.lite) intArrayOf(CinemaStyle.Surface,CinemaStyle.Surface) else intArrayOf(
             0x86291A38.toInt(),
             0x661A1026.toInt(),
             0x42110B19.toInt()
@@ -92,7 +100,7 @@ object ContentScreenStyle {
 
     fun chip(context: Context) = GradientDrawable(
         GradientDrawable.Orientation.LEFT_RIGHT,
-        intArrayOf(0x702F1E41, 0x4A180F23)
+        if(StreamAppearance.ocean) intArrayOf(0xFF10303B.toInt(),0xFF09242E.toInt()) else if(StreamAppearance.lite) intArrayOf(CinemaStyle.Surface,CinemaStyle.Surface) else intArrayOf(0x702F1E41, 0x4A180F23)
     ).apply {
         val d = context.resources.displayMetrics.density
         cornerRadius = 12f * d
