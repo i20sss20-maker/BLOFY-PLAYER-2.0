@@ -74,6 +74,7 @@ class EpisodesActivity : ContentAccessActivity() {
     private var seasonMetadataJob: Job? = null
     private var seasonRequest: Int? = null
     private var matchedSeriesTmdbId: Int? = null
+    private var seriesCountries = ""
     private val seasonDetails = mutableMapOf<Int,tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo>()
 
     override fun onContentReady(savedInstanceState: Bundle?) {
@@ -83,6 +84,8 @@ class EpisodesActivity : ContentAccessActivity() {
         val seriesName = intent.getStringExtra(EXTRA_SERIES_NAME).orEmpty()
         val seriesArt = intent.getStringExtra(EXTRA_SERIES_ART)
         defaultSeriesArt = seriesArt
+        matchedSeriesTmdbId = intent.getIntExtra(EXTRA_TMDB_ID,0).takeIf { it>0 }
+        seriesCountries = intent.getStringExtra(EXTRA_COUNTRIES).orEmpty()
         if (providerId.isBlank() || seriesId.isBlank()) { finish(); return }
 
         val compact = deviceKind == DeviceClass.Kind.PHONE
@@ -473,7 +476,7 @@ class EpisodesActivity : ContentAccessActivity() {
                 val episodeLabel = resources.getQuantityString(
                     R.plurals.details_episodes_count_plural, allEpisodes.size, allEpisodes.size
                 )
-                "$seasonLabel • $episodeLabel"
+                listOf("$seasonLabel • $episodeLabel",seriesCountries).filter(String::isNotBlank).joinToString(" • ")
             }
             return
         }
@@ -531,6 +534,8 @@ class EpisodesActivity : ContentAccessActivity() {
                 val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(stream,cachedDetail)
                 val matched = found?.takeIf { it.tmdbMatched }?.tmdbId ?: return@launch
                 matchedSeriesTmdbId = matched
+                seriesCountries = found.countries.take(2).joinToString(" / ")
+                updateStatus()
                 matched
             }
             val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetchSeason(id,season) ?: return@launch
@@ -636,5 +641,7 @@ class EpisodesActivity : ContentAccessActivity() {
         const val EXTRA_SERIES_ID = "series_id"
         const val EXTRA_SERIES_NAME = "series_name"
         const val EXTRA_SERIES_ART = "series_art"
+        const val EXTRA_TMDB_ID = "series_tmdb_id"
+        const val EXTRA_COUNTRIES = "series_countries"
     }
 }
