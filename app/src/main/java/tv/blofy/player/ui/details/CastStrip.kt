@@ -19,7 +19,7 @@ import tv.blofy.player.ui.common.ContentScreenStyle
 import tv.blofy.player.ui.common.TvUiTuning
 
 internal object CastStrip {
-    fun build(context: Context, people: List<ProviderMetadata.Person>): View {
+    fun build(context: Context, people: List<ProviderMetadata.Person>, section: String = "cast"): View {
         fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
         val scroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -36,9 +36,9 @@ internal object CastStrip {
             clipChildren = false
             clipToPadding = false
         }
-        people.take(14).forEach { person ->
+        people.take(24).forEach { person ->
             val card = LinearLayout(context).apply {
-                tag = "blofy_cast_${person.name}"
+                tag = "blofy_${section}_${person.name}"
                 contentDescription = listOfNotNull(person.name, person.character).joinToString(". ")
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -88,7 +88,7 @@ internal object CastStrip {
                 }, FrameLayout.LayoutParams(-1, -1))
                 if (!person.profileUrl.isNullOrBlank()) addView(image, FrameLayout.LayoutParams(-1, -1))
             }
-            card.addView(portrait, LinearLayout.LayoutParams(dp(78), dp(88)))
+            card.addView(portrait, LinearLayout.LayoutParams(dp(90), dp(100)))
             person.profileUrl?.let { ArtworkLoader.load(image, it) }
             card.addView(TextView(context).apply {
                 text = person.name
@@ -99,19 +99,19 @@ internal object CastStrip {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 includeFontPadding = false
-            }, LinearLayout.LayoutParams(dp(96), dp(32)).apply { topMargin = dp(4) })
+            }, LinearLayout.LayoutParams(dp(108), dp(32)).apply { topMargin = dp(4) })
             card.addView(TextView(context).apply {
                 text = person.character.orEmpty()
                 textSize = 9.6f
                 typeface = BlofyTvDesign.MediumTypeface
                 setTextColor(BlofyTvDesign.TextMuted)
                 gravity = Gravity.CENTER
-                maxLines = 1
+                maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 includeFontPadding = false
                 visibility = if (person.character.isNullOrBlank()) View.GONE else View.VISIBLE
-            }, LinearLayout.LayoutParams(dp(96), dp(17)))
-            row.addView(card, LinearLayout.LayoutParams(dp(106), dp(152)).apply {
+            }, LinearLayout.LayoutParams(dp(108), dp(26)))
+            row.addView(card, LinearLayout.LayoutParams(dp(118), dp(176)).apply {
                 marginStart = dp(8)
                 marginEnd = dp(3)
             })
