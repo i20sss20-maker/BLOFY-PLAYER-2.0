@@ -237,6 +237,14 @@ class SettingsActivity : AppCompatActivity() {
             confirmStreamSignOut()
         }.apply { tag = "stream_sign_out" })
 
+        if (BuildConfig.CODE_ONLY_LOGIN) page.addView(TextView(this).apply {
+            text = "This product uses the TMDB API but is not endorsed or certified by TMDB."
+            textSize = 12f
+            setTextColor(BlofyTvDesign.TextSecondary)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(12),dp(10),dp(12),dp(10))
+            tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,"tmdb",true)
+        }, LinearLayout.LayoutParams(-1,-2))
         linkFocus(back)
         page.addView(TextView(this).apply {
             text = "BLOFY STREAM  •  " + BuildConfig.VERSION_NAME
