@@ -55,23 +55,47 @@ internal class ProviderDetailsBinding(
         feedback.visibility = View.VISIBLE
         job = activity.lifecycleScope.launch {
             supervisorScope {
-                // Central credits must not wait for a slow Xtream details request.
-                val central = if (BuildConfig.CODE_ONLY_LOGIN) async {
-                    UniversalMetadataClient.fetch(stream,cachedMetadata)
+                // Display whichever independent source completes first. All view updates
+                // occur on the lifecycle main dispatcher; the central result stays transient.
+                val cachedAtStart = cachedMetadata
+                val initialIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.build(
+                    stream.name,stream.year,stream.releaseDate,cachedAtStart?.releaseDate)
+                var extra: ProviderMetadata.Metadata? = null
+                val central = if (BuildConfig.CODE_ONLY_LOGIN && initialIdentity != null) async {
+                    UniversalMetadataClient.fetch(stream,cachedAtStart).also { found ->
+                        if (found != null) {
+                            extra = found
+                            render(UniversalMetadataClient.overlay(cachedMetadata,found))
+                        }
+                    }
                 } else null
-                val source = async(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     ProviderDetailsRepository.refresh(activity.applicationContext,provider,stream,force)
                 }
-                val initial = central?.await()
-                if (initial != null) render(UniversalMetadataClient.overlay(cachedMetadata,initial))
-                val result = source.await()
                 cachedMetadata = result.metadata ?: cachedMetadata
-                val extra = initial ?: if (BuildConfig.CODE_ONLY_LOGIN)
-                    UniversalMetadataClient.fetch(stream,cachedMetadata) else null
-                render(if (extra != null) UniversalMetadataClient.overlay(cachedMetadata,extra) else cachedMetadata)
-                val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN && extra?.tmdbMatched != true)
+                val knownExtra = extra
+                render(if (knownExtra != null) UniversalMetadataClient.overlay(cachedMetadata,knownExtra) else cachedMetadata)
+                central?.await()
+                val currentIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.build(
+                    stream.name,stream.year,stream.releaseDate,cachedMetadata?.releaseDate)
+                // A newly recovered year may make a previously impossible match possible.
+                // Do not repeat an identical failed lookup immediately.
+                if (BuildConfig.CODE_ONLY_LOGIN && extra == null &&
+                    currentIdentity != null && currentIdentity != initialIdentity) {
+                    extra = UniversalMetadataClient.fetch(stream,cachedMetadata)
+                }
+                val resolved = extra
+                render(if (resolved != null) UniversalMetadataClient.overlay(cachedMetadata,resolved) else cachedMetadata)
+                val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN &&
+                    currentIdentity != null && resolved?.tmdbMatched != true && UniversalMetadataClient.creditsMayBeAvailable())
                 feedback.visibility = if (retry) View.VISIBLE else View.GONE
-                feedback.setText(R.string.details_metadata_retry)
+                val visible = resolved?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata
+                val hasDetails = !visible?.overview.isNullOrBlank() || !stream.plot.isNullOrBlank() ||
+                    visible?.cast?.isNotEmpty() == true || visible?.imdbRating != null || visible?.tmdbRating != null
+                if (hasDetails) {
+                    val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
+                    feedback.text = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
+                } else feedback.setText(R.string.details_metadata_retry)
                 feedback.isEnabled = retry
             }
         }

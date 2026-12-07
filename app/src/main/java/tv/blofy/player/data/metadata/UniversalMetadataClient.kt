@@ -10,6 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.core.network.BlofyActivationDns
 import tv.blofy.player.data.local.StreamEntity
 import java.util.concurrent.TimeUnit
 
@@ -17,7 +18,8 @@ import java.util.concurrent.TimeUnit
 internal object UniversalMetadataClient {
     private val ENDPOINT = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/metadata/v1/resolve"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS)
+        .dns(BlofyActivationDns)
+        .connectTimeout(5, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
@@ -35,12 +37,20 @@ internal object UniversalMetadataClient {
     private val configMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var configUntil = 0L
     @Volatile private var providerAvailable = false
+    @Volatile private var configConfirmed = false
+    @Volatile private var tmdbAvailable = false
+
+    /** A disabled provider is not a transient connection failure. */
+    fun creditsMayBeAvailable(): Boolean =
+        android.os.SystemClock.elapsedRealtime() >= configUntil || !configConfirmed || tmdbAvailable
     private suspend fun enabled(): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < configUntil) return providerAvailable
         configMutex.lock()
         try {
             if (android.os.SystemClock.elapsedRealtime() < configUntil) return providerAvailable
+            configConfirmed = false
+            tmdbAvailable = false
             providerAvailable = try {
                 val request = Request.Builder().url(ENDPOINT.substringBeforeLast('/') + "/config").get().build()
                 client.newCall(request).awaitResponse().use { response ->
@@ -49,7 +59,10 @@ internal object UniversalMetadataClient {
                     else {
                         val cfg = JSONObject(source.readUtf8())
                         val providers = cfg.optJSONObject("providers")
-                        cfg.optBoolean("enabled") && (providers?.optBoolean("tmdb") == true || providers?.optBoolean("imdb") == true)
+                        val active = cfg.optBoolean("enabled")
+                        configConfirmed = cfg.has("enabled") && providers != null
+                        tmdbAvailable = active && providers?.optBoolean("tmdb") == true
+                        active && (tmdbAvailable || providers?.optBoolean("imdb") == true)
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
