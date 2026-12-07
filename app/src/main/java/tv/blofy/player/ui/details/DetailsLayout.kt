@@ -28,7 +28,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
         setPadding(dp(26),dp(0),dp(26),dp(24))
-        setBackgroundColor(0xFF080A10.toInt())
+        setBackgroundColor(tv.blofy.player.ui.common.StreamAppearance.detailBase)
     }
     private val shortTv = isTv && activity.resources.configuration.screenHeightDp <= 600
     private val stacked = !isTv && activity.resources.configuration.screenWidthDp < 600
@@ -38,7 +38,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         alpha = .88f
         // Full-screen RenderEffect is expensive on many TV SoCs. Phones/tablets keep the
         // subtle blur; TV uses the cinematic tint/edge gradients below with zero extra GPU blur.
-        if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (!isTv && !tv.blofy.player.ui.common.StreamAppearance.lite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val blur = dp(3).toFloat()
             setRenderEffect(RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP))
         }
@@ -162,11 +162,11 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     /** Full-screen details, without global navigation. Mirror the artwork and text
      * for Arabic and keep all cast/related sections at full width. */
     private fun buildCinemaTv() {
-        root.setBackgroundColor(0xFF080A10.toInt())
+        root.setBackgroundColor(tv.blofy.player.ui.common.StreamAppearance.detailBase)
         val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val hero = FrameLayout(activity).apply {
             minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
-            setBackgroundColor(0xFF080A10.toInt())
+            setBackgroundColor(tv.blofy.player.ui.common.StreamAppearance.detailBase)
         }
         // Poster is a fallback under the landscape art, not a second floating panel.
         val fallbackWidth = (activity.resources.configuration.screenWidthDp*.39f).toInt()
@@ -177,11 +177,11 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         hero.addView(View(activity).apply {
             background = GradientDrawable(if (rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xFF080A10.toInt(),0xF0080A10.toInt(),0xA0080A10.toInt(),0x18080A10,0x00080A10))
+                intArrayOf(tv.blofy.player.ui.common.StreamAppearance.detailBase,(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xF0000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xA0000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0x18000000,tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF))
         },FrameLayout.LayoutParams(-1,-1))
         hero.addView(View(activity).apply {
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(0xFF080A10.toInt(),0xE8080A10.toInt(),0x50080A10,0x00080A10))
+                intArrayOf(tv.blofy.player.ui.common.StreamAppearance.detailBase,(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xE8000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0x50000000,tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF))
         },FrameLayout.LayoutParams(-1,-1))
         val artGlow = View(activity).apply {
             background = GradientDrawable().apply {
@@ -191,7 +191,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
                 orientation = GradientDrawable.Orientation.TL_BR
             }
         }
-        hero.addView(artGlow,FrameLayout.LayoutParams(dp((fallbackWidth*.84f).toInt()),dp((activity.resources.configuration.screenHeightDp*.57f).toInt().coerceIn(216,410)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
+        if (tv.blofy.player.ui.common.StreamAppearance.cinema) hero.addView(artGlow,FrameLayout.LayoutParams(dp((fallbackWidth*.84f).toInt()),dp((activity.resources.configuration.screenHeightDp*.57f).toInt().coerceIn(216,410)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
             topMargin=dp(18)
             if(rtl) leftMargin=dp(18) else rightMargin=dp(18)
         })
