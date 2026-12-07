@@ -40,7 +40,11 @@ object XtreamMetadataFallback {
         val url = runCatching {
             (provider.baseUrl.trim().trimEnd('/') + "/player_api.php").toHttpUrl().newBuilder()
                 .apply {
-                    if (!external) {
+                    val codeSource = tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN &&
+                        provider.id == tv.blofy.player.core.identity.StreamCodeSession.providerId &&
+                        provider.baseUrl.trimEnd('/') == tv.blofy.player.core.identity.StreamCodeSession.HOST &&
+                        provider.username.isEmpty() && provider.password.isEmpty()
+                    if (!external && !codeSource) {
                         addQueryParameter("username", provider.username)
                         addQueryParameter("password", provider.password)
                     }
@@ -59,8 +63,8 @@ object XtreamMetadataFallback {
             artworkCredentials = profile.credentials
             XtreamClient.createApi(XtreamClient.episodeClient(
                 tv.blofy.player.data.remote.ExternalXtreamCatalogTransport.client(profile.credentials)))
-        } else XtreamClient.api
-        val root = withTimeout(if (external) 15_000L else 8_000L) { api.objectResponse(url) }
+        } else XtreamClient.episodeApi
+        val root = withTimeout(25_000L) { api.objectResponse(url) }
         check(root.isNotEmpty()) { "Provider returned no details" }
         return parseResponse(provider, stream, root, kind, artworkCredentials)
     }
@@ -106,7 +110,14 @@ object XtreamMetadataFallback {
             ?: RatingDisplay.score(source["rating_5based"], 5.0)
             ?: RatingDisplay.score(source["vote_average"])
         val releaseDate = text(source, "releasedate", "release_date", "releaseDate", "first_air_date")
-            .ifBlank { stream.releaseDate.orEmpty() }.ifBlank { null }
+            .ifBlank { stream.releaseDate.orEmpty() }
+            .ifBlank {
+                text(source, "year", "release_year", "production_year")
+                    .toDoubleOrNull()?.takeIf { it in 1888.0..2100.0 && it == it.toInt().toDouble() }
+                    ?.toInt()?.toString()
+                    ?: stream.year.orEmpty().takeIf { it.length == 4 && (it.toIntOrNull() ?: 0) in 1888..2100 }
+                    ?: ""
+            }.ifBlank { null }
         val durationMinutes = durationMinutes(source, stream)
         val images = map(source["images"])
         val poster = artwork(text(source, "movie_image", "cover", "cover_big", "stream_icon", "poster_path"), provider)
