@@ -122,7 +122,7 @@ internal object UniversalMetadataClient {
                     rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
                     genres=strings(tmdb,"genres"),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
                     logoUrl=null,cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
-                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 })
+                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
@@ -134,6 +134,7 @@ internal object UniversalMetadataClient {
             releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
             backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=base?.logoUrl,trailerUrl=base?.trailerUrl,
-            cast=extra.cast.ifEmpty { base?.cast.orEmpty() },crew=extra.crew.ifEmpty { base?.crew.orEmpty() },
+            cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
+            crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
             countries=base?.countries.orEmpty(),originalLanguage=base?.originalLanguage,status=base?.status,networks=base?.networks.orEmpty())
 }
