@@ -1,0 +1,112 @@
+package tv.blofy.player.ui.details
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import tv.blofy.player.data.metadata.ProviderMetadata
+import tv.blofy.player.ui.catalog.ArtworkLoader
+import tv.blofy.player.ui.common.BlofyTvDesign
+import java.text.NumberFormat
+import java.util.Currency
+import java.util.Locale
+
+/** Optional server enrichment only. Missing or unverified facts never appear as invented data. */
+internal object CinemaExtraMetadata {
+    fun render(host: LinearLayout, metadata: ProviderMetadata.Metadata?) {
+        val m = metadata?.takeIf { it.tmdbMatched }
+        val signature = m?.let { listOf(it.studios,it.networkLogos,it.certification,it.budgetUsd,it.revenueUsd,it.collectionName) }
+        if (host.tag == signature) return
+        host.tag = signature
+        host.removeAllViews()
+        host.visibility = View.GONE
+        if (m == null) return
+        val context = host.context
+        val ar = androidx.core.os.ConfigurationCompat.getLocales(context.resources.configuration).get(0)?.language == "ar"
+        fun dp(n: Int) = (n*context.resources.displayMetrics.density).toInt()
+        fun heading(arabic: String, english: String) {
+            host.addView(TextView(context).apply {
+                text = if (ar) arabic else english
+                textSize = 19f
+                typeface = BlofyTvDesign.HeadingTypeface
+                setTextColor(Color.WHITE)
+                setPadding(dp(4),dp(16),dp(4),dp(8))
+            }, LinearLayout.LayoutParams(-1,-2))
+        }
+        fun surface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF202337.toInt(),0xFF111522.toInt())).apply {
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1),0xFF3A4151.toInt())
+        }
+        fun companies(items: List<ProviderMetadata.Studio>, arabic: String, english: String) {
+            if (items.isEmpty()) return
+            heading(arabic,english)
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = context.resources.configuration.layoutDirection
+            }
+            items.take(16).forEach { studio ->
+                val tile = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10),dp(8),dp(10),dp(8))
+                    background = surface()
+                }
+                if (!studio.logoUrl.isNullOrBlank()) {
+                    val image = ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = studio.name
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(8).toFloat()
+                            setColor(0xFFE3E6EB.toInt())
+                        }
+                        setPadding(dp(8),dp(6),dp(8),dp(6))
+                    }
+                    tile.addView(image,LinearLayout.LayoutParams(-1,dp(50)))
+                    ArtworkLoader.load(image,studio.logoUrl)
+                }
+                tile.addView(TextView(context).apply {
+                    text = studio.name
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    setTextColor(Color.WHITE)
+                },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(6) })
+                row.addView(tile,LinearLayout.LayoutParams(dp(146),dp(108)).apply { marginEnd=dp(9) })
+            }
+            host.addView(HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(row)
+            },LinearLayout.LayoutParams(-1,-2))
+        }
+        val currency = NumberFormat.getCurrencyInstance(Locale.US).apply {
+            this.currency = Currency.getInstance("USD")
+            maximumFractionDigits = 0
+        }
+        val facts = buildList {
+            m.certification?.takeIf { it.isNotBlank() }?.let { add((if(ar) "التصنيف العمري" else "Certification") to it) }
+            m.collectionName?.takeIf { it.isNotBlank() }?.let { add((if(ar) "المجموعة السينمائية" else "Collection") to it) }
+            m.budgetUsd?.takeIf { it > 0 }?.let { add((if(ar) "الميزانية" else "Budget") to currency.format(it)) }
+            m.revenueUsd?.takeIf { it > 0 }?.let { add((if(ar) "الإيرادات" else "Revenue") to currency.format(it)) }
+        }
+        if (facts.isNotEmpty()) {
+            heading("معلومات الإنتاج","Production facts")
+            facts.forEach { (label,value) ->
+                host.addView(TextView(context).apply {
+                    text = "$label  •  $value"
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    background = surface()
+                    setPadding(dp(12),dp(10),dp(12),dp(10))
+                },LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
+            }
+        }
+        companies(m.studios,"شركات الإنتاج","Production companies")
+        companies(m.networkLogos,"شبكات العرض","Networks")
+        host.visibility = if (host.childCount > 0) View.VISIBLE else View.GONE
+    }
+}
