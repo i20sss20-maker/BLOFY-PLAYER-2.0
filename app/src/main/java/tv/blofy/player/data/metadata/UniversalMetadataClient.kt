@@ -8,13 +8,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.network.awaitResponse
 import tv.blofy.player.data.local.StreamEntity
 import java.util.concurrent.TimeUnit
 
 /** Read-only metadata transport. Never accepts provider credentials or playback URLs. */
 internal object UniversalMetadataClient {
-    private const val ENDPOINT = "https://api.blofyplayer.com/api/metadata/v1/resolve"
+    private val ENDPOINT = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/metadata/v1/resolve"
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
