@@ -93,6 +93,10 @@ internal class EpisodeCardAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val context = parent.context
         fun dp(v: Int) = TvUiTuning.dp(context, v)
+        val compact = context.resources.configuration.screenWidthDp < 600
+        val imageWidth = if (compact) 92 else 158
+        val imageHeight = if (compact) 58 else 88
+        val actionWidth = if (compact) 46 else 68
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = context.resources.configuration.layoutDirection
@@ -104,8 +108,8 @@ internal class EpisodeCardAdapter(
             isClickable = true
             background = ContentScreenStyle.softSurface(context, false, 18)
         }
-        row.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(86)).apply {
-            bottomMargin = dp(5)
+        row.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(imageHeight + 20)).apply {
+            bottomMargin = dp(10)
             marginStart = dp(2)
             marginEnd = dp(2)
         }
@@ -115,7 +119,7 @@ internal class EpisodeCardAdapter(
             background = ContentScreenStyle.softSurface(context, false, 12)
             clipToOutline = true
         }
-        frame.addView(image, FrameLayout.LayoutParams(dp(124), dp(70)))
+        frame.addView(image, FrameLayout.LayoutParams(dp(imageWidth), dp(imageHeight)))
         val number = TextView(context).apply {
             textSize = TvUiTuning.sp(context, 12f)
             typeface = Typeface.DEFAULT_BOLD
@@ -124,13 +128,13 @@ internal class EpisodeCardAdapter(
             background = ContentScreenStyle.chip(context)
         }
         frame.addView(number, FrameLayout.LayoutParams(dp(40), dp(24), Gravity.BOTTOM or Gravity.END).apply { marginEnd = dp(5); bottomMargin = dp(5) })
-        row.addView(frame, LinearLayout.LayoutParams(dp(124), dp(70)).apply { marginEnd = dp(13) })
+        row.addView(frame, LinearLayout.LayoutParams(dp(imageWidth), dp(imageHeight)).apply { marginEnd = dp(13) })
         val textBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }
         val title = TextView(context).apply {
-            textSize = TvUiTuning.sp(context, 14.2f)
+            textSize = TvUiTuning.sp(context, if(compact) 13.5f else 16f)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(BlofyTvDesign.TextPrimary)
             maxLines = 2
@@ -155,7 +159,7 @@ internal class EpisodeCardAdapter(
         textBox.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         textBox.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(19)))
         textBox.addView(progressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(4) })
-        row.addView(textBox, LinearLayout.LayoutParams(0, dp(70), 1f))
+        row.addView(textBox, LinearLayout.LayoutParams(0, dp(imageHeight), 1f))
         val state = TextView(context).apply {
             textSize = TvUiTuning.sp(context, 12f)
             typeface = BlofyTvDesign.BodyTypeface
@@ -164,10 +168,13 @@ internal class EpisodeCardAdapter(
             maxLines = 1
             gravity = Gravity.CENTER
         }
-        row.addView(state, LinearLayout.LayoutParams(dp(100), dp(32)))
+        row.addView(state, LinearLayout.LayoutParams(dp(if(compact) 60 else 100), dp(32)))
         val downloadButton = onDownload?.let {
             Button(context).apply {
-                text = context.getString(R.string.stream_download_episode_short)
+                text = ""
+                setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.cinema_download_arrow,0,0)
+                gravity = Gravity.CENTER
+                setPadding(0,dp(10),0,0)
                 textSize = TvUiTuning.sp(context, 12f)
                 isAllCaps = false
                 minWidth = 0
@@ -180,7 +187,7 @@ internal class EpisodeCardAdapter(
                 isClickable = true
                 elevation = dp(3).toFloat()
             }.also {
-                row.addView(it, LinearLayout.LayoutParams(dp(92),dp(50)).apply {marginStart=dp(6)})
+                row.addView(it, LinearLayout.LayoutParams(dp(actionWidth),dp(50)).apply {marginStart=dp(6)})
             }
         }
         return Holder(row, image, number, title, meta, progressBar, state,downloadButton)
@@ -259,7 +266,7 @@ internal class EpisodeCardAdapter(
         var title = ContentPresentation.title(episode.title, "episode").trim()
         val normalizedSeries = seriesName?.let { ContentPresentation.title(it, "series") }?.trim().orEmpty()
         if (normalizedSeries.isNotBlank() && title.startsWith(normalizedSeries, ignoreCase = true)) {
-            title = title.removePrefix(normalizedSeries).trim()
+            title = title.substring(normalizedSeries.length).trim()
         }
         title = title
             .replace(Regex("(?i)\\bS\\d{1,2}E\\d{1,3}\\b"), "")
