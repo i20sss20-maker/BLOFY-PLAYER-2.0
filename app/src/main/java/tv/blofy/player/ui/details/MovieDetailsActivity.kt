@@ -269,12 +269,12 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
             }
-            info.addView(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             val similarContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 tag = "blofy_similar_movies"
             }
-            info.addView(similarContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            layout.addLowerSection(similarContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer)
             ProviderDetailsBinding(this@MovieDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
