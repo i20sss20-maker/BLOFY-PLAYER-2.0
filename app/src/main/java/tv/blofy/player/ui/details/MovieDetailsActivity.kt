@@ -140,8 +140,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     (metadata?.releaseDate?.take(4) ?: stream.year)?.takeIf(String::isNotBlank)?.let(::add)
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
                         ?: stream.duration?.takeIf(String::isNotBlank)?.let(::add)
-                    (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating, stream.ratingOrigin)
+                    if (metadata?.imdbRating == null && metadata?.tmdbRating == null) {
+                        (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating, stream.ratingOrigin)
                         ?: tv.blofy.player.data.metadata.RatingDisplay.badge(metadata?.rating))?.let(::add)
+                    }
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }
@@ -157,6 +159,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 }
             val statsView = DetailsMetadataChips.build(this@MovieDetailsActivity, metadataStats(metadata))
             info.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            val ratingCards = SourceRatingCards.build(this@MovieDetailsActivity,metadata)
+            info.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(10) })
 
             info.addView(TextView(this@MovieDetailsActivity).apply {
                 text = getString(R.string.details_story)
@@ -265,17 +269,18 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
             }
-            info.addView(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             val similarContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 tag = "blofy_similar_movies"
             }
-            info.addView(similarContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            layout.addLowerSection(similarContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer)
             ProviderDetailsBinding(this@MovieDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
+                    SourceRatingCards.update(ratingCards,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
