@@ -30,8 +30,7 @@ internal object StreamAiSearchClient {
         data class Unavailable(val reason: Problem) : Outcome()
     }
 
-    private const val ENDPOINT =
-        "https://blofy-ai-gateway-production.up.railway.app/v1/search/interpret"
+    private val ENDPOINT = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/search/interpret"
     // First-party session verification can take 5.5s and Groq inference can
     // take up to 8.5s. The old 13-second callTimeout killed valid responses.
     private val client = OkHttpClient.Builder()
