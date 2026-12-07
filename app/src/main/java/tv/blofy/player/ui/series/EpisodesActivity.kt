@@ -69,6 +69,12 @@ class EpisodesActivity : ContentAccessActivity() {
     private var loadState = EpisodeLoadState.LOADING
     private val watchProgress = mutableMapOf<String, Int>()
     private lateinit var deviceKind: DeviceClass.Kind
+    private lateinit var seasonArt: ImageView
+    private var defaultSeriesArt: String? = null
+    private var seasonMetadataJob: Job? = null
+    private var seasonRequest: Int? = null
+    private var matchedSeriesTmdbId: Int? = null
+    private val seasonDetails = mutableMapOf<Int,tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo>()
 
     override fun onContentReady(savedInstanceState: Bundle?) {
         deviceKind = DeviceClass.detect(this)
@@ -76,6 +82,7 @@ class EpisodesActivity : ContentAccessActivity() {
         seriesId = intent.getStringExtra(EXTRA_SERIES_ID).orEmpty()
         val seriesName = intent.getStringExtra(EXTRA_SERIES_NAME).orEmpty()
         val seriesArt = intent.getStringExtra(EXTRA_SERIES_ART)
+        defaultSeriesArt = seriesArt
         if (providerId.isBlank() || seriesId.isBlank()) { finish(); return }
 
         val compact = deviceKind == DeviceClass.Kind.PHONE
@@ -99,14 +106,14 @@ class EpisodesActivity : ContentAccessActivity() {
             setPadding(dp(if (compact) 12 else 16), dp(if (compact) 10 else 12), dp(if (compact) 12 else 16), dp(if (compact) 10 else 12))
             setBackgroundColor(Color.TRANSPARENT)
         }
-        val heroArt = ImageView(this).apply {
+        seasonArt = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = ContentScreenStyle.softSurface(this@EpisodesActivity, false, 14)
             clipToOutline = true
             setImageResource(R.drawable.blofy_logo)
         }
-        if (!seriesArt.isNullOrBlank()) ArtworkLoader.load(heroArt, seriesArt)
-        header.addView(heroArt, LinearLayout.LayoutParams(dp(if (compact) 86 else 106), dp(if (compact) 58 else 68)).apply {
+        if (!seriesArt.isNullOrBlank()) ArtworkLoader.load(seasonArt, seriesArt)
+        header.addView(seasonArt, LinearLayout.LayoutParams(dp(if (compact) 58 else 72), dp(if (compact) 87 else 108)).apply {
             marginEnd = dp(if (compact) 10 else 16)
         })
         val headerCopy = LinearLayout(this).apply {
@@ -491,6 +498,7 @@ class EpisodesActivity : ContentAccessActivity() {
         val visible = selectedSeason?.let { s -> allEpisodes.filter { it.season == s }.sortedBy { it.episode } } ?: emptyList()
         episodeAdapter.submit(visible)
         episodeAdapter.setProgress(watchProgress)
+        refreshSeasonMetadata()
         adjustPaneHeight()
         if (!restoreFocus || !DeviceClass.isTv(this) || visible.isEmpty()) return
         val remembered = FocusMemory.restore(this, episodeMemoryKey())
@@ -499,13 +507,56 @@ class EpisodesActivity : ContentAccessActivity() {
         episodeList.post { episodeList.findViewHolderForAdapterPosition(index)?.itemView?.requestFocus() }
     }
 
+    private fun refreshSeasonMetadata() {
+        if(!BuildConfig.CODE_ONLY_LOGIN || !::episodeAdapter.isInitialized) return
+        val season = selectedSeason ?: return
+        val cached = seasonDetails[season]
+        episodeAdapter.setSeasonMetadata(cached)
+        if(cached != null) {
+            showSeasonArtwork(cached.posterUrl)
+            return
+        }
+        if(seasonRequest == season && seasonMetadataJob?.isActive == true) return
+        seasonMetadataJob?.cancel()
+        showSeasonArtwork(null)
+        seasonRequest = season
+        seasonMetadataJob = lifecycleScope.launch {
+            // D-pad movement across seasons is debounced; no bulk episode metadata requests.
+            delay(400L)
+            val id = matchedSeriesTmdbId ?: run {
+                val stream = withContext(Dispatchers.IO) {
+                    BlofyDatabase.get(applicationContext).dao().streamByIdentity(providerId,"series",seriesId)
+                } ?: return@launch
+                val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(stream)
+                val matched = found?.takeIf { it.tmdbMatched }?.tmdbId ?: return@launch
+                matchedSeriesTmdbId = matched
+                matched
+            }
+            val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetchSeason(id,season) ?: return@launch
+            if(seasonDetails.size >= 12) seasonDetails.remove(seasonDetails.keys.first())
+            seasonDetails[season] = found
+            if(selectedSeason != season || isFinishing || isDestroyed) return@launch
+            episodeAdapter.setSeasonMetadata(found)
+            showSeasonArtwork(found.posterUrl)
+        }
+    }
+
+    private fun showSeasonArtwork(url: String?) {
+        val art = url ?: defaultSeriesArt
+        if(!art.isNullOrBlank()) ArtworkLoader.load(seasonArt,art)
+        else {
+            ArtworkLoader.cancel(seasonArt)
+            seasonArt.setImageResource(R.drawable.blofy_logo)
+        }
+    }
+
     private fun adjustPaneHeight() {
         if (!::episodeBody.isInitialized || deviceKind == DeviceClass.Kind.PHONE) return
         val seasonCount = allEpisodes.map { it.season }.distinct().size
         val visibleCount = selectedSeason?.let { season -> allEpisodes.count { it.season == season } } ?: 0
         val maxHeight = dp((resources.configuration.screenHeightDp - 210).coerceIn(230, 470))
         val seasonNeed = dp(18 + seasonCount.coerceAtMost(7) * 54)
-        val episodeNeed = dp(14 + visibleCount.coerceAtMost(5) * 91)
+        val episodeNeed = dp(14 + visibleCount.coerceAtMost(4) * 152)
         val target = maxOf(dp(126), seasonNeed, episodeNeed).coerceAtMost(maxHeight)
         episodeBody.layoutParams = (episodeBody.layoutParams as LinearLayout.LayoutParams).apply {
             height = target
