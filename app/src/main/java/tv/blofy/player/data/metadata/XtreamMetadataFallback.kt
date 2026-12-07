@@ -98,7 +98,8 @@ object XtreamMetadataFallback {
             .ifBlank { stream.releaseDate.orEmpty() }
             .ifBlank {
                 text(source, "year", "release_year", "production_year")
-                    .takeIf { it.length == 4 && (it.toIntOrNull() ?: 0) in 1888..2100 }
+                    .toDoubleOrNull()?.takeIf { it in 1888.0..2100.0 && it == it.toInt().toDouble() }
+                    ?.toInt()?.toString()
                     ?: stream.year.orEmpty().takeIf { it.length == 4 && (it.toIntOrNull() ?: 0) in 1888..2100 }
                     ?: ""
             }.ifBlank { null }
