@@ -183,6 +183,18 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                 intArrayOf(0xFF080A10.toInt(),0xE8080A10.toInt(),0x50080A10,0x00080A10))
         },FrameLayout.LayoutParams(-1,-1))
+        val artGlow = View(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(22).toFloat()
+                colors = intArrayOf(0x355E367B,0x00151520)
+                orientation = GradientDrawable.Orientation.TL_BR
+            }
+        }
+        hero.addView(artGlow,FrameLayout.LayoutParams(dp((fallbackWidth*.84f).toInt()),dp((activity.resources.configuration.screenHeightDp*.57f).toInt().coerceIn(216,410)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
+            topMargin=dp(18)
+            if(rtl) leftMargin=dp(18) else rightMargin=dp(18)
+        })
         hero.addView(poster,FrameLayout.LayoutParams(dp((fallbackWidth*.70f).toInt()),dp((activity.resources.configuration.screenHeightDp*.53f).toInt().coerceIn(200,390)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
             topMargin=dp(26)
             if(rtl) leftMargin=dp(30) else rightMargin=dp(30)
