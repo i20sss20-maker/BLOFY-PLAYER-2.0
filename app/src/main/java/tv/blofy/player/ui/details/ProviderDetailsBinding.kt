@@ -8,6 +8,8 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +34,7 @@ internal class ProviderDetailsBinding(
     private val onMetadata: (ProviderMetadata.Metadata?) -> Unit = {}
 ) {
     private var job: Job? = null
+    private var cachedMetadata: ProviderMetadata.Metadata? = null
     private val feedback = Button(activity).apply {
         tag = "blofy_details_metadata_status"
         CinemaStyle.styleButton(this)
@@ -40,6 +43,7 @@ internal class ProviderDetailsBinding(
     }
 
     fun start(cached: ProviderMetadata.Metadata?) {
+        cachedMetadata = cached
         render(cached)
         refresh()
     }
@@ -50,23 +54,25 @@ internal class ProviderDetailsBinding(
         feedback.isEnabled = false
         feedback.visibility = View.VISIBLE
         job = activity.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                ProviderDetailsRepository.refresh(activity.applicationContext, provider, stream, force)
-            }
-            render(result.metadata)
-            feedback.visibility = if (result.failed) View.VISIBLE else View.GONE
-            feedback.setText(R.string.details_metadata_retry)
-            feedback.isEnabled = result.failed
-            // Render source data first; optional metadata never blocks playback.
-            if (BuildConfig.CODE_ONLY_LOGIN) {
-                val extra = UniversalMetadataClient.fetch(stream, result.metadata)
-                if (extra != null) {
-                    render(UniversalMetadataClient.overlay(result.metadata, extra))
-                } else {
-                    feedback.visibility = View.VISIBLE
-                    feedback.isEnabled = true
-                    feedback.text = activity.getString(R.string.details_metadata_retry)
+            supervisorScope {
+                // Central credits must not wait for a slow Xtream details request.
+                val central = if (BuildConfig.CODE_ONLY_LOGIN) async {
+                    UniversalMetadataClient.fetch(stream,cachedMetadata)
+                } else null
+                val source = async(Dispatchers.IO) {
+                    ProviderDetailsRepository.refresh(activity.applicationContext,provider,stream,force)
                 }
+                val initial = central?.await()
+                if (initial != null) render(UniversalMetadataClient.overlay(cachedMetadata,initial))
+                val result = source.await()
+                cachedMetadata = result.metadata ?: cachedMetadata
+                val extra = initial ?: if (BuildConfig.CODE_ONLY_LOGIN)
+                    UniversalMetadataClient.fetch(stream,cachedMetadata) else null
+                render(if (extra != null) UniversalMetadataClient.overlay(cachedMetadata,extra) else cachedMetadata)
+                val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN && extra?.tmdbMatched != true)
+                feedback.visibility = if (retry) View.VISIBLE else View.GONE
+                feedback.setText(R.string.details_metadata_retry)
+                feedback.isEnabled = retry
             }
         }
     }
@@ -76,41 +82,74 @@ internal class ProviderDetailsBinding(
         overview.text = metadata?.overview?.takeIf(String::isNotBlank) ?: stream.plot?.takeIf(String::isNotBlank)
             ?: activity.getString(if (stream.kind == "series") R.string.details_series_no_description else R.string.details_movie_no_description)
         val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
-        val credits = metadata?.crew.orEmpty().filterNot {
-            it.job.equals("Director",true) || it.job == "المخرج"
-        }.toMutableList()
-        credits += metadata?.crew.orEmpty().filter {
-            (it.job.equals("Director",true) || it.job == "المخرج") &&
-                !Regex("""\b(?:pictures|films|productions|studios|entertainment|media|company|inc|ltd)\.?$""",RegexOption.IGNORE_CASE).containsMatchIn(it.name.trim())
+        // Never present provider-supplied ambiguous director strings as verified people.
+        // Legacy providers put producers, assistants and company names in the same field.
+        crew.visibility = View.GONE
+        val verified = metadata?.tmdbMatched == true
+        val actors = metadata?.cast.orEmpty().filter { it.name.isNotBlank() }
+            .distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+        val credits = if (verified) metadata?.crew.orEmpty().filter {
+            it.name.isNotBlank() && it.job.lowercase(java.util.Locale.ROOT) in setOf("director","writer","screenplay","creator")
+        } else emptyList()
+        fun roleLabel(job: String): String = if (!arabic) job else when(job.lowercase(java.util.Locale.ROOT)) {
+            "director" -> "المخرج"
+            "writer" -> "الكاتب"
+            "screenplay" -> "السيناريو"
+            "creator" -> "مبتكر العمل"
+            else -> job
         }
-        crew.text = credits.joinToString("   •   ") {
-            val role = if (!arabic) it.job else when (it.job.lowercase(java.util.Locale.ROOT)) {
-                "director" -> "المخرج"
-                "writer", "screenplay" -> "الكاتب"
-                "creator" -> "المبتكر"
-                else -> it.job
+        val directors = credits.filter { it.job.equals("Director",true) }
+            .distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+        val writers = credits.filterNot { it.job.equals("Director",true) }
+            .groupBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+            .map { (_,entries) ->
+                entries.first().copy(job=entries.map { roleLabel(it.job) }.distinct().joinToString(" / "),
+                    profileUrl=entries.firstNotNullOfOrNull { it.profileUrl?.takeIf(String::isNotBlank) })
             }
-            "$role: ${it.name}"
-        }
-        crew.visibility = if (crew.text.isEmpty()) View.GONE else View.VISIBLE
-        // A refresh must not remove the focused actor while the user is navigating the strip.
-        val people = metadata?.cast.orEmpty() + credits
-            .filter { !it.profileUrl.isNullOrBlank() && metadata?.cast.orEmpty().none { person -> person.name == it.name } }
-            .map { ProviderMetadata.Person(it.name.hashCode(), it.name, it.job, it.profileUrl) }
-        if (cast.tag != people) {
+        val signature = listOf(verified,arabic,actors,directors,writers)
+        if (cast.tag != signature) {
             val focusedTag = cast.findFocus()?.tag
             cast.removeAllViews()
-            cast.tag = people
-            cast.addView(TextView(activity).apply {
-                setText(if (people.isEmpty()) R.string.details_cast_unavailable else R.string.details_cast)
-                textSize = if (people.isEmpty()) 12f else 16f
-                typeface = BlofyTvDesign.HeadingTypeface
+            cast.tag = signature
+            fun heading(title: String, subtitle: String? = null) {
+                cast.addView(TextView(activity).apply {
+                    text = title
+                    textSize = 17f
+                    typeface = BlofyTvDesign.HeadingTypeface
+                    setTextColor(BlofyTvDesign.TextPrimary)
+                    gravity = Gravity.START
+                    setPadding(0,dp(14),0,dp(4))
+                }, LinearLayout.LayoutParams(-1,-2))
+                if (subtitle != null) cast.addView(TextView(activity).apply {
+                    text = subtitle
+                    textSize = 11f
+                    setTextColor(BlofyTvDesign.TextMuted)
+                    gravity = Gravity.START
+                    setPadding(0,0,0,dp(5))
+                }, LinearLayout.LayoutParams(-1,-2))
+            }
+            fun row(people: List<ProviderMetadata.Person>, prefix: String) {
+                if (people.isNotEmpty()) cast.addView(CastStrip.build(activity,people,prefix), LinearLayout.LayoutParams(-1,dp(188)))
+            }
+            heading(if (arabic) "طاقم التمثيل" else "Cast",
+                if (verified) "TMDB" else if (actors.isNotEmpty()) {
+                    if (arabic) "بيانات مزود الاشتراك • غير مؤكدة" else "Subscription source • unverified"
+                } else null)
+            if (actors.isEmpty()) cast.addView(TextView(activity).apply {
+                setText(R.string.details_cast_unavailable)
+                textSize = 12f
                 setTextColor(BlofyTvDesign.TextSecondary)
-                gravity = Gravity.START
-                setPadding(0, dp(10), 0, dp(4))
-            }, LinearLayout.LayoutParams(-1, -2))
-            if (people.isNotEmpty()) cast.addView(CastStrip.build(activity, people), LinearLayout.LayoutParams(-1, dp(188)))
-            cast.addView(feedback, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(6) })
+            }, LinearLayout.LayoutParams(-1,-2))
+            else row(actors,"cast")
+            if (directors.isNotEmpty()) {
+                heading(if (arabic) "الإخراج" else "Direction","TMDB")
+                row(directors.map { ProviderMetadata.Person(it.name.hashCode(),it.name,roleLabel(it.job),it.profileUrl) },"director")
+            }
+            if (writers.isNotEmpty()) {
+                heading(if (arabic) "الكتابة وصنّاع العمل" else "Writing & creators","TMDB")
+                row(writers.map { ProviderMetadata.Person(it.name.hashCode(),it.name,it.job,it.profileUrl) },"writer")
+            }
+            cast.addView(feedback, LinearLayout.LayoutParams(-1,dp(40)).apply { topMargin=dp(6) })
             if (focusedTag != null) cast.findViewWithTag<View>(focusedTag)?.requestFocus()
         }
         // Apply language selection after the raw provider overview is assigned.
