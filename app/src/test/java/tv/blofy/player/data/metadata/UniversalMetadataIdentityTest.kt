@@ -28,4 +28,12 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.sourceRating("12"))
         assertEquals("8.7",UniversalMetadataIdentity.sourceRating("8.689"))
     }
+
+    @Test fun seriesPremiereWinsOverLatestSeasonYearButNotTitleConflict() {
+        assertEquals(UniversalMetadataIdentity.Identity("Breaking Bad",2008),
+            UniversalMetadataIdentity.forContent("series","Breaking Bad","2013",null,"2008-01-20"))
+        assertEquals(2008,UniversalMetadataIdentity.forContent("series","NF - Breaking Bad",null,null,"2008-01-20")?.year)
+        assertNull(UniversalMetadataIdentity.forContent("series","Breaking Bad (2013)",null,null,"2008-01-20"))
+        assertNull(UniversalMetadataIdentity.forContent("movie","Film (2013)","2008",null,"2013-01-20"))
+    }
 }
