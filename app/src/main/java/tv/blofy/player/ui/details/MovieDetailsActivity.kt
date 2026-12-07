@@ -266,6 +266,11 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 setPadding(0, 0, 0, dp(22))
             }
             layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            val productionContainer = LinearLayout(this@MovieDetailsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
             val similarContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 tag = "blofy_similar_movies"
@@ -277,6 +282,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     SourceRatingCards.update(ratingCards,updated)
+                    CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
