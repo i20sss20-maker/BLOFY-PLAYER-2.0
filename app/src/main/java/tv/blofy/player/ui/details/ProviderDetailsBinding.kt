@@ -138,24 +138,24 @@ internal class ProviderDetailsBinding(
             fun heading(title: String, subtitle: String? = null) {
                 cast.addView(TextView(activity).apply {
                     text = title
-                    textSize = 17f
+                    textSize = 20f
                     typeface = BlofyTvDesign.HeadingTypeface
                     setTextColor(BlofyTvDesign.TextPrimary)
                     gravity = Gravity.START
-                    setPadding(0,dp(14),0,dp(4))
+                    setPadding(dp(6),dp(18),dp(6),dp(6))
                 }, LinearLayout.LayoutParams(-1,-2))
                 if (subtitle != null) cast.addView(TextView(activity).apply {
                     text = subtitle
                     textSize = 11f
-                    setTextColor(BlofyTvDesign.TextMuted)
+                    setTextColor(0xFF7DCFC9.toInt())
                     gravity = Gravity.START
-                    setPadding(0,0,0,dp(5))
+                    setPadding(dp(6),0,dp(6),dp(8))
                 }, LinearLayout.LayoutParams(-1,-2))
             }
             fun row(people: List<ProviderMetadata.Person>, prefix: String) {
-                if (people.isNotEmpty()) cast.addView(CastStrip.build(activity,people,prefix), LinearLayout.LayoutParams(-1,dp(188)))
+                if (people.isNotEmpty()) cast.addView(CastStrip.build(activity,people,prefix), LinearLayout.LayoutParams(-1,dp(if(activity.resources.configuration.screenWidthDp < 600) 208 else 230)))
             }
-            heading(if (arabic) "طاقم التمثيل" else "Cast",
+            heading(if (arabic) "طاقم التمثيل · ${actors.size}" else "Cast · ${actors.size}",
                 if (verified) "TMDB" else if (actors.isNotEmpty()) {
                     if (arabic) "بيانات مزود الاشتراك • غير مؤكدة" else "Subscription source • unverified"
                 } else null)
