@@ -17,6 +17,34 @@ jobs:
         with:
           node-version: '22'
       - run: node --test services/activation/test/universal-metadata-core.test.mjs services/activation/test/universal-metadata-http.test.mjs
+  ai-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun build services/ai-gateway/index.ts --target=bun --outfile=/tmp/ai.js
+      - name: Verify guest default off and existing authenticated boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=18241 BLOFY_AI_EXTERNAL_GUEST_ENABLED=0 bun /tmp/ai.js >/tmp/ai.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 20); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18241/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18241/health | jq -e '.ok == true'
+          for route in search/interpret translate; do
+            code=$(curl -sS -o /tmp/response.json -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:18241/v1/$route")
+            test "$code" = 401
+            code=$(curl -sS -o /tmp/response.json -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:18241/v1/guest/$route")
+            test "$code" = 503
+            jq -e '.error == "guest_disabled"' /tmp/response.json
+          done
   android-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 50
