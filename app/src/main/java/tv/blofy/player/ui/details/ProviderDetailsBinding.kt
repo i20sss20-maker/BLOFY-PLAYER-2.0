@@ -58,8 +58,8 @@ internal class ProviderDetailsBinding(
                 // Display whichever independent source completes first. All view updates
                 // occur on the lifecycle main dispatcher; the central result stays transient.
                 val cachedAtStart = cachedMetadata
-                val initialIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.build(
-                    stream.name,stream.year,stream.releaseDate,cachedAtStart?.releaseDate)
+                val initialIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent(
+                    stream.kind,stream.name,stream.year,stream.releaseDate,cachedAtStart?.releaseDate)
                 var extra: ProviderMetadata.Metadata? = null
                 val central = if (BuildConfig.CODE_ONLY_LOGIN && initialIdentity != null) async {
                     UniversalMetadataClient.fetch(stream,cachedAtStart).also { found ->
@@ -76,8 +76,8 @@ internal class ProviderDetailsBinding(
                 val knownExtra = extra
                 render(if (knownExtra != null) UniversalMetadataClient.overlay(cachedMetadata,knownExtra) else cachedMetadata)
                 central?.await()
-                val currentIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.build(
-                    stream.name,stream.year,stream.releaseDate,cachedMetadata?.releaseDate)
+                val currentIdentity = tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent(
+                    stream.kind,stream.name,stream.year,stream.releaseDate,cachedMetadata?.releaseDate)
                 // A newly recovered year may make a previously impossible match possible.
                 // Do not repeat an identical failed lookup immediately.
                 if (BuildConfig.CODE_ONLY_LOGIN && extra == null &&
