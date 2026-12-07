@@ -50,7 +50,8 @@ internal object SourceRatingCards {
                 setPadding(dp(context,12),dp(context,9),dp(context,12),dp(context,9))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context,14).toFloat()
-                    setColor(0xD91A1925.toInt())
+                    colors = intArrayOf(0xE50D1017.toInt(), if (rating.source == "IMDb") 0xE525210E.toInt() else 0xE50C2928.toInt())
+                    orientation = GradientDrawable.Orientation.TL_BR
                     setStroke(dp(context,1),rating.accent)
                 }
                 isFocusable = false
@@ -59,13 +60,18 @@ internal object SourceRatingCards {
                 text = rating.source
                 textSize = 13f
                 setTypeface(Typeface.DEFAULT,Typeface.BOLD)
-                setTextColor(rating.accent)
+                setTextColor(if(rating.source=="IMDb") Color.BLACK else rating.accent)
+                setPadding(dp(context,6),dp(context,4),dp(context,6),dp(context,4))
+                background=GradientDrawable().apply {
+                    cornerRadius=dp(context,5).toFloat()
+                    setColor(if(rating.source=="IMDb") rating.accent else 0xFF102F30.toInt())
+                }
                 textDirection = View.TEXT_DIRECTION_LTR
                 gravity = Gravity.START
             }
             val score = TextView(context).apply {
                 text = String.format(Locale.US,"%.1f / 10",rating.score)
-                textSize = 23f
+                textSize = 22f
                 setTypeface(Typeface.DEFAULT,Typeface.BOLD)
                 setTextColor(Color.WHITE)
                 textDirection = View.TEXT_DIRECTION_LTR
@@ -83,8 +89,13 @@ internal object SourceRatingCards {
                 textDirection = View.TEXT_DIRECTION_LOCALE
                 maxLines = 2
             }
-            card.addView(header,LinearLayout.LayoutParams(-1,-2))
-            card.addView(score,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(context,3) })
+            card.addView(LinearLayout(context).apply {
+                orientation=LinearLayout.HORIZONTAL
+                layoutDirection=View.LAYOUT_DIRECTION_LTR
+                gravity=Gravity.CENTER_VERTICAL
+                addView(header,LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(context,8)})
+                addView(score,LinearLayout.LayoutParams(0,-2,1f))
+            },LinearLayout.LayoutParams(-1,-2))
             card.addView(votes,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(context,4) })
             host.addView(card,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd = dp(context,8) })
         }
