@@ -70,6 +70,12 @@ internal object SourceRatingCards {
                 textDirection = View.TEXT_DIRECTION_LTR
                 gravity = Gravity.START
             }
+            if (tv.blofy.player.ui.common.OfficialRatingLogo.attach(header,rating.source,true)) {
+                header.text = ""
+                header.contentDescription = rating.source
+                header.background = null
+                header.setPadding(0,0,0,0)
+            }
             val score = TextView(context).apply {
                 text = String.format(Locale.US,"%.1f / 10",rating.score)
                 maxLines = 1
