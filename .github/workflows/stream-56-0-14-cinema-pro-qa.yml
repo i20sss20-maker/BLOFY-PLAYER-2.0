@@ -1,4 +1,4 @@
-name: STREAM 56.0.14 Cinema PRO visual and compatibility QA
+name: STREAM 56.0.15 Cinema PRO visual and compatibility QA
 on:
   push:
     branches: [fix/stream-56-0-14-cinema-navigation-20261207]
