@@ -109,7 +109,7 @@ object XtreamMetadataFallback {
             ?: RatingDisplay.score(source["rating"])
             ?: RatingDisplay.score(source["rating_5based"], 5.0)
             ?: RatingDisplay.score(source["vote_average"])
-        val releaseDate = text(source, "releasedate", "release_date", "releaseDate", "first_air_date")
+        val releaseDate = (if (kind == "tv") text(source, "first_air_date", "firstAirDate", "firstairdate", "premiere_date", "premiereDate", "releasedate", "release_date", "releaseDate") else text(source, "releasedate", "release_date", "releaseDate"))
             .ifBlank { stream.releaseDate.orEmpty() }
             .ifBlank {
                 text(source, "year", "release_year", "production_year")
@@ -132,7 +132,7 @@ object XtreamMetadataFallback {
 
         val hasUsefulData = cast.isNotEmpty() || crew.isNotEmpty() || !plot.isNullOrBlank() ||
             genres.isNotEmpty() || rating != null || !poster.isNullOrBlank() || !backdrop.isNullOrBlank() || logo != null ||
-            country.isNotEmpty()
+            country.isNotEmpty() || !releaseDate.isNullOrBlank()
         if (!hasUsefulData) return null
 
         return ProviderMetadata.Metadata(
