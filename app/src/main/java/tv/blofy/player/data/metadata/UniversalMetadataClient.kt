@@ -65,7 +65,8 @@ internal object UniversalMetadataClient {
         if (kind !in setOf("movie","series") || mode !in setOf("daily","weekly","top_rated") || !enabled())
             return@withContext emptyList()
         try {
-            val request = Request.Builder().url(ENDPOINT.substringBeforeLast('/') + "/discover?kind=" + kind + "&mode=" + mode).get().build()
+            val payload = JSONObject().put("action", "discover").put("kind",kind).put("mode",mode)
+            val request = Request.Builder().url(ENDPOINT).post(payload.toString().toRequestBody(mediaType)).build()
             client.newCall(request).awaitResponse().use { response ->
                 val source = response.body?.source()
                 if (!response.isSuccessful || source == null || source.request(65537L)) return@withContext emptyList()
