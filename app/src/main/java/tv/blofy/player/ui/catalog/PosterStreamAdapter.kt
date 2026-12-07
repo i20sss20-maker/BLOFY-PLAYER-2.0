@@ -414,13 +414,17 @@ class PosterStreamAdapter(
 
     private fun card(focused: Boolean, radius: Float, stroke: Int) = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
-        if (focused) {
+        if(tv.blofy.player.ui.common.StreamAppearance.ocean) {
+            if(focused) intArrayOf(0xFF174D5C.toInt(),0xFF10303B.toInt()) else intArrayOf(0xFF10303B.toInt(),0xFF09242E.toInt())
+        } else if(tv.blofy.player.ui.common.StreamAppearance.lite) {
+            intArrayOf(CinemaStyle.Surface,CinemaStyle.Surface)
+        } else if (focused) {
             intArrayOf(0xFF302341.toInt(), 0xFF1C1828.toInt(), 0xFF151722.toInt())
         } else {
             intArrayOf(0xFF171C27.toInt(), 0xFF10131C.toInt())
         }
     ).apply {
         cornerRadius = radius
-        setStroke(stroke * if (focused) 2 else 1, if (focused) 0xFFE6C8FF.toInt() else 0x30FFFFFF)
+        setStroke(stroke * if (focused) 2 else 1, if (focused) tv.blofy.player.ui.common.StreamAppearance.focusStroke else 0x30FFFFFF)
     }
 }
