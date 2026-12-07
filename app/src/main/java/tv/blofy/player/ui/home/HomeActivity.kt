@@ -191,7 +191,7 @@ class HomeActivity : AppCompatActivity() {
             tag = "blofy_home_opening"
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF1B1426.toInt(),0xFF10121C.toInt(),0xFF080A10.toInt())) else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
             addView(ProgressBar(this@HomeActivity))
             addView(TextView(this@HomeActivity).apply {
                 text = getString(R.string.home_preparing_library)
@@ -823,13 +823,14 @@ class HomeActivity : AppCompatActivity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             clipChildren = false
             clipToPadding = false
+            isFillViewport = true
             // Keep physical scroll coordinates stable when profile ordering reattaches the row.
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = uiDirection
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(5), dp(4), dp(12))
             clipChildren = false
             clipToPadding = false
@@ -1101,7 +1102,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun buildTvHome(): FrameLayout {
         val root = FrameLayout(this).apply {
-            background = AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF1B1426.toInt(),0xFF10121C.toInt(),0xFF080A10.toInt())) else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
             layoutDirection = uiDirection
         }
         val shell = LinearLayout(this).apply {
@@ -1699,7 +1700,7 @@ class HomeActivity : AppCompatActivity() {
         setStroke(dp(1), if (BuildConfig.CODE_ONLY_LOGIN) 0xFF287D84.toInt() else 0xFF7F56A0.toInt())
     }
     private fun featuredSurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 18)
-    private fun posterSurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 8)
+    private fun posterSurface(focused: Boolean) = GradientDrawable(GradientDrawable.Orientation.TL_BR,if(focused) intArrayOf(0xFF332143.toInt(),0xFF13141D.toInt()) else intArrayOf(0xFF191622.toInt(),0xFF10131C.toInt())).apply {cornerRadius=dp(10).toFloat();setStroke(dp(if(focused) 2 else 1),if(focused) 0xFFE6C8FF.toInt() else 0x36FFFFFF)}
     private fun storySurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 14)
     private fun compactTile(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 16)
     private fun skeletonSurface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,
