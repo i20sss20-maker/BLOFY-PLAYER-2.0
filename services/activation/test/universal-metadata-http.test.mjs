@@ -47,12 +47,13 @@ test('discovery: central enablement, revision cache and disabled response',async
   }}}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
-    const root='http://127.0.0.1:'+server.address().port+'/api/metadata/v1/discover';
-    const load=()=>fetch(root+'?kind=movie&mode=daily').then(r=>r.json());
+    const root='http://127.0.0.1:'+server.address().port+'/api/metadata/v1/resolve';
+    const post=kind=>fetch(root,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'discover',kind,mode:'daily'})});
+    const load=()=>post('movie').then(r=>r.json());
     assert.equal((await load()).status,'ready');
     assert.equal((await load()).items.length,1);assert.equal(calls,1);
     config={...config,enabled:false,revision:'v2'};
     assert.deepEqual(await load(),{status:'disabled',items:[]});assert.equal(calls,1);
-    assert.equal((await fetch(root+'?kind=live&mode=daily')).status,400);
+    assert.equal((await post('live')).status,400);
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
