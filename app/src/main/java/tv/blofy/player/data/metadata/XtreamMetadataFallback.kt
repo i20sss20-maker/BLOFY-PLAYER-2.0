@@ -52,7 +52,7 @@ object XtreamMetadataFallback {
                 .build().toString()
         }.getOrNull() ?: return null
 
-        val root = withTimeout(8_000L) { XtreamClient.api.objectResponse(url) }
+        val root = withTimeout(25_000L) { XtreamClient.episodeApi.objectResponse(url) }
         check(root.isNotEmpty()) { "Provider returned no details" }
         return parseResponse(provider, stream, root, kind)
     }
