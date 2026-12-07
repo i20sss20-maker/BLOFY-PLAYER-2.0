@@ -59,8 +59,14 @@ internal class ProviderDetailsBinding(
             feedback.isEnabled = result.failed
             // Render source data first; optional metadata never blocks playback.
             if (BuildConfig.CODE_ONLY_LOGIN) {
-                val extra = UniversalMetadataClient.fetch(stream)
-                if (extra != null) render(UniversalMetadataClient.overlay(result.metadata, extra))
+                val extra = UniversalMetadataClient.fetch(stream, result.metadata)
+                if (extra != null) {
+                    render(UniversalMetadataClient.overlay(result.metadata, extra))
+                } else {
+                    feedback.visibility = View.VISIBLE
+                    feedback.isEnabled = true
+                    feedback.text = activity.getString(R.string.details_metadata_retry)
+                }
             }
         }
     }
