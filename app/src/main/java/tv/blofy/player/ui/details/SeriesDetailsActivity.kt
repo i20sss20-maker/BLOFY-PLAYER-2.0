@@ -148,6 +148,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     if (seasons > 0) add(resources.getQuantityString(R.plurals.details_seasons_count_plural, seasons, seasons))
                     if (allEpisodes.isNotEmpty()) add(resources.getQuantityString(R.plurals.details_episodes_count_plural, allEpisodes.size, allEpisodes.size))
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
+                    metadata?.imdbRating?.let { add("IMDb %.1f/10".format(java.util.Locale.US, it) + (metadata.imdbVotes?.let { votes -> " (%,d)".format(java.util.Locale.US, votes) } ?: "")) }
+                    metadata?.tmdbRating?.let { add("TMDB %.1f/10".format(java.util.Locale.US, it) + (metadata.tmdbVotes?.let { votes -> " (%,d)".format(java.util.Locale.US, votes) } ?: "")) }
                     metadata?.rating?.let { add("★ %.1f/10".format(java.util.Locale.US, it)) }
                         ?: stream.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
