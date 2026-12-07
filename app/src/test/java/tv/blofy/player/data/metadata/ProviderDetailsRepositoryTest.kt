@@ -134,4 +134,11 @@ class ProviderDetailsRepositoryTest {
         assertNull(result.cast.single().profileUrl)
     }
 
+
+    @Test fun seriesFirstAirDateSurvivesCamelCaseAndNewerCatalogReleaseDate() {
+        val result = XtreamMetadataFallback.parseResponse(provider, stream("series"),mapOf(
+            "info" to mapOf("firstAirDate" to "2008-01-20","release_date" to "2013-09-29")
+        ),"tv")
+        assertEquals("2008-01-20",result?.releaseDate)
+    }
 }
