@@ -27,7 +27,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
-        setPadding(dp(26),dp(8),dp(26),dp(28))
+        setPadding(dp(26),dp(0),dp(26),dp(24))
         setBackgroundColor(0xFF080A10.toInt())
     }
     private val shortTv = isTv && activity.resources.configuration.screenHeightDp <= 600
@@ -170,8 +170,10 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         }
         // Poster is a fallback under the landscape art, not a second floating panel.
         val fallbackWidth = (activity.resources.configuration.screenWidthDp*.39f).toInt()
-        hero.addView(poster,FrameLayout.LayoutParams(dp(fallbackWidth),-1,(if (rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP))
-        backdrop.alpha = 1f
+        poster.scaleType = ImageView.ScaleType.FIT_CENTER
+        poster.background = null
+        backdrop.alpha = .74f
+        backdrop.scaleType = ImageView.ScaleType.FIT_CENTER
         hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         hero.addView(View(activity).apply {
             background = GradientDrawable(if (rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
@@ -181,13 +183,17 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                 intArrayOf(0xFF080A10.toInt(),0xE8080A10.toInt(),0x50080A10,0x00080A10))
         },FrameLayout.LayoutParams(-1,-1))
+        hero.addView(poster,FrameLayout.LayoutParams(dp((fallbackWidth*.70f).toInt()),dp((activity.resources.configuration.screenHeightDp*.53f).toInt().coerceIn(200,390)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
+            topMargin=dp(26)
+            if(rtl) leftMargin=dp(30) else rightMargin=dp(30)
+        })
         val foreground = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.TOP
         }
         info.background = null
-        info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 32),dp(22),dp(18),dp(14))
+        info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 32),dp(16),dp(18),dp(8))
         val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
         foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
@@ -235,8 +241,8 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         if (isTv) dp(if (shortTv) 320 else 390) else -1,
         dp(if (shortTv) 64 else if (isTv) 86 else 64)
     ).apply {
-        gravity = Gravity.END
-        topMargin = dp(4)
+        gravity = Gravity.START
+        topMargin = dp(3)
     }
 
     private fun scrollView() = ScrollView(activity).apply {
