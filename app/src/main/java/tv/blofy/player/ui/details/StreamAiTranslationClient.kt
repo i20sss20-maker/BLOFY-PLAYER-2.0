@@ -11,6 +11,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
+import tv.blofy.player.core.identity.StreamSourceSelection
 import tv.blofy.player.core.network.awaitResponse
 import java.util.concurrent.TimeUnit
 
@@ -33,8 +34,9 @@ internal object StreamAiTranslationClient {
 
     suspend fun translate(context: Context, title: String, overview: String): Outcome {
         if (!BuildConfig.CODE_ONLY_LOGIN) return Outcome.Unavailable(Problem.SESSION)
-        val authorization = StreamCodeSession.authorization(context)
-            ?: return Outcome.Unavailable(Problem.SESSION)
+        val external = StreamSourceSelection.selectedExternal(context) != null
+        val authorization = if (external) null else StreamCodeSession.authorization(context)
+        if (!external && authorization == null) return Outcome.Unavailable(Problem.SESSION)
         val originalTitle = title.trim().take(250)
         val originalOverview = overview.trim().take(3500)
         if (originalTitle.isBlank() && originalOverview.isBlank())
@@ -44,9 +46,9 @@ internal object StreamAiTranslationClient {
                 val payload = JSONObject()
                     .put("title", originalTitle).put("overview", originalOverview)
                     .put("locale", "ar").toString()
-                val request = Request.Builder().url(URL)
+                val request = Request.Builder().url(if (external) URL.replace("/v1/translate", "/v1/guest/translate") else URL)
                     .post(payload.toRequestBody(jsonType))
-                    .header("Authorization", authorization)
+                    .apply { if (authorization != null) header("Authorization", authorization) }
                     .header("Accept", "application/json")
                     .header("Cache-Control", "no-store")
                     .build()
