@@ -9,6 +9,9 @@ object ProviderMetadata {
         val runtimeMinutes: Int?, val genres: List<String>, val posterUrl: String?, val backdropUrl: String?,
         val logoUrl: String?, val trailerUrl: String? = null, val cast: List<Person>, val crew: List<Credit>,
         val countries: List<String> = emptyList(), val originalLanguage: String? = null, val status: String? = null,
-        val networks: List<String> = emptyList()
+        val networks: List<String> = emptyList(),
+        val imdbRating: Double? = null, val tmdbRating: Double? = null,
+        val imdbVotes: Long? = null, val tmdbVotes: Long? = null,
+        val tmdbMatched: Boolean = false
     )
 }
