@@ -1,5 +1,7 @@
 package tv.blofy.player.ui.details
 
+import android.content.Intent
+import android.graphics.Color
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
@@ -12,7 +14,15 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
+import tv.blofy.player.BuildConfig
+import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
+import tv.blofy.player.ui.browser.ContentBrowserActivity
+import tv.blofy.player.ui.catalog.PosterCatalogActivity
+import tv.blofy.player.ui.library.DownloadsActivity
+import tv.blofy.player.ui.library.LibraryActivity
+import tv.blofy.player.ui.search.SearchActivity
+import tv.blofy.player.ui.settings.SettingsActivity
 import tv.blofy.player.ui.common.BlofyTvDesign
 import tv.blofy.player.ui.common.CinemaStyle
 import tv.blofy.player.ui.common.ContentScreenStyle
@@ -20,6 +30,15 @@ import tv.blofy.player.ui.common.ContentScreenStyle
 /** Touch screens keep the primary action outside the scrolling synopsis. */
 internal class DetailsLayout(private val activity: AppCompatActivity) {
     val isTv = DeviceClass.isTv(activity)
+    private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
+    private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
+    private val railWidth = if (compactCinemaTv) 64 else 88
+    private val lowerSections = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutDirection = activity.resources.configuration.layoutDirection
+        setPadding(dp(26),dp(8),dp(26),dp(28))
+        setBackgroundColor(0xFF080A10.toInt())
+    }
     private val shortTv = isTv && activity.resources.configuration.screenHeightDp <= 600
     private val stacked = !isTv && activity.resources.configuration.screenWidthDp < 600
     val root = FrameLayout(activity).apply { setBackgroundColor(CinemaStyle.Background) }
@@ -61,6 +80,9 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     }
 
     init {
+        if (cinemaTv) {
+            buildCinemaTv()
+        } else {
         root.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         // BLOFY tint: keep the artwork visible while tying every provider backdrop to the app identity.
         root.addView(View(activity).apply {
@@ -138,11 +160,123 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
                 insets
             }
         }
+        }
         activity.setContentView(root)
         // Keep the profile-action host discoverable from the first lifecycle resume. Details data
         // can arrive asynchronously; attachActions later moves this same host into the action row.
         root.addView(profileActions, FrameLayout.LayoutParams(0, 0))
         ViewCompat.requestApplyInsets(content)
+    }
+
+    /** The wide TV hero follows the approved mockup: artwork on the right,
+     * readable details on the left, and full-width scrollable sections below. */
+    private fun buildCinemaTv() {
+        root.setBackgroundColor(0xFF080A10.toInt())
+        val shell = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
+        val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val hero = FrameLayout(activity).apply {
+            minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
+            setBackgroundColor(0xFF080A10.toInt())
+        }
+        // Poster is a fallback under the landscape art, not a second floating panel.
+        val fallbackWidth = ((activity.resources.configuration.screenWidthDp-railWidth)*.39f).toInt()
+        hero.addView(poster,FrameLayout.LayoutParams(dp(fallbackWidth),-1,Gravity.RIGHT or Gravity.TOP))
+        backdrop.alpha = 1f
+        hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        hero.addView(View(activity).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xFF080A10.toInt(),0xF0080A10.toInt(),0xA0080A10.toInt(),0x18080A10,0x00080A10))
+        },FrameLayout.LayoutParams(-1,-1))
+        hero.addView(View(activity).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(0xFF080A10.toInt(),0xE8080A10.toInt(),0x50080A10,0x00080A10))
+        },FrameLayout.LayoutParams(-1,-1))
+        val foreground = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.TOP
+        }
+        info.background = null
+        info.setPadding(dp(if (compactCinemaTv) 14 else 26),dp(20),dp(10),dp(14))
+        val infoWeight = if (compactCinemaTv) 72f else 57f
+        foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
+        foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
+        hero.addView(foreground,FrameLayout.LayoutParams(-1,-2))
+        page.addView(hero,LinearLayout.LayoutParams(-1,-2))
+        page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
+        shell.addView(scrollView().apply { addView(page,FrameLayout.LayoutParams(-1,-2)) },LinearLayout.LayoutParams(0,-1,1f))
+        root.addView(shell,FrameLayout.LayoutParams(-1,-1))
+    }
+
+    private fun cinemaRail(): View {
+        val rail = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            setPadding(dp(5),dp(8),dp(5),dp(8))
+            setBackgroundColor(0xFF0B0D15.toInt())
+        }
+        rail.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.stream_logo)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "BLOFY"
+        },LinearLayout.LayoutParams(-1,dp(42)).apply { bottomMargin=dp(10) })
+        fun link(icon: Int,label: Int,intent: Intent,selected: Boolean=false) {
+            val button=LinearLayout(activity).apply {
+                orientation=LinearLayout.VERTICAL
+                gravity=Gravity.CENTER
+                isFocusable=true
+                isClickable=true
+                contentDescription=activity.getString(label)
+                setPadding(dp(2),dp(4),dp(2),dp(4))
+                fun style(focused: Boolean) {
+                    background=GradientDrawable().apply {
+                        cornerRadius=dp(12).toFloat()
+                        setColor(if (focused) 0xFF6733C8.toInt() else if(selected) 0xFF321765.toInt() else Color.TRANSPARENT)
+                        if(focused) setStroke(dp(2),0xFFDDC5FF.toInt())
+                    }
+                }
+                style(false)
+                setOnFocusChangeListener { _,focused -> style(focused) }
+                setOnClickListener { activity.startActivity(intent) }
+                addView(ImageView(activity).apply {
+                    setImageResource(icon)
+                    imageTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },LinearLayout.LayoutParams(dp(20),dp(20)))
+                addView(TextView(activity).apply {
+                    text=activity.getString(label)
+                    textSize=10f
+                    setTextColor(Color.WHITE)
+                    gravity=Gravity.CENTER
+                    maxLines=2
+                },LinearLayout.LayoutParams(-1,-2))
+            }
+            rail.addView(button,LinearLayout.LayoutParams(-1,dp(54)).apply {bottomMargin=dp(3)})
+        }
+        link(R.drawable.cinema_search,R.string.home_search,Intent(activity,SearchActivity::class.java))
+        link(R.drawable.cinema_movies,R.string.home_movies,Intent(activity,PosterCatalogActivity::class.java)
+            .putExtra(PosterCatalogActivity.EXTRA_KIND,"movie"),activity is MovieDetailsActivity)
+        link(R.drawable.cinema_series,R.string.home_series,Intent(activity,PosterCatalogActivity::class.java)
+            .putExtra(PosterCatalogActivity.EXTRA_KIND,"series"),activity is SeriesDetailsActivity)
+        link(R.drawable.cinema_live,R.string.home_live,Intent(activity,ContentBrowserActivity::class.java)
+            .putExtra(ContentBrowserActivity.EXTRA_KIND,"live"))
+        link(R.drawable.cinema_favorite,R.string.stream_library_title,Intent(activity,DownloadsActivity::class.java))
+        link(R.drawable.cinema_favorite,R.string.home_favorites,Intent(activity,LibraryActivity::class.java)
+            .putExtra(LibraryActivity.EXTRA_MODE,LibraryActivity.MODE_FAVORITES))
+        link(R.drawable.cinema_settings,R.string.home_settings,Intent(activity,SettingsActivity::class.java))
+        return ScrollView(activity).apply {
+            isVerticalScrollBarEnabled=false
+            isFillViewport=true
+            addView(rail,FrameLayout.LayoutParams(-1,-2))
+        }
+    }
+
+    fun addLowerSection(view: View, params: LinearLayout.LayoutParams) {
+        (if(cinemaTv) lowerSections else info).addView(view,params)
     }
 
     fun attachActions(row: LinearLayout) {

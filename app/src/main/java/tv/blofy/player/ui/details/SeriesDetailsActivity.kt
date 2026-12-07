@@ -148,8 +148,10 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     if (seasons > 0) add(resources.getQuantityString(R.plurals.details_seasons_count_plural, seasons, seasons))
                     if (allEpisodes.isNotEmpty()) add(resources.getQuantityString(R.plurals.details_episodes_count_plural, allEpisodes.size, allEpisodes.size))
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
-                    (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating, stream.ratingOrigin)
+                    if (metadata?.imdbRating == null && metadata?.tmdbRating == null) {
+                        (tv.blofy.player.data.metadata.RatingDisplay.badge(stream.rating, stream.ratingOrigin)
                         ?: tv.blofy.player.data.metadata.RatingDisplay.badge(metadata?.rating))?.let(::add)
+                    }
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }
@@ -164,6 +166,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 }
             val statsView = DetailsMetadataChips.build(this@SeriesDetailsActivity, metadataStats(metadata))
             panel.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            val ratingCards = SourceRatingCards.build(this@SeriesDetailsActivity,metadata)
+            panel.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(10) })
 
             panel.addView(TextView(this@SeriesDetailsActivity).apply {
                 text = getString(R.string.details_story)
@@ -291,17 +295,18 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
             }
-            panel.addView(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             val relatedContainer = LinearLayout(this@SeriesDetailsActivity).apply {
                 orientation=LinearLayout.VERTICAL
                 tag="blofy_related_series"
             }
-            panel.addView(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
+            layout.addLowerSection(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
             showRelatedSeries(dao,provider.id,stream,metadata?.genres.orEmpty(),relatedContainer)
             ProviderDetailsBinding(this@SeriesDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
                     showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
+                    SourceRatingCards.update(ratingCards,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))

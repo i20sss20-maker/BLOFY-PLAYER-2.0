@@ -11,7 +11,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
+import tv.blofy.player.core.identity.NativeExternalCatalogSession
 import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.core.network.BlofyActivationDns
 import java.util.concurrent.TimeUnit
 
 /** Sends only explicitly opted-in metadata to the first-party GROQ gateway. */
@@ -22,9 +24,10 @@ internal object StreamAiTranslationClient {
         data class Ready(val value: Translation) : Outcome()
         data class Unavailable(val reason: Problem) : Outcome()
     }
-    private const val URL = "https://blofy-ai-gateway-production.up.railway.app/v1/translate"
+    private val URL = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/translate"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .dns(BlofyActivationDns)
         .callTimeout(26, TimeUnit.SECONDS)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(23, TimeUnit.SECONDS)
@@ -33,8 +36,9 @@ internal object StreamAiTranslationClient {
 
     suspend fun translate(context: Context, title: String, overview: String): Outcome {
         if (!BuildConfig.CODE_ONLY_LOGIN) return Outcome.Unavailable(Problem.SESSION)
-        val authorization = StreamCodeSession.authorization(context)
-            ?: return Outcome.Unavailable(Problem.SESSION)
+        val external = NativeExternalCatalogSession.activeId(context) != null
+        val authorization = if (external) null else StreamCodeSession.authorization(context)
+        if (!external && authorization == null) return Outcome.Unavailable(Problem.SESSION)
         val originalTitle = title.trim().take(250)
         val originalOverview = overview.trim().take(3500)
         if (originalTitle.isBlank() && originalOverview.isBlank())
@@ -44,9 +48,9 @@ internal object StreamAiTranslationClient {
                 val payload = JSONObject()
                     .put("title", originalTitle).put("overview", originalOverview)
                     .put("locale", "ar").toString()
-                val request = Request.Builder().url(URL)
+                val request = Request.Builder().url(if (external) URL.replace("/v1/translate", "/v1/guest/translate") else URL)
                     .post(payload.toRequestBody(jsonType))
-                    .header("Authorization", authorization)
+                    .apply { if (authorization != null) header("Authorization", authorization) }
                     .header("Accept", "application/json")
                     .header("Cache-Control", "no-store")
                     .build()
