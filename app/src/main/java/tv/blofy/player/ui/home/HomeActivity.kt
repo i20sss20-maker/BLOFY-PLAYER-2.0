@@ -1676,15 +1676,15 @@ class HomeActivity : AppCompatActivity() {
     private fun roundedColor(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply { cornerRadius = dp(radius).toFloat(); setColor(color); stroke?.let { setStroke(dp(1), it) } }
     private fun surface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 14)
     private fun selectedSurface() = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        if (BuildConfig.CODE_ONLY_LOGIN) intArrayOf(0xFF177F86.toInt(), 0xFF104A59.toInt())
+        if (tv.blofy.player.ui.common.StreamAppearance.ocean) intArrayOf(0xFF177F86.toInt(), 0xFF104A59.toInt())
         else intArrayOf(0xFF8D4AE2.toInt(), 0xFF502779.toInt())).apply {
         cornerRadius = dp(15).toFloat()
-        setStroke(dp(1), if (BuildConfig.CODE_ONLY_LOGIN) 0xFF7FF3DE.toInt() else 0xFFC9A1F4.toInt())
+        setStroke(dp(1), if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFF7FF3DE.toInt() else 0xFFC9A1F4.toInt())
     }
     private fun transparentSurface(focused: Boolean) = if (focused) {
         GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT,
-            if (BuildConfig.CODE_ONLY_LOGIN)
+            if (tv.blofy.player.ui.common.StreamAppearance.ocean)
                 intArrayOf(0xFF1A5C65.toInt(), 0xFF103A49.toInt(), 0xFF09252F.toInt())
             else intArrayOf(0xFF51306F.toInt(), 0xFF2B1A3D.toInt(), 0xFF1B1226.toInt())
         ).apply {
@@ -1694,20 +1694,20 @@ class HomeActivity : AppCompatActivity() {
     } else roundedColor(Color.TRANSPARENT, 10)
     private fun heroSurface() = CinemaStyle.surface(this, radiusDp = 16)
     private fun promoSurface() = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        if (BuildConfig.CODE_ONLY_LOGIN) intArrayOf(0xFF164A54.toInt(), 0xFF0B2935.toInt(), 0xFF071B25.toInt())
+        if (tv.blofy.player.ui.common.StreamAppearance.ocean) intArrayOf(0xFF164A54.toInt(), 0xFF0B2935.toInt(), 0xFF071B25.toInt())
         else intArrayOf(0xFF4B276A.toInt(), 0xFF20142E.toInt(), 0xFF121019.toInt())).apply {
         cornerRadius = dp(20).toFloat()
-        setStroke(dp(1), if (BuildConfig.CODE_ONLY_LOGIN) 0xFF287D84.toInt() else 0xFF7F56A0.toInt())
+        setStroke(dp(1), if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFF287D84.toInt() else 0xFF7F56A0.toInt())
     }
     private fun featuredSurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 18)
     private fun posterSurface(focused: Boolean) = CinemaStyle.surface(this,focused,radiusDp=10)
     private fun storySurface(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 14)
     private fun compactTile(focused: Boolean) = CinemaStyle.surface(this, focused, radiusDp = 16)
     private fun skeletonSurface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-        if (BuildConfig.CODE_ONLY_LOGIN) intArrayOf(0xFF173744.toInt(), 0xFF0C2530.toInt())
+        if (tv.blofy.player.ui.common.StreamAppearance.ocean) intArrayOf(0xFF173744.toInt(), 0xFF0C2530.toInt())
         else intArrayOf(0xFF2B2137.toInt(), 0xFF18131F.toInt())).apply {
         cornerRadius = dp(16).toFloat()
-        setStroke(dp(1), if (BuildConfig.CODE_ONLY_LOGIN) 0xFF2C6270.toInt() else 0xFF43344F.toInt())
+        setStroke(dp(1), if (tv.blofy.player.ui.common.StreamAppearance.ocean) 0xFF2C6270.toInt() else 0xFF43344F.toInt())
     }
     private fun title(value: String, size: Float) = TextView(this).apply { text = value; textSize = size; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); setTextColor(TEXT_PRIMARY); gravity = Gravity.START }
     private fun subtitle(value: String, bottom: Int) = TextView(this).apply { text = value; textSize = 15f; setTextColor(PURPLE_BRIGHT); gravity = Gravity.START; setPadding(0, dp(4), 0, bottom) }
