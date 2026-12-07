@@ -95,7 +95,13 @@ object XtreamMetadataFallback {
             ?: number(source["vote_average"])?.takeIf { it <= 10 }
             ?: number(stream.rating)?.takeIf { it <= 10 }
         val releaseDate = text(source, "releasedate", "release_date", "releaseDate", "first_air_date")
-            .ifBlank { stream.releaseDate.orEmpty() }.ifBlank { null }
+            .ifBlank { stream.releaseDate.orEmpty() }
+            .ifBlank {
+                text(source, "year", "release_year", "production_year")
+                    .takeIf { it.length == 4 && (it.toIntOrNull() ?: 0) in 1888..2100 }
+                    ?: stream.year.orEmpty().takeIf { it.length == 4 && (it.toIntOrNull() ?: 0) in 1888..2100 }
+                    ?: ""
+            }.ifBlank { null }
         val durationMinutes = durationMinutes(source, stream)
         val images = map(source["images"])
         val poster = imageUrl(text(source, "movie_image", "cover", "cover_big", "stream_icon", "poster_path"), provider)
