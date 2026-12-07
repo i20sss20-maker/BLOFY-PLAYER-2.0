@@ -32,6 +32,58 @@ internal object UniversalMetadataClient {
             array.optString(i).trim().take(100).takeIf(String::isNotBlank)
         }
     }
+    private val configMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var configUntil = 0L
+    @Volatile private var providerAvailable = false
+    private suspend fun enabled(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < configUntil) return providerAvailable
+        configMutex.lock()
+        try {
+            if (android.os.SystemClock.elapsedRealtime() < configUntil) return providerAvailable
+            providerAvailable = try {
+                val request = Request.Builder().url(ENDPOINT.substringBeforeLast('/') + "/config").get().build()
+                client.newCall(request).awaitResponse().use { response ->
+                    val source = response.body?.source()
+                    if (!response.isSuccessful || source == null || source.request(8193L)) false
+                    else {
+                        val cfg = JSONObject(source.readUtf8())
+                        val providers = cfg.optJSONObject("providers")
+                        cfg.optBoolean("enabled") && (providers?.optBoolean("tmdb") == true || providers?.optBoolean("imdb") == true)
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
+            return providerAvailable
+        } finally { configMutex.unlock() }
+    }
+
+    data class Discovery(val kind: String, val title: String, val originalTitle: String?, val year: Int)
+
+    suspend fun discover(kind: String, mode: String): List<Discovery> = withContext(Dispatchers.IO) {
+        if (kind !in setOf("movie","series") || mode !in setOf("daily","weekly","top_rated") || !enabled())
+            return@withContext emptyList()
+        try {
+            val request = Request.Builder().url(ENDPOINT.substringBeforeLast('/') + "/discover?kind=" + kind + "&mode=" + mode).get().build()
+            client.newCall(request).awaitResponse().use { response ->
+                val source = response.body?.source()
+                if (!response.isSuccessful || source == null || source.request(65537L)) return@withContext emptyList()
+                val root = JSONObject(source.readUtf8())
+                if (root.optString("status") != "ready" || root.optString("source") != "tmdb") return@withContext emptyList()
+                val items = root.optJSONArray("items") ?: return@withContext emptyList()
+                (0 until minOf(items.length(),20)).mapNotNull { index ->
+                    val item = items.optJSONObject(index) ?: return@mapNotNull null
+                    val title = text(item,"title",200) ?: return@mapNotNull null
+                    val year = item.optInt("year").takeIf { it in 1888..2100 } ?: return@mapNotNull null
+                    if (item.optString("kind") != kind) return@mapNotNull null
+                    Discovery(kind,title,text(item,"originalTitle",200),year)
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptyList() }
+    }
+
     suspend fun fetch(stream: StreamEntity): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
         val name = stream.name.trim()
@@ -39,7 +91,7 @@ internal object UniversalMetadataClient {
         val year = stream.year?.take(4)?.toIntOrNull() ?: stream.releaseDate?.take(4)?.toIntOrNull()
             ?: suffix?.groupValues?.get(1)?.toIntOrNull()
         val title = name.replace(yearSuffix, "").trim().take(200)
-        if (title.isEmpty() || year == null || year !in 1888..2100) return@withContext null
+        if (title.isEmpty() || title.contains("://") || year == null || year !in 1888..2100 || !enabled()) return@withContext null
         try {
             val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
             val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
