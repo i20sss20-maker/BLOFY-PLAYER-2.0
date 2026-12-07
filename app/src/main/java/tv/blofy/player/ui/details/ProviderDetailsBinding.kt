@@ -167,11 +167,11 @@ internal class ProviderDetailsBinding(
             else row(actors,"cast")
             if (directors.isNotEmpty()) {
                 heading(if (arabic) "الإخراج" else "Direction","TMDB")
-                row(directors.map { ProviderMetadata.Person(it.name.hashCode(),it.name,roleLabel(it.job),it.profileUrl) },"director")
+                row(directors.map { ProviderMetadata.Person(it.name.hashCode(),it.name,roleLabel(it.job),it.profileUrl,it.tmdbId) },"director")
             }
             if (writers.isNotEmpty()) {
                 heading(if (arabic) "الكتابة وصنّاع العمل" else "Writing & creators","TMDB")
-                row(writers.map { ProviderMetadata.Person(it.name.hashCode(),it.name,it.job,it.profileUrl) },"writer")
+                row(writers.map { ProviderMetadata.Person(it.name.hashCode(),it.name,it.job,it.profileUrl,it.tmdbId) },"writer")
             }
             cast.addView(feedback, LinearLayout.LayoutParams(-1,dp(40)).apply { topMargin=dp(6) })
             if (focusedTag != null) cast.findViewWithTag<View>(focusedTag)?.requestFocus()
