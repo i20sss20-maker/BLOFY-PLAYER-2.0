@@ -16,6 +16,18 @@ internal object UniversalMetadataIdentity {
         if (title.isBlank() || title.contains("://")) return null
         return Identity(title,y)
     }
+    /**
+     * Series catalog years may describe the latest season rather than the premiere.
+     * Use the explicit first-air date from series details when available, but never
+     * override a conflicting year embedded in the title.
+     */
+    fun forContent(kind: String, name: String, catalogYear: String?, releaseDate: String?, detailDate: String?): Identity? {
+        if (kind != "series") return build(name,catalogYear,releaseDate,detailDate)
+        val premiere = year(detailDate)
+        if (premiere != null) return build(name,null,null,premiere.toString())?.takeIf { it.year == premiere }
+        return build(name,catalogYear,releaseDate,null)
+    }
+
     fun sourceRating(raw: String?): String? = raw?.trim()?.replace(',', '.')?.toDoubleOrNull()
         ?.takeIf { it.isFinite() && it > 0 && it <= 10 }
         ?.let { "%.1f".format(java.util.Locale.US,it) }
