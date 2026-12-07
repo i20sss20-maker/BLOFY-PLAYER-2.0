@@ -32,7 +32,8 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     val isTv = DeviceClass.isTv(activity)
     private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
-    private val railWidth = if (compactCinemaTv) 64 else 88
+    private val railWidth = if (compactCinemaTv) 72 else 126
+    private val arabicRail = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
@@ -176,7 +177,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
+        if (!arabicRail) shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
         val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val hero = FrameLayout(activity).apply {
             minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
@@ -209,6 +210,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         page.addView(hero,LinearLayout.LayoutParams(-1,-2))
         page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
         shell.addView(scrollView().apply { addView(page,FrameLayout.LayoutParams(-1,-2)) },LinearLayout.LayoutParams(0,-1,1f))
+        if (arabicRail) shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
         root.addView(shell,FrameLayout.LayoutParams(-1,-1))
     }
 
@@ -216,8 +218,8 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         val rail = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            setPadding(dp(5),dp(8),dp(5),dp(8))
-            setBackgroundColor(0xFF0B0D15.toInt())
+            setPadding(dp(8),dp(16),dp(8),dp(12))
+            setBackgroundColor(0xFF0C1018.toInt())
         }
         rail.addView(ImageView(activity).apply {
             setImageResource(R.drawable.stream_logo)
@@ -226,17 +228,19 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         },LinearLayout.LayoutParams(-1,dp(42)).apply { bottomMargin=dp(10) })
         fun link(icon: Int,label: Int,intent: Intent,selected: Boolean=false) {
             val button=LinearLayout(activity).apply {
-                orientation=LinearLayout.VERTICAL
-                gravity=Gravity.CENTER
+                orientation=if(compactCinemaTv) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                layoutDirection=activity.resources.configuration.layoutDirection
+                gravity=if(compactCinemaTv) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
                 isFocusable=true
                 isClickable=true
                 contentDescription=activity.getString(label)
-                setPadding(dp(2),dp(4),dp(2),dp(4))
+                setPadding(dp(8),dp(5),dp(8),dp(5))
                 fun style(focused: Boolean) {
                     background=GradientDrawable().apply {
                         cornerRadius=dp(12).toFloat()
-                        setColor(if (focused) 0xFF6733C8.toInt() else if(selected) 0xFF321765.toInt() else Color.TRANSPARENT)
-                        if(focused) setStroke(dp(2),0xFFDDC5FF.toInt())
+                        setColor(if (focused) 0xFF23394A.toInt() else if(selected) 0xFF14282E.toInt() else Color.TRANSPARENT)
+                        if(focused) setStroke(dp(2),0xFF65E3D3.toInt())
+                        else if(selected) setStroke(dp(1),0xFF287D79.toInt())
                     }
                 }
                 style(false)
@@ -244,18 +248,18 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
                 setOnClickListener { activity.startActivity(intent) }
                 addView(ImageView(activity).apply {
                     setImageResource(icon)
-                    imageTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)
+                    imageTintList=android.content.res.ColorStateList.valueOf(if(selected) 0xFF65E3D3.toInt() else 0xFFE0E6EF.toInt())
                     importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },LinearLayout.LayoutParams(dp(20),dp(20)))
+                },LinearLayout.LayoutParams(dp(22),dp(22)).apply { if(!compactCinemaTv) marginEnd=dp(7) })
                 addView(TextView(activity).apply {
                     text=activity.getString(label)
-                    textSize=10f
-                    setTextColor(Color.WHITE)
-                    gravity=Gravity.CENTER
+                    textSize=if(compactCinemaTv) 10f else 11.5f
+                    setTextColor(if(selected) 0xFF65E3D3.toInt() else 0xFFE0E6EF.toInt())
+                    gravity=if(compactCinemaTv) Gravity.CENTER else Gravity.START
                     maxLines=2
-                },LinearLayout.LayoutParams(-1,-2))
+                },if(compactCinemaTv) LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f))
             }
-            rail.addView(button,LinearLayout.LayoutParams(-1,dp(54)).apply {bottomMargin=dp(3)})
+            rail.addView(button,LinearLayout.LayoutParams(-1,dp(if(compactCinemaTv) 51 else 45)).apply {bottomMargin=dp(5)})
         }
         link(R.drawable.cinema_search,R.string.home_search,Intent(activity,SearchActivity::class.java))
         link(R.drawable.cinema_movies,R.string.home_movies,Intent(activity,PosterCatalogActivity::class.java)
@@ -264,7 +268,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             .putExtra(PosterCatalogActivity.EXTRA_KIND,"series"),activity is SeriesDetailsActivity)
         link(R.drawable.cinema_live,R.string.home_live,Intent(activity,ContentBrowserActivity::class.java)
             .putExtra(ContentBrowserActivity.EXTRA_KIND,"live"))
-        link(R.drawable.cinema_favorite,R.string.stream_library_title,Intent(activity,DownloadsActivity::class.java))
+        link(R.drawable.cinema_download_arrow,R.string.stream_library_title,Intent(activity,DownloadsActivity::class.java))
         link(R.drawable.cinema_favorite,R.string.home_favorites,Intent(activity,LibraryActivity::class.java)
             .putExtra(LibraryActivity.EXTRA_MODE,LibraryActivity.MODE_FAVORITES))
         link(R.drawable.cinema_settings,R.string.home_settings,Intent(activity,SettingsActivity::class.java))
