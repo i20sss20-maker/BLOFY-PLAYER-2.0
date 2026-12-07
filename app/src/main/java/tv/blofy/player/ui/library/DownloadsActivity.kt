@@ -54,7 +54,7 @@ class DownloadsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(36), dp(24), dp(36), dp(32))
             layoutDirection = resources.configuration.layoutDirection
-            background = AppCompatResources.getDrawable(this@DownloadsActivity, R.drawable.blofy_home_background)
+            background = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@DownloadsActivity, R.drawable.blofy_home_background))
         }
         root.addView(TextView(this).apply {
             text = getString(R.string.stream_downloads_title)
