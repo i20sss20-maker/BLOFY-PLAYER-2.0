@@ -53,7 +53,7 @@ class MobileContentActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = AppCompatResources.getDrawable(this@MobileContentActivity, R.drawable.blofy_home_background)
+            background = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@MobileContentActivity, R.drawable.blofy_home_background))
         }
         root.addView(TextView(this).apply {
             text = "BLOFY"
