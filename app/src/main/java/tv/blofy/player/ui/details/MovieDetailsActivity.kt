@@ -236,10 +236,6 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 actions.addView(actionButton(getString(R.string.details_start_over)) { openPlayer(provider, stream, url, 0L) },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
             }
-            metadata?.trailerUrl?.takeIf(String::isNotBlank)?.let { trailerUrl ->
-                actions.addView(actionButton(getString(R.string.details_trailer)) { openExternal(trailerUrl) },
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
-            }
             favoriteButton = actionButton(getString(if (stream.favorite) R.string.details_favorite_on else R.string.details_favorite_off)) {
                 lifecycleScope.launch {
                     val current = dao.stream(contentKey) ?: return@launch
