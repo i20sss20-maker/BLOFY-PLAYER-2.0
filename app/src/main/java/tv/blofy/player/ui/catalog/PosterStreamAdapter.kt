@@ -172,7 +172,7 @@ class PosterStreamAdapter(
                 setColor(0xE6191D25.toInt())
             }
         }
-        frame.addView(rating, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(7); marginEnd = dp(7) })
+        frame.addView(rating, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(7); marginEnd = dp(7) })
         val newBadge = TextView(parent.context).apply {
             text = "NEW"
             textSize = if (tv) 10.5f else 9f
@@ -270,7 +270,12 @@ class PosterStreamAdapter(
             "tmdb" -> 0xFF90CEA1.toInt()
             else -> Color.WHITE
         })
-        holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
+        val ratingLabel = holder.rating.text.toString()
+        if (tv.blofy.player.ui.common.OfficialRatingLogo.attach(holder.rating,item.ratingOrigin)) {
+            holder.rating.text = ratingLabel.substringAfter(' ',ratingLabel)
+            holder.rating.contentDescription = ratingLabel
+        } else holder.rating.contentDescription = ratingLabel
+        holder.rating.visibility = if (ratingLabel.isNotBlank()) View.VISIBLE else View.GONE
         renderFocus(holder, holder.itemView.hasFocus())
         holder.artworkCandidates = artworkCandidates(item)
         holder.image.scaleType = if (item.kind == "live") ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
