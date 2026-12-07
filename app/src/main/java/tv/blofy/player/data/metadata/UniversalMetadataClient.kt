@@ -1,0 +1,87 @@
+package tv.blofy.player.data.metadata
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.data.local.StreamEntity
+import java.util.concurrent.TimeUnit
+
+/** Read-only metadata transport. Never accepts provider credentials or playback URLs. */
+internal object UniversalMetadataClient {
+    private const val ENDPOINT = "https://api.blofyplayer.com/api/metadata/v1/resolve"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    private val mediaType = "application/json; charset=utf-8".toMediaType()
+    private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
+    private fun rating(o: JSONObject?) = o?.optDouble("rating")?.takeIf { it.isFinite() && it in 0.0..10.0 }
+    private fun text(o: JSONObject?, key: String, max: Int = 500) =
+        o?.optString(key)?.trim()?.take(max)?.takeIf { it.isNotBlank() && it != "null" }
+    private fun image(o: JSONObject?, key: String) =
+        text(o, key, 1000)?.takeIf { it.startsWith("https://") }
+    private fun strings(o: JSONObject?, key: String): List<String> {
+        val array = o?.optJSONArray(key) ?: return emptyList()
+        return (0 until minOf(array.length(), 30)).mapNotNull { i ->
+            array.optString(i).trim().take(100).takeIf(String::isNotBlank)
+        }
+    }
+    suspend fun fetch(stream: StreamEntity): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
+        if (stream.kind !in setOf("movie", "series")) return@withContext null
+        val name = stream.name.trim()
+        val suffix = yearSuffix.find(name)
+        val year = stream.year?.take(4)?.toIntOrNull() ?: stream.releaseDate?.take(4)?.toIntOrNull()
+            ?: suffix?.groupValues?.get(1)?.toIntOrNull()
+        val title = name.replace(yearSuffix, "").trim().take(200)
+        if (title.isEmpty() || year == null || year !in 1888..2100) return@withContext null
+        try {
+            val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
+            val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
+                .header("Accept", "application/json").build()
+            client.newCall(request).awaitResponse().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val source = response.body?.source() ?: return@withContext null
+                if (source.request(262145L)) return@withContext null
+                val root = JSONObject(source.readUtf8())
+                if (root.optString("status") != "matched") return@withContext null
+                val results = root.optJSONObject("results") ?: return@withContext null
+                val tmdb = results.optJSONObject("tmdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                val imdb = results.optJSONObject("imdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                if (tmdb == null && imdb == null) return@withContext null
+                val people = tmdb?.optJSONArray("cast")
+                val cast = if (people == null) emptyList() else (0 until minOf(people.length(), 24)).mapNotNull { i ->
+                    val person = people.optJSONObject(i) ?: return@mapNotNull null
+                    val personName = text(person, "name", 120) ?: return@mapNotNull null
+                    ProviderMetadata.Person(person.optInt("id", personName.hashCode()), personName, text(person,"character",120), image(person,"profileUrl"))
+                }
+                val credits = tmdb?.optJSONArray("crew")
+                val crew = if (credits == null) emptyList() else (0 until minOf(credits.length(), 16)).mapNotNull { i ->
+                    val person = credits.optJSONObject(i) ?: return@mapNotNull null
+                    val personName = text(person, "name", 120) ?: return@mapNotNull null
+                    val job = text(person, "job", 80) ?: return@mapNotNull null
+                    ProviderMetadata.Credit(personName, job, image(person,"profileUrl"))
+                }
+                ProviderMetadata.Metadata(kind=stream.kind,title=title,overview=text(tmdb,"overview",5500),
+                    rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
+                    genres=strings(tmdb,"genres"),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
+                    logoUrl=null,cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 })
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
+    /** Overlay is transient: server licensing can be changed without leaving persistent licensed fields behind. */
+    fun overlay(base: ProviderMetadata.Metadata?, extra: ProviderMetadata.Metadata): ProviderMetadata.Metadata =
+        extra.copy(overview=extra.overview ?: base?.overview,rating=base?.rating,
+            releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
+            genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
+            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=base?.logoUrl,trailerUrl=base?.trailerUrl,
+            cast=extra.cast.ifEmpty { base?.cast.orEmpty() },crew=extra.crew.ifEmpty { base?.crew.orEmpty() },
+            countries=base?.countries.orEmpty(),originalLanguage=base?.originalLanguage,status=base?.status,networks=base?.networks.orEmpty())
+}
