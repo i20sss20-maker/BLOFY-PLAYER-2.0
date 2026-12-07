@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test services/activation/test/universal-metadata-core.test.mjs
+      - run: node --test services/activation/test/universal-metadata-core.test.mjs services/activation/test/universal-metadata-http.test.mjs
   android-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 50
