@@ -36,6 +36,13 @@ internal class EpisodeCardAdapter(
 ) : RecyclerView.Adapter<EpisodeCardAdapter.Holder>() {
     private val items = mutableListOf<EpisodeEntity>()
     private var progress = emptyMap<String, Int>()
+    private var seasonMetadata: tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo? = null
+
+    fun setSeasonMetadata(value: tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo?) {
+        if (seasonMetadata == value) return
+        seasonMetadata = value
+        if (itemCount > 0) notifyItemRangeChanged(0,itemCount)
+    }
     private var focusedKey: String? = null
     private var attached: RecyclerView? = null
 
@@ -95,7 +102,8 @@ internal class EpisodeCardAdapter(
         fun dp(v: Int) = TvUiTuning.dp(context, v)
         val compact = context.resources.configuration.screenWidthDp < 600
         val imageWidth = if (compact) 92 else 158
-        val imageHeight = if (compact) 58 else 88
+        val imageHeight = if (compact) 72 else 98
+        val rowHeight = if (compact) 118 else 142
         val actionWidth = if (compact) 46 else 68
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -108,7 +116,7 @@ internal class EpisodeCardAdapter(
             isClickable = true
             background = ContentScreenStyle.softSurface(context, false, 18)
         }
-        row.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(imageHeight + 20)).apply {
+        row.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(rowHeight)).apply {
             bottomMargin = dp(10)
             marginStart = dp(2)
             marginEnd = dp(2)
@@ -149,6 +157,14 @@ internal class EpisodeCardAdapter(
             ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.START
         }
+        val synopsis = TextView(context).apply {
+            textSize = TvUiTuning.sp(context,if(compact) 10.5f else 12f)
+            setTextColor(BlofyTvDesign.TextMuted)
+            maxLines = if(compact) 1 else 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            visibility = View.GONE
+        }
         val progressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
@@ -157,9 +173,10 @@ internal class EpisodeCardAdapter(
             progressBackgroundTintList = ColorStateList.valueOf(0xFF3A294A.toInt())
         }
         textBox.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        textBox.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(19)))
+        textBox.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
+        textBox.addView(synopsis,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(3)})
         textBox.addView(progressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(4) })
-        row.addView(textBox, LinearLayout.LayoutParams(0, dp(imageHeight), 1f))
+        row.addView(textBox, LinearLayout.LayoutParams(0, dp(rowHeight-20), 1f))
         val state = TextView(context).apply {
             textSize = TvUiTuning.sp(context, 12f)
             typeface = BlofyTvDesign.BodyTypeface
@@ -190,16 +207,22 @@ internal class EpisodeCardAdapter(
                 row.addView(it, LinearLayout.LayoutParams(dp(actionWidth),dp(50)).apply {marginStart=dp(6)})
             }
         }
-        return Holder(row, image, number, title, meta, progressBar, state,downloadButton)
+        return Holder(row, image, number, title, meta, synopsis, progressBar, state,downloadButton)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val episode = items[position]
         val context = holder.itemView.context
         holder.number.text = context.getString(R.string.cinema_episode_badge, episode.episode)
-        holder.title.text = cleanEpisodeTitle(context, episode)
+        val extra = seasonMetadata?.takeIf { it.number == episode.season }?.episodes?.get(episode.episode)
+        holder.title.text = extra?.title?.takeIf(String::isNotBlank) ?: cleanEpisodeTitle(context, episode)
         val duration = episode.durationSecs?.takeIf { it > 0 }?.let { secs -> context.getString(R.string.details_minutes, secs / 60) }
-        holder.meta.text = listOfNotNull(context.getString(R.string.episodes_season, episode.season), duration).joinToString("  •  ")
+            ?: extra?.runtimeMinutes?.let { context.getString(R.string.details_minutes,it) }
+        val sourceRating = extra?.rating?.let { String.format(java.util.Locale.US,"TMDB %.1f/10",it) }
+        holder.meta.text = listOfNotNull(duration,sourceRating,extra?.airDate).joinToString("  •  ")
+            .ifBlank { context.getString(R.string.episodes_season,episode.season) }
+        holder.synopsis.text = extra?.overview.orEmpty()
+        holder.synopsis.visibility = if(holder.synopsis.text.isBlank()) View.GONE else View.VISIBLE
         val pct = progress[episode.key] ?: 0
         holder.state.text = when {
             pct >= 100 -> context.getString(R.string.cinema_episode_completed)
@@ -208,7 +231,8 @@ internal class EpisodeCardAdapter(
         }
         holder.progressBar.visibility = if (pct in 1..99) View.VISIBLE else View.GONE
         holder.progressBar.progress = pct.coerceIn(0, 100)
-        if (!seriesArt.isNullOrBlank()) ArtworkLoader.load(holder.image, seriesArt) else {
+        val artwork = listOfNotNull(extra?.stillUrl,seasonMetadata?.takeIf { it.number == episode.season }?.posterUrl,seriesArt)
+        if (artwork.isNotEmpty()) ArtworkLoader.load(holder.image, artwork) else {
             ArtworkLoader.cancel(holder.image)
             holder.image.setImageResource(R.drawable.blofy_logo)
         }
@@ -287,6 +311,7 @@ internal class EpisodeCardAdapter(
         val number: TextView,
         val title: TextView,
         val meta: TextView,
+        val synopsis: TextView,
         val progressBar: ProgressBar,
         val state: TextView,
         val downloadButton: Button?
