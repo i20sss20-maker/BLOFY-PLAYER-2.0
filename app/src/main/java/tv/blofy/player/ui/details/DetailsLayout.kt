@@ -1,6 +1,5 @@
 package tv.blofy.player.ui.details
 
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.RenderEffect
 import android.graphics.Shader
@@ -15,15 +14,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
 import tv.blofy.player.BuildConfig
-import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
-import tv.blofy.player.ui.browser.ContentBrowserActivity
-import tv.blofy.player.ui.catalog.PosterCatalogActivity
-import tv.blofy.player.ui.library.DownloadsActivity
-import tv.blofy.player.ui.library.LibraryActivity
-import tv.blofy.player.ui.search.SearchActivity
-import tv.blofy.player.ui.settings.SettingsActivity
-import tv.blofy.player.ui.common.BlofyTvDesign
 import tv.blofy.player.ui.common.CinemaStyle
 import tv.blofy.player.ui.common.ContentScreenStyle
 
@@ -32,8 +23,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     val isTv = DeviceClass.isTv(activity)
     private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
-    private val railWidth = if (compactCinemaTv) 72 else 126
-    private val arabicRail = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    private val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
@@ -169,27 +159,22 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         ViewCompat.requestApplyInsets(content)
     }
 
-    /** The wide TV hero follows the approved mockup: artwork on the right,
-     * readable details on the left, and full-width scrollable sections below. */
+    /** Full-screen details, without global navigation. Mirror the artwork and text
+     * for Arabic and keep all cast/related sections at full width. */
     private fun buildCinemaTv() {
         root.setBackgroundColor(0xFF080A10.toInt())
-        val shell = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
-        }
-        if (!arabicRail) shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
         val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val hero = FrameLayout(activity).apply {
             minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
             setBackgroundColor(0xFF080A10.toInt())
         }
         // Poster is a fallback under the landscape art, not a second floating panel.
-        val fallbackWidth = ((activity.resources.configuration.screenWidthDp-railWidth)*.39f).toInt()
-        hero.addView(poster,FrameLayout.LayoutParams(dp(fallbackWidth),-1,Gravity.RIGHT or Gravity.TOP))
+        val fallbackWidth = (activity.resources.configuration.screenWidthDp*.39f).toInt()
+        hero.addView(poster,FrameLayout.LayoutParams(dp(fallbackWidth),-1,(if (rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP))
         backdrop.alpha = 1f
         hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         hero.addView(View(activity).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            background = GradientDrawable(if (rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0xFF080A10.toInt(),0xF0080A10.toInt(),0xA0080A10.toInt(),0x18080A10,0x00080A10))
         },FrameLayout.LayoutParams(-1,-1))
         hero.addView(View(activity).apply {
@@ -198,85 +183,18 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         },FrameLayout.LayoutParams(-1,-1))
         val foreground = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.TOP
         }
         info.background = null
-        info.setPadding(dp(if (compactCinemaTv) 14 else 26),dp(20),dp(10),dp(14))
-        val infoWeight = if (compactCinemaTv) 72f else 57f
+        info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 32),dp(22),dp(18),dp(14))
+        val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
         foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
         hero.addView(foreground,FrameLayout.LayoutParams(-1,-2))
         page.addView(hero,LinearLayout.LayoutParams(-1,-2))
         page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
-        shell.addView(scrollView().apply { addView(page,FrameLayout.LayoutParams(-1,-2)) },LinearLayout.LayoutParams(0,-1,1f))
-        if (arabicRail) shell.addView(cinemaRail(),LinearLayout.LayoutParams(dp(railWidth),-1))
-        root.addView(shell,FrameLayout.LayoutParams(-1,-1))
-    }
-
-    private fun cinemaRail(): View {
-        val rail = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8),dp(16),dp(8),dp(12))
-            setBackgroundColor(0xFF0C1018.toInt())
-        }
-        rail.addView(ImageView(activity).apply {
-            setImageResource(R.drawable.stream_logo)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "BLOFY"
-        },LinearLayout.LayoutParams(-1,dp(42)).apply { bottomMargin=dp(10) })
-        fun link(icon: Int,label: Int,intent: Intent,selected: Boolean=false) {
-            val button=LinearLayout(activity).apply {
-                orientation=if(compactCinemaTv) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                layoutDirection=activity.resources.configuration.layoutDirection
-                gravity=if(compactCinemaTv) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
-                isFocusable=true
-                isClickable=true
-                contentDescription=activity.getString(label)
-                setPadding(dp(8),dp(5),dp(8),dp(5))
-                fun style(focused: Boolean) {
-                    background=GradientDrawable().apply {
-                        cornerRadius=dp(12).toFloat()
-                        setColor(if (focused) 0xFF23394A.toInt() else if(selected) 0xFF14282E.toInt() else Color.TRANSPARENT)
-                        if(focused) setStroke(dp(2),0xFF65E3D3.toInt())
-                        else if(selected) setStroke(dp(1),0xFF287D79.toInt())
-                    }
-                }
-                style(false)
-                setOnFocusChangeListener { _,focused -> style(focused) }
-                setOnClickListener { activity.startActivity(intent) }
-                addView(ImageView(activity).apply {
-                    setImageResource(icon)
-                    imageTintList=android.content.res.ColorStateList.valueOf(if(selected) 0xFF65E3D3.toInt() else 0xFFE0E6EF.toInt())
-                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },LinearLayout.LayoutParams(dp(22),dp(22)).apply { if(!compactCinemaTv) marginEnd=dp(7) })
-                addView(TextView(activity).apply {
-                    text=activity.getString(label)
-                    textSize=if(compactCinemaTv) 10f else 11.5f
-                    setTextColor(if(selected) 0xFF65E3D3.toInt() else 0xFFE0E6EF.toInt())
-                    gravity=if(compactCinemaTv) Gravity.CENTER else Gravity.START
-                    maxLines=2
-                },if(compactCinemaTv) LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f))
-            }
-            rail.addView(button,LinearLayout.LayoutParams(-1,dp(if(compactCinemaTv) 51 else 45)).apply {bottomMargin=dp(5)})
-        }
-        link(R.drawable.cinema_search,R.string.home_search,Intent(activity,SearchActivity::class.java))
-        link(R.drawable.cinema_movies,R.string.home_movies,Intent(activity,PosterCatalogActivity::class.java)
-            .putExtra(PosterCatalogActivity.EXTRA_KIND,"movie"),activity is MovieDetailsActivity)
-        link(R.drawable.cinema_series,R.string.home_series,Intent(activity,PosterCatalogActivity::class.java)
-            .putExtra(PosterCatalogActivity.EXTRA_KIND,"series"),activity is SeriesDetailsActivity)
-        link(R.drawable.cinema_live,R.string.home_live,Intent(activity,ContentBrowserActivity::class.java)
-            .putExtra(ContentBrowserActivity.EXTRA_KIND,"live"))
-        link(R.drawable.cinema_download_arrow,R.string.stream_library_title,Intent(activity,DownloadsActivity::class.java))
-        link(R.drawable.cinema_favorite,R.string.home_favorites,Intent(activity,LibraryActivity::class.java)
-            .putExtra(LibraryActivity.EXTRA_MODE,LibraryActivity.MODE_FAVORITES))
-        link(R.drawable.cinema_settings,R.string.home_settings,Intent(activity,SettingsActivity::class.java))
-        return ScrollView(activity).apply {
-            isVerticalScrollBarEnabled=false
-            isFillViewport=true
-            addView(rail,FrameLayout.LayoutParams(-1,-2))
-        }
+        root.addView(scrollView().apply { addView(page,FrameLayout.LayoutParams(-1,-2)) },FrameLayout.LayoutParams(-1,-1))
     }
 
     fun addLowerSection(view: View, params: LinearLayout.LayoutParams) {
