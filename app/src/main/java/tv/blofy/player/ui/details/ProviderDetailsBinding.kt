@@ -16,6 +16,8 @@ import tv.blofy.player.data.local.ProviderEntity
 import tv.blofy.player.data.local.StreamEntity
 import tv.blofy.player.data.metadata.ProviderDetailsRepository
 import tv.blofy.player.data.metadata.ProviderMetadata
+import tv.blofy.player.data.metadata.UniversalMetadataClient
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.ui.common.BlofyTvDesign
 import tv.blofy.player.ui.common.CinemaStyle
 
@@ -55,6 +57,11 @@ internal class ProviderDetailsBinding(
             feedback.visibility = if (result.failed) View.VISIBLE else View.GONE
             feedback.setText(R.string.details_metadata_retry)
             feedback.isEnabled = result.failed
+            // Render source data first; optional metadata never blocks playback.
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                val extra = UniversalMetadataClient.fetch(stream)
+                if (extra != null) render(UniversalMetadataClient.overlay(result.metadata, extra))
+            }
         }
     }
 
