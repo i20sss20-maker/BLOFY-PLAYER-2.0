@@ -100,7 +100,7 @@ class EpisodesActivity : ContentAccessActivity() {
                 dp(if (compact) 14 else if (tablet) 22 else 30),
                 dp(if (compact) 16 else 24)
             )
-            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF171122.toInt(),0xFF0B0D15.toInt(),0xFF080A10.toInt()))
+            background = tv.blofy.player.ui.common.StreamAppearance.background()
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
