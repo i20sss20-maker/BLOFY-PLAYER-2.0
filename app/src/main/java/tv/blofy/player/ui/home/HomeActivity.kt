@@ -899,11 +899,18 @@ class HomeActivity : AppCompatActivity() {
             listOf(item.backdrop) + savedArtwork.asReversed() + listOf(item.icon)
         else listOf(item.icon) + savedArtwork + listOf(item.backdrop))
 
-        val badges = qualityBadges(item)
+        val badges = qualityBadges(item).filterNot { it == "NEW" }
         if (badges.isNotEmpty()) {
             val badgeRow = LinearLayout(this@HomeActivity).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = uiDirection; gravity = Gravity.START }
-            badges.take(if (compactTv) 2 else 3).forEach { badge -> badgeRow.addView(badgeChip(badge), LinearLayout.LayoutParams(-2, dp(18)).apply { marginStart = dp(4) }) }
-            addView(badgeRow, FrameLayout.LayoutParams(-2, dp(22), Gravity.TOP or Gravity.END).apply { topMargin = dp(8); marginEnd = dp(8) })
+            badges.take(if (compactTv) 1 else 2).forEach { badge -> badgeRow.addView(badgeChip(badge), LinearLayout.LayoutParams(-2, dp(18)).apply { marginStart = dp(4) }) }
+            addView(badgeRow, FrameLayout.LayoutParams(-2, dp(22), Gravity.TOP or Gravity.LEFT).apply { topMargin = dp(8); leftMargin = dp(8) })
+        }
+        if (tv.blofy.player.ui.catalog.NewContentBadgePolicy.show(item.kind,item.addedAt,System.currentTimeMillis())) {
+            addView(badgeChip("NEW").apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFFF45165.toInt(),0xFFAD254D.toInt())).apply {
+                    cornerRadius=dp(5).toFloat();setStroke(dp(1),0xFFFFA4AD.toInt())
+                }
+            },FrameLayout.LayoutParams(-2,dp(21),Gravity.TOP or Gravity.RIGHT).apply {topMargin=dp(8);rightMargin=dp(8)})
         }
 
         addView(View(this@HomeActivity).apply {
@@ -916,16 +923,43 @@ class HomeActivity : AppCompatActivity() {
             gravity = Gravity.BOTTOM or Gravity.START
             setPadding(dp(10), dp(8), dp(10), dp(10))
             addView(TextView(this@HomeActivity).apply { text = ContentPresentation.of(item).title; textSize = 12.2f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); maxLines = 2; setTextColor(Color.WHITE); gravity = Gravity.START })
-            addView(TextView(this@HomeActivity).apply {
-                text = tv.blofy.player.ui.common.RatingBadgeStyle.render(buildList {
-                    item.year?.takeIf(String::isNotBlank)?.let(::add)
-                    tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin)?.let(::add)
-                    episodeHint(item.name)?.let(::add)
-                }.joinToString("  •  "))
-                textSize = 10.2f; maxLines = 1; setTextColor(0xFFD9C5EC.toInt()); gravity = Gravity.START
-            })
+            addView(LinearLayout(this@HomeActivity).apply {
+                orientation=LinearLayout.HORIZONTAL
+                layoutDirection=View.LAYOUT_DIRECTION_LTR
+                gravity=Gravity.CENTER_VERTICAL
+                tag="cinema_home_rating_row"
+            },LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(3)})
+
         }
         addView(text, FrameLayout.LayoutParams(-1, dp(94), Gravity.BOTTOM))
+        val ratingRow = text.findViewWithTag<LinearLayout>("cinema_home_rating_row")
+        fun bindHomeRatings(scores: tv.blofy.player.data.metadata.UniversalMetadataClient.PosterRatings?) {
+            ratingRow.removeAllViews()
+            val raw = tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
+            val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }
+            val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
+            val values = if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
+                else listOfNotNull(raw?.let { (item.ratingOrigin ?: "") to it })
+            values.forEach { (source,value) ->
+                ratingRow.addView(TextView(this@HomeActivity).apply {
+                    textSize=10f
+                    typeface=android.graphics.Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    background=roundedColor(0xE60B1019.toInt(),5)
+                    setPadding(dp(4),dp(2),dp(4),dp(2))
+                    val number=String.format(java.util.Locale.US,"%.1f",value)
+                    val logo=tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,source,compact=true)
+                    text=if(logo) number else tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number
+                    contentDescription=tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number+"/10"
+                },LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(4)})
+            }
+        }
+        bindHomeRatings(tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(item.key))
+        var ratingJob: kotlinx.coroutines.Job?=null
+        addOnAttachStateChangeListener(object: View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { ratingJob?.cancel();ratingJob=null }
+        })
 
         if (state != null && state.durationMs > 0L) {
             val progress = (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -939,6 +973,12 @@ class HomeActivity : AppCompatActivity() {
         setOnFocusChangeListener { view, focused ->
             view.background = posterSurface(focused)
             if (focused) {
+                ratingJob?.cancel()
+                ratingJob=lifecycleScope.launch {
+                    kotlinx.coroutines.delay(400L)
+                    val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterRatings(item)
+                    if(view.isAttachedToWindow) bindHomeRatings(scores)
+                }
                 FocusMemory.save(this@HomeActivity, SCREEN_KEY, key)
                 heroItem = item
                 heroProviderId = providerId
@@ -947,6 +987,7 @@ class HomeActivity : AppCompatActivity() {
                 renderHero(item)
                 renderHeroDots()
             }
+            if(!focused) {ratingJob?.cancel();ratingJob=null}
             animateFocus(view, focused, 1.015f, 0f, dp(15).toFloat())
         }
         setOnClickListener { openDetails(providerId, item) }
@@ -959,9 +1000,7 @@ class HomeActivity : AppCompatActivity() {
         if (Regex("(?i)(4k|uhd|2160p)").containsMatchIn(source)) result += "4K"
         if (Regex("(?i)(hdr|dolby\\s*vision)").containsMatchIn(source)) result += "HDR"
         if (hasArabic(item.name) || hasArabic(item.genre.orEmpty()) || source.contains("arab", true)) result += "AR"
-        val added = item.addedAt ?: 0L
-        val addedMs = if (added in 1..9_999_999_999L) added * 1000L else added
-        if (addedMs > 0L && System.currentTimeMillis() - addedMs < 30L * 24L * 60L * 60L * 1000L) result += "NEW"
+        if (tv.blofy.player.ui.catalog.NewContentBadgePolicy.show(item.kind,item.addedAt,System.currentTimeMillis())) result += "NEW"
         return result.distinct()
     }
 
