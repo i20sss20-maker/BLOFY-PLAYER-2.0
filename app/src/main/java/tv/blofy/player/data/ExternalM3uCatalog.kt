@@ -31,22 +31,34 @@ internal object ExternalM3uCatalog {
     fun load(provider: ProviderEntity): Catalog {
         val raw = provider.password
         require(origin(raw) == provider.baseUrl) { "Playlist source changed" }
-        client.newCall(Request.Builder().url(raw).header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*").build())
+        val initial = requireNotNull(raw.toHttpUrlOrNull())
+        var current = initial
+        repeat(5) {
+            client.newCall(Request.Builder().url(current).header("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*").build())
             .execute().use { response ->
+                if (response.code in setOf(301, 302, 303, 307, 308)) {
+                    val next = response.header("Location")?.let(current::resolve) ?: error("Invalid playlist redirect")
+                    require(next.host == initial.host && next.port == initial.port && next.scheme == initial.scheme &&
+                        next.fragment == null && PlaylistUrlPolicy.isValid(next.toString())) { "Unsafe playlist redirect" }
+                    current = next
+                    return@use
+                }
                 check(response.isSuccessful) { "Playlist request failed" }
                 val body = checkNotNull(response.body) { "Empty playlist" }
                 check(body.contentLength() <= MAX_BYTES) { "Playlist too large" }
                 val source = body.source()
                 check(!source.request(MAX_BYTES + 1)) { "Playlist too large" }
-                return parse(provider.id, raw, source.readUtf8())
+                return parse(provider.id, current.toString(), source.readUtf8())
             }
+        }
+        error("Too many playlist redirects")
     }
 
     fun parse(providerId: String, base: String, text: String): Catalog {
         require(text.length.toLong() <= MAX_BYTES) { "Playlist too large" }
         val root = requireNotNull(base.toHttpUrlOrNull())
-        val lines = text.removePrefix("\uFEFF").lineSequence().iterator()
-        require(lines.hasNext() && lines.next().trim().let { it == "#EXTM3U" || it.startsWith("#EXTM3U ") }) { "Invalid M3U catalog" }
+        val lines = text.removePrefix("\uFEFF").lineSequence().dropWhile { it.isBlank() }.iterator()
+        require(lines.hasNext() && lines.next().trim().removePrefix("\uFEFF").let { it.equals("#EXTM3U", true) || it.startsWith("#EXTM3U ", true) || it.startsWith("#EXTM3U\t", true) }) { "Invalid M3U catalog" }
         val categories = linkedMapOf<String, CategoryEntity>()
         val streams = linkedMapOf<String, StreamEntity>()
         var name: String? = null
