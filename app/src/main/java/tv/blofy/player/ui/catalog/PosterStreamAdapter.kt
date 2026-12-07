@@ -5,6 +5,12 @@ import tv.blofy.player.ui.common.TvUiTuning
 
 import tv.blofy.player.ui.common.ContentPresentation
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import tv.blofy.player.data.metadata.UniversalMetadataClient
+import tv.blofy.player.data.metadata.RatingDisplay
 import android.os.Build
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -161,18 +167,34 @@ class PosterStreamAdapter(
         }
         frame.addView(image, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val rating = TextView(parent.context).apply {
-            textSize = if(tv) 11f else 9.5f
+            textSize = if(tv) 10.5f else 9f
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(7), dp(2), dp(7), dp(2))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
             visibility = View.GONE
             background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
                 setColor(0xE6191D25.toInt())
             }
         }
-        frame.addView(rating, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(7); marginEnd = dp(7) })
+        val secondRating = TextView(parent.context).apply {
+            textSize = if(tv) 10.5f else 9f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.WHITE)
+            setPadding(dp(4),dp(2),dp(4),dp(2))
+            background = GradientDrawable().apply { cornerRadius=dp(5).toFloat();setColor(0xE60B1019.toInt()) }
+            visibility = View.GONE
+        }
+        val ratingsRow = LinearLayout(parent.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            addView(rating,LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(3)})
+            addView(secondRating,LinearLayout.LayoutParams(-2,-2))
+        }
+        frame.addView(ratingsRow,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {bottomMargin=dp(5)})
         val newBadge = TextView(parent.context).apply {
             text = "NEW"
             textSize = if (tv) 10.5f else 9f
@@ -184,7 +206,9 @@ class PosterStreamAdapter(
             visibility = View.GONE
             background = GradientDrawable().apply {
                 cornerRadius = dp(6).toFloat()
-                setColor(0xFFDC354B.toInt())
+                colors = intArrayOf(0xFFF45165.toInt(),0xFFAD254D.toInt())
+                orientation=GradientDrawable.Orientation.TL_BR
+                setStroke(dp(1),0xFFFFA4AD.toInt())
             }
         }
         frame.addView(newBadge, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply {
@@ -215,7 +239,7 @@ class PosterStreamAdapter(
             includeFontPadding = false
         }
         root.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)))
-        return Holder(root, image, title, meta, rating, newBadge, dp(14).toFloat(), dp(1))
+        return Holder(root, image, title, meta, rating, secondRating, newBadge, dp(14).toFloat(), dp(1))
     }
 
     /** Refresh one metadata line without resetting images, scroll, or remote focus. */
@@ -263,19 +287,9 @@ class PosterStreamAdapter(
         holder.newBadge.visibility = if (fresh) View.VISIBLE else View.GONE
         holder.itemView.contentDescription = if (fresh) "${presentation.title} • NEW" else presentation.title
         bindGenreLine(holder, item, presentation.badges)
-        holder.rating.text = tv.blofy.player.ui.common.RatingBadgeStyle.render(
-            tv.blofy.player.data.metadata.RatingDisplay.badge(item.rating, item.ratingOrigin).orEmpty())
-        holder.rating.setTextColor(when (item.ratingOrigin) {
-            "imdb" -> 0xFFF5C518.toInt()
-            "tmdb" -> 0xFF90CEA1.toInt()
-            else -> Color.WHITE
-        })
-        val ratingLabel = holder.rating.text.toString()
-        if (tv.blofy.player.ui.common.OfficialRatingLogo.attach(holder.rating,item.ratingOrigin)) {
-            holder.rating.text = ratingLabel.substringAfter(' ',ratingLabel)
-            holder.rating.contentDescription = ratingLabel
-        } else holder.rating.contentDescription = ratingLabel
-        holder.rating.visibility = if (ratingLabel.isNotBlank()) View.VISIBLE else View.GONE
+        holder.ratingJob?.cancel()
+        bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+        if(holder.itemView.isAttachedToWindow) requestRatings(holder,item)
         renderFocus(holder, holder.itemView.hasFocus())
         holder.artworkCandidates = artworkCandidates(item)
         holder.image.scaleType = if (item.kind == "live") ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
@@ -298,6 +312,41 @@ class PosterStreamAdapter(
         }
     }
 
+    private fun bindRatings(holder: Holder,item: StreamEntity, scores: UniversalMetadataClient.PosterRatings?) {
+        fun badge(view: TextView, source: String?, value: Double?) {
+            view.visibility = if(value != null) View.VISIBLE else View.GONE
+            if(value == null) {
+                view.setCompoundDrawables(null,null,null,null)
+                view.text = ""
+                return
+            }
+            val logo = tv.blofy.player.ui.common.OfficialRatingLogo.attach(view,source,compact=true)
+            val number = String.format(java.util.Locale.US,"%.1f",value)
+            view.text = if(logo) number else RatingDisplay.sourceLabel(source)+" "+number
+            view.contentDescription = RatingDisplay.sourceLabel(source)+" "+number+"/10"
+            view.setTextColor(Color.WHITE)
+        }
+        val raw = RatingDisplay.score(item.rating)
+        val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin == "imdb" }
+        val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin == "tmdb" }
+        if(imdb != null || tmdb != null) {
+            badge(holder.rating,if(imdb!=null) "imdb" else "tmdb",imdb ?: tmdb)
+            badge(holder.secondRating,"tmdb",tmdb?.takeIf { imdb!=null })
+        } else {
+            badge(holder.rating,item.ratingOrigin,raw)
+            badge(holder.secondRating,null,null)
+        }
+    }
+    private fun requestRatings(holder: Holder,item: StreamEntity) {
+        if(holder.ratingJob?.isActive == true || item.kind !in setOf("movie","series")) return
+        holder.ratingJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            // Delay until scroll settles; queued requests cancel when the card leaves the screen.
+            kotlinx.coroutines.delay(500L)
+            val scores = UniversalMetadataClient.posterRatings(item)
+            if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) bindRatings(holder,item,scores)
+        }
+    }
+
     private fun renderFocus(holder: Holder, focused: Boolean) {
         holder.itemView.background = card(focused, holder.radius, holder.stroke)
         holder.title.typeface = BlofyTvDesign.preferredTypeface(holder.title, bold = focused)
@@ -307,6 +356,8 @@ class PosterStreamAdapter(
     }
 
     override fun onViewRecycled(holder: Holder) {
+        holder.ratingJob?.cancel()
+        holder.ratingJob = null
         ArtworkLoader.cancel(holder.image)
         holder.artworkCandidates = emptyList()
         holder.image.setImageDrawable(null)
@@ -318,6 +369,8 @@ class PosterStreamAdapter(
     }
 
     override fun onViewDetachedFromWindow(holder: Holder) {
+        holder.ratingJob?.cancel()
+        holder.ratingJob = null
         ArtworkLoader.cancel(holder.image)
         super.onViewDetachedFromWindow(holder)
     }
@@ -330,7 +383,11 @@ class PosterStreamAdapter(
         val position = holder.bindingAdapterPosition
         if (position != RecyclerView.NO_POSITION) {
             val item = items.getOrNull(position)
-            if (item != null) bindGenreLine(holder, item, ContentPresentation.of(item).badges)
+            if (item != null) {
+                bindGenreLine(holder,item,ContentPresentation.of(item).badges)
+                bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+                requestRatings(holder,item)
+            }
         }
         if (holder.image.tag == null && holder.artworkCandidates.isNotEmpty()) {
             ArtworkLoader.load(holder.image, holder.artworkCandidates)
@@ -345,11 +402,13 @@ class PosterStreamAdapter(
         val title: TextView,
         val meta: TextView,
         val rating: TextView,
+        val secondRating: TextView,
         val newBadge: TextView,
         val radius: Float,
         val stroke: Int
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
+        var ratingJob: Job? = null
     }
 
     private fun card(focused: Boolean, radius: Float, stroke: Int) = GradientDrawable(
@@ -361,6 +420,6 @@ class PosterStreamAdapter(
         }
     ).apply {
         cornerRadius = radius
-        setStroke(stroke * if (focused) 2 else 1, if (focused) BlofyTvDesign.FocusStroke else 0x45FFFFFF)
+        setStroke(stroke * if (focused) 2 else 1, if (focused) 0xFFE6C8FF.toInt() else 0x30FFFFFF)
     }
 }
