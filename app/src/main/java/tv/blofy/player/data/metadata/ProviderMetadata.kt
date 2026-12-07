@@ -11,6 +11,7 @@ object ProviderMetadata {
         val countries: List<String> = emptyList(), val originalLanguage: String? = null, val status: String? = null,
         val networks: List<String> = emptyList(),
         val imdbRating: Double? = null, val tmdbRating: Double? = null,
-        val imdbVotes: Long? = null, val tmdbVotes: Long? = null
+        val imdbVotes: Long? = null, val tmdbVotes: Long? = null,
+        val tmdbMatched: Boolean = false
     )
 }
