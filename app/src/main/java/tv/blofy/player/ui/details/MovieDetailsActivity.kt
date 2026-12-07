@@ -60,22 +60,37 @@ class MovieDetailsActivity : ContentAccessActivity() {
         val layout = DetailsLayout(this)
         val backdrop = layout.backdrop
         val poster = layout.poster
+        val initialLoading = TextView(this).apply {
+            text = getString(R.string.details_metadata_loading)
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(16),dp(24),dp(16),dp(24))
+            background = ContentScreenStyle.detailsPanel(this@MovieDetailsActivity)
+        }
+        layout.info.addView(initialLoading, LinearLayout.LayoutParams(-1,-2))
+
 
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
             // The authorized local catalog is sufficient to render details immediately.
             // Do not block the screen on portal migration or network availability.
             val provider = withContext(Dispatchers.IO) { dao.provider(providerId) } ?: run {
-                Toast.makeText(this@MovieDetailsActivity, "الاشتراك غير موجود في القائمة", Toast.LENGTH_LONG).show()
-                finish()
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "الاشتراك غير موجود في القائمة الحالية" else "Subscription is not available in the current catalog"
                 return@launch
             }
-            val stream = dao.stream(contentKey) ?: run { finish(); return@launch }
+            val stream = dao.stream(contentKey)?.takeIf { it.providerId == providerId } ?: run {
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "هذا العمل غير متاح في القائمة الحالية" else "This title is no longer available in the current catalog"
+                return@launch
+            }
             val watch = dao.watchState(contentKey)
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.movie(provider, stream)
             }
 
+            layout.info.removeView(initialLoading)
             ArtworkLoader.loadPriority(backdrop, listOf(metadata?.backdropUrl, stream.backdrop, stream.icon))
 
             ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
