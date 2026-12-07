@@ -16,7 +16,18 @@ export function createTmdbAdapter({token=process.env.TMDB_READ_ACCESS_TOKEN,apiK
     if(!res.ok)throw Error('tmdb_unavailable');
     return res.json();
   }
-  return {async lookup(q) {
+  return {async discover(kind,mode) {
+    const type=kind==='series'?'tv':'movie';
+    const path=mode==='top_rated'?'/'+type+'/top_rated':'/trending/'+type+'/'+(mode==='daily'?'day':'week');
+    const d=await get(path,{language:'ar-SA',page:1},AbortSignal.timeout(3500));
+    return (d.results??[]).slice(0,20).map(x=>({
+      kind,tmdbId:Number.isSafeInteger(x.id)?x.id:null,
+      title:str(x.title??x.name),originalTitle:str(x.original_title??x.original_name),
+      year:year(x.release_date??x.first_air_date),
+      rating:score(x.vote_average),votes:Number.isSafeInteger(x.vote_count)?x.vote_count:null,
+      posterUrl:image(x.poster_path,'w500')
+    })).filter(x=>x.tmdbId&&x.title&&x.year);
+  },async lookup(q) {
     const type=q.kind==='series'?'tv':'movie';
     const signal=AbortSignal.timeout(3700);
     let ids=[];
