@@ -54,6 +54,43 @@ class PosterCatalogActivity : AppCompatActivity() {
     private lateinit var searchBar: TextView
     private var genreRefreshJob: Job? = null
     private var genreWarmJob: Job? = null
+    private var universalWarmJob: Job? = null
+    private val universalAttempts = LinkedHashMap<String, Long>()
+    private var universalWindowMs = 0L
+    private var universalWindowCount = 0
+    private val universalExpiry = Runnable { if (::posterAdapter.isInitialized) posterAdapter.clearUniversalRatings() }
+
+    private fun warmUniversalRatings(visible: List<tv.blofy.player.data.local.StreamEntity>) {
+        if (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || universalWarmJob?.isActive == true ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - universalWindowMs >= 60_000L) { universalWindowMs = now; universalWindowCount = 0 }
+        val candidates = visible.filter { item ->
+            item.kind in setOf("movie", "series") &&
+                (universalAttempts[item.key]?.let { now - it >= 60_000L } ?: true)
+        }.take(minOf(4, (12 - universalWindowCount).coerceAtLeast(0)))
+        if (candidates.isEmpty()) return
+        val owner = providerId
+        val expected = generation
+        universalWindowCount += candidates.size
+        candidates.forEach { universalAttempts[it.key] = now }
+        while (universalAttempts.size > 256) universalAttempts.remove(universalAttempts.keys.first())
+        universalWarmJob = lifecycleScope.launch {
+            val slots = Semaphore(2)
+            coroutineScope {
+                candidates.map { item -> launch {
+                    val metadata = slots.withPermit {
+                        tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(item)
+                    }
+                    if (expected == generation && owner == providerId && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        posterAdapter.rememberUniversalRating(item.key, metadata)
+                        posterGrid.removeCallbacks(universalExpiry)
+                        posterGrid.postDelayed(universalExpiry, 60_000L)
+                    }
+                } }.joinAll()
+            }
+        }
+    }
     // A bounded session-local backoff prevents repeated detail probes for titles
     // that a provider has not classified yet. No credentials enter these keys.
     private val genreWarmAttempts = LinkedHashMap<String, Long>()
@@ -398,6 +435,10 @@ class PosterCatalogActivity : AppCompatActivity() {
         generation++
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
+        universalWarmJob?.cancel()
+        universalWarmJob = null
+        posterGrid.removeCallbacks(universalExpiry)
+        if (::posterAdapter.isInitialized) posterAdapter.clearUniversalRatings()
         genreWarmJob = null
         refreshExactCount()
         pageJob?.cancel()
@@ -542,6 +583,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         val visible = loadedItems.subList(first.coerceAtMost(loadedItems.size),
             (last + gridColumns + 1).coerceAtMost(loadedItems.size)).toList()
         if (visible.isEmpty()) return
+        warmUniversalRatings(visible)
         val currentGeneration = generation
         val owner = providerId
         val category = selectedCategoryId
@@ -783,12 +825,20 @@ class PosterCatalogActivity : AppCompatActivity() {
     override fun onPause() {
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
+        universalWarmJob?.cancel()
+        universalWarmJob = null
+        posterGrid.removeCallbacks(universalExpiry)
+        if (::posterAdapter.isInitialized) posterAdapter.clearUniversalRatings()
         saveMemorySnapshot()
         super.onPause()
     }
     override fun onDestroy() {
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
+        universalWarmJob?.cancel()
+        universalWarmJob = null
+        posterGrid.removeCallbacks(universalExpiry)
+        if (::posterAdapter.isInitialized) posterAdapter.clearUniversalRatings()
         pageJob?.cancel(); countJob?.cancel(); genreRefreshJob?.cancel()
         generation++
         super.onDestroy()
