@@ -24,7 +24,8 @@ internal object ProviderDetailsRepository {
         return locks[(stream.key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
             val cached = ProviderMetadataCache.read(context, stream.key)
             val age = System.currentTimeMillis() - ProviderMetadataCache.lastDetailFetch(context, stream.key)
-            if (!force && age in 0 until FRESH_FOR_MS) return@withLock Result(cached)
+            if (!force && age in 0 until FRESH_FOR_MS && !(stream.kind == "series" && cached?.releaseDate.isNullOrBlank() &&
+                UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null) == null && age >= 60_000L)) return@withLock Result(cached)
             try {
                 val fetched = if (stream.kind == "series") XtreamMetadataFallback.fetchSeries(provider, stream)
                     else XtreamMetadataFallback.fetchMovie(provider, stream)
