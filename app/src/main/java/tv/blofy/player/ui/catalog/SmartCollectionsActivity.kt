@@ -39,7 +39,7 @@ class SmartCollectionsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(34), dp(24), dp(34), dp(28))
-            background = AppCompatResources.getDrawable(this@SmartCollectionsActivity, R.drawable.blofy_home_background)
+            background = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SmartCollectionsActivity, R.drawable.blofy_home_background))
             clipChildren = false
             clipToPadding = false
         }
