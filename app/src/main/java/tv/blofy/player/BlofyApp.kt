@@ -55,6 +55,7 @@ class BlofyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         current = this
+        tv.blofy.player.ui.common.StreamAppearance.initialize(this)
         XtreamClient.initialize(this)
 
         // SettingsActivity stores the user's explicit language choice here. Reconcile AppCompat's
