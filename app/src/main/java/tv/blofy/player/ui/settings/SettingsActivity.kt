@@ -131,7 +131,7 @@ class SettingsActivity : AppCompatActivity() {
             isFillViewport = true
             layoutDirection = uiDirection
             overScrollMode = View.OVER_SCROLL_NEVER
-            background = AppCompatResources.getDrawable(this@SettingsActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SettingsActivity, R.drawable.blofy_home_background)
         }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -181,6 +181,9 @@ class SettingsActivity : AppCompatActivity() {
         page.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         addSection(page, copy("التطبيق", "App"))
+        addCard(actionCard(copy("وضع التصميم","Appearance"), appearanceName(tv.blofy.player.ui.common.StreamAppearance.mode())) {
+            chooseAppearance()
+        }.apply { tag = "stream_appearance_picker" })
         addCard(actionCard(getString(R.string.stream_ui_language),
             currentLanguageLabel() + " • " + getString(R.string.stream_ui_language_hint)) {
             chooseLanguage()
@@ -256,6 +259,26 @@ class SettingsActivity : AppCompatActivity() {
         screen.post { sections.firstOrNull()?.getChildAt(0)?.requestFocus() }
     }
 
+    private fun appearanceName(mode: tv.blofy.player.ui.common.StreamAppearance.Mode): String = when(mode) {
+        tv.blofy.player.ui.common.StreamAppearance.Mode.CINEMA -> "CINEMA MODE • "+copy("السينمائي","Cinematic")
+        tv.blofy.player.ui.common.StreamAppearance.Mode.STREAM -> "STREAM MODE • "+copy("التصميم السابق","Classic")
+        tv.blofy.player.ui.common.StreamAppearance.Mode.LITE -> "LITE MODE • "+copy("خفيف","Lightweight")
+    }
+    private fun chooseAppearance() {
+        val modes=tv.blofy.player.ui.common.StreamAppearance.Mode.values()
+        AlertDialog.Builder(this)
+            .setTitle(copy("وضع التصميم","Appearance"))
+            .setSingleChoiceItems(modes.map(::appearanceName).toTypedArray(),modes.indexOf(tv.blofy.player.ui.common.StreamAppearance.mode())) { dialog,index ->
+                dialog.dismiss()
+                if(tv.blofy.player.ui.common.StreamAppearance.select(this,modes[index])) {
+                    // Rebuild screens with the new palette, without clearing account or app data.
+                    startActivity(Intent(this,tv.blofy.player.ui.home.HomeActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                    finish()
+                }
+            }.setNegativeButton(copy("إلغاء","Cancel"),null).show()
+    }
+
     private fun confirmStreamSignOut() {
         if (!BuildConfig.CODE_ONLY_LOGIN) return
         AlertDialog.Builder(this)
@@ -328,7 +351,7 @@ class SettingsActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             layoutDirection = uiDirection
-            background = AppCompatResources.getDrawable(this@SettingsActivity, R.drawable.blofy_home_background)
+            background = if(BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SettingsActivity, R.drawable.blofy_home_background)
             overScrollMode = View.OVER_SCROLL_NEVER
         }
         val page = LinearLayout(this).apply {
