@@ -42,6 +42,38 @@ internal object UniversalMetadataClient {
             ProviderMetadata.Studio(name,image(item,"logoUrl"))
         }.distinctBy { it.name }
     }
+    data class PosterRatings(val imdb: Double?,val tmdb: Double?)
+    private data class RatingEntry(val value: PosterRatings?,val expires: Long)
+    private val posterCache = object : LinkedHashMap<String,RatingEntry>(128,0.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 384
+    }
+    private val posterMutex = kotlinx.coroutines.sync.Mutex()
+    private var nextPosterRequest = 0L
+    fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
+        posterCache[key]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.value
+    }
+    private fun rememberPosterRatings(key: String, value: PosterRatings?, ttl: Long) {
+        synchronized(posterCache) {
+            posterCache[key] = RatingEntry(value,android.os.SystemClock.elapsedRealtime()+ttl)
+        }
+    }
+    /** Only attached poster rows request metadata. A single paced lane shares the server
+     * budget with details; no full catalog scans, no disk persistence of licensed scores. */
+    suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
+        if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
+        if (UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null) return null
+        posterMutex.lock()
+        try {
+            val entry = synchronized(posterCache) { posterCache[stream.key] }
+            if (entry != null && entry.expires > android.os.SystemClock.elapsedRealtime()) return entry.value
+            val wait = nextPosterRequest-android.os.SystemClock.elapsedRealtime()
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
+            val result = fetch(stream)?.let { PosterRatings(it.imdbRating,it.tmdbRating) }
+            rememberPosterRatings(stream.key,result,if(result==null) 30_000L else 300_000L)
+            return result
+        } finally { posterMutex.unlock() }
+    }
     private val configMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var configUntil = 0L
     @Volatile private var providerAvailable = false
@@ -75,6 +107,7 @@ internal object UniversalMetadataClient {
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
+            if (!providerAvailable) synchronized(posterCache) { posterCache.clear() }
             configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
             return providerAvailable
         } finally { configMutex.unlock() }
@@ -147,7 +180,7 @@ internal object UniversalMetadataClient {
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
-                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 })
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also { rememberPosterRatings(stream.key,PosterRatings(it.imdbRating,it.tmdbRating),300_000L) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
