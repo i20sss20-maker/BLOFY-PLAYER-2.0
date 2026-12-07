@@ -126,14 +126,15 @@ class PosterStreamAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val density = parent.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
+        val tv = DeviceClass.isTv(parent.context)
         val root = LinearLayout(parent.context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             isFocusable = true
             isFocusableInTouchMode = DeviceClass.detect(context) == DeviceClass.Kind.TV
             isClickable = true
-            setPadding(dp(3), dp(3), dp(3), dp(6))
-            background = card(false, dp(12).toFloat(), dp(1))
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+            background = card(false, dp(14).toFloat(), dp(1))
             clipToOutline = true
             elevation = 0f
         }
@@ -148,6 +149,11 @@ class PosterStreamAdapter(
                 super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(width * 3 / 2, View.MeasureSpec.EXACTLY))
             }
         }
+        frame.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(0xFF141822.toInt())
+        }
+        frame.clipToOutline = true
         val image = ImageView(parent.context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(Color.rgb(18, 13, 25))
@@ -155,7 +161,7 @@ class PosterStreamAdapter(
         }
         frame.addView(image, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val rating = TextView(parent.context).apply {
-            textSize = 9.2f
+            textSize = if(tv) 11f else 9.5f
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -169,7 +175,7 @@ class PosterStreamAdapter(
         frame.addView(rating, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(7); marginEnd = dp(7) })
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val title = TextView(parent.context).apply {
-            textSize = 11.3f
+            textSize = if(tv) 13f else 11.5f
             typeface = BlofyTvDesign.preferredTypeface(this)
             setTextColor(BlofyTvDesign.TextSecondary)
             gravity = Gravity.START
@@ -181,7 +187,7 @@ class PosterStreamAdapter(
         val titleHeight = maxOf(dp(36), title.lineHeight * 2 + title.paddingTop + title.paddingBottom)
         root.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, titleHeight))
         val meta = TextView(parent.context).apply {
-            textSize = 9.3f
+            textSize = if(tv) 10.5f else 9.5f
             typeface = BlofyTvDesign.preferredTypeface(this)
             setTextColor(BlofyTvDesign.TextMuted)
             gravity = Gravity.START
@@ -190,8 +196,8 @@ class PosterStreamAdapter(
             setPadding(dp(4), 0, dp(4), 0)
             includeFontPadding = false
         }
-        root.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)))
-        return Holder(root, image, title, meta, rating, dp(12).toFloat(), dp(1))
+        root.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)))
+        return Holder(root, image, title, meta, rating, dp(14).toFloat(), dp(1))
     }
 
     /** Refresh one metadata line without resetting images, scroll, or remote focus. */
@@ -272,7 +278,7 @@ class PosterStreamAdapter(
         holder.title.typeface = BlofyTvDesign.preferredTypeface(holder.title, bold = focused)
         holder.title.setTextColor(if (focused) Color.WHITE else BlofyTvDesign.TextSecondary)
         holder.meta.setTextColor(if (focused) BlofyTvDesign.Lavender else CinemaStyle.Muted)
-        holder.rating.alpha = if (focused) 1f else .88f
+        holder.rating.alpha = 1f
     }
 
     override fun onViewRecycled(holder: Holder) {
@@ -323,9 +329,9 @@ class PosterStreamAdapter(
     private fun card(focused: Boolean, radius: Float, stroke: Int) = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
         if (focused) {
-            intArrayOf(BlofyTvDesign.SurfaceFocused, BlofyTvDesign.SurfaceRaised, CinemaStyle.Surface)
+            intArrayOf(0xFF302341.toInt(), 0xFF1C1828.toInt(), 0xFF151722.toInt())
         } else {
-            intArrayOf(CinemaStyle.Surface, 0xFF180F23.toInt())
+            intArrayOf(0xFF171C27.toInt(), 0xFF10131C.toInt())
         }
     ).apply {
         cornerRadius = radius
