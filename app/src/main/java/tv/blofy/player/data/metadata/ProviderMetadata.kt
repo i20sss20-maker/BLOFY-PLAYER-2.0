@@ -2,8 +2,8 @@ package tv.blofy.player.data.metadata
 
 /** Metadata models populated only from the active provider/server. */
 object ProviderMetadata {
-    data class Person(val id: Int, val name: String, val character: String?, val profileUrl: String?)
-    data class Credit(val name: String, val job: String, val profileUrl: String? = null)
+    data class Person(val id: Int, val name: String, val character: String?, val profileUrl: String?, val tmdbId: Int? = null)
+    data class Credit(val name: String, val job: String, val profileUrl: String? = null, val tmdbId: Int? = null)
     data class Studio(val name: String, val logoUrl: String?)
     data class Metadata(
         val kind: String, val title: String, val overview: String?, val rating: Double?, val releaseDate: String?,
