@@ -197,7 +197,7 @@ class PosterStreamAdapter(
         frame.addView(ratingsRow,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {bottomMargin=dp(5)})
         val newBadge = TextView(parent.context).apply {
             text = "NEW"
-            textSize = if (tv) 10.5f else 9f
+            textSize = if (tv) 11.5f else 10f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             letterSpacing = 0.06f
             setTextColor(Color.WHITE)
@@ -211,9 +211,10 @@ class PosterStreamAdapter(
                 setStroke(dp(1),0xFFFFA4AD.toInt())
             }
         }
-        frame.addView(newBadge, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply {
+        // Keep the NEW ribbon on the same physical top-right corner as Home in Arabic and English.
+        frame.addView(newBadge, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.RIGHT).apply {
             topMargin = dp(7)
-            marginStart = dp(7)
+            rightMargin = dp(7)
         })
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val title = TextView(parent.context).apply {
