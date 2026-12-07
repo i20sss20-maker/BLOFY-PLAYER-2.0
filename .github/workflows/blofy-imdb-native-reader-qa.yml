@@ -1,0 +1,78 @@
+name: BLOFY IMDb native index reader QA
+on:
+  push:
+    branches: [feature/stream-5606-universal-metadata]
+    paths: ['.github/workflows/blofy-imdb-native-reader-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reader:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/feature/stream-5606-universal-metadata'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: euzu/tuliprox
+          ref: 8d8814b7463eb0fcb0e8eab040188ca102a95f95
+          persist-credentials: false
+      - name: Build exact Tuliprox 3.3.223 read-only ratings reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          mkdir -p backend/btree/examples
+          cat > backend/btree/examples/blofy_imdb_reader.rs <<'RS'
+          use serde::{Deserialize, Serialize};
+          use std::{env, error::Error, path::Path};
+          use tuliprox_btree::{BPlusTree, BPlusTreeQuery};
+          #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+          struct Entry { rating_x10: u16, votes: u32 }
+          fn main() -> Result<(), Box<dyn Error>> {
+              let a: Vec<String> = env::args().collect();
+              if a.len() < 3 { return Err("usage: count|lookup|fixture PATH [ttID]".into()); }
+              let path = Path::new(&a[2]);
+              if a[1] == "fixture" {
+                  if path.exists() { return Err("fixture path already exists".into()); }
+                  let mut t = BPlusTree::<u32,Entry>::new();
+                  t.insert(1234567,Entry{rating_x10:82,votes:456});
+                  t.store(path)?;
+                  return Ok(());
+              }
+              if !path.is_file() { return Err("index missing".into()); }
+              let mut q = BPlusTreeQuery::<u32, Entry>::try_new(path)?;
+              if a[1] == "count" {
+                  println!("{}", q.len()?);
+              } else if a[1] == "lookup" && a.len() == 4 {
+                  let raw = a[3].strip_prefix("tt").ok_or("invalid id")?;
+                  if !(7..=10).contains(&raw.len()) || !raw.bytes().all(|v|v.is_ascii_digit()) { return Err("invalid id".into()); }
+                  let id:u32 = raw.parse()?;
+                  match q.query(&id)? {
+                      Some(v) if v.rating_x10 <= 100 => println!("{{\"rating\":{},\"votes\":{}}}", f64::from(v.rating_x10)/10.,v.votes),
+                      _ => println!("null")
+                  }
+              } else { return Err("invalid command".into()); }
+              Ok(())
+          }
+          RS
+          cargo +1.95.0 build --locked --release -p tuliprox-btree --example blofy_imdb_reader
+          bin=target/release/examples/blofy_imdb_reader
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          "$bin" fixture "$tmp/fixture.db"
+          test "$("$bin" count "$tmp/fixture.db")" = 1
+          before="$(sha256sum "$tmp/fixture.db")"
+          "$bin" lookup "$tmp/fixture.db" tt1234567 | jq -e '.rating==8.2 and .votes==456'
+          test "$("$bin" lookup "$tmp/fixture.db" tt9999999)" = null
+          test "$before" = "$(sha256sum "$tmp/fixture.db")"
+          mkdir -p /tmp/reader-output
+          install -m 755 "$bin" /tmp/reader-output/blofy-imdb-reader
+          printf 'upstream_commit=8d8814b7463eb0fcb0e8eab040188ca102a95f95\ntuliprox_version=3.3.223\nfixture_test=pass\n' > /tmp/reader-output/BUILD.txt
+          (cd /tmp/reader-output; sha256sum blofy-imdb-reader > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blofy-imdb-reader-3.3.223-private-qa
+          path: /tmp/reader-output/
+          if-no-files-found: error
+          retention-days: 7
