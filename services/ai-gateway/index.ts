@@ -25,6 +25,9 @@ const memo = new Map<string, {exp: number, value: AiResult}>();
 // predictable even if many valid subscriptions query simultaneously.
 let globalWindow = Date.now();
 let globalQueries = 0;
+// External subscriptions never send their provider credentials to BLOFY.
+// Anonymous AI is a separate opt-in operator budget, OFF by default.
+let guestWindow = Date.now(), guestDay = Date.now(), guestQueries = 0, guestDaily = 0, guestActive = 0;
 const MAX_SEARCH_BODY_BYTES = 1200;
 const MAX_TRANSLATE_BODY_BYTES = 6500;
 const translationMemo = new Map<string, {exp: number, value: TranslationResult}>();
@@ -371,8 +374,11 @@ Bun.serve({
       ok:true, service:"blofy-ai", version:4, provider:activeProvider(),
       modelProbe:bootProbeStatus
     });
-    const isSearch = url.pathname === "/v1/search/interpret";
-    const isTranslate = url.pathname === "/v1/translate";
+    const guest = url.pathname === "/v1/guest/search/interpret" || url.pathname === "/v1/guest/translate";
+    const isSearch = url.pathname === "/v1/search/interpret" || url.pathname === "/v1/guest/search/interpret";
+    const isTranslate = url.pathname === "/v1/translate" || url.pathname === "/v1/guest/translate";
+    if (guest && Bun.env.BLOFY_AI_EXTERNAL_GUEST_ENABLED !== "1")
+      return json({ok:false,error:"guest_disabled"},503);
     if (!isSearch && !isTranslate) return json({ok:false,error:"not_found"},404);
     if (req.method !== "POST") return json({ok:false,error:"method_not_allowed"},405);
     const ct = req.headers.get("content-type") || "";
@@ -381,7 +387,7 @@ Bun.serve({
     if (!ct.includes("application/json") || size>maxBody) return json({ok:false,error:"invalid_body"},400);
     const auth = req.headers.get("authorization")||"";
     const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-    if (!/^v1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(token)) return json({ok:false,error:"unauthorized"},401);
+    if (guest ? !!auth : !/^v1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(token)) return json({ok:false,error:"unauthorized"},401);
     let data:any;
     try { const raw=await req.text(); if (raw.length>maxBody) return json({ok:false,error:"too_long"},413); data=JSON.parse(raw); }
     catch { return json({ok:false,error:"invalid_json"},400); }
@@ -391,10 +397,12 @@ Bun.serve({
     const overview = isTranslate ? textField(data?.overview,3900) : "";
     if (isSearch && text.length < 2) return json({ok:false,error:"invalid_query"},400);
     if (isTranslate && (!title && !overview)) return json({ok:false,error:"invalid_text"},400);
-    try { if (!await verifiedSession(token)) return json({ok:false,error:"unauthorized"},401); }
-    catch { return json({ok:false,error:"auth_unavailable"},503); }
+    if (!guest) {
+      try { if (!await verifiedSession(token)) return json({ok:false,error:"unauthorized"},401); }
+      catch { return json({ok:false,error:"auth_unavailable"},503); }
+    }
     const now = Date.now();
-    const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))))
+    const id=guest ? "external-guest" : Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))))
       .slice(0,16).map(b=>b.toString(16).padStart(2,"0")).join("");
     const key=id+":"+locale+":"+text.toLowerCase();
     const translationKey = id + ":ar:" + await sha256(title + "\u0000" + overview);
@@ -406,11 +414,20 @@ Bun.serve({
       const cached=memo.get(key);
       if(cached && cached.exp>now) return json({ok:true,source:"cache",...cached.value});
     }
-    const count=usage.get(id);
-    const rate = count && now-count.started<600000 ? count : {started:now,n:0};
-    if (now - globalWindow >= 600000) { globalWindow=now; globalQueries=0; }
-    if(rate.n>=18 || globalQueries>=120) return json({ok:false,error:"rate_limited"},429);
-    rate.n++;globalQueries++;usage.set(id,rate);sweep(now);
+    if (guest) {
+      if (now-guestWindow>=600000) {guestWindow=now;guestQueries=0;}
+      if (now-guestDay>=86400000) {guestDay=now;guestDaily=0;}
+      if (guestQueries>=12 || guestDaily>=120 || guestActive>=1)
+        return json({ok:false,error:"rate_limited"},429);
+      guestQueries++;guestDaily++;guestActive++;
+    } else {
+      const count=usage.get(id);
+      const rate = count && now-count.started<600000 ? count : {started:now,n:0};
+      if (now - globalWindow >= 600000) { globalWindow=now; globalQueries=0; }
+      if(rate.n>=18 || globalQueries>=120) return json({ok:false,error:"rate_limited"},429);
+      rate.n++;globalQueries++;usage.set(id,rate);
+    }
+    sweep(now);
     try {
       if (isTranslate) {
         const result = await translateDetails(title,overview);
@@ -424,6 +441,6 @@ Bun.serve({
       // No provider request/response body, token, search or key in logs.
       const category = e instanceof Error && e.message==="gateway_not_configured" ? "not_configured" : "model_unavailable";
       return json({ok:false,error:category},503);
-    }
+    } finally { if (guest) guestActive--; }
   }
 });
