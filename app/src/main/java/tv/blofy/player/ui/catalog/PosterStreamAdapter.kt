@@ -34,8 +34,9 @@ class PosterStreamAdapter(
     }
 
     internal fun rememberUniversalRating(key: String, info: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?) {
-        val value = info?.imdbRating?.let { "IMDb %.1f".format(java.util.Locale.US, it) }
-            ?: info?.tmdbRating?.let { "TMDB %.1f".format(java.util.Locale.US, it) }
+        val value = tv.blofy.player.ui.details.SourceRatingCards.ratings(info)
+            .joinToString("\n") { "${it.source} %.1f".format(java.util.Locale.US, it.score) }
+            .takeIf(String::isNotBlank)
         if (value == null) universalRatings.remove(key)
         else universalRatings[key] = value to (android.os.SystemClock.elapsedRealtime() + 60_000L)
         val index = items.indexOfFirst { it.key == key }
@@ -51,7 +52,14 @@ class PosterStreamAdapter(
 
     private fun bindRating(holder: Holder, item: StreamEntity) {
         val central = universalRatings[item.key]?.takeIf { it.second > android.os.SystemClock.elapsedRealtime() }?.first
-        holder.rating.text = central ?: tv.blofy.player.data.metadata.UniversalMetadataIdentity.sourceRating(item.rating)?.let { "★ $it" }.orEmpty()
+        val value = central ?: tv.blofy.player.data.metadata.UniversalMetadataIdentity.sourceRating(item.rating)?.let { "★ $it" }.orEmpty()
+        val styled = android.text.SpannableString(value)
+        for ((brand,color) in listOf("IMDb" to 0xFFF5C518.toInt(),"TMDB" to 0xFF38D5C0.toInt())) {
+            val start = value.indexOf(brand)
+            if (start >= 0) styled.setSpan(android.text.style.ForegroundColorSpan(color),start,start+brand.length,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        holder.rating.text = styled
+        holder.rating.textDirection = View.TEXT_DIRECTION_LTR
         holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
     }
 
