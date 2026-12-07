@@ -13,6 +13,7 @@ import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
 import tv.blofy.player.core.identity.StreamSourceSelection
 import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.core.network.BlofyActivationDns
 import java.util.concurrent.TimeUnit
 
 /** Sends only explicitly opted-in metadata to the first-party GROQ gateway. */
@@ -26,6 +27,7 @@ internal object StreamAiTranslationClient {
     private val URL = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/translate"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .dns(BlofyActivationDns)
         .callTimeout(26, TimeUnit.SECONDS)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(23, TimeUnit.SECONDS)
