@@ -36,4 +36,10 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.forContent("series","Breaking Bad (2013)",null,null,"2008-01-20"))
         assertNull(UniversalMetadataIdentity.forContent("movie","Film (2013)","2008",null,"2013-01-20"))
     }
+    @Test fun observedCountrySuffixAfterYearDoesNotBreakSeriesMatch() {
+        assertEquals(UniversalMetadataIdentity.Identity("Marble Hall Murders",2026),
+            UniversalMetadataIdentity.forContent("series","Marble Hall Murders (2026) (GB)",null,null,null))
+        assertEquals(UniversalMetadataIdentity.Identity("NF Story",2026),
+            UniversalMetadataIdentity.forContent("series","NF Story (2026)",null,null,null))
+    }
 }
