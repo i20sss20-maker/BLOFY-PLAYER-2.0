@@ -131,6 +131,55 @@ class HomeActivity : AppCompatActivity() {
     // Locale change and Settings return previously queued overlapping DB renders.
     // Keep one in-flight home snapshot so old views cannot flash over new ones.
     private var homeLoadJob: Job? = null
+    private var discoveryJob: Job? = null
+    private var discoveryContainer: LinearLayout? = null
+    private fun clearUniversalDiscovery() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        discoveryContainer?.let { (it.parent as? LinearLayout)?.removeView(it) }
+        discoveryContainer = null
+        actionViews.keys.filter { it.startsWith("poster_universal_") }.toList().forEach { actionViews.remove(it) }
+    }
+
+    private fun loadUniversalDiscovery(data: HomeData) {
+        if (!BuildConfig.CODE_ONLY_LOGIN || !homeResumed || discoveryJob?.isActive == true || discoveryContainer != null) return
+        val feed = homeFeed ?: return
+        discoveryJob = lifecycleScope.launch {
+            val shelves = withContext(Dispatchers.IO) {
+                val dao = BlofyDatabase.get(applicationContext).dao()
+                val result = mutableListOf<Pair<String,List<StreamEntity>>>()
+                for (mode in listOf("daily","weekly","top_rated")) {
+                    val local = mutableListOf<StreamEntity>()
+                    for (kind in listOf("movie","series")) {
+                        if (dao.activeProviderId() != data.providerId) return@withContext emptyList<Pair<String,List<StreamEntity>>>()
+                        val entries = tv.blofy.player.data.metadata.UniversalMetadataClient.discover(kind,mode)
+                        for (entry in entries.take(12)) {
+                            val rows = listOfNotNull(entry.originalTitle,entry.title).distinct().flatMap { title ->
+                                dao.searchStreamsFtsByKind(data.providerId,kind,title,12)
+                            }
+                            UniversalDiscoveryPolicy.match(entry,rows,data.providerId)?.let(local::add)
+                        }
+                    }
+                    if (local.isNotEmpty()) result.add(mode to local.distinctBy { it.key }.take(18))
+                }
+                if (dao.activeProviderId() == data.providerId) result else emptyList()
+            }
+            if (!homeResumed || isFinishing || isDestroyed || displayedHomeData !== data || homeFeed !== feed || shelves.isEmpty()) return@launch
+            val container = LinearLayout(this@HomeActivity).apply { orientation = LinearLayout.VERTICAL }
+            val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            shelves.forEach { (mode,items) ->
+                val title = when(mode) {
+                    "daily" -> if(ar) "الرائج اليوم • TMDB" else "Trending today • TMDB"
+                    "weekly" -> if(ar) "الرائج هذا الأسبوع • TMDB" else "Trending this week • TMDB"
+                    else -> if(ar) "الأعلى تقييمًا • TMDB" else "Top rated • TMDB"
+                }
+                addShelf(container,title,if(ar) "متوفر في اشتراكك" else "Available in your subscription",
+                    "universal_"+mode,data.providerId,items)
+            }
+            feed.addView(container, LinearLayout.LayoutParams(-1,-2))
+            discoveryContainer=container
+        }
+    }
     private var scheduledProviderId: String? = null
     private var lastHomeInputAtMs = SystemClock.elapsedRealtime()
     private var displayedCatalogEpoch = 0L
@@ -318,6 +367,7 @@ class HomeActivity : AppCompatActivity() {
             }
         }
         homeResumed = true
+        displayedHomeData?.let(::loadUniversalDiscovery)
         if (homeFeed != null) {
             // Returning from playback must NOT rebuild every hero/poster shelf.
             // That destroyed the focused View and caused a TV focus jump/flicker.
@@ -359,6 +409,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        clearUniversalDiscovery()
         homeResumed = false
         refreshScheduler.stop()
         historyObserver.stop()
@@ -557,6 +608,7 @@ class HomeActivity : AppCompatActivity() {
             heroItem?.let(::renderHero)
             renderHeroDots()
             renderHomeFeed(data)
+            loadUniversalDiscovery(data)
             refreshScheduler.restartHero()
             restoreDynamicFocus()
         }
@@ -689,6 +741,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun renderHomeFeed(data: HomeData) {
         val feed = homeFeed ?: return
+        clearUniversalDiscovery()
         actionViews.keys.filter { it.startsWith("poster_") || it.startsWith("top10_") || it.endsWith("_story") || it.startsWith("stats_") || it == "featured" }.toList().forEach { actionViews.remove(it) }
         while (feed.childCount > 1) feed.removeViewAt(1)
         if (BuildConfig.CODE_ONLY_LOGIN) {
