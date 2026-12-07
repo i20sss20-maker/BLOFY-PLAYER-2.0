@@ -60,7 +60,7 @@ internal class ArabicDetailsPresenter(
         setOnClickListener {
             if (!isArabicUi()) return@setOnClickListener
             if (BuildConfig.CODE_ONLY_LOGIN) {
-                if (cloudEnabled && allCloudFieldsReady() && cloudJob?.isActive != true) {
+                if (cloudEnabled && allDisplayFieldsReady() && cloudJob?.isActive != true && localTranslator == null) {
                     showingOriginal = !showingOriginal
                     renderVisible()
                 } else {
@@ -161,6 +161,14 @@ internal class ArabicDetailsPresenter(
     private fun hasVisibleTranslation() =
         translated(currentTitle) != null || translated(currentOverview) != null
 
+    private fun allDisplayFieldsReady() =
+        (!ArabicDetailsPolicy.needsTranslation(currentTitle) || translated(currentTitle) != null) &&
+            (!ArabicDetailsPolicy.needsTranslation(currentOverview) || translated(currentOverview) != null)
+
+    private fun hasChangedDisplayText() =
+        (translated(currentTitle)?.let { it != currentTitle } ?: false) ||
+            (translated(currentOverview)?.let { it != currentOverview } ?: false)
+
     private fun renderVisible() {
         if (!isArabicUi()) return
         val translatedTitle = if (showingOriginal) null else translated(currentTitle)
@@ -178,15 +186,18 @@ internal class ArabicDetailsPresenter(
         if (BuildConfig.CODE_ONLY_LOGIN) {
             button.text = when {
                 cloudJob?.isActive == true -> "جاري الترجمة الذكية…"
+                localTranslator != null -> "جاري الترجمة المحلية…"
+                cloudEnabled && allDisplayFieldsReady() && !hasChangedDisplayText() -> "الاسم محفوظ كما هو"
+                cloudEnabled && allDisplayFieldsReady() && showingOriginal -> "عرض الترجمة العربية"
+                cloudEnabled && allDisplayFieldsReady() -> "عرض النص الأصلي"
                 cloudFailed -> cloudErrorLabel
                 !cloudEnabled -> "ترجمة AI للعربية • عبر الإنترنت"
-                allCloudFieldsReady() && !hasChangedCloudText() -> "الاسم محفوظ كما هو"
                 hasCloudTranslation() && showingOriginal -> "عرض الترجمة العربية"
                 hasCloudTranslation() -> "عرض النص الأصلي"
                 else -> "ترجمة AI للعربية"
             }
-            button.isEnabled = cloudJob?.isActive != true &&
-                !(allCloudFieldsReady() && !hasChangedCloudText())
+            button.isEnabled = cloudJob?.isActive != true && localTranslator == null &&
+                !(cloudEnabled && allDisplayFieldsReady() && !hasChangedDisplayText())
         } else {
             button.text = when {
                 localTranslator != null -> "جاري تجهيز الترجمة المحلية…"
@@ -250,6 +261,10 @@ internal class ArabicDetailsPresenter(
                     }
                 }
             }
+            // Use the user's existing local-translation permission if the cloud
+            // is unavailable or incomplete. Keep original text and retry controls
+            // when neither translation source succeeds.
+            if (cloudFailed && localAutoEnabled && !allDisplayFieldsReady()) requestLocal()
             renderVisible()
         }
         renderVisible()
@@ -258,7 +273,7 @@ internal class ArabicDetailsPresenter(
     // Backward-compatible offline fallback only for subscribers who had
     // already enabled ML Kit locally; new cloud opt-ins never download a model.
     private fun requestLocal() {
-        if (localTranslator != null || cloudEnabled || !isArabicUi()) return
+        if (localTranslator != null || !localAutoEnabled || cloudJob?.isActive == true || !isArabicUi()) return
         val inputs = listOf(currentTitle, currentOverview).distinct().filter {
             ArabicDetailsPolicy.needsTranslation(it) && translated(it) == null
         }
@@ -271,7 +286,7 @@ internal class ArabicDetailsPresenter(
         renderVisible()
         client.downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build())
             .addOnSuccessListener {
-                if (token != version || activity.isFinishing || activity.isDestroyed || cloudEnabled) {
+                if (token != version || activity.isFinishing || activity.isDestroyed || cloudJob?.isActive == true) {
                     client.close(); return@addOnSuccessListener
                 }
                 translateLocalNext(client, inputs, 0, token)
@@ -284,7 +299,7 @@ internal class ArabicDetailsPresenter(
     }
 
     private fun translateLocalNext(client: Translator, pending: List<String>, index: Int, token: Int) {
-        if (token != version || activity.isFinishing || activity.isDestroyed || cloudEnabled) {
+        if (token != version || activity.isFinishing || activity.isDestroyed || cloudJob?.isActive == true) {
             client.close(); return
         }
         if (index >= pending.size) {
