@@ -1,4 +1,4 @@
-name: BLOFY STREAM 56.0.6 Cinema details private owner signed QA
+name: BLOFY STREAM 56.0.6 Cinema wide layout private owner signed QA
 on:
   workflow_dispatch:
   push:
