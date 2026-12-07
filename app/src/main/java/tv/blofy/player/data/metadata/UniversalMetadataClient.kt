@@ -21,7 +21,7 @@ internal object UniversalMetadataClient {
         .followRedirects(false).followSslRedirects(false).build()
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
-    private fun rating(o: JSONObject?) = o?.optDouble("rating")?.takeIf { it.isFinite() && it in 0.0..10.0 }
+    private fun rating(o: JSONObject?) = o?.optDouble("rating")?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
     private fun text(o: JSONObject?, key: String, max: Int = 500) =
         o?.optString(key)?.trim()?.take(max)?.takeIf { it.isNotBlank() && it != "null" }
     private fun image(o: JSONObject?, key: String) =
@@ -85,14 +85,12 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { emptyList() }
     }
 
-    suspend fun fetch(stream: StreamEntity): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
+    suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
-        val name = stream.name.trim()
-        val suffix = yearSuffix.find(name)
-        val year = stream.year?.take(4)?.toIntOrNull() ?: stream.releaseDate?.take(4)?.toIntOrNull()
-            ?: suffix?.groupValues?.get(1)?.toIntOrNull()
-        val title = name.replace(yearSuffix, "").trim().take(200)
-        if (title.isEmpty() || title.contains("://") || year == null || year !in 1888..2100 || !enabled()) return@withContext null
+        val identity = UniversalMetadataIdentity.build(stream.name,stream.year,stream.releaseDate,detail?.releaseDate) ?: return@withContext null
+        val title = identity.title
+        val year = identity.year
+        if (!enabled()) return@withContext null
         try {
             val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
             val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
@@ -132,7 +130,7 @@ internal object UniversalMetadataClient {
 
     /** Overlay is transient: server licensing can be changed without leaving persistent licensed fields behind. */
     fun overlay(base: ProviderMetadata.Metadata?, extra: ProviderMetadata.Metadata): ProviderMetadata.Metadata =
-        extra.copy(overview=extra.overview ?: base?.overview,rating=base?.rating,
+        extra.copy(title=base?.title?.takeIf(String::isNotBlank) ?: extra.title,overview=extra.overview ?: base?.overview,rating=base?.rating,
             releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
             backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=base?.logoUrl,trailerUrl=base?.trailerUrl,
