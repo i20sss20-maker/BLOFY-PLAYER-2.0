@@ -59,7 +59,7 @@ class LibraryActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(50), dp(34), dp(50), dp(38))
-            background = AppCompatResources.getDrawable(this@LibraryActivity, R.drawable.blofy_home_background)
+            background = (if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@LibraryActivity, R.drawable.blofy_home_background))
         }
         root.addView(TextView(this).apply {
             text = getString(R.string.brand_library)
