@@ -75,10 +75,26 @@ internal class ProviderDetailsBinding(
         overview.tag = "blofy_details_overview"
         overview.text = metadata?.overview?.takeIf(String::isNotBlank) ?: stream.plot?.takeIf(String::isNotBlank)
             ?: activity.getString(if (stream.kind == "series") R.string.details_series_no_description else R.string.details_movie_no_description)
-        crew.text = metadata?.crew.orEmpty().joinToString("   •   ") { "${it.job}: ${it.name}" }
+        val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
+        val credits = metadata?.crew.orEmpty().filterNot {
+            it.job.equals("Director",true) || it.job == "المخرج"
+        }.toMutableList()
+        credits += metadata?.crew.orEmpty().filter {
+            (it.job.equals("Director",true) || it.job == "المخرج") &&
+                !Regex("""\b(?:pictures|films|productions|studios|entertainment|media|company|inc|ltd)\.?$""",RegexOption.IGNORE_CASE).containsMatchIn(it.name.trim())
+        }
+        crew.text = credits.joinToString("   •   ") {
+            val role = if (!arabic) it.job else when (it.job.lowercase(java.util.Locale.ROOT)) {
+                "director" -> "المخرج"
+                "writer", "screenplay" -> "الكاتب"
+                "creator" -> "المبتكر"
+                else -> it.job
+            }
+            "$role: ${it.name}"
+        }
         crew.visibility = if (crew.text.isEmpty()) View.GONE else View.VISIBLE
         // A refresh must not remove the focused actor while the user is navigating the strip.
-        val people = metadata?.cast.orEmpty() + metadata?.crew.orEmpty()
+        val people = metadata?.cast.orEmpty() + credits
             .filter { !it.profileUrl.isNullOrBlank() && metadata?.cast.orEmpty().none { person -> person.name == it.name } }
             .map { ProviderMetadata.Person(it.name.hashCode(), it.name, it.job, it.profileUrl) }
         if (cast.tag != people) {
