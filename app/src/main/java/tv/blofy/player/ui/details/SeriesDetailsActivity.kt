@@ -148,10 +148,10 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     if (seasons > 0) add(resources.getQuantityString(R.plurals.details_seasons_count_plural, seasons, seasons))
                     if (allEpisodes.isNotEmpty()) add(resources.getQuantityString(R.plurals.details_episodes_count_plural, allEpisodes.size, allEpisodes.size))
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
-                    metadata?.imdbRating?.let { add("IMDb %.1f/10".format(java.util.Locale.US, it) + (metadata.imdbVotes?.let { votes -> " (%,d)".format(java.util.Locale.US, votes) } ?: "")) }
-                    metadata?.tmdbRating?.let { add("TMDB %.1f/10".format(java.util.Locale.US, it) + (metadata.tmdbVotes?.let { votes -> " (%,d)".format(java.util.Locale.US, votes) } ?: "")) }
-                    metadata?.rating?.let { add("★ %.1f/10".format(java.util.Locale.US, it)) }
-                        ?: stream.rating?.takeIf(String::isNotBlank)?.let { add("★ $it") }
+                    if (metadata?.imdbRating == null && metadata?.tmdbRating == null) {
+                         val raw = metadata?.rating?.toString() ?: stream.rating
+                         tv.blofy.player.data.metadata.UniversalMetadataIdentity.sourceRating(raw)?.let { add("★ $it/10") }
+                     }
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }
@@ -166,6 +166,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 }
             val statsView = DetailsMetadataChips.build(this@SeriesDetailsActivity, metadataStats(metadata))
             panel.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            val ratingCards = SourceRatingCards.build(this@SeriesDetailsActivity,metadata)
+            panel.addView(ratingCards,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(12) })
 
             panel.addView(TextView(this@SeriesDetailsActivity).apply {
                 text = getString(R.string.details_story)
@@ -304,6 +306,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 castContainer, provider, stream) { updated ->
                     showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
+                    SourceRatingCards.update(ratingCards,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
