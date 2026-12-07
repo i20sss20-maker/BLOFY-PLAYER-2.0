@@ -11,6 +11,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
+import tv.blofy.player.core.identity.StreamSourceSelection
 import tv.blofy.player.core.network.awaitResponse
 import java.util.concurrent.TimeUnit
 
@@ -48,17 +49,18 @@ internal object StreamAiSearchClient {
         val clean = phrase.trim().take(160)
         if (!BuildConfig.CODE_ONLY_LOGIN || clean.length !in 3..160)
             return Outcome.Unavailable(Problem.NOT_ACTIVATED)
-        val access = StreamCodeSession.authorization(context)
-            ?: return Outcome.Unavailable(Problem.NOT_ACTIVATED)
-        val key = access.hashCode().toString() + ":" + locale + ":" + clean.lowercase()
+        val external = StreamSourceSelection.selectedExternal(context) != null
+        val access = if (external) null else StreamCodeSession.authorization(context)
+        if (!external && access == null) return Outcome.Unavailable(Problem.NOT_ACTIVATED)
+        val key = (access?.hashCode()?.toString() ?: "external") + ":" + locale + ":" + clean.lowercase()
         synchronized(cache) { cache[key]?.let { return Outcome.Ready(it, cached = true) } }
         return withContext(Dispatchers.IO) {
             try {
                 val payload = JSONObject().put("text", clean)
                     .put("locale", if (locale == "en") "en" else "ar").toString()
-                val request = Request.Builder().url(ENDPOINT)
+                val request = Request.Builder().url(if (external) ENDPOINT.replace("/v1/search/interpret", "/v1/guest/search/interpret") else ENDPOINT)
                     .post(payload.toRequestBody(jsonType))
-                    .header("Authorization", access)
+                    .apply { if (access != null) header("Authorization", access) }
                     .header("Accept", "application/json")
                     .header("Cache-Control", "no-store")
                     .build()
