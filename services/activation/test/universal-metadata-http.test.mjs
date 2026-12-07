@@ -38,3 +38,21 @@ test('TMDB adapter: synthetic data only, credentials in header, bounded artwork 
   assert.equal(matches[0].metadata.backdropUrl,null);
   assert.ok(requests.every(r=>r.headers.authorization==='Bearer synthetic-test-token' && !r.url.searchParams.has('api_key')));
 });
+
+test('discovery: central enablement, revision cache and disabled response',async()=>{
+  let config={enabled:true,revision:'v1',cacheTtlMs:60000,providers:{tmdb:{enabled:true,commercialLicenseVerified:true}}};
+  let calls=0;
+  const server=createMetadataServer({getConfig:async()=>config,adapters:{tmdb:{discover:async(kind,mode)=>{
+    calls++;return [{kind,title:'Fixture',year:2020,tmdbId:12}];
+  }}}});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const root='http://127.0.0.1:'+server.address().port+'/api/metadata/v1/discover';
+    const load=()=>fetch(root+'?kind=movie&mode=daily').then(r=>r.json());
+    assert.equal((await load()).status,'ready');
+    assert.equal((await load()).items.length,1);assert.equal(calls,1);
+    config={...config,enabled:false,revision:'v2'};
+    assert.deepEqual(await load(),{status:'disabled',items:[]});assert.equal(calls,1);
+    assert.equal((await fetch(root+'?kind=live&mode=daily')).status,400);
+  }finally{await new Promise(resolve=>server.close(resolve));}
+});
