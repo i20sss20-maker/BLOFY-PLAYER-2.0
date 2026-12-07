@@ -138,6 +138,65 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             )
         }, LinearLayout.LayoutParams(dp(215), dp(1)).apply { bottomMargin = dp(23) })
 
+        val codeTab = Button(this).apply {
+            id = View.generateViewId()
+            text = if (ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar") "كود الاشتراك" else "Subscription code"
+            isAllCaps = false
+            textSize = if (narrow) 12f else 16f
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), true)
+            setOnClickListener { if (!busy) codeInput.requestFocus() }
+        }
+        val externalButton = Button(this).apply {
+            id = View.generateViewId()
+            text = "Xtream Codes"
+            isAllCaps = false
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true))
+            }
+        }
+        val m3uButton = Button(this).apply {
+            id = View.generateViewId()
+            text = "M3U"
+            isAllCaps = false
+            setTextColor(BlofyTvDesign.TextPrimary)
+            backgroundTintList = null
+            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
+            setOnFocusChangeListener { view, focused ->
+                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
+            }
+            setOnClickListener {
+                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
+                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
+                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
+            }
+        }
+
+        val sourceTabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        listOf(codeTab, externalButton, m3uButton).forEach { tab ->
+            tab.textSize = if (narrow) 12f else 16f
+            tab.minWidth = 0
+            tab.minimumWidth = 0
+            tab.setPadding(dp(3), 0, dp(3), 0)
+            sourceTabs.addView(tab, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            })
+        }
+        panel.addView(sourceTabs, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
         panel.addView(TextView(this).apply {
             text = getString(R.string.stream_ui_code_title)
             textSize = if (isTv) 20f else 18f
@@ -230,47 +289,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 50 else 46)).apply {
                 topMargin = dp(18)
             })
-        val externalButton = Button(this).apply {
-            id = View.generateViewId()
-            text = "Xtream Codes"
-            isAllCaps = false
-            setTextColor(BlofyTvDesign.TextPrimary)
-            backgroundTintList = null
-            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
-            setOnFocusChangeListener { view, focused ->
-                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
-            }
-            setOnClickListener {
-                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
-                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
-                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true))
-            }
-        }
-        panel.addView(externalButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
-        languageButton.nextFocusDownId = externalButton.id
-        externalButton.nextFocusUpId = languageButton.id
-        val m3uButton = Button(this).apply {
-            id = View.generateViewId()
-            text = "M3U"
-            isAllCaps = false
-            setTextColor(BlofyTvDesign.TextPrimary)
-            backgroundTintList = null
-            background = BlofyTvDesign.secondaryButton(dp(14).toFloat())
-            setOnFocusChangeListener { view, focused ->
-                view.background = BlofyTvDesign.secondaryButton(dp(14).toFloat(), focused)
-            }
-            setOnClickListener {
-                if (!busy) startActivity(Intent(this@CodeOnlyLoginActivity,
-                    tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
-                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
-                    .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
-            }
-        }
-        panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-        externalButton.nextFocusDownId = m3uButton.id
-        m3uButton.nextFocusUpId = externalButton.id
+        codeInput.nextFocusUpId = codeTab.id
+        listOf(codeTab, externalButton, m3uButton).forEach { it.nextFocusDownId = codeInput.id }
         if (intent.getBooleanExtra("choose_source", false) && StreamCodeSession.isClaimed(this)) {
             val savedCode = Button(this).apply {
                 id = View.generateViewId()
@@ -286,8 +308,8 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 setOnClickListener { if (!busy) restoreSession() }
             }
             panel.addView(savedCode, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-            m3uButton.nextFocusDownId = savedCode.id
-            savedCode.nextFocusUpId = m3uButton.id
+            languageButton.nextFocusDownId = savedCode.id
+            savedCode.nextFocusUpId = languageButton.id
         }
 
         codeInput.nextFocusDownId = submitButton.id
@@ -341,7 +363,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     private fun focusFirst() {
         // A TV remote should land directly on the primary action; the user
         // can move up to enter the code without cycling through decoration.
-        if (DeviceClass.isTv(this)) submitButton.requestFocus() else codeInput.requestFocus()
+        codeInput.requestFocus()
     }
 
     private fun setBusy(working: Boolean) {
