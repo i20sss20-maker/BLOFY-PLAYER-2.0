@@ -69,7 +69,8 @@ internal class ProviderDetailsBinding(
                 val extra = initial ?: if (BuildConfig.CODE_ONLY_LOGIN)
                     UniversalMetadataClient.fetch(stream,cachedMetadata) else null
                 render(if (extra != null) UniversalMetadataClient.overlay(cachedMetadata,extra) else cachedMetadata)
-                val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN && extra?.tmdbMatched != true)
+                val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN &&
+                    extra?.tmdbMatched != true && UniversalMetadataClient.creditsMayBeAvailable())
                 feedback.visibility = if (retry) View.VISIBLE else View.GONE
                 feedback.setText(R.string.details_metadata_retry)
                 feedback.isEnabled = retry
