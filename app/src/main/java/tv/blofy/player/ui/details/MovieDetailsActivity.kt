@@ -29,7 +29,6 @@ import tv.blofy.player.R
 import tv.blofy.player.core.playback.ContentUrlResolver
 import tv.blofy.player.data.local.BlofyDatabase
 import tv.blofy.player.data.local.ProviderEntity
-import tv.blofy.player.core.identity.PortalPlaylistClient
 import tv.blofy.player.data.local.StreamEntity
 import tv.blofy.player.data.metadata.XtreamMetadataFallback
 import tv.blofy.player.ui.catalog.ArtworkLoader
@@ -42,6 +41,7 @@ import tv.blofy.player.ui.player.PlayerActivity
 import tv.blofy.player.ui.library.OfflineDownloadUi
 
 class MovieDetailsActivity : ContentAccessActivity() {
+    private var mediaConnectionJob: Job? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var similarMoviesJob: Job? = null
@@ -63,21 +63,15 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val provider = try {
-                PortalPlaylistClient.ensureSubscriberConnection(
-                    applicationContext,
-                    BuildConfig.ACTIVATION_BASE_URL,
-                    dao,
-                    providerId
-                )
-            } catch (_: Throwable) {
-                Toast.makeText(this@MovieDetailsActivity, "تعذر تحديث اتصال مشترك BLOFY. أعد فتح القائمة.", Toast.LENGTH_LONG).show()
+            // The authorized local catalog is sufficient to render details immediately.
+            // Do not block the screen on portal migration or network availability.
+            val provider = withContext(Dispatchers.IO) { dao.provider(providerId) } ?: run {
+                Toast.makeText(this@MovieDetailsActivity, "الاشتراك غير موجود في القائمة", Toast.LENGTH_LONG).show()
                 finish()
                 return@launch
-            } ?: run { finish(); return@launch }
+            }
             val stream = dao.stream(contentKey) ?: run { finish(); return@launch }
             val watch = dao.watchState(contentKey)
-            val url = ContentUrlResolver.movie(provider, stream)
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.movie(provider, stream)
             }
@@ -229,11 +223,11 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 gravity = contentGravity
             }
             val play = actionButton(getString(if (resumeMs > 30_000L) R.string.details_resume else R.string.details_watch_now), true) {
-                openPlayer(provider, stream, url, resumeMs)
+                openPlayer(provider, stream, resumeMs)
             }
             actions.addView(play, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
             if (resumeMs > 30_000L) {
-                actions.addView(actionButton(getString(R.string.details_start_over)) { openPlayer(provider, stream, url, 0L) },
+                actions.addView(actionButton(getString(R.string.details_start_over)) { openPlayer(provider, stream, 0L) },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
             }
             favoriteButton = actionButton(getString(if (stream.favorite) R.string.details_favorite_on else R.string.details_favorite_off)) {
@@ -252,9 +246,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     gravity = contentGravity
                 }
                 libraryActions.addView(actionButton(getString(R.string.stream_download_movie)) {
-                    OfflineDownloadUi.show(this@MovieDetailsActivity, listOf(
-                        OfflineDownloadUi.plan(provider.id,stream.key,"movie",stream.name,url,stream.extension)
-                    ))
+                    lifecycleScope.launch {
+                        val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
+                        val current = dao.stream(contentKey)?.takeIf { it.providerId == connected.id } ?: return@launch
+                        OfflineDownloadUi.show(this@MovieDetailsActivity, listOf(
+                            OfflineDownloadUi.plan(connected.id,current.key,"movie",current.name,ContentUrlResolver.movie(connected,current),current.extension)
+                        ))
+                    }
                 }, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply {marginEnd=dp(9)})
                 info.addView(libraryActions, LinearLayout.LayoutParams(-1, -2).apply {
                     bottomMargin = dp(10)
@@ -396,7 +394,16 @@ class MovieDetailsActivity : ContentAccessActivity() {
         }
     }
 
-    private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, url: String, resume: Long) {
+    private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, resume: Long) {
+        if (mediaConnectionJob?.isActive == true) return
+        mediaConnectionJob = lifecycleScope.launch {
+            val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
+            val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: return@launch
+            launchConnectedPlayer(connected,current,ContentUrlResolver.movie(connected,current),resume)
+        }
+    }
+
+    private fun launchConnectedPlayer(provider: ProviderEntity, stream: StreamEntity, url: String, resume: Long) {
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, url)
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, stream.key)
