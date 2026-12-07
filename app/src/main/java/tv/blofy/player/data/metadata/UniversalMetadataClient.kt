@@ -10,6 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.network.awaitResponse
+import tv.blofy.player.core.network.BlofyActivationDns
 import tv.blofy.player.data.local.StreamEntity
 import java.util.concurrent.TimeUnit
 
@@ -17,7 +18,8 @@ import java.util.concurrent.TimeUnit
 internal object UniversalMetadataClient {
     private val ENDPOINT = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/metadata/v1/resolve"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS)
+        .dns(BlofyActivationDns)
+        .connectTimeout(5, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
