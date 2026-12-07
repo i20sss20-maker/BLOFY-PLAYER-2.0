@@ -69,8 +69,12 @@ internal class ProviderDetailsBinding(
                         }
                     }
                 } else null
-                val result = withContext(Dispatchers.IO) {
-                    ProviderDetailsRepository.refresh(activity.applicationContext,provider,stream,force)
+                val connected = DetailsConnection.resolve(activity,provider.id)
+                val result = if (connected == null) ProviderDetailsRepository.Result(cachedAtStart,failed=true)
+                else withContext(Dispatchers.IO) {
+                    val current = tv.blofy.player.data.local.BlofyDatabase.get(activity.applicationContext).dao().stream(stream.key)
+                    if(current == null || current.providerId != connected.id) ProviderDetailsRepository.Result(cachedAtStart,failed=true)
+                    else ProviderDetailsRepository.refresh(activity.applicationContext,connected,current,force)
                 }
                 cachedMetadata = result.metadata ?: cachedMetadata
                 val knownExtra = extra
