@@ -97,14 +97,14 @@ class EpisodesActivity : ContentAccessActivity() {
                 dp(if (compact) 14 else if (tablet) 22 else 30),
                 dp(if (compact) 16 else 24)
             )
-            background = AppCompatResources.getDrawable(this@EpisodesActivity, R.drawable.blofy_home_background)
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF171122.toInt(),0xFF0B0D15.toInt(),0xFF080A10.toInt()))
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = uiDirection
             setPadding(dp(if (compact) 12 else 16), dp(if (compact) 10 else 12), dp(if (compact) 12 else 16), dp(if (compact) 10 else 12))
-            setBackgroundColor(Color.TRANSPARENT)
+            background = ContentScreenStyle.detailsPanel(this@EpisodesActivity)
         }
         seasonArt = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -527,7 +527,8 @@ class EpisodesActivity : ContentAccessActivity() {
                 val stream = withContext(Dispatchers.IO) {
                     BlofyDatabase.get(applicationContext).dao().streamByIdentity(providerId,"series",seriesId)
                 } ?: return@launch
-                val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(stream)
+                val cachedDetail = withContext(Dispatchers.IO) { tv.blofy.player.data.metadata.ProviderMetadataCache.read(applicationContext,stream.key) }
+                val found = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(stream,cachedDetail)
                 val matched = found?.takeIf { it.tmdbMatched }?.tmdbId ?: return@launch
                 matchedSeriesTmdbId = matched
                 matched
@@ -618,7 +619,7 @@ class EpisodesActivity : ContentAccessActivity() {
 
     private fun actionButton(label: String, action: () -> Unit) = Button(this).apply {
         text = label
-        CinemaStyle.styleButton(this)
+        ContentScreenStyle.styleAction(this)
         setOnClickListener { action() }
     }
 
