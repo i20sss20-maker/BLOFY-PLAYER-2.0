@@ -48,6 +48,7 @@ internal object SourceRatingCards {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.START
+                minimumHeight = dp(context,68)
                 setPadding(dp(context,if(compact) 8 else 12),dp(context,10),dp(context,if(compact) 8 else 12),dp(context,10))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context,14).toFloat()
@@ -75,6 +76,8 @@ internal object SourceRatingCards {
                 header.contentDescription = rating.source
                 header.background = null
                 header.setPadding(0,0,0,0)
+                header.gravity = Gravity.CENTER_VERTICAL
+                header.minHeight = dp(context,24)
             }
             val score = TextView(context).apply {
                 text = String.format(Locale.US,"%.1f / 10",rating.score)
@@ -104,11 +107,11 @@ internal object SourceRatingCards {
                 orientation=LinearLayout.HORIZONTAL
                 layoutDirection=View.LAYOUT_DIRECTION_LTR
                 gravity=Gravity.CENTER_VERTICAL
-                addView(header,LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(context,8)})
+                addView(header,LinearLayout.LayoutParams(-2,dp(context,26)).apply {marginEnd=dp(context,8)})
                 addView(score,LinearLayout.LayoutParams(0,-2,1f))
             },LinearLayout.LayoutParams(-1,-2))
             card.addView(votes,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(context,4) })
-            host.addView(card,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd = dp(context,8) })
+            host.addView(card,LinearLayout.LayoutParams(0,dp(context,76),1f).apply { marginEnd = dp(context,8) })
         }
     }
 
