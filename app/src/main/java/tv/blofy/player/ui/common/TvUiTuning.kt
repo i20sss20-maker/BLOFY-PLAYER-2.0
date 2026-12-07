@@ -47,7 +47,7 @@ object TvUiTuning {
     fun sp(context: Context, value: Float): Float = value * scale(context)
 
     fun reducedMotion(context: Context): Boolean =
-        (BuildConfig.CODE_ONLY_LOGIN && DeviceClass.isLowMemory(context)) ||
+        (BuildConfig.CODE_ONLY_LOGIN && (StreamAppearance.lite || DeviceClass.isLowMemory(context))) ||
             context.applicationContext.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
                 .getString(MOTION_KEY, "smooth") == "reduced"
 
