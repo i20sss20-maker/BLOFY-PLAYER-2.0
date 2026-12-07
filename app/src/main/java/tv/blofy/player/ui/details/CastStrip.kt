@@ -76,6 +76,7 @@ internal object CastStrip {
                     context.startActivity(Intent(context, PersonDetailsActivity::class.java).apply {
                         putExtra(PersonDetailsActivity.EXTRA_NAME, person.name)
                         putExtra(PersonDetailsActivity.EXTRA_PROFILE, person.profileUrl)
+                        person.tmdbId?.let { putExtra(PersonDetailsActivity.EXTRA_TMDB_ID,it) }
                     })
                 }
             }
