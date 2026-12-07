@@ -142,14 +142,15 @@ internal class ProviderDetailsBinding(
                     typeface = BlofyTvDesign.HeadingTypeface
                     setTextColor(BlofyTvDesign.TextPrimary)
                     gravity = Gravity.START
-                    setPadding(dp(6),dp(18),dp(6),dp(6))
+                    setPadding(dp(6),dp(10),dp(6),dp(4))
                 }, LinearLayout.LayoutParams(-1,-2))
                 if (subtitle != null) cast.addView(TextView(activity).apply {
                     text = subtitle
                     textSize = 11f
                     setTextColor(0xFF7DCFC9.toInt())
                     gravity = Gravity.START
-                    setPadding(dp(6),0,dp(6),dp(8))
+                    setPadding(dp(6),0,dp(6),dp(5))
+                    if(subtitle == "TMDB" && tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,"tmdb",compact=true)) text = ""
                 }, LinearLayout.LayoutParams(-1,-2))
             }
             fun row(people: List<ProviderMetadata.Person>, prefix: String) {
