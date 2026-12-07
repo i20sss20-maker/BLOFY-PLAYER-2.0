@@ -949,7 +949,7 @@ class HomeActivity : AppCompatActivity() {
                     setPadding(dp(4),dp(2),dp(4),dp(2))
                     val number=String.format(java.util.Locale.US,"%.1f",value)
                     val logo=tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,source,compact=true)
-                    text=if(logo) number else tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number
+                    this.text=if(logo) number else tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number
                     contentDescription=tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number+"/10"
                 },LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(4)})
             }
