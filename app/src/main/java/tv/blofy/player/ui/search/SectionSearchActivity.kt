@@ -45,6 +45,62 @@ class SectionSearchActivity : AppCompatActivity() {
     private lateinit var liveAdapter: LiveChannelAdapter
     private lateinit var provider: ProviderEntity
     private var pendingQuery: String? = null
+    private var ratingRows: List<StreamEntity> = emptyList()
+    private var ratingJob: kotlinx.coroutines.Job? = null
+    private var ratingEpoch = 0L
+    private var ratingWindow = 0L
+    private var ratingCount = 0
+    private val ratingAttempts = LinkedHashMap<String,Long>()
+    private val ratingWarm = Runnable { warmVisibleRatings() }
+
+    private fun scheduleRatingWarm() {
+        if (!::list.isInitialized || kind == KIND_LIVE) return
+        list.removeCallbacks(ratingWarm)
+        list.postDelayed(ratingWarm, 350L)
+    }
+
+    private fun warmVisibleRatings() {
+        if (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || !::posterAdapter.isInitialized ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+            ratingJob?.isActive == true) return
+        val manager = list.layoutManager as? LinearLayoutManager ?: return
+        val first = manager.findFirstVisibleItemPosition().coerceAtLeast(0)
+        val last = manager.findLastVisibleItemPosition().coerceAtMost(ratingRows.lastIndex)
+        if (last < first) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - ratingWindow >= 60_000L) { ratingWindow = now; ratingCount = 0 }
+        val rows = ratingRows.subList(first,last+1).filter { row ->
+            ratingAttempts[row.key]?.let { now-it >= 60_000L } ?: true
+        }.take(minOf(4,(12-ratingCount).coerceAtLeast(0)))
+        if (rows.isEmpty()) return
+        val epoch = ratingEpoch
+        ratingCount += rows.size
+        rows.forEach { ratingAttempts[it.key] = now }
+        while (ratingAttempts.size > 256) ratingAttempts.remove(ratingAttempts.keys.first())
+        ratingJob = lifecycleScope.launch {
+            for (row in rows) {
+                val info = tv.blofy.player.data.metadata.UniversalMetadataClient.fetch(row)
+                if (epoch != ratingEpoch || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+                posterAdapter.rememberUniversalRating(row.key,info)
+            }
+            scheduleRatingWarm()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        scheduleRatingWarm()
+    }
+
+    override fun onPause() {
+        ratingJob?.cancel()
+        ratingJob = null
+        ratingEpoch++
+        if (::list.isInitialized) list.removeCallbacks(ratingWarm)
+        if (::posterAdapter.isInitialized) posterAdapter.clearUniversalRatings()
+        ratingAttempts.clear()
+        super.onPause()
+    }
     private val searchRunner by lazy { CatalogSearchRunner(lifecycleScope, ::runSearch) }
     private val kind by lazy { intent.getStringExtra(EXTRA_KIND)?.lowercase().orEmpty() }
 
@@ -154,6 +210,11 @@ class SectionSearchActivity : AppCompatActivity() {
         )
         posterAdapter = PosterStreamAdapter(::guardedOpen)
         list.adapter = if (kind == KIND_LIVE) liveAdapter else posterAdapter
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) scheduleRatingWarm()
+            }
+        })
 
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
@@ -192,7 +253,14 @@ class SectionSearchActivity : AppCompatActivity() {
                 .searchKind(provider.id, kind, q, RESULT_LIMIT)
         }
         if (input.text?.toString()?.trim() != q) return
-        if (kind == KIND_LIVE) liveAdapter.replace(results) else posterAdapter.replace(results)
+        if (kind == KIND_LIVE) liveAdapter.replace(results) else {
+            ratingEpoch++
+            ratingJob?.cancel()
+            ratingJob = null
+            ratingRows = results
+            posterAdapter.replace(results)
+            scheduleRatingWarm()
+        }
         status.text = if (results.isEmpty()) {
             getString(R.string.search_section_empty, sectionTitle())
         } else {
@@ -207,6 +275,10 @@ class SectionSearchActivity : AppCompatActivity() {
     private fun clearResults() {
         if (!::list.isInitialized) return
         if (::liveAdapter.isInitialized) liveAdapter.replace(emptyList())
+        ratingEpoch++
+        ratingJob?.cancel()
+        ratingJob = null
+        ratingRows = emptyList()
         if (::posterAdapter.isInitialized) posterAdapter.replace(emptyList())
     }
 
