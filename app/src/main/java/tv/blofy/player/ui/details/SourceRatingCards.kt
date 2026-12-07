@@ -111,7 +111,7 @@ internal object SourceRatingCards {
                 addView(score,LinearLayout.LayoutParams(0,-2,1f))
             },LinearLayout.LayoutParams(-1,-2))
             card.addView(votes,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(context,4) })
-            host.addView(card,LinearLayout.LayoutParams(0,dp(context,76),1f).apply { marginEnd = dp(context,8) })
+            host.addView(card,LinearLayout.LayoutParams(0,dp(context,82),1f).apply { marginEnd = dp(context,8) })
         }
     }
 
