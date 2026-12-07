@@ -16,8 +16,8 @@ import android.widget.LinearLayout
 /** Shared cinematic actions: compact visuals and a distinct remote focus state. */
 object CinemaStyle {
     // Only STREAM's separate package gets the ocean/cyan identity. PLAYER is unchanged.
-    val Background get() = if (StreamAppearance.ocean) 0xFF06161D.toInt() else if(StreamAppearance.lite) 0xFF101116.toInt() else 0xFF08090F.toInt()
-    val Surface get() = if (StreamAppearance.ocean) 0xFF10303B.toInt() else if(StreamAppearance.lite) 0xFF191A20.toInt() else 0xFF171322.toInt()
+    val Background get() = if (StreamAppearance.ocean) 0xFF06161D.toInt() else if(StreamAppearance.lite) 0xFF101116.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF090611.toInt() else 0xFF08090F.toInt()
+    val Surface get() = if (StreamAppearance.ocean) 0xFF10303B.toInt() else if(StreamAppearance.lite) 0xFF191A20.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF21162F.toInt() else 0xFF171322.toInt()
     val White get() = if (StreamAppearance.ocean) 0xFFF2FCFB.toInt() else 0xFFF8F5FC.toInt()
     val Muted get() = if (StreamAppearance.ocean) 0xFFAACBD0.toInt() else 0xFFCFC3DD.toInt()
     val Accent get() = if (StreamAppearance.ocean) 0xFF46E4D0.toInt() else 0xFFC9A7FF.toInt()
@@ -52,6 +52,7 @@ object CinemaStyle {
             StreamAppearance.ocean -> intArrayOf(Surface, 0xFF09242E.toInt())
             StreamAppearance.lite -> intArrayOf(if(primary) Accent else Surface,if(primary) Accent else Surface)
             primary && focused -> intArrayOf(0xFFE9D4FF.toInt(), 0xFFD3B2FF.toInt(), 0xFFB67DEA.toInt())
+            StreamAppearance.cinema && primary -> intArrayOf(0xFF8050E9.toInt(),0xFF7B10BC.toInt())
             primary -> intArrayOf(Accent, 0xFFB98AEF.toInt())
             focused -> intArrayOf(0xFF7650A2.toInt(), 0xFF4A2E69.toInt())
             else -> intArrayOf(Surface, 0xFF1A1026.toInt())
@@ -81,7 +82,7 @@ object CinemaStyle {
             backgroundTintList = null
             elevation = 0f
             background = buttonBackground(context, primary, false)
-            setTextColor(if (primary) Background else White)
+            setTextColor(if (primary && (!StreamAppearance.cinema || hasFocus())) Background else White)
             setOnFocusChangeListener { view, focused ->
                 background = buttonBackground(context, primary, focused)
                 setTextColor(if (primary) Background else White)
