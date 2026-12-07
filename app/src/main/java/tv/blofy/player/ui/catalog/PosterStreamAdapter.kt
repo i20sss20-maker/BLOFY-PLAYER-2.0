@@ -29,6 +29,32 @@ class PosterStreamAdapter(
 
     private var categoryNames: Map<String, String> = emptyMap()
     private val cachedMovieGenres: MutableMap<String, List<String>> = HashMap()
+    private val universalRatings = object : LinkedHashMap<String, Pair<String, Long>>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, Long>>?) = size > 256
+    }
+
+    internal fun rememberUniversalRating(key: String, info: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?) {
+        val value = info?.imdbRating?.let { "IMDb %.1f".format(java.util.Locale.US, it) }
+            ?: info?.tmdbRating?.let { "TMDB %.1f".format(java.util.Locale.US, it) }
+        if (value == null) universalRatings.remove(key)
+        else universalRatings[key] = value to (android.os.SystemClock.elapsedRealtime() + 60_000L)
+        val index = items.indexOfFirst { it.key == key }
+        if (index >= 0) notifyItemChanged(index, RATING_META_PAYLOAD)
+    }
+
+    internal fun clearUniversalRatings() {
+        if (universalRatings.isEmpty()) return
+        val keys = universalRatings.keys.toSet()
+        universalRatings.clear()
+        items.forEachIndexed { index, item -> if (item.key in keys) notifyItemChanged(index, RATING_META_PAYLOAD) }
+    }
+
+    private fun bindRating(holder: Holder, item: StreamEntity) {
+        val central = universalRatings[item.key]?.takeIf { it.second > android.os.SystemClock.elapsedRealtime() }?.first
+        holder.rating.text = central ?: item.rating?.takeIf(String::isNotBlank)?.let { "★ $it" }.orEmpty()
+        holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
+    }
+
     private val cachedArtworkUrls: MutableMap<String, List<String>> = HashMap()
 
     /**
@@ -108,6 +134,7 @@ class PosterStreamAdapter(
     private companion object {
         const val GENRE_META_PAYLOAD = "movie_genre_line_only"
         const val ARTWORK_META_PAYLOAD = "movie_artwork_only"
+        const val RATING_META_PAYLOAD = "universal_rating_only"
     }
 
     init { setHasStableIds(true) }
@@ -216,6 +243,10 @@ class PosterStreamAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == RATING_META_PAYLOAD }) {
+            bindRating(holder, items[position])
+            return
+        }
         if (payloads.isNotEmpty() && payloads.all { it == GENRE_META_PAYLOAD }) {
             val item = items[position]
             bindGenreLine(holder, item, ContentPresentation.of(item).badges)
@@ -237,8 +268,7 @@ class PosterStreamAdapter(
         holder.title.text = presentation.title
         holder.itemView.contentDescription = presentation.title
         bindGenreLine(holder, item, presentation.badges)
-        holder.rating.text = item.rating?.takeIf(String::isNotBlank)?.let { "★ $it" }.orEmpty()
-        holder.rating.visibility = if (holder.rating.text.isNotBlank()) View.VISIBLE else View.GONE
+        bindRating(holder, item)
         renderFocus(holder, holder.itemView.hasFocus())
         holder.artworkCandidates = artworkCandidates(item)
         holder.image.scaleType = if (item.kind == "live") ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
@@ -293,7 +323,10 @@ class PosterStreamAdapter(
         val position = holder.bindingAdapterPosition
         if (position != RecyclerView.NO_POSITION) {
             val item = items.getOrNull(position)
-            if (item != null) bindGenreLine(holder, item, ContentPresentation.of(item).badges)
+            if (item != null) {
+                bindGenreLine(holder, item, ContentPresentation.of(item).badges)
+                bindRating(holder, item)
+            }
         }
         if (holder.image.tag == null && holder.artworkCandidates.isNotEmpty()) {
             ArtworkLoader.load(holder.image, holder.artworkCandidates)
