@@ -437,7 +437,7 @@ class PosterStreamAdapter(
         holder.ratingJob?.cancel()
         holder.ratingJob = null
         holder.artworkJob?.cancel();holder.artworkJob=null
-        ArtworkLoader.cancel(holder.image)
+        ArtworkLoader.cancel(holder.image, keepDisplayed = true)
         super.onViewDetachedFromWindow(holder)
     }
 
