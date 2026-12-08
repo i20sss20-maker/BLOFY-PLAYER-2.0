@@ -260,8 +260,9 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(8) })
             }
 
+            var inlineEpisodes: InlineEpisodeShelf? = null
             val episodes = actionButton(getString(R.string.details_seasons_episodes), primary == null) {
-                openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
+                inlineEpisodes?.focusFirst() ?: openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
             }
             if (primary == null) primary = episodes
             actions.addView(episodes, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(8) })
@@ -295,6 +296,22 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             panel.addView(officialTrailer, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply {
                 bottomMargin = dp(8)
             })
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                val episodeHost = LinearLayout(this@SeriesDetailsActivity)
+                layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
+                inlineEpisodes=InlineEpisodeShelf(this@SeriesDetailsActivity,episodeHost,stream,
+                    onPlay={ episode,position ->
+                        if(position>0L && tv.blofy.player.ui.settings.RuntimeSettings.askBeforeResume(this@SeriesDetailsActivity)) {
+                            androidx.appcompat.app.AlertDialog.Builder(this@SeriesDetailsActivity)
+                                .setTitle(episode.title)
+                                .setMessage(getString(R.string.episodes_resume_message))
+                                .setPositiveButton(getString(R.string.episodes_resume)) { _,_ -> launchEpisode(provider,episode,position) }
+                                .setNegativeButton(getString(R.string.episodes_start_over)) { _,_ -> launchEpisode(provider,episode,0L) }
+                                .show()
+                        } else launchEpisode(provider,episode,position)
+                    }, onOpenAll={ openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl) })
+                inlineEpisodes?.start(allEpisodes,statesByKey)
+            }
             val castContainer = LinearLayout(this@SeriesDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
@@ -316,6 +333,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     verifiedSeriesMetadata = updated?.takeIf { it.tmdbMatched }
+                    inlineEpisodes?.updateIdentity(verifiedSeriesMetadata?.tmdbId)
                     SourceRatingCards.update(ratingCards,updated)
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
