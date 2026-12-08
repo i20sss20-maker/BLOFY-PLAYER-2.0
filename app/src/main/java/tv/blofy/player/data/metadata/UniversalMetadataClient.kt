@@ -300,7 +300,8 @@ internal object UniversalMetadataClient {
             posterCache[stream.key]?.let { it.value == null && it.expires > android.os.SystemClock.elapsedRealtime() } == true
         }
         if (knownMiss) return null
-        val detail=if(stream.kind=="series" || lookupIdentity(stream,null)==null) localDetail(stream) else null
+        val directIdentity=lookupIdentity(stream,null)
+        val detail=if(directIdentity==null) kotlinx.coroutines.withTimeoutOrNull(1_500L) { localDetail(stream) } else null
         val identity=lookupIdentity(stream,detail) ?: return null
         return cachedMatchedPoster(stream,identity) ?: batchPoster(stream,identity)
     }
@@ -337,7 +338,8 @@ internal object UniversalMetadataClient {
             synchronized(artworkRetryAt) {
                 if((artworkRetryAt[stream.key]?:0L)>now)return null
             }
-            val detail=localDetail(stream)
+            val directIdentity=lookupIdentity(stream,null)
+            val detail=if(directIdentity==null) kotlinx.coroutines.withTimeoutOrNull(1_500L) { localDetail(stream) } else null
             val identity=lookupIdentity(stream,detail) ?: return null
             val local=synchronized(matchedCache) {
                 matchedCache[matchKey(stream.kind,identity)]?.takeIf { it.expires>now }
