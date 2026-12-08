@@ -477,7 +477,8 @@ class HomeActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 // Home uses identity/name only; displaying local rows must not wait for Keystore.
-                val provider = dao.providersStored().first().firstOrNull() ?: return@withContext null
+                val activeId = dao.activeProviderId() ?: return@withContext null
+                val provider = dao.providersStored().first().firstOrNull { it.id == activeId } ?: return@withContext null
                 // Preserve the original Xtream order for primary movie/series rows.
                 // Smart shelves below are additional, optional recommendations.
                 val sourceMovies = if (BuildConfig.CODE_ONLY_LOGIN)
@@ -592,12 +593,30 @@ class HomeActivity : AppCompatActivity() {
             }
 
             streamHomeCacheRetries = 0
+            // Recheck ownership before replacing a shelf after a slow database read.
+            val currentOwner = try {
+                withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().activeProviderId() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (currentOwner != data.providerId) {
+                requestedCatalogEpoch=displayedCatalogEpoch
+                return@launch
+            }
             displayedCatalogEpoch = CatalogSyncState.lastSyncedAt(applicationContext, data.providerId)
             // On returning from Settings or after a periodic sync, the same
             // content must NOT remove/recreate 100+ focused poster views.
             if (isFinishing || isDestroyed ||
                 (displayedHomeData != null && !homeResumed)) return@launch
             if (displayedHomeData == data) return@launch
+            val old = displayedHomeData
+            // A history-only change should not destroy the entire home feed.
+            if (old != null && old.copy(continueWatching=data.continueWatching,
+                    recentlyWatched=data.recentlyWatched,watchStates=data.watchStates,
+                    continueStates=data.continueStates)==data) {
+                displayedHomeData=data
+                renderHistoryShelves(data)
+                return@launch
+            }
             displayedHomeData = data
             serverLabel?.text = data.providerName.ifBlank { "BLOFY" }
             heroProviderId = data.providerId
@@ -613,11 +632,15 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private suspend fun refreshHomeHistory() {
-        if (BuildConfig.CODE_ONLY_LOGIN) return
         val previous = displayedHomeData ?: return
-        val history = withContext(Dispatchers.IO) {
-            HomeWatchHistory.load(BlofyDatabase.get(applicationContext).dao(), previous.providerId)
-        }
+        val history = try {
+            withContext(Dispatchers.IO) {
+                val dao=BlofyDatabase.get(applicationContext).dao()
+                if(dao.activeProviderId()!=previous.providerId) return@withContext null
+                HomeWatchHistory.load(dao,previous.providerId)
+            }
+        } catch(cancelled:CancellationException) { throw cancelled }
+        catch(_:Exception) { null } ?: return
         if (displayedHomeData !== previous || !homeResumed) return
         if (history.continueItems == previous.continueWatching && history.recentItems == previous.recentlyWatched &&
             history.watchStates == previous.watchStates) return
@@ -652,7 +675,7 @@ class HomeActivity : AppCompatActivity() {
             holder.removeViewAt(0)
             feed.addView(row, index++)
         }
-        HomeRowOrder.apply(feed, ProfileLibraryStore.homeRows(this))
+        if(!BuildConfig.CODE_ONLY_LOGIN) HomeRowOrder.apply(feed, ProfileLibraryStore.homeRows(this))
         if (focused != null && focused.isShown) focused.requestFocus()
         else if (focusedContent != null) {
             actionViews.values.firstOrNull { it.tag == focusedContent && it.isShown }?.requestFocus()
@@ -855,9 +878,11 @@ class HomeActivity : AppCompatActivity() {
             feed.addView(CinemaStyle.actionStrip(this, quick), LinearLayout.LayoutParams(-1, dp(100)))
         } else feed.addView(quick, LinearLayout.LayoutParams(-1, dp(100)))
 
-        feed.alpha = 0f
-        feed.translationY = dp(12).toFloat()
-        feed.animate().alpha(1f).translationY(0f).setDuration(280).start()
+        // No full-feed fade or translation during refresh: rows remain readable
+        // and focusable even on low-end TV hardware.
+        feed.animate().cancel()
+        feed.alpha=1f
+        feed.translationY=0f
     }
 
     private fun addShelf(

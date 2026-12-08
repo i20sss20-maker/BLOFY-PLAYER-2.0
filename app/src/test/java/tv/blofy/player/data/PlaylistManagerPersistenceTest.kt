@@ -176,7 +176,9 @@ class PlaylistManagerPersistenceTest {
             val result = PlaylistManager(api, db.dao()).syncAll(local)
             assertEquals(0, result.failedSectionCount)
             assertEquals(3, result.freshItemCount)
-            assertEquals(3, fullAttempts.get())
+            // STREAM intentionally switches to validated category recovery after
+            // the first truncated full response; PLAYER retains its three retries.
+            assertEquals(if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) 1 else 3, fullAttempts.get())
             assertEquals(listOf("1", "0"), synchronized(categoriesRequested) { categoriesRequested.toList() })
             assertEquals("Recovered", db.dao().stream("${provider.id}:live:1")?.name)
             assertEquals(1, db.dao().catalogCountAll(provider.id, "live"))

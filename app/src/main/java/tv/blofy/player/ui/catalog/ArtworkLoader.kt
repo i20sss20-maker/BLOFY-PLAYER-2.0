@@ -269,7 +269,11 @@ object ArtworkLoader {
             if (isPersisted(context, url)) return
             if (context.filesDir.usableSpace < 64L * 1024L * 1024L) throw StorageFull()
             val file = pinnedFile(context, url)
-            check(file.parentFile?.isDirectory == true || file.parentFile?.mkdirs() == true) { "Unable to create artwork directory" }
+            val parent = checkNotNull(file.parentFile)
+            // Separate artwork URLs hold different locks. Another writer may create
+            // this shared directory between isDirectory and mkdirs.
+            if (!parent.isDirectory) parent.mkdirs()
+            check(parent.isDirectory) { "Unable to create artwork directory" }
             writeAtomic(file, target, bitmap, encoded)
         }
     }

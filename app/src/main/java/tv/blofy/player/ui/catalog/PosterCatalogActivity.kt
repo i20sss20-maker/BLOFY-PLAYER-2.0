@@ -71,6 +71,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private var selectedCategoryId: String? = null
     private var displayedCategoryId: String? = null
     private var displayedSort = CatalogSortPolicy.Mode.SOURCE
+    private var displayedEpoch=0L
     private var categoryRows: List<CategoryEntity> = emptyList()
     private var initialFocusRequested = false
     private val loadedItems = ArrayList<StreamEntity>(128)
@@ -403,7 +404,8 @@ class PosterCatalogActivity : AppCompatActivity() {
         lastRowId = 0L
         loadingPage = false
 
-        val cached = if(force) null else CatalogPageMemory.get(memoryKey(id))
+        val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
+        val cached = if(force) null else CatalogPageMemory.get(memoryKey(id)+"@"+epoch)
         if (cached != null && cached.items.isNotEmpty()) {
             // Restore visible rows immediately. The existing visible-window cache
             // warmer decorates them independently; never blank a cached category.
@@ -411,6 +413,7 @@ class PosterCatalogActivity : AppCompatActivity() {
             loadedItems.addAll(cached.items)
             displayedCategoryId=id
             displayedSort=sortMode
+            displayedEpoch=epoch
             lastRowId=cached.lastRowId
             hasMore=cached.total==Int.MAX_VALUE
             posterAdapter.replace(cached.items)
@@ -433,6 +436,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         val cursor = if (reset) 0L else lastRowId
         val offset = if (reset) 0 else loadedItems.size
         val requestedSort = sortMode
+        val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
         loadingPage = true
         pageJob = lifecycleScope.launch {
             try {
@@ -450,6 +454,12 @@ class PosterCatalogActivity : AppCompatActivity() {
                 page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
             }
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
+            val currentEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
+            if(currentEpoch!=requestedEpoch) {
+                loadingPage=false
+                posterGrid.post { if(!isFinishing && !isDestroyed && requestGeneration==generation) loadStreams(selectedCategoryId,force=true) }
+                return@launch
+            }
             lastRowId = result.second
             hasMore = result.first.size >= PAGE_SIZE
             if (reset) {
@@ -457,6 +467,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 loadedItems.addAll(result.first)
                 displayedCategoryId = requestCategoryId
                 displayedSort = requestedSort
+                displayedEpoch = requestedEpoch
                 posterAdapter.replace(result.first)
             } else {
                 loadedItems.addAll(result.first)
@@ -670,7 +681,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun saveMemorySnapshot() {
         if (providerId.isBlank() || loadedItems.isEmpty()) return
         if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
-        CatalogPageMemory.put(memoryKey(displayedCategoryId), loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
+        CatalogPageMemory.put(memoryKey(displayedCategoryId)+"@"+displayedEpoch, loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
 
     private fun memoryKey(categoryId: String? = selectedCategoryId) =
@@ -740,7 +751,8 @@ class PosterCatalogActivity : AppCompatActivity() {
         }
         if (providerId.isNotBlank()) {
             refreshExactCount()
-            if(loadedItems.isEmpty() && !loadingPage) loadStreams(selectedCategoryId,force=true)
+            val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
+            if(!loadingPage && (loadedItems.isEmpty() || displayedEpoch!=epoch)) loadStreams(selectedCategoryId,force=true)
         }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
         requestVisibleGenreWarmup()
