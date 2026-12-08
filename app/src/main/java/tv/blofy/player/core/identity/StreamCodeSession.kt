@@ -66,9 +66,7 @@ object StreamCodeSession {
         val encrypted=cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(cipher.iv+encrypted,Base64.NO_WRAP)
     }
-    fun token(context: Context): String? {
-        val encrypted=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-            .getString(ENCRYPTED_TOKEN,null)?:return null
+    private fun decodeToken(encrypted:String):String? {
         return runCatching {
             val payload=Base64.decode(encrypted,Base64.NO_WRAP)
             require(payload.size>28)
@@ -78,6 +76,33 @@ object StreamCodeSession {
             val plain=String(decipher.doFinal(payload.copyOfRange(12,payload.size)),Charsets.UTF_8)
             plain.takeIf { it.matches(Regex("v1\\.[0-9a-f-]{36}\\.[A-Za-z0-9_-]{43}")) }
         }.getOrNull()
+    }
+    fun token(context: Context): String? = context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        .getString(ENCRYPTED_TOKEN,null)?.let(::decodeToken)
+    // A parked paid session retains the existing Keystore ciphertext, never its code.
+    private const val PARKED_TOKEN="parked_bearer_v1"
+    internal fun parkedToken(context:Context):String? =
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getString(PARKED_TOKEN,null)?.let(::decodeToken)
+    internal fun park(context:Context) {
+        val p=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        val token=checkNotNull(p.getString(ENCRYPTED_TOKEN,null))
+        check(decodeToken(token)!=null)
+        check(p.edit().putString(PARKED_TOKEN,token)
+            .putLong("parked_activated",p.getLong(ACTIVATED_AT,0))
+            .putLong("parked_expires",p.getLong(EXPIRES_AT,0)).commit())
+        clearClaim(context)
+    }
+    internal fun restoreParked(context:Context) {
+        val p=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        val token=checkNotNull(p.getString(PARKED_TOKEN,null))
+        check(decodeToken(token)!=null)
+        check(p.edit().putString(PROVIDER_ID_KEY,providerId).putString(ENCRYPTED_TOKEN,token)
+            .putLong(ACTIVATED_AT,p.getLong("parked_activated",0))
+            .putLong(EXPIRES_AT,p.getLong("parked_expires",0)).commit())
+    }
+    internal fun forgetParked(context:Context) {
+        check(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .remove(PARKED_TOKEN).remove("parked_activated").remove("parked_expires").commit())
     }
     fun authorization(context: Context): String? = token(context)?.let { "Bearer $it" }
 
