@@ -47,6 +47,16 @@ internal object UniversalMetadataClient {
     private val posterCache = object : LinkedHashMap<String,RatingEntry>(128,0.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 384
     }
+    // Public matched title metadata may be shared by the same movie/series in
+    // multiple provider editions, but never across a different kind or year.
+    private data class MatchedEntry(val metadata: ProviderMetadata.Metadata,val expires: Long)
+    private val matchedCache = object : LinkedHashMap<Triple<String,String,Int>,MatchedEntry>(64,0.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<String,String,Int>,MatchedEntry>?) = size > 128
+    }
+    private fun matchKey(kind: String,identity: UniversalMetadataIdentity.Identity) =
+        Triple(kind,identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "),identity.year)
+    private fun posterSummary(m: ProviderMetadata.Metadata) = PosterRatings(m.imdbRating,m.tmdbRating,
+        listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct())
     private val posterMutex = kotlinx.coroutines.sync.Mutex()
     private var nextPosterRequest = 0L
     fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
@@ -65,13 +75,22 @@ internal object UniversalMetadataClient {
         try {
             val entry = synchronized(posterCache) { posterCache[stream.key] }
             if (entry != null && entry.expires > android.os.SystemClock.elapsedRealtime()) return entry.value
-            val wait = nextPosterRequest-android.os.SystemClock.elapsedRealtime()
-            if (wait > 0) kotlinx.coroutines.delay(wait)
-            nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
             val detail = if(UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null)
                 withContext(Dispatchers.IO) { tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) } }
                 else null
-            val result = fetch(stream,detail)?.let { PosterRatings(it.imdbRating,it.tmdbRating,listOfNotNull(it.posterUrl,it.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct()) }
+            val identity = UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate)
+                ?: return null
+            if (!enabled()) return null
+            val existing = synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] }
+            if(existing != null && existing.expires > android.os.SystemClock.elapsedRealtime()) {
+                val summary=posterSummary(existing.metadata)
+                rememberPosterRatings(stream.key,summary,existing.expires-android.os.SystemClock.elapsedRealtime())
+                return summary
+            }
+            val wait = nextPosterRequest-android.os.SystemClock.elapsedRealtime()
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
+            val result = fetch(stream,detail)?.let(::posterSummary)
             rememberPosterRatings(stream.key,result,if(result==null) 30_000L else 300_000L)
             return result
         } finally { posterMutex.unlock() }
@@ -109,7 +128,10 @@ internal object UniversalMetadataClient {
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
-            if (!providerAvailable) synchronized(posterCache) { posterCache.clear() }
+            if (!providerAvailable) {
+                synchronized(posterCache) { posterCache.clear() }
+                synchronized(matchedCache) { matchedCache.clear() }
+            }
             configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
             return providerAvailable
         } finally { configMutex.unlock() }
@@ -147,6 +169,11 @@ internal object UniversalMetadataClient {
         val title = identity.title
         val year = identity.year
         if (!enabled()) return@withContext null
+        val key = matchKey(stream.kind,identity)
+        synchronized(matchedCache) { matchedCache[key] }?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let {
+            rememberPosterRatings(stream.key,posterSummary(it.metadata),it.expires-android.os.SystemClock.elapsedRealtime())
+            return@withContext it.metadata
+        }
         try {
             val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
             val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
@@ -184,7 +211,11 @@ internal object UniversalMetadataClient {
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
-                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also { rememberPosterRatings(stream.key,PosterRatings(it.imdbRating,it.tmdbRating,listOfNotNull(it.posterUrl,it.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct()),300_000L) }
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also {
+                        val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
+                        synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
+                        rememberPosterRatings(stream.key,posterSummary(it),ttl)
+                    }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
@@ -240,5 +271,5 @@ internal object UniversalMetadataClient {
             backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=base?.trailerUrl,
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
             crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
-            countries=extra.countries.ifEmpty { base?.countries.orEmpty() },originalLanguage=extra.originalLanguage ?: base?.originalLanguage,status=extra.status ?: base?.status,networks=base?.networks.orEmpty())
+            countries=if(extra.tmdbMatched) extra.countries else base?.countries.orEmpty(),originalLanguage=extra.originalLanguage ?: base?.originalLanguage,status=extra.status ?: base?.status,networks=base?.networks.orEmpty())
 }
