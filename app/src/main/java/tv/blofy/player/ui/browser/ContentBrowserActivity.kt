@@ -255,7 +255,7 @@ class ContentBrowserActivity : AppCompatActivity() {
             })
         }
 
-        if (kind != KIND_LIVE) root.addView(createCatalogStatusRow())
+        root.addView(createCatalogStatusRow())
 
         if (phoneMode) {
             body.addView(categoryList, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(76)).apply { bottomMargin = dp(10) })
@@ -307,7 +307,7 @@ class ContentBrowserActivity : AppCompatActivity() {
         setPadding(dp(12), 0, dp(12), dp(if (phoneMode) 8 else 12))
         background = BlofyTvDesign.elevatedSurface(20f)
         catalogStatus = TextView(this@ContentBrowserActivity).apply {
-            text = getString(R.string.browser_checking_catalog, catalogLabel())
+            text = getString(R.string.browser_checking_catalog, if (kind == KIND_LIVE) getString(R.string.home_live) else catalogLabel())
             textSize = if (phoneMode) 14f else 15f
             typeface = BlofyTvDesign.BodyTypeface
             setTextColor(BlofyTvDesign.PurpleSoft)
@@ -380,6 +380,7 @@ class ContentBrowserActivity : AppCompatActivity() {
         exactCountBadge?.text = getString(R.string.catalog_count_loading)
         exactCountJob = lifecycleScope.launch {
             try {
+                if (kindSnapshot == KIND_LIVE) delay(350L)
                 val total = withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao()
                     if (categoryId == null) dao.catalogCountAll(owner, kindSnapshot)
@@ -506,12 +507,14 @@ class ContentBrowserActivity : AppCompatActivity() {
             liveLastRowId = cached.lastRowId
             liveHasMore = cached.total == Int.MAX_VALUE
             streamAdapter.replace(cached.items)
+            hideCatalogStatus()
             restoreFocusedLiveRowIfNeeded()
             if (previewEnabled) startInitialPreview(cached.items)
             return
         }
 
         streamAdapter.replace(emptyList())
+        showCatalogStatus(getString(R.string.browser_checking_catalog, getString(R.string.home_live)), retry = false)
         loadNextLivePage(reset = true)
     }
 
@@ -542,6 +545,11 @@ class ContentBrowserActivity : AppCompatActivity() {
                 streamAdapter.append(result.first)
             }
             liveLoading = false
+            if (liveItems.isNotEmpty()) hideCatalogStatus()
+            else if (categoryId != null) {
+                loadLiveStreams(null)
+                return@launch
+            } else showCatalogStatus(getString(R.string.browser_no_saved_catalog, getString(R.string.home_live)), retry = true)
             saveLiveMemorySnapshot()
             restoreFocusedLiveRowIfNeeded()
             if (result.first.isNotEmpty()) {
@@ -590,7 +598,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     private fun refreshMissingCatalog() {
-        if (!::provider.isInitialized || kind == KIND_LIVE) return
+        if (!::provider.isInitialized) return
         catalogRepairAttempted = true
         startActivity(Intent(this, CatalogLoadingActivity::class.java).apply {
             putExtra(CatalogLoadingActivity.EXTRA_PROVIDER_ID, provider.id)
