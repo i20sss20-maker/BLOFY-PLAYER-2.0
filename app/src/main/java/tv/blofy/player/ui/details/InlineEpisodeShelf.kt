@@ -33,7 +33,7 @@ internal class InlineEpisodeShelf(
 ):DefaultLifecycleObserver {
     private val dao = BlofyDatabase.get(activity.applicationContext).dao()
     private val ar = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
-    private val cardWidth = if(activity.resources.configuration.screenWidthDp>=600) 246 else 216
+    private val cardWidth = if(activity.resources.configuration.screenWidthDp>=600) 184 else 160
     private val tabs=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL }
     private val row=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL }
     private val scroll=HorizontalScrollView(activity).apply {
@@ -212,10 +212,10 @@ internal class InlineEpisodeShelf(
                     (1000.0*state.positionMs/state.durationMs).toInt().coerceIn(0,1000) else 0
             }
             tile.addView(progress,LinearLayout.LayoutParams(-1,dp(4)))
-            val title=text(14f,2)
-            val description=text(12f,3).apply { setTextColor(0xFFB7B1C4.toInt()) }
-            tile.addView(title,LinearLayout.LayoutParams(-1,dp(42)))
-            tile.addView(description,LinearLayout.LayoutParams(-1,dp(56)))
+            val title=text(13f,2)
+            val description=text(11f,2).apply { setTextColor(0xFFB7B1C4.toInt()) }
+            tile.addView(title,LinearLayout.LayoutParams(-1,dp(34)))
+            tile.addView(description,LinearLayout.LayoutParams(-1,dp(38)))
             row.addView(tile,LinearLayout.LayoutParams(dp(cardWidth),-2).apply {marginEnd=dp(8)})
             cards.add(Card(episode,image,title,description,score,progress))
         }
@@ -268,7 +268,7 @@ internal class InlineEpisodeShelf(
             c.rating.visibility=if(rating==null) View.GONE else View.VISIBLE
             c.rating.text=rating?.let { String.format(java.util.Locale.US,"%.1f",it) }.orEmpty()
             if(rating!=null && !OfficialRatingLogo.attach(c.rating,"tmdb",compact=true)) c.rating.text="TMDB "+c.rating.text
-            val artwork=(listOf(e?.stillUrl)+providerArtwork[c.episode.key].orEmpty()+listOf(info?.posterUrl)+seriesArtwork).filterNotNull().filter(String::isNotBlank).distinct()
+            val artwork=(listOf(e?.stillUrl)+providerArtwork[c.episode.key].orEmpty()).filterNotNull().filter(String::isNotBlank).distinct()
             if(artwork.isEmpty()) { ArtworkLoader.cancel(c.image);c.image.setImageResource(R.drawable.blofy_logo) }
             else ArtworkLoader.load(c.image,artwork) {
                 if(c.image.isAttachedToWindow)c.image.setImageResource(R.drawable.blofy_logo)
