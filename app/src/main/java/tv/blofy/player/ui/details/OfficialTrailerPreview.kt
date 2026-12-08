@@ -40,7 +40,8 @@ internal class OfficialTrailerPreview(
     private val onAvailability:(Boolean)->Unit={},
     private val fallbackRoute:(suspend ()->AuthorizedContentPreview.Route?)?=null,
     private val backgroundTarget:FrameLayout?=null,
-    private val backgroundStill:ImageView?=null
+    private val backgroundStill:ImageView?=null,
+    private val manualOnly:Boolean=false
 ):DefaultLifecycleObserver {
     private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
@@ -120,7 +121,7 @@ internal class OfficialTrailerPreview(
         host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
         if(backgroundTarget!=null) box.visibility=View.GONE
         host.addView(opt,LinearLayout.LayoutParams(-2,-2))
-        if(backgroundTarget!=null)opt.visibility=View.GONE
+        if(backgroundTarget!=null || manualOnly)opt.visibility=View.GONE
         updateLabel()
         activity.lifecycle.addObserver(this)
     }
@@ -129,7 +130,7 @@ internal class OfficialTrailerPreview(
         handler.removeCallbacks(poll);handler.post(poll)
     }
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
-    private fun enabled()=prefs.getBoolean("automatic_official_preview",true)
+    private fun enabled()=!manualOnly && prefs.getBoolean("automatic_official_preview",true)
     private fun updateLabel() {
         opt.text=if(enabled()) "Ⅱ" else "▶"
         opt.contentDescription=if(enabled()) {if(ar) "إيقاف المعاينة" else "Disable preview"}
@@ -157,7 +158,7 @@ internal class OfficialTrailerPreview(
             if(backgroundTarget==null) { nativePreview?.stop();nativeAttempted=false }
         }
         key=id;art=artwork
-        host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema && (backgroundTarget==null || manualRequested)) View.VISIBLE else View.GONE
+        host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema && (backgroundTarget==null || manualRequested) && (!manualOnly || manualRequested)) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE && backgroundTarget==null) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
@@ -289,7 +290,7 @@ internal class OfficialTrailerPreview(
             audioManager?.abandonAudioFocus(audioListener)
         }
         still.visibility=View.VISIBLE
-        if(backgroundTarget!=null && !manualRequested) {box.visibility=View.GONE;host.visibility=View.GONE}
+        if((backgroundTarget!=null || manualOnly) && !manualRequested) {box.visibility=View.GONE;host.visibility=View.GONE}
     }
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;suspendedForPlayback=false;playedVideo=null;officialFailed=false;retries=0;retryAt=0L;handler.removeCallbacks(poll);handler.post(poll)
