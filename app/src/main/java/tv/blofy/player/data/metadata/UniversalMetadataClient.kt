@@ -64,7 +64,16 @@ internal object UniversalMetadataClient {
     private val pendingPosters = ArrayList<PendingPoster>()
     private val batchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
     private var batchScheduled=false
-    private var nextBatchAt=0L
+    private val posterNetworkPace=kotlinx.coroutines.sync.Mutex()
+    private var nextPosterNetworkAt=0L
+    private suspend fun awaitPosterNetworkSlot() {
+        posterNetworkPace.lock()
+        try {
+            val wait=nextPosterNetworkAt-android.os.SystemClock.elapsedRealtime()
+            if(wait>0) kotlinx.coroutines.delay(wait)
+            nextPosterNetworkAt=android.os.SystemClock.elapsedRealtime()+2000L
+        } finally { posterNetworkPace.unlock() }
+    }
     private suspend fun batchPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
         val reply=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
         batchMutex.lock()
@@ -102,10 +111,10 @@ internal object UniversalMetadataClient {
                     pendingPosters.removeAll(batch.toSet())
                 } finally { batchMutex.unlock() }
                 try {
-                    val delayMs=nextBatchAt-android.os.SystemClock.elapsedRealtime()
-                    if(delayMs>0) kotlinx.coroutines.delay(delayMs)
-                    nextBatchAt=android.os.SystemClock.elapsedRealtime()+2000L
-                    if(batch.any { !it.reply.isCancelled }) requestPosterBatch(batch)
+                    if(batch.any { !it.reply.isCancelled }) {
+                        awaitPosterNetworkSlot()
+                        if(batch.any { !it.reply.isCancelled }) requestPosterBatch(batch)
+                    }
                 } finally {
                     batch.forEach { it.reply.complete(null) }
                 }
@@ -152,7 +161,13 @@ internal object UniversalMetadataClient {
                     val result=PosterRatings(
                         hit.optDouble("imdb").takeIf { it.isFinite()&&it>0&&it<=10 },
                         hit.optDouble("tmdb").takeIf { it.isFinite()&&it>0&&it<=10 },
-                        strings(hit,"artwork").mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl)
+                        hit.optJSONArray("artwork")?.let { images ->
+                            (0 until minOf(images.length(),2)).mapNotNull { index ->
+                                images.optString(index).takeIf { it.length<=300 &&
+                                    it.startsWith("https://image.tmdb.org/t/p/") }
+                                    ?.let(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl)
+                            }
+                        }.orEmpty()
                     )
                     if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
                     rememberPosterRatings(batch[i].key,result,ttl)
@@ -164,7 +179,6 @@ internal object UniversalMetadataClient {
     }
 
     private val posterMutex = kotlinx.coroutines.sync.Mutex()
-    private var nextPosterRequest = 0L
     fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
         posterCache[key]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.value
     }
@@ -196,9 +210,7 @@ internal object UniversalMetadataClient {
                 rememberPosterRatings(stream.key,summary,existing.expires-android.os.SystemClock.elapsedRealtime())
                 return summary
             }
-            val wait = nextPosterRequest-android.os.SystemClock.elapsedRealtime()
-            if (wait > 0) kotlinx.coroutines.delay(wait)
-            nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
+            awaitPosterNetworkSlot()
             val result = fetch(stream,detail)?.let(::posterSummary)
             val ttl = when {
                 result == null -> 30_000L
