@@ -45,6 +45,10 @@ internal class StreamCatalogDeltaWorker(
         if (!StreamCodeSession.isClaimed(app) ||
             !CatalogSyncState.isReady(app, providerId)
         ) return if (automatic) Result.success() else notReady()
+        if (InitialCatalogContinuation.pending(app,providerId)) {
+            InitialCatalogContinuation.enqueue(app,providerId)
+            return if(automatic) Result.success() else recoverableFailure("initial_import")
+        }
         if (CatalogPlaybackGate.isPlaying)
             return recoverableFailure("playback_busy")
         return try {
