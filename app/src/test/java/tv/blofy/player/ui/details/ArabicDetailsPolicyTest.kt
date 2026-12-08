@@ -32,4 +32,9 @@ class ArabicDetailsPolicyTest {
         assertFalse(ArabicDetailsPolicy.needsTranslation("4K 2026"))
         assertFalse(ArabicDetailsPolicy.needsTranslation(""))
     }
+    @Test fun bilingualSynopsisUsesSelectedLanguage() {
+        val plot="A new adventure.\nمغامرة جديدة."
+        assertEquals("مغامرة جديدة.",ArabicDetailsPolicy.preferredOverview(plot,null,true))
+        assertEquals("A new adventure.",ArabicDetailsPolicy.preferredOverview(plot,null,false))
+    }
 }
