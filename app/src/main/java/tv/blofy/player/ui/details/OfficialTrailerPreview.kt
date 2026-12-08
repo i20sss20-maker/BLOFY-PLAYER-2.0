@@ -49,6 +49,7 @@ internal class OfficialTrailerPreview(
     private var key:String?=null
     private var art:String?=null
     private var stopped=false
+    private var playedVideo: String? = null
     private val opt=Button(activity).apply {
         ContentScreenStyle.styleAction(this,false)
         setOnClickListener { toggle() }
@@ -60,7 +61,7 @@ internal class OfficialTrailerPreview(
             if(!visible && web!=null) releasePlayer()
             if(visible && enabled() && web==null) {
                 val video=key
-                if(video!=null && markFirst(contentKey+":"+video)) startPlayer(video)
+                if(video!=null && playedVideo!=video) { playedVideo=video; startPlayer(video) }
             }
             handler.postDelayed(this,500L)
         }
@@ -100,13 +101,13 @@ internal class OfficialTrailerPreview(
             .setMessage(if(ar) "تشغيل الإعلان الرسمي الصامت لمدة 8 ثوانٍ عند ظهوره. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
             else "Play an eight-second muted official preview when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
             .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
-                prefs.edit().putBoolean("automatic_official_preview",true).apply();updateLabel()
+                prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;updateLabel()
             }.setNegativeButton(android.R.string.cancel,null).show()
     }
     fun render(officialUrl:String?,artwork:String?) {
         val id=keyFromUrl(officialUrl)
         if(id==key && art==artwork)return
-        if(id!=key)releasePlayer()
+        if(id!=key) { releasePlayer(); playedVideo=null }
         key=id;art=artwork
         host.visibility=if(id!=null && StreamAppearance.cinema && !lowRam) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
@@ -135,7 +136,8 @@ internal class OfficialTrailerPreview(
                 setSupportMultipleWindows(false)
             }
             player.setBackgroundColor(Color.BLACK)
-            player.isFocusable=true
+            player.isFocusable=false
+            player.isFocusableInTouchMode=false
             player.webViewClient=object:WebViewClient() {
                 override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
                     if(!request.isForMainFrame)return false
