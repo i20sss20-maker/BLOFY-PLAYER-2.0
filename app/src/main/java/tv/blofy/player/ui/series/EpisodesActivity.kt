@@ -51,6 +51,7 @@ import tv.blofy.player.ui.settings.RuntimeSettings
 
 class EpisodesActivity : ContentAccessActivity() {
     private lateinit var episodeAdapter: EpisodeCardAdapter
+    private var providerArtworkJob:Job?=null
     private lateinit var seasonAdapter: FocusTextAdapter<Int>
     private lateinit var seasonList: RecyclerView
     private lateinit var episodeList: RecyclerView
@@ -501,6 +502,7 @@ class EpisodesActivity : ContentAccessActivity() {
         val visible = selectedSeason?.let { s -> allEpisodes.filter { it.season == s }.sortedBy { it.episode } } ?: emptyList()
         episodeAdapter.submit(visible)
         episodeAdapter.setProgress(watchProgress)
+        refreshProviderEpisodeArtwork(visible)
         refreshSeasonMetadata()
         adjustPaneHeight()
         if (!restoreFocus || !DeviceClass.isTv(this) || visible.isEmpty()) return
@@ -510,6 +512,18 @@ class EpisodesActivity : ContentAccessActivity() {
         episodeList.post { episodeList.findViewHolderForAdapterPosition(index)?.itemView?.requestFocus() }
     }
 
+    private fun refreshProviderEpisodeArtwork(visible:List<EpisodeEntity>) {
+        providerArtworkJob?.cancel()
+        val activeSeason=selectedSeason
+        val keys=visible.map { it.key }
+        providerArtworkJob=lifecycleScope.launch {
+            val found=withContext(Dispatchers.IO) {
+                tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(applicationContext,keys)
+            }
+            if(selectedSeason==activeSeason && !isFinishing && !isDestroyed)
+                episodeAdapter.setProviderArtwork(found)
+        }
+    }
     private fun refreshSeasonMetadata() {
         if(!BuildConfig.CODE_ONLY_LOGIN || !::episodeAdapter.isInitialized) return
         val season = selectedSeason ?: return
