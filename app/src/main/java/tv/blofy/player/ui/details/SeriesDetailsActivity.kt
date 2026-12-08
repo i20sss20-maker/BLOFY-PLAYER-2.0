@@ -180,6 +180,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             panel.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
 
             panel.addView(TextView(this@SeriesDetailsActivity).apply {
+                tag="blofy_story_heading"
                 text = getString(R.string.details_story)
                 textSize = 13f
                 typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
@@ -255,7 +256,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 }
                 primary = resumeButton
                 actions.addView(resumeButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(8) })
-                actions.addView(actionButton(getString(R.string.details_start_over)) { launchEpisode(provider, currentResume.episode, 0L) },
+                actions.addView(actionButton(getString(R.string.details_start_over), icon="↻") { launchEpisode(provider, currentResume.episode, 0L) },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(8) })
             }
 
@@ -271,30 +272,31 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 lifecycleScope.launch {
                     val current = dao.stream(contentKey) ?: return@launch
                     dao.setFavorite(contentKey, !current.favorite)
-                    favoriteButton.text = getString(if (!current.favorite) R.string.details_favorite_on else R.string.details_favorite_off)
+                    compactAction(favoriteButton,if(!current.favorite) "★" else "☆",getString(if (!current.favorite) R.string.details_favorite_on else R.string.details_favorite_off))
                 }
             }
+            compactAction(favoriteButton,if(stream.favorite) "★" else "☆",getString(if(stream.favorite) R.string.details_favorite_on else R.string.details_favorite_off))
             actions.addView(favoriteButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)))
-            layout.attachActions(actions)
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val libraryActions = LinearLayout(this@SeriesDetailsActivity).apply {
                     orientation=LinearLayout.HORIZONTAL
                     layoutDirection=resources.configuration.layoutDirection
                     gravity=Gravity.START
                 }
-                libraryActions.addView(actionButton(getString(R.string.stream_download_episode)) {
+                libraryActions.addView(actionButton(getString(R.string.stream_download_episode), icon="↓") {
                     openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
                 }, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginEnd=dp(9) })
-                panel.addView(libraryActions,LinearLayout.LayoutParams(-1,-2).apply {bottomMargin=dp(10)})
+                val download=libraryActions.getChildAt(0)
+                libraryActions.removeView(download)
+                actions.addView(download,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             }
 
             var officialTrailerUrl: String? = null
-            val officialTrailer = actionButton(if(initialArabic) "الإعلان الرسمي" else "Official trailer") {
+            val officialTrailer = actionButton(if(initialArabic) "الإعلان الرسمي" else "Official trailer",icon="▷") {
                 officialTrailerUrl?.let(::openExternal)
             }.apply { visibility = View.GONE }
-            panel.addView(officialTrailer, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply {
-                bottomMargin = dp(8)
-            })
+            actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
+            layout.attachActions(actions)
             val previewHost=LinearLayout(this@SeriesDetailsActivity)
             layout.addLowerSection(previewHost,LinearLayout.LayoutParams(-1,-2))
             val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key)
@@ -496,11 +498,23 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         }
     }
 
-    private fun actionButton(label: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+    private fun actionButton(label: String, primary: Boolean = false, icon:String?=null, action: () -> Unit) = Button(this).apply {
         text = label
         ContentScreenStyle.styleAction(this, primary)
         minimumWidth = dp(if (primary) 132 else 108)
+        if(icon!=null)compactAction(this,icon,label)
         setOnClickListener { action() }
+    }
+
+    private fun compactAction(button:Button,icon:String,label:String) {
+        if(!BuildConfig.CODE_ONLY_LOGIN) { button.text=label;return }
+        button.text=icon
+        button.contentDescription=label
+        if(android.os.Build.VERSION.SDK_INT>=26)button.tooltipText=label
+        button.textSize=19f
+        button.minimumWidth=dp(48)
+        button.minWidth=dp(48)
+        button.setPadding(dp(9),0,dp(9),0)
     }
 
     override fun onDestroy() {
