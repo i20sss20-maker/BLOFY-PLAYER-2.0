@@ -59,6 +59,7 @@ internal class AuthorizedContentPreview(
                     allowCrossProtocolRedirects=provider.allowCrossProtocolRedirects)
                 val playerView=PlayerView(activity).apply {
                     useController=false; isFocusable=false; isFocusableInTouchMode=false
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                     descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 }
                 val playback=BlofyPlaybackSession(activity,profile,target.kind,
@@ -68,9 +69,11 @@ internal class AuthorizedContentPreview(
                 playback.player.trackSelectionParameters=playback.player.trackSelectionParameters.buildUpon()
                     .setMaxVideoSize(1280,720).build()
                 playerView.player=playback.player
-                still.visibility=View.GONE
                 box.addView(playerView,FrameLayout.LayoutParams(-1,-1))
                 playback.player.addListener(object:Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        if(token==generation && session===playback) still.visibility=View.INVISIBLE
+                    }
                     override fun onPlaybackStateChanged(playbackState:Int) {
                         if(playbackState==Player.STATE_ENDED) handler.post { if(token==generation) stop() }
                     }
