@@ -216,7 +216,7 @@ internal object UniversalMetadataClient {
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
-                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also {
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 }).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
                         rememberPosterRatings(stream.key,posterSummary(it),ttl)
@@ -258,6 +258,22 @@ internal object UniversalMetadataClient {
                 rating(e),e.optInt("runtimeMinutes").takeIf { it in 1..2000 },text(e,"airDate",20))
         }.toMap()
         return SeasonInfo(season,image(d,"posterUrl"),text(d,"name",120),items)
+    }
+
+    data class CollectionPart(val id: Int,val title: String,val originalTitle: String?,val year: Int,val posterUrl: String?)
+    data class CollectionInfo(val id: Int,val name: String?,val parts: List<CollectionPart>)
+    suspend fun fetchCollection(id: Int): CollectionInfo? {
+        if(id<=0)return null
+        val data=enrichment(JSONObject().put("action","collection").put("tmdbId",id)) ?: return null
+        if(data.optInt("id")!=id)return null
+        val parts=data.optJSONArray("parts") ?: return null
+        return CollectionInfo(id,text(data,"name",160),(0 until minOf(parts.length(),60)).mapNotNull { i ->
+            val p=parts.optJSONObject(i) ?: return@mapNotNull null
+            val partId=p.optInt("id").takeIf { it>0 } ?: return@mapNotNull null
+            val title=text(p,"title",200) ?: return@mapNotNull null
+            val year=p.optInt("year").takeIf { it in 1888..2100 } ?: return@mapNotNull null
+            CollectionPart(partId,title,text(p,"originalTitle",200),year,image(p,"posterUrl"))
+        }.distinctBy { it.id })
     }
 
     suspend fun fetchPerson(tmdbId: Int): PersonInfo? {
