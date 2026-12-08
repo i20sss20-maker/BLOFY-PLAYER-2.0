@@ -201,7 +201,7 @@ internal object UniversalMetadataClient {
                 val retainArt=value.artwork.isEmpty() && previous.artwork.isNotEmpty()
                 val combined=PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,
                     value.artwork.ifEmpty { previous.artwork })
-                val expiry=if(retainImdb||retainTmdb||retainArt) minOf(old.expires,now+ttl) else now+ttl
+                val expiry=if(retainImdb||retainTmdb||retainArt) minOf(old!!.expires,now+ttl) else now+ttl
                 posterCache[key]=RatingEntry(combined,expiry)
             } else posterCache[key]=RatingEntry(value,now+ttl)
         }
@@ -247,6 +247,43 @@ internal object UniversalMetadataClient {
             return cachedPosterRatings(stream.key) ?: result
         } finally { posterMutex.unlock() }
     }
+    private val artworkRetryAt=object:LinkedHashMap<String,Long>(128,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>2048
+    }
+    /** A persisted rating-only hit must never prevent missing posters from recovering.
+     * One shared paced lane; no extra request when the matched cache already has artwork. */
+    suspend fun posterArtwork(stream:StreamEntity):PosterRatings? {
+        if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
+        cachedPosterRatings(stream.key)?.takeIf { it.artwork.isNotEmpty() }?.let { return it }
+        posterMutex.lock()
+        try {
+            cachedPosterRatings(stream.key)?.takeIf { it.artwork.isNotEmpty() }?.let { return it }
+            val now=android.os.SystemClock.elapsedRealtime()
+            synchronized(artworkRetryAt) {
+                if((artworkRetryAt[stream.key]?:0L)>now)return null
+                artworkRetryAt[stream.key]=now+60_000L
+            }
+            val detail=withContext(Dispatchers.IO) {
+                tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) }
+            }
+            val identity=lookupIdentity(stream,detail) ?: return null
+            val local=synchronized(matchedCache) {
+                matchedCache[matchKey(stream.kind,identity)]?.takeIf { it.expires>now }
+            }
+            if(local!=null) {
+                val summary=posterSummary(local.metadata)
+                if(summary.artwork.isNotEmpty()) {
+                    rememberPosterRatings(stream.key,summary,local.expires-now)
+                    return cachedPosterRatings(stream.key)?:summary
+                }
+            }
+            if(!enabled())return null
+            awaitPosterNetworkSlot()
+            val found=fetch(stream,detail)?.let(::posterSummary)
+            return cachedPosterRatings(stream.key)?:found
+        } finally { posterMutex.unlock() }
+    }
+
     private val configMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var configUntil = 0L
     @Volatile private var providerAvailable = false
