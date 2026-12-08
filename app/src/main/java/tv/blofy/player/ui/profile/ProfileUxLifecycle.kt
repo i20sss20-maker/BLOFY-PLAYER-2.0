@@ -2,6 +2,8 @@ package tv.blofy.player.ui.profile
 
 import android.app.Activity
 import tv.blofy.player.ui.common.CinemaStyle
+import tv.blofy.player.ui.common.CinemaActionIcon
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.ui.common.BlofyTvDesign
 import tv.blofy.player.ui.common.TvUiTuning
 import android.app.Application
@@ -67,6 +69,7 @@ class ProfileUxLifecycle : Application.ActivityLifecycleCallbacks {
                 )
                 background = CinemaStyle.buttonBackground(activity, false, hasFocus())
                 setTextColor(CinemaStyle.White)
+                if(BuildConfig.CODE_ONLY_LOGIN) CinemaActionIcon.bind(this,if(saved) "listed" else "list",text.toString())
             }
             setOnFocusChangeListener { view, focused ->
                 view.background = CinemaStyle.buttonBackground(activity, false, focused)
@@ -92,7 +95,7 @@ class ProfileUxLifecycle : Application.ActivityLifecycleCallbacks {
         val tv = tv.blofy.player.core.device.DeviceClass.isTv(activity)
         button.isFocusableInTouchMode = tv
         actions.addView(button, LinearLayout.LayoutParams(
-            dp(activity, if (tv) 132 else 140),
+            dp(activity, if(BuildConfig.CODE_ONLY_LOGIN) 48 else if (tv) 132 else 140),
             dp(activity, if (tv) CinemaStyle.ActionHeight else 48)
         ).apply {
             marginStart = dp(activity, 8)
