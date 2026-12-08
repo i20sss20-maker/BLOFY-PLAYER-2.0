@@ -534,7 +534,9 @@ class HomeActivity : AppCompatActivity() {
                         actionMovies + comedyMovies + dramaMovies +
                         sourceMovies + sourceSeries + history.continueItems +
                         history.recentItems).map { it.key }.distinct().take(240)
-                    ProviderMetadataCache.readArtworkForPage(applicationContext, visible)
+                    // Optional disk metadata must not prevent the local catalog from rendering.
+                    try { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }
+                    catch (_: Exception) { emptyMap() }
                 } else emptyMap()
                 HomeData(
                     providerId = provider.id,
@@ -1055,8 +1057,21 @@ class HomeActivity : AppCompatActivity() {
                 cacheCheckedAt=now
                 val parent=visiblePosterJob ?: return@read
                 cacheJob=lifecycleScope.launch(parent) {
-                    val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterCacheOnly(item)
-                    if(isAttachedToWindow && homeResumed && scores!=null)bindHomeRatings(scores)
+                    val meta=tv.blofy.player.data.metadata.UniversalMetadataClient
+                    fun visible():Boolean {
+                        val rect=android.graphics.Rect()
+                        return isAttachedToWindow && homeResumed && isShown && hasWindowFocus() &&
+                            getGlobalVisibleRect(rect) && rect.width()>0 && rect.height()>0
+                    }
+                    val scores=meta.posterCacheOnly(item)
+                    if(visible() && scores!=null)bindHomeRatings(scores)
+                    if(visible() && (scores?.imdb==null || scores.tmdb==null)) {
+                        val enriched=meta.visiblePosterRatings(item,::visible)
+                        if(visible() && enriched!=null) {
+                            bindHomeRatings(enriched)
+                            if(heroItem?.key==item.key) renderHeroRatings(item)
+                        }
+                    }
                 }
             }
         }
@@ -1090,7 +1105,7 @@ class HomeActivity : AppCompatActivity() {
                 ratingJob=lifecycleScope.launch {
                     kotlinx.coroutines.delay(400L)
                     val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterRatings(item)
-                    if(view.isAttachedToWindow) {bindHomeRatings(scores);if(heroItem?.key==item.key) renderHeroRatings(item)}
+                    if(view.isAttachedToWindow && scores!=null) {bindHomeRatings(scores);if(heroItem?.key==item.key) renderHeroRatings(item)}
                 }
                 FocusMemory.save(this@HomeActivity, SCREEN_KEY, key)
                 heroItem = item

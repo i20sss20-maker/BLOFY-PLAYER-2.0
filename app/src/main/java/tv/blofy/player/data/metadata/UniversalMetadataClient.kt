@@ -401,7 +401,19 @@ internal object UniversalMetadataClient {
 
     data class Discovery(val kind: String, val title: String, val originalTitle: String?, val year: Int)
 
-    suspend fun discover(kind: String, mode: String): List<Discovery> = withContext(Dispatchers.IO) {
+    private data class DiscoveryEntry(val rows:List<Discovery>,val until:Long)
+    private val discoveryCache=HashMap<String,DiscoveryEntry>()
+    private val discoveryMutex=kotlinx.coroutines.sync.Mutex()
+    suspend fun discover(kind:String,mode:String):List<Discovery> = discoveryMutex.withLock {
+        val key="$kind:$mode"
+        val now=android.os.SystemClock.elapsedRealtime()
+        discoveryCache[key]?.takeIf { it.until>now }?.let { return@withLock it.rows }
+        val rows=discoverNetwork(kind,mode)
+        if(rows.isNotEmpty()) discoveryCache[key]=DiscoveryEntry(rows,android.os.SystemClock.elapsedRealtime()+300_000L)
+        rows
+    }
+
+    private suspend fun discoverNetwork(kind: String, mode: String): List<Discovery> = withContext(Dispatchers.IO) {
         if (kind !in setOf("movie","series") || mode !in setOf("daily","weekly","top_rated") || !enabled())
             return@withContext emptyList()
         try {

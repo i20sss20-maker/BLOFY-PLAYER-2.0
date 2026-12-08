@@ -31,6 +31,7 @@ class SmartCollectionsActivity : AppCompatActivity() {
     private lateinit var countView: TextView
     private var collectionJob: Job? = null
     private var ratedKind = "movie"
+    private var discoveryMode:String?=null
     private val mode by lazy { intent.getStringExtra(EXTRA_MODE).orEmpty().ifBlank { MODE_TOP_RATED } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,6 +92,19 @@ class SmartCollectionsActivity : AppCompatActivity() {
                 }, LinearLayout.LayoutParams(0, dp(48), 1f))
             }
             root.addView(filters)
+            if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) {
+                val ar=resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL
+                val sources=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+                listOf(null to (if(ar) "تقييمات المكتبة" else "Library ratings"),
+                    "top_rated" to (if(ar) "الأعلى تقييمًا · TMDB" else "Top rated · TMDB"),
+                    "weekly" to (if(ar) "الرائج أسبوعيًا · TMDB" else "Trending this week · TMDB")).forEach { (source,label) ->
+                    sources.addView(android.widget.Button(this).apply {
+                        text=label;isAllCaps=false
+                        setOnClickListener { discoveryMode=source;loadItems() }
+                    },LinearLayout.LayoutParams(0,dp(48),1f))
+                }
+                root.addView(sources)
+            }
         }
 
         val grid = RecyclerView(this).apply {
@@ -124,13 +138,40 @@ class SmartCollectionsActivity : AppCompatActivity() {
     private fun loadItems() {
         collectionJob?.cancel()
         val requestedKind = ratedKind
+        val requestedDiscovery=discoveryMode
+        val ar=resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL
+        subtitleView.text=if(requestedDiscovery==null) labelsFor(mode).second
+            else if(ar) "جاري مطابقة قائمة TMDB مع مكتبتك..." else "Matching TMDB titles to your library..."
         collectionJob = lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
             val provider = withContext(Dispatchers.IO) { dao.providersStored().first().firstOrNull() } ?: run { finish(); return@launch }
-            val items = withContext(Dispatchers.IO) {
-                if (mode == MODE_TOP_RATED) dao.highestRated(provider.id, requestedKind, 100)
-                else select(mode, dao.latestHomeStreams(provider.id, 1600))
+            val items = try {
+                withContext(Dispatchers.IO) {
+                    if(mode==MODE_TOP_RATED && requestedDiscovery!=null) {
+                        val metadata=tv.blofy.player.data.metadata.UniversalMetadataClient
+                        val titles=metadata.discover(requestedKind,requestedDiscovery)
+                        // Match kind, normalized title and year; never show titles outside this subscription.
+                        titles.mapNotNull { title ->
+                            val names=listOfNotNull(title.title,title.originalTitle).distinct()
+                            names.flatMap { name -> dao.searchCatalog(provider.id,requestedKind,name,40) }
+                                .distinctBy { it.key }.firstOrNull { item ->
+                                    !item.locked && metadata.lookupIdentity(item,null)?.let { identity ->
+                                        identity.year==title.year && names.any { it.trim().equals(identity.title.trim(),ignoreCase=true) }
+                                    }==true
+                                }
+                        }.distinctBy { it.key }
+                    } else if (mode == MODE_TOP_RATED) dao.highestRated(provider.id, requestedKind, 100)
+                    else select(mode, dao.latestHomeStreams(provider.id, 1600))
+                }
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_:Exception) {
+                subtitleView.text=if(ar) "تعذر التحميل؛ اختر المصدر لإعادة المحاولة" else "Could not load; select the source to retry"
+                return@launch
             }
+            if(requestedKind!=ratedKind || requestedDiscovery!=discoveryMode)return@launch
+            if(requestedDiscovery!=null) subtitleView.text=if(items.isEmpty()) {
+                if(ar) "لا توجد مطابقات مؤكدة من TMDB في مكتبتك" else "No verified TMDB matches in your library"
+            } else if(ar) "المصدر TMDB · المحتوى المتاح في اشتراكك" else "Source: TMDB · available in your subscription"
             adapter.replace(items)
             countView.text = getString(R.string.smart_collection_count, items.size)
             ArtworkLoader.prefetch(this@SmartCollectionsActivity, items.take(24).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
