@@ -97,7 +97,10 @@ object ArtworkLoader {
     fun loadPriority(view: ImageView, rawUrl: String?) = load(view, rawUrl)
     fun loadPriority(view: ImageView, candidates: List<String?>) = load(view, candidates)
 
-    fun load(view: ImageView, candidates: List<String?>) {
+    fun load(view: ImageView, candidates: List<String?>) = load(view,candidates,null)
+
+    /** Notify the owner only after every candidate has failed, never after cancellation. */
+    fun load(view: ImageView, candidates: List<String?>, onExhausted: (() -> Unit)?) {
         cancel(view)
         val urls = candidates.mapNotNull(::normalizeUrl).distinct()
         val target = target(view.context)
@@ -105,7 +108,7 @@ object ArtworkLoader {
         view.tag = requestKey
         view.alpha = 1f
         view.setImageDrawable(skeleton())
-        if (urls.isEmpty()) return
+        if (urls.isEmpty()) { onExhausted?.invoke(); return }
 
         urls.firstNotNullOfOrNull { url -> cache.get(cacheKey(url, target))?.takeIf { bmp -> !bmp.isRecycled } }?.let {
             show(view, requestKey, it)
@@ -134,7 +137,7 @@ object ArtworkLoader {
                     viewRequests.remove(view)
                     show(view, requestKey, local)
                 } else {
-                    loadRemote(view, urls, target, requestKey, request, 0)
+                    loadRemote(view, urls, target, requestKey, request, 0,onExhausted)
                 }
             }
         }
@@ -142,11 +145,12 @@ object ArtworkLoader {
         localPool.execute(task)
     }
 
-    private fun loadRemote(view: ImageView, urls: List<String>, target: Target, requestKey: String, request: ViewRequest, index: Int) {
+    private fun loadRemote(view: ImageView, urls: List<String>, target: Target, requestKey: String, request: ViewRequest, index: Int, onExhausted: (() -> Unit)?) {
         request.release?.invoke()
         request.release = null
         if (index >= urls.size) {
             viewRequests.remove(view)
+            onExhausted?.invoke()
             return
         }
         // Completion callbacks do not occupy a coordinator thread while a server is slow.
@@ -157,7 +161,7 @@ object ArtworkLoader {
                     request.release?.invoke()
                     viewRequests.remove(view)
                     show(view, requestKey, result)
-                } else loadRemote(view, urls, target, requestKey, request, index + 1)
+                } else loadRemote(view, urls, target, requestKey, request, index + 1,onExhausted)
             }
         }
         request.release = lease::close
