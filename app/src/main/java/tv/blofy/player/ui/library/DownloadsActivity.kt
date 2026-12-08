@@ -45,11 +45,7 @@ class DownloadsActivity : AppCompatActivity() {
     private val progressSamples = mutableMapOf<Long, Pair<Long, Long>>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Never expose previously saved files from a signed-out device.
-        if (BuildConfig.CODE_ONLY_LOGIN && StreamCodeSession.authorization(this) == null) {
-            finish()
-            return
-        }
+        // Resolve the active authorized account off the UI thread before reading records.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(36), dp(24), dp(36), dp(32))
@@ -151,13 +147,36 @@ class DownloadsActivity : AppCompatActivity() {
         }
     }
     private suspend fun refresh() {
-        val states = withContext(Dispatchers.IO) {
-            val activeProvider = BlofyDatabase.get(applicationContext).dao().activeProviderId()
-            OfflineDownloadStore.records(applicationContext,activeProvider ?: "__none__").mapNotNull { record ->
+        val states = try {
+            kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
+            val app=applicationContext
+            val activeProvider = BlofyDatabase.get(app).dao().activeProviderId()
+            val authorized= !BuildConfig.CODE_ONLY_LOGIN || when {
+                activeProvider==null -> false
+                activeProvider==StreamCodeSession.providerId -> StreamCodeSession.isClaimed(app) && StreamCodeSession.authorization(app)!=null
+                else -> tv.blofy.player.core.identity.NativeExternalCatalogSession.activeId(app)==activeProvider ||
+                    tv.blofy.player.core.identity.LocalM3uSession.activeId(app)==activeProvider
+            }
+            if (!authorized || activeProvider==null) return@withContext null
+            OfflineDownloadStore.records(app,activeProvider).mapNotNull { record ->
                 OfflineDownloadStore.progress(applicationContext,record)
                     ?: OfflineDownloadStore.Progress(record,OfflineDownloadStore.STATUS_MISSING,0L,-1L,0,null)
             }
+            } }
+        } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+          catch(failure:Exception) {
+              android.util.Log.w("BlofyDownload","list_read_failed:"+failure.javaClass.simpleName)
+              null
+          }
+        if(states==null) {
+            rows.visibility=View.GONE
+            empty.visibility=View.VISIBLE
+            empty.text=if(resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL)
+                "تعذر قراءة التنزيلات للاشتراك النشط • إعادة المحاولة تلقائيًا" else "Unable to read active-account downloads · retrying"
+            return
         }
+        rows.visibility=View.VISIBLE
+        empty.text=getString(R.string.stream_downloads_empty)
         val downloadedBytes=states.asSequence()
             .filter { it.status==DownloadManager.STATUS_SUCCESSFUL }
             .sumOf { it.downloaded.coerceAtLeast(0L) }
