@@ -288,6 +288,11 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             }
         }
         panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        if(NativeExternalCatalogSession.qaEnabled(this)) panel.addView(Button(this).apply {
+            text="Xtream Codes"
+            tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
+            setOnClickListener { if(!busy && !StreamCodeSession.isClaimed(this@CodeOnlyLoginActivity)) openXtreamForm() }
+        },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
         if(SavedStreamPlaylists.hasSaved(this)) panel.addView(Button(this).apply {
             text=if(ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar") "قوائم الاشتراكات المحفوظة" else "Saved playlists"
             tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
@@ -355,6 +360,58 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         busy = working
         codeInput.isEnabled = !working
         submitButton.isEnabled = !working
+    }
+
+    private fun openXtreamForm() {
+        val ar=ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar"
+        val form=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))
+        }
+        fun input(label:String,secret:Boolean=false)=EditText(this).apply {
+            hint=label;isSingleLine=true;isSaveEnabled=false
+            filters=arrayOf(InputFilter.LengthFilter(if(secret)256 else 512))
+            inputType=if(secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else InputType.TYPE_CLASS_TEXT
+            form.addView(this,LinearLayout.LayoutParams(-1,-2))
+        }
+        val host=input(if(ar) "رابط السيرفر (HTTPS)" else "Server URL (HTTPS)")
+        val username=input(if(ar) "اسم المستخدم" else "Username")
+        val password=input(if(ar) "كلمة المرور" else "Password",true)
+        val dialog=androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Xtream Codes").setView(form)
+            .setNegativeButton(android.R.string.cancel,null).setPositiveButton(if(ar) "اتصال" else "Connect",null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val raw=host.text.toString().trim()
+            val url=tv.blofy.player.core.identity.ExternalStreamConnectClient.parseHost(raw)
+            val user=username.text.toString().trim()
+            val pass=password.text.toString()
+            if(url==null || url.scheme!="https" || user.length !in 1..256 || pass.length !in 1..256 ||
+                (user+pass).any { it.code<32 || it.code==127 }) {
+                host.error=if(ar) "تحقق من الرابط الآمن وبيانات الدخول" else "Check HTTPS URL and credentials"
+                return@setOnClickListener
+            }
+            password.text?.clear();username.text?.clear();dialog.dismiss()
+            setBusy(true)
+            statusText.text=if(ar) "جاري الاتصال بالقائمة…" else "Connecting playlist…"
+            lifecycleScope.launch {
+                try {
+                    if(NativeExternalCatalogSession.hasStaged(applicationContext))
+                        NativeExternalCatalogSession.park(applicationContext)
+                    val prepared=NativeExternalCatalogSession.prepare(applicationContext,
+                        UnifiedStreamCodeClient.Result.External(tv.blofy.player.core.identity.ExternalStreamConnectClient.Credentials(url,user,pass))) { p ->
+                        withContext(Dispatchers.Main.immediate) { showCatalogProgress(p) }
+                    }
+                    NativeExternalCatalogSession.activatePrepared(applicationContext,prepared)
+                    openNativeHome()
+                } catch(c:CancellationException){throw c}
+                catch(_:Exception){
+                    statusText.text=if(ar) "تعذر الاتصال. تحقق من البيانات أو اختر قائمة محفوظة." else "Could not connect. Check credentials or choose a saved playlist."
+                } finally { setBusy(false) }
+            }
+        }
     }
 
     private fun activate() {
