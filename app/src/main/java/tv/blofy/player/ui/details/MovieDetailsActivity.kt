@@ -528,6 +528,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
     private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, resume: Long) {
         if (mediaConnectionJob?.isActive == true) return
+        detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
             val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
             val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: return@launch
