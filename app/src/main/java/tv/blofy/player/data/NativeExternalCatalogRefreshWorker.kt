@@ -29,6 +29,10 @@ class NativeExternalCatalogRefreshWorker(context: Context, params: WorkerParamet
         if (CatalogPlaybackGate.isPlaying) return Result.retry()
         return try {
             val id = NativeExternalCatalogSession.activeId(app) ?: return Result.success()
+            if(InitialCatalogContinuation.pending(app,id)) {
+                InitialCatalogContinuation.enqueue(app,id)
+                return Result.success()
+            }
             val repairId = inputData.getString("repair_provider")
             if (repairId != null && (repairId != id || !needsArtworkRepair(app,id))) return Result.success()
             val completed = withTimeoutOrNull(CatalogAutoRefreshPolicy.MAX_SINGLE_SYNC_MS) {
