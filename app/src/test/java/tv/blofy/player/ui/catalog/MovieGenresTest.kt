@@ -30,6 +30,13 @@ class MovieGenresTest {
         assertTrue(count.sql.contains("SELECT COUNT(*)"))
         assertTrue(count.sql.contains("s.categoryId = ?"))
     }
+    @Test fun seriesGenreQueryKeepsProviderAndKindBound() {
+        val query = MovieGenres.catalogQuery("p", null, "crime", limit = 64, kind = "series")
+        assertTrue(query.sql.contains("s.kind = ?"))
+        assertTrue(query.sql.contains("c.kind=s.kind"))
+        assertTrue(query.sql.contains("ORDER BY s.rowid LIMIT ?"))
+        assertFalse(query.sql.contains("'movie'"))
+    }
     @Test fun englishLabelsRemainEnglishWhenEnglishSelected() {
         assertEquals("Comedy", MovieGenres.label("Comedy", false))
         assertEquals("كوميديا", MovieGenres.label("Comedy", true))
