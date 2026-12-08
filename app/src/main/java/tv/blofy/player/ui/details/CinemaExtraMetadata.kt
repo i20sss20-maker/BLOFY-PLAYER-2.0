@@ -32,7 +32,7 @@ internal object CinemaExtraMetadata {
         fun heading(arabic: String, english: String) {
             host.addView(TextView(context).apply {
                 text = if (ar) arabic else english
-                textSize = 19f
+                textSize = 16f
                 typeface = BlofyTvDesign.HeadingTypeface
                 setTextColor(Color.WHITE)
                 setPadding(dp(4),dp(16),dp(4),dp(8))
@@ -59,6 +59,7 @@ internal object CinemaExtraMetadata {
                 if (!studio.logoUrl.isNullOrBlank()) {
                     val image = ImageView(context).apply {
                         scaleType = ImageView.ScaleType.FIT_CENTER
+                        visibility=View.GONE
                         contentDescription = studio.name
                         background = GradientDrawable().apply {
                             cornerRadius = dp(8).toFloat()
@@ -66,8 +67,8 @@ internal object CinemaExtraMetadata {
                         }
                         setPadding(dp(8),dp(6),dp(8),dp(6))
                     }
-                    tile.addView(image,LinearLayout.LayoutParams(-1,dp(50)))
-                    ArtworkLoader.load(image,studio.logoUrl)
+                    tile.addView(image,LinearLayout.LayoutParams(-1,dp(34)))
+                    ArtworkLoader.loadLogo(image,studio.logoUrl,onReady={image.visibility=View.VISIBLE},onExhausted={image.visibility=View.GONE})
                 }
                 tile.addView(TextView(context).apply {
                     text = studio.name
@@ -76,7 +77,7 @@ internal object CinemaExtraMetadata {
                     maxLines = 2
                     setTextColor(Color.WHITE)
                 },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(6) })
-                row.addView(tile,LinearLayout.LayoutParams(dp(146),dp(108)).apply { marginEnd=dp(9) })
+                row.addView(tile,LinearLayout.LayoutParams(dp(122),dp(76)).apply { marginEnd=dp(9) })
             }
             host.addView(HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
