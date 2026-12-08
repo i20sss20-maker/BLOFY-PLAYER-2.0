@@ -184,18 +184,15 @@ internal class ArabicDetailsPresenter(
         val needs = needsCloudTranslation()
         button.visibility = if (needs || hasVisibleTranslation()) View.VISIBLE else View.GONE
         if (BuildConfig.CODE_ONLY_LOGIN) {
-            button.text = when {
-                cloudJob?.isActive == true -> "جاري الترجمة الذكية…"
-                localTranslator != null -> "جاري الترجمة المحلية…"
-                cloudEnabled && allDisplayFieldsReady() && !hasChangedDisplayText() -> "الاسم محفوظ كما هو"
-                cloudEnabled && allDisplayFieldsReady() && showingOriginal -> "عرض الترجمة العربية"
-                cloudEnabled && allDisplayFieldsReady() -> "عرض النص الأصلي"
-                cloudFailed -> cloudErrorLabel
-                !cloudEnabled -> "ترجمة AI للعربية • عبر الإنترنت"
-                hasCloudTranslation() && showingOriginal -> "عرض الترجمة العربية"
-                hasCloudTranslation() -> "عرض النص الأصلي"
-                else -> "ترجمة AI للعربية"
+            button.text = if(cloudJob?.isActive==true || localTranslator!=null) "…" else "文"
+            button.contentDescription = when {
+                cloudJob?.isActive==true || localTranslator!=null -> "جاري الترجمة"
+                showingOriginal -> "عرض الترجمة العربية"
+                allDisplayFieldsReady() -> "عرض النص الأصلي"
+                else -> "ترجمة للعربية أو إعادة المحاولة"
             }
+            button.minWidth=0
+            button.minimumWidth=0
             button.isEnabled = cloudJob?.isActive != true && localTranslator == null &&
                 !(cloudEnabled && allDisplayFieldsReady() && !hasChangedDisplayText())
         } else {
