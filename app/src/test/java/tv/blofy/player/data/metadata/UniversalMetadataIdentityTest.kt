@@ -100,6 +100,17 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.build("The Godfather: Part II [1974]","1972",null,null))
         assertEquals("AR Story",UniversalMetadataIdentity.build("AR Story [2023]",null,null,null)?.title)
     }
+    @Test fun auditedCatalogEditionCodesPreserveExactNamesYearsAndParts() {
+        assertEquals("Clayface",UniversalMetadataIdentity.build("4K-TOP - Clayface (2026)",null,null,null)?.title)
+        assertEquals("The Afterparty",UniversalMetadataIdentity.forContent("series","4K-A+ - The Afterparty (2022) (US)",null,null,null)?.title)
+        assertEquals("Novocaine",UniversalMetadataIdentity.build("AR-SUBS - Novocaine (2025)",null,null,null)?.title)
+        assertEquals("Heavy Trip",UniversalMetadataIdentity.forCatalog("movie","NL - Heavy Trip",null,null,null,460048,null)?.title)
+        assertEquals("The Godfather: Part II",UniversalMetadataIdentity.build("4K-DE-DV - The Godfather: Part II (1974)",null,null,null)?.title)
+        assertEquals("007 - Dr. No",UniversalMetadataIdentity.build("007 - Dr. No (1962)",null,null,null)?.title)
+        assertEquals("REBEL MOON - Part One",UniversalMetadataIdentity.build("REBEL MOON - Part One (2023)",null,null,null)?.title)
+        assertEquals("The Dark Knight Rises",UniversalMetadataIdentity.build("4K-OSN+ -The Dark Knight Rises (2012)",null,null,null)?.title)
+        assertNull(UniversalMetadataIdentity.forCatalog("movie","AR-SUBS - Novocaine (2025)","2001",null,null,1195506,null))
+    }
     @Test fun observedGreekSeriesLabelsMatchTheSameSeriesBeforeOpeningDetails() {
         assertEquals(UniversalMetadataIdentity.Identity("Breaking Bad",2008),
             UniversalMetadataIdentity.forContent("series","GR - Breaking Bad","2008",null,null))
