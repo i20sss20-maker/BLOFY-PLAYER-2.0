@@ -4,7 +4,7 @@ package tv.blofy.player.data.metadata
 internal object UniversalMetadataIdentity {
     data class Identity(val title: String, val year: Int)
     private val suffix = Regex("""\s*\((\d{4})\)\s*$""")
-    private val catalogPrefix = Regex("""^(?:(?:4K|8K|UHD|FHD|HD|SD)(?:-(?:SC|NF))?|SC|NF)\s*[-:|]\s*""", RegexOption.IGNORE_CASE)
+    private val catalogPrefix = Regex("""^(?:(?:4K|8K|UHD|FHD|HD|SD)(?:-(?:SC|NF|OSN[+]|OSN|AMZ|APTV|HBO|DSNP|DISNEY[+]))?|SC|NF|OSN[+]|OSN|AMZ|APTV|HBO|DSNP|DISNEY[+])\s*[-:|]\s*""", RegexOption.IGNORE_CASE)
     // External Xtream/M3U providers often use explicit language and quality tags.
     // Only strip bounded, known tokens separated from the actual title.
     private val externalPrefix = Regex("""^(?:\[(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|4K|UHD|FHD|HD|SD|1080P|2160P)\]\s*|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s+[-–—]\s+|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s*[:|]\s+)""")
