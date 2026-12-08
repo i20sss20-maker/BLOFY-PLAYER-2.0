@@ -247,8 +247,12 @@ internal object NativeExternalCatalogSession {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             error("Catalog import timed out; retry from saved sections")
         }
-        check(imported.failedSectionCount == 0 && imported.freshItemCount > 0 &&
-            dao.hasCatalog(id)) { "تعذر تحميل مكتبة الاشتراك بالكامل" }
+        check(imported.freshItemCount > 0 && dao.hasCatalog(id)) { "تعذر تحميل مكتبة الاشتراك" }
+        if(imported.failedSectionCount>0) {
+            val completed=FirstImportCheckpoint.state(app,source).completed
+            check(completed.isNotEmpty()) { "تعذر تحميل مكتبة الاشتراك" }
+            tv.blofy.player.data.InitialCatalogContinuation.save(app,id,completed)
+        }
         check(ExternalStreamConnectStore.loadStaged(app)?.providerId == id)
         CatalogSyncState.markCatalogCommitted(app, id)
         tv.blofy.player.data.NativeExternalCatalogRefreshWorker.markArtworkReady(app,id)
