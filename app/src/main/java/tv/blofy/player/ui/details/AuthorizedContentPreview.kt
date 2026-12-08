@@ -69,9 +69,13 @@ internal class AuthorizedContentPreview(
                     onTerminalError={ handler.post { if(token==generation) stop() } },previewOnly=true)
                 session=playback; output=playerView
                 CatalogPlaybackGate.playerStarted(); registered=true
-                playback.player.trackSelectionParameters=playback.player.trackSelectionParameters.buildUpon()
-                    .setMaxVideoSize(1280,720)
-                    .setExceedVideoConstraintsIfNecessary(false).build()
+                val parameters=playback.player.trackSelectionParameters
+                val builder=parameters.buildUpon().setMaxVideoSize(1280,720)
+                if(builder is androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder) {
+                    builder.setExceedVideoConstraintsIfNecessary(false)
+                    builder.setExceedRendererCapabilitiesIfNecessary(false)
+                }
+                playback.player.trackSelectionParameters=builder.build()
                 playback.player.volume=0f
                 playerView.player=playback.player
                 box.addView(playerView,FrameLayout.LayoutParams(-1,-1))
