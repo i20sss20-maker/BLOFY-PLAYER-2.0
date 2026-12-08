@@ -1,5 +1,5 @@
 name: STREAM 56.0.21 private native candidate
-# Rebuild from the exact Home and category recovery source, not an older candidate.
+# Rebuild from exact Home, category, downloads and smart collections recovery source.
 on:
   push:
     branches: [fix/stream-56-0-21-trailer-continuity-20261208]
