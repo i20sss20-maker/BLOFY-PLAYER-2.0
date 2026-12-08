@@ -45,6 +45,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var similarMoviesJob: Job? = null
+    private var collectionJob: Job? = null
+    private var renderedCollectionId: Int? = null
     private var lastSimilarKeys: List<String> = emptyList()
 
     override fun onContentReady(savedInstanceState: Bundle?) {
@@ -291,6 +293,11 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 visibility = View.GONE
             }
             layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
+            val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            layout.addLowerSection(collectionContainer,LinearLayout.LayoutParams(-1,-2))
             val similarContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 tag = "blofy_similar_movies"
@@ -306,6 +313,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
                     CinemaExtraMetadata.render(productionContainer,updated)
+                    showCollection(dao,stream,updated?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
@@ -330,6 +338,52 @@ class MovieDetailsActivity : ContentAccessActivity() {
      * the provider to populate the recommendations, and missing genre metadata
      * never delays Details or playback. Never show fabricated similar titles.
      */
+    private fun showCollection(dao: tv.blofy.player.data.local.BlofyDao,film: StreamEntity,id: Int?,host: LinearLayout) {
+        if(!BuildConfig.CODE_ONLY_LOGIN || id == null || id<=0) return
+        if(renderedCollectionId == id || collectionJob?.isActive == true) return
+        collectionJob=lifecycleScope.launch {
+            val collection=tv.blofy.player.data.metadata.UniversalMetadataClient.fetchCollection(id) ?: return@launch
+            val rows=withContext(Dispatchers.IO) {
+                collection.parts.take(24).mapNotNull { part ->
+                    val aliases=listOfNotNull(part.originalTitle,part.title).distinct()
+                    val candidates=aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,80) }.distinctBy { it.key }
+                    val match=candidates.firstOrNull { candidate ->
+                        val identity=tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent("movie",candidate.name,candidate.year,candidate.releaseDate,null)
+                        identity?.year==part.year && aliases.any { it.equals(identity?.title,true) }
+                    } ?: return@mapNotNull null
+                    part to match
+                }
+            }
+            if(isFinishing || isDestroyed || rows.size<2) return@launch
+            renderedCollectionId=id
+            host.removeAllViews()
+            host.addView(TextView(this@MovieDetailsActivity).apply {
+                text=if(resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL) "أجزاء السلسلة" else "Film collection"
+                textSize=19f
+                setTextColor(Color.WHITE)
+                typeface=BlofyTvDesign.HeadingTypeface
+                setPadding(dp(4),dp(16),dp(4),dp(8))
+            })
+            val list=androidx.recyclerview.widget.RecyclerView(this@MovieDetailsActivity).apply {
+                layoutManager=androidx.recyclerview.widget.LinearLayoutManager(this@MovieDetailsActivity,androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL,false)
+                isNestedScrollingEnabled=false
+                setHasFixedSize(true)
+                clipToPadding=false
+            }
+            val cards=tv.blofy.player.ui.catalog.PosterStreamAdapter(onClick={ item ->
+                if(item.key!=film.key) startActivity(Intent(this@MovieDetailsActivity,MovieDetailsActivity::class.java).apply {
+                    putExtra(EXTRA_PROVIDER_ID,item.providerId)
+                    putExtra(EXTRA_CONTENT_KEY,item.key)
+                })
+            })
+            list.adapter=cards
+            cards.rememberArtworkUrls(rows.mapNotNull { (part,item) -> part.posterUrl?.let { item.key to listOf(it) } }.toMap())
+            cards.replace(rows.map { it.second })
+            host.addView(list,LinearLayout.LayoutParams(-1,dp(if(tv.blofy.player.core.device.DeviceClass.isTv(this@MovieDetailsActivity)) 290 else 270)))
+            host.visibility=View.VISIBLE
+        }
+    }
+
     private fun showSimilarMovies(
         dao: tv.blofy.player.data.local.BlofyDao,
         providerId: String,
@@ -468,6 +522,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
     override fun onDestroy() {
         similarMoviesJob?.cancel()
+        collectionJob?.cancel()
         arabicPresenter?.close()
         super.onDestroy()
     }
