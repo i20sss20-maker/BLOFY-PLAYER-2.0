@@ -44,74 +44,64 @@ internal object SourceRatingCards {
         val context = host.context
         val ar = ConfigurationCompat.getLocales(context.resources.configuration).get(0)?.language == "ar"
         val compact = context.resources.configuration.screenWidthDp < 600
+        // A compact source capsule, not a large full-width panel. Same logo height,
+        // readable scores, and source-specific vote counts underneath.
         for (rating in ratings) {
-            val card = LinearLayout(context).apply {
+            val group = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.START
-                minimumHeight = dp(context,68)
-                setPadding(dp(context,if(compact) 8 else 12),dp(context,10),dp(context,if(compact) 8 else 12),dp(context,10))
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            val capsule = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                setPadding(dp(context,9),dp(context,5),dp(context,9),dp(context,5))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(context,14).toFloat()
-                    colors = intArrayOf(0xE50D1017.toInt(), if (rating.source == "IMDb") 0xE525210E.toInt() else 0xE50C2928.toInt())
-                    orientation = GradientDrawable.Orientation.TL_BR
-                    setStroke(dp(context,1),0xFF35404D.toInt())
+                    cornerRadius = dp(context,20).toFloat()
+                    setColor(0xD914141B.toInt())
+                    setStroke(dp(context,1),0x66FFFFFF)
                 }
-                isFocusable = false
             }
             val header = TextView(context).apply {
                 text = rating.source
-                textSize = 13f
-                setTypeface(Typeface.DEFAULT,Typeface.BOLD)
-                setTextColor(if(rating.source=="IMDb") Color.BLACK else rating.accent)
-                setPadding(dp(context,6),dp(context,4),dp(context,6),dp(context,4))
-                background=GradientDrawable().apply {
-                    cornerRadius=dp(context,5).toFloat()
-                    setColor(if(rating.source=="IMDb") rating.accent else 0xFF102F30.toInt())
-                }
+                textSize = if(compact) 11f else 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if(rating.source=="IMDb") Color.BLACK else Color.WHITE)
+                gravity = Gravity.CENTER_VERTICAL
                 textDirection = View.TEXT_DIRECTION_LTR
-                gravity = Gravity.START
-            }
-            if (tv.blofy.player.ui.common.OfficialRatingLogo.attach(header,rating.source,true)) {
-                header.text = ""
-                header.contentDescription = rating.source
-                header.background = null
-                header.setPadding(0,0,0,0)
-                header.gravity = Gravity.CENTER_VERTICAL
-                header.minHeight = dp(context,24)
-            }
-            val score = TextView(context).apply {
-                text = String.format(Locale.US,"%.1f / 10",rating.score)
-                maxLines = 1
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    setAutoSizeTextTypeUniformWithConfiguration(12,if(compact) 19 else 24,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+                if (tv.blofy.player.ui.common.OfficialRatingLogo.attach(this,rating.source,compact=true)) {
+                    text = ""
+                    contentDescription = rating.source
+                } else {
+                    setPadding(dp(context,4),0,dp(context,4),0)
+                    background = GradientDrawable().apply {
+                        cornerRadius=dp(context,5).toFloat()
+                        setColor(if(rating.source=="IMDb") rating.accent else 0xFF146D71.toInt())
+                    }
                 }
-                textSize = if(compact) 19f else 24f
-                setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+            }
+            capsule.addView(header,LinearLayout.LayoutParams(-2,dp(context,22)).apply {rightMargin=dp(context,6)})
+            capsule.addView(TextView(context).apply {
+                text = String.format(Locale.US,"%.1f",rating.score)
+                textSize = if(compact) 15f else 17f
+                typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
-                textDirection = View.TEXT_DIRECTION_LTR
-                gravity = Gravity.START
                 includeFontPadding = false
+                gravity = Gravity.CENTER_VERTICAL
+                contentDescription = rating.source+" "+text+"/10"
+            },LinearLayout.LayoutParams(-2,dp(context,24)))
+            group.addView(capsule,LinearLayout.LayoutParams(-2,-2))
+            rating.votes?.let { number ->
+                val count = NumberFormat.getIntegerInstance(Locale.US).format(number)
+                group.addView(TextView(context).apply {
+                    text = if(ar) "$count صوت" else "$count votes"
+                    textSize=10.5f
+                    setTextColor(0xFFBFC7D2.toInt())
+                    gravity=Gravity.CENTER
+                    maxLines=1
+                },LinearLayout.LayoutParams(-2,-2).apply {topMargin=dp(context,3)})
             }
-            val votes = TextView(context).apply {
-                val count = rating.votes?.let { NumberFormat.getIntegerInstance(Locale.US).format(it) }
-                text = if (count == null) {
-                    if (ar) "عدد الأصوات غير متوفر" else "Vote count unavailable"
-                } else if (ar) "$count صوت" else "$count votes"
-                textSize = 11.5f
-                setTextColor(0xFFBFC7D2.toInt())
-                gravity = Gravity.START
-                textDirection = View.TEXT_DIRECTION_LOCALE
-                maxLines = 2
-            }
-            card.addView(LinearLayout(context).apply {
-                orientation=LinearLayout.HORIZONTAL
-                layoutDirection=View.LAYOUT_DIRECTION_LTR
-                gravity=Gravity.CENTER_VERTICAL
-                addView(header,LinearLayout.LayoutParams(-2,dp(context,26)).apply {marginEnd=dp(context,8)})
-                addView(score,LinearLayout.LayoutParams(0,-2,1f))
-            },LinearLayout.LayoutParams(-1,-2))
-            card.addView(votes,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(context,4) })
-            host.addView(card,LinearLayout.LayoutParams(0,dp(context,82),1f).apply { marginEnd = dp(context,8) })
+            host.addView(group,LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(context,7)})
         }
     }
 
