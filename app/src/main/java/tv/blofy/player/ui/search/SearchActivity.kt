@@ -840,7 +840,33 @@ class SearchActivity : AppCompatActivity() {
                 background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xFF17111F.toInt()) }
             }
             addView(art, LinearLayout.LayoutParams(dp(58), dp(68)).apply { marginStart = dp(14) })
-            ArtworkLoader.load(art, listOf(stream.icon, stream.backdrop))
+            var artworkJob: kotlinx.coroutines.Job? = null
+            art.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    artworkJob?.cancel()
+                    artworkJob = lifecycleScope.launch {
+                        val cached = withContext(Dispatchers.IO) {
+                            ProviderMetadataCache.readArtworkForPage(applicationContext,listOf(stream.key))[stream.key].orEmpty()
+                        }
+                        if (!art.isAttachedToWindow) return@launch
+                        val candidates = (listOfNotNull(stream.icon)+cached+listOfNotNull(stream.backdrop)).distinct()
+                        ArtworkLoader.load(art,candidates) {
+                            if (art.isAttachedToWindow && stream.kind in setOf(KIND_MOVIE,KIND_SERIES)) {
+                                artworkJob = lifecycleScope.launch {
+                                    val fallback = tv.blofy.player.data.metadata.UniversalMetadataClient.posterRatings(stream)
+                                        ?.artwork.orEmpty().filterNot { it in candidates }
+                                    if(art.isAttachedToWindow && fallback.isNotEmpty()) ArtworkLoader.load(art,fallback)
+                                }
+                            }
+                        }
+                    }
+                }
+                override fun onViewDetachedFromWindow(v: View) {
+                    artworkJob?.cancel()
+                    artworkJob = null
+                    ArtworkLoader.cancel(art)
+                }
+            })
 
             val copy = LinearLayout(this@SearchActivity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL or Gravity.START }
             copy.addView(TextView(this@SearchActivity).apply {
