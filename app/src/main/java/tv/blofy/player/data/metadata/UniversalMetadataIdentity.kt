@@ -45,6 +45,25 @@ internal object UniversalMetadataIdentity {
         return build(name,catalogYear,releaseDate,null)
     }
 
+    data class Lookup(val title: String,val year: Int?,val tmdbId: Int?,val imdbId: String?)
+    fun forCatalog(kind: String,name: String,catalogYear: String?,releaseDate: String?,detailDate: String?,
+                   tmdbId: Int?,imdbId: String?): Lookup? {
+        if(kind !in setOf("movie","series")) return null
+        val tmdb=CatalogMetadataIds.tmdb(tmdbId)
+        val imdb=CatalogMetadataIds.imdb(imdbId)
+        val exact=forContent(kind,name,catalogYear,releaseDate,detailDate)
+        if(exact!=null) return Lookup(exact.title,exact.year,tmdb,imdb)
+        if(tmdb==null && imdb==null) return null
+        // An ID can recover a missing year, never a conflicting explicit year.
+        val clean=cleanEdition(name)
+        val raw=clean.replace(Regex("""(?<=\(\d{4}\))\s*\(([A-Z]{2})\)$""")) {
+            if(it.groupValues[1] in java.util.Locale.getISOCountries()) "" else it.value
+        }
+        if(listOf(catalogYear,releaseDate,detailDate).any { year(it)!=null } || suffix.containsMatchIn(raw)) return null
+        if(raw.isBlank() || raw.contains("://") || raw.length>200) return null
+        return Lookup(raw,null,tmdb,imdb)
+    }
+
     fun sourceRating(raw: String?): String? = raw?.trim()?.replace(',', '.')?.toDoubleOrNull()
         ?.takeIf { it.isFinite() && it > 0 && it <= 10 }
         ?.let { "%.1f".format(java.util.Locale.US,it) }
