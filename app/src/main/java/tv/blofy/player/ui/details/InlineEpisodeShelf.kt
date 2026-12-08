@@ -51,6 +51,7 @@ internal class InlineEpisodeShelf(
     private var page=0
     private var tmdbId:Int?=null
     private var request:Job?=null
+    private var requestedSeason:Int?=null
     private var loadJob:Job?=null
     private val metadata=linkedMapOf<Int,UniversalMetadataClient.SeasonInfo>()
     private data class Card(val episode:EpisodeEntity,val image:ImageView,val title:TextView,val description:TextView,val rating:TextView,val progress:ProgressBar)
@@ -87,7 +88,12 @@ internal class InlineEpisodeShelf(
             }
         }
         activity.lifecycle.addObserver(this)
-        if(initial.isEmpty()) refresh()
+        if(initial.isEmpty()) {
+            activity.lifecycleScope.launch {
+                delay(1500L)
+                if(episodes.isEmpty()) refresh()
+            }
+        }
     }
     fun focusFirst() {
         host.requestRectangleOnScreen(android.graphics.Rect(0,0,host.width,dp(180)),true)
@@ -115,10 +121,14 @@ internal class InlineEpisodeShelf(
         loadJob=activity.lifecycleScope.launch {
             try {
                 val connected=DetailsConnection.resolve(activity,series.providerId) ?: return@launch
-                withTimeoutOrNull(20000L) {
+                withTimeoutOrNull(45_000L) {
                     withContext(Dispatchers.IO) {
-                        PlaylistManager.forProvider(activity.applicationContext,connected,dao,episodeRequest=true)
-                            .syncSeriesEpisodes(connected,series.remoteId,preserveCachedRows=true)
+                        tv.blofy.player.data.metadata.ProviderDetailsRepository.refresh(
+                            activity.applicationContext,connected,series)
+                        if(dao.episodeSnapshot(series.providerId,series.remoteId).isEmpty()) {
+                            PlaylistManager.forProvider(activity.applicationContext,connected,dao,episodeRequest=true)
+                                .syncSeriesEpisodes(connected,series.remoteId,preserveCachedRows=true)
+                        }
                     }
                 }
             } catch(cancelled:CancellationException){throw cancelled}
@@ -250,10 +260,12 @@ internal class InlineEpisodeShelf(
         owner.lifecycle.removeObserver(this)
     }
     private fun enrich() {
-        request?.cancel()
         val id=tmdbId ?: return
         val selectedSeason=season ?: return
         if(metadata.containsKey(selectedSeason))return
+        if(request?.isActive==true && requestedSeason==selectedSeason)return
+        request?.cancel()
+        requestedSeason=selectedSeason
         request=activity.lifecycleScope.launch {
             delay(300L)
             val info=UniversalMetadataClient.fetchSeason(id,selectedSeason) ?: return@launch
