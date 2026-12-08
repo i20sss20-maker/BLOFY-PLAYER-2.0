@@ -270,6 +270,9 @@ interface BlofyDao {
     @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND (name LIKE '%' || :query || '%' OR genre LIKE '%' || :query || '%' OR year LIKE '%' || :query || '%') ORDER BY name LIMIT :limit") suspend fun searchCatalog(providerId: String, kind: String, query: String, limit: Int = 300): List<StreamEntity>
 
     @Query("SELECT * FROM streams WHERE `key` = :contentKey LIMIT 1") suspend fun stream(contentKey: String): StreamEntity?
+    @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND catalogTmdbId IN (:ids) AND locked = 0 LIMIT :limit")
+    suspend fun catalogByTmdbIds(providerId: String, kind: String, ids: List<Int>, limit: Int): List<StreamEntity>
+
     @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND remoteId = :remoteId LIMIT 1") suspend fun streamByIdentity(providerId: String, kind: String, remoteId: String): StreamEntity?
     // Seek only the decimal-zero range for old Gson IDs such as 42.000. Do not read the
     // complete series catalog just to resolve the parent of a saved episode.
