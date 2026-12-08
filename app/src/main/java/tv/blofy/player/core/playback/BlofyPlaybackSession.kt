@@ -109,6 +109,7 @@ class BlofyPlaybackSession(
                         if (!contentKind.isLiveContent()) seekRecoveryGeneration++
                     }
                     if(playbackState==Player.STATE_ENDED && contentKind.isLiveContent()) scheduleLiveEndRecovery(this@apply)
+                    else if(playbackState==Player.STATE_ENDED && contentKind in setOf("movie","episode","vod","series") && !hasCompletedVod()) scheduleUnexpectedVodEnd(this@apply)
                 }
 
                 override fun onIsPlayingChanged(isPlaying:Boolean) {
@@ -331,6 +332,43 @@ class BlofyPlaybackSession(
                 }
             }
         },plan.delayMs)
+    }
+
+    fun hasCompletedVod():Boolean {
+        if(contentKind.isLiveContent() || player.playbackState!=Player.STATE_ENDED)return false
+        val duration=player.duration
+        val position=player.currentPosition
+        // Some sources finish before any media is decoded. Do not treat this
+        // as successful completion or immediately advance to the next episode.
+        val hasVideo=player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+        if(!currentAttemptRenderedFrame && (hasVideo || position<=0L))return false
+        return duration==C.TIME_UNSET || duration<=0L ||
+            duration-position<=maxOf(3_000L,(duration/100).coerceAtMost(15_000L))
+    }
+
+    private fun scheduleUnexpectedVodEnd(p:ExoPlayer) {
+        val generation=liveRecoveryGeneration
+        val item=p.currentMediaItem ?: return
+        retryHandler.post {
+            if(closing || generation!=liveRecoveryGeneration || p.currentMediaItem!=item ||
+                p.playbackState!=Player.STATE_ENDED || !p.playWhenReady || hasCompletedVod())return@post
+            if(vodStartupRecoveries<2) {
+                vodStartupRecoveries++
+                val alternate=fallbackState.nextConfiguredUrl()
+                if(alternate!=null) {
+                    fallbackState.markConfiguredUrlAttempted(alternate)
+                    playInternalFallback(alternate)
+                } else retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
+            } else {
+                metric?.let {
+                    val updated=PlaybackDiagnostics.error(it,"VOD_EARLY_EOF","phase=playback;reason=premature_end")
+                    metric=updated
+                    PlaybackDiagnosticsUploader.enqueue(appContext,updated)
+                }
+                p.pause()
+                item.localConfiguration?.uri?.toString()?.let { onTerminalError?.invoke(it) }
+            }
+        }
     }
 
     private fun armVodStartupWatchdog() {
