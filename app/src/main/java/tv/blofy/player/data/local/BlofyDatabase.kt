@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-internal const val BLOFY_DATABASE_VERSION = 15
+internal const val BLOFY_DATABASE_VERSION = 16
 
 @Database(
     entities = [
@@ -265,6 +265,12 @@ abstract class BlofyDatabase : RoomDatabase() {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     // Add nullable provenance; never guess a source for existing scores.
                     db.execSQL("ALTER TABLE `streams` ADD COLUMN `ratingOrigin` TEXT")
+                }
+            },
+            object : Migration(15, 16) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `catalogTmdbId` INTEGER")
+                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `catalogImdbId` TEXT")
                 }
             }
         )
