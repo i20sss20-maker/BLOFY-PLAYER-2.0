@@ -350,7 +350,7 @@ internal object UniversalMetadataClient {
             awaitPosterNetworkSlot()
             if(visibleOnly && (!stillVisible() || tv.blofy.player.data.CatalogPlaybackGate.isPlaying))return cachedPosterRatings(stream.key)
             synchronized(artworkRetryAt) { artworkRetryAt[stream.key]=android.os.SystemClock.elapsedRealtime()+60_000L }
-            val found=fetch(stream,detail)?.let(::posterSummary)
+            val found=fetch(stream,detail,refreshIncomplete=true)?.let(::posterSummary)
             return cachedPosterRatings(stream.key)?:found
         } finally { posterMutex.unlock() }
     }
@@ -435,13 +435,14 @@ internal object UniversalMetadataClient {
             ?.takeIf { it.expires>android.os.SystemClock.elapsedRealtime() }?.metadata
     }
 
-    suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
+    suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null,refreshIncomplete:Boolean=false): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
         val identity = lookupIdentity(stream,detail) ?: return@withContext null
         val title = identity.title
         val year = identity.year
         val key = matchKey(stream.kind,identity)
-        synchronized(matchedCache) { matchedCache[key] }?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let {
+        synchronized(matchedCache) { matchedCache[key] }?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() &&
+            (!refreshIncomplete || (it.metadata.imdbRating!=null && it.metadata.tmdbRating!=null && !it.metadata.posterUrl.isNullOrBlank())) }?.let {
             rememberPosterRatings(stream.key,posterSummary(it.metadata),it.expires-android.os.SystemClock.elapsedRealtime())
             return@withContext it.metadata
         }

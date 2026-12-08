@@ -89,9 +89,9 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             }
             initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
             layout.loadHeroArtwork(null,listOf(stream.backdrop,stream.icon),listOf(stream.icon,stream.backdrop))
-            val metadata = withContext(Dispatchers.IO) {
-                XtreamMetadataFallback.series(provider, stream)
-            }
+            // First paint uses the local catalog and already verified in-memory details.
+            // Disk and provider enrichment run after the controls are available.
+            val metadata = tv.blofy.player.data.metadata.UniversalMetadataClient.cachedDetails(stream)
 
             layout.info.removeView(initialLoading)
             var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null

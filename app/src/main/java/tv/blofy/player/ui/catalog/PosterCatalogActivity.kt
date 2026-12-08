@@ -427,7 +427,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun loadNextPage(reset: Boolean = false) {
-        if (providerId.isBlank() || loadingPage || (!reset && !hasMore)) return
+        if (providerId.isBlank() || loadingPage || (!reset && (!hasMore || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode))) return
         val requestGeneration = generation
         val requestCategoryId = selectedCategoryId
         val cursor = if (reset) 0L else lastRowId
@@ -435,9 +435,9 @@ class PosterCatalogActivity : AppCompatActivity() {
         val requestedSort = sortMode
         loadingPage = true
         pageJob = lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
             try {
             val result = withContext(Dispatchers.IO) {
+                val dao = BlofyDatabase.get(applicationContext).dao()
                 val page = when {
                     requestedSort != CatalogSortPolicy.Mode.SOURCE ->
                         dao.catalogSortedPage(CatalogSortPolicy.query(

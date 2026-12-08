@@ -80,11 +80,18 @@ internal class ProviderDetailsBinding(
                         }
                     }
                 } else null
+                val disk = withContext(Dispatchers.IO) {
+                    tv.blofy.player.data.metadata.ProviderMetadataCache.read(activity.applicationContext,stream.key)
+                }
+                if (disk!=null) {
+                    cachedMetadata=disk
+                    render(extra?.let { UniversalMetadataClient.overlay(disk,it) } ?: disk)
+                }
                 val local = if(force) null else withContext(Dispatchers.IO) {
                     ProviderDetailsRepository.freshLocal(activity.applicationContext,stream)
                 }
                 val connected = if(local==null && provider.providerType.equals("xtream",true)) DetailsConnection.resolve(activity,provider.id) else null
-                val result = local ?: if (connected == null) ProviderDetailsRepository.Result(cachedAtStart,failed=provider.providerType.equals("xtream",true))
+                val result = local ?: if (connected == null) ProviderDetailsRepository.Result(cachedMetadata,failed=provider.providerType.equals("xtream",true))
                 else withContext(Dispatchers.IO) {
                     val current = tv.blofy.player.data.local.BlofyDatabase.get(activity.applicationContext).dao().stream(stream.key)
                     if(current == null || current.providerId != connected.id) ProviderDetailsRepository.Result(cachedAtStart,failed=true)

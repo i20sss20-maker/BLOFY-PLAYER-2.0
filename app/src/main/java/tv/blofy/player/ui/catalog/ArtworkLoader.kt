@@ -114,8 +114,10 @@ object ArtworkLoader {
                              onReady:(()->Unit)?=null,onExhausted:(()->Unit)?=null) {
         val verified=tv.blofy.player.data.remote.ExternalArtworkPolicy.safeUrl(official)
         // Never replace an already visible hero with a skeleton during enrichment.
-        val candidates=(listOfNotNull(verified)+fallback).distinct()
-        loadInternal(view,candidates,onExhausted,onReady,false,landscape=true,preserveCurrent=true)
+        if(verified==null) loadInternal(view,fallback,onExhausted,onReady,false,landscape=true,preserveCurrent=true)
+        else loadInternal(view,listOf(verified),{
+            loadInternal(view,fallback.filterNot { it==verified },onExhausted,onReady,false,landscape=true,preserveCurrent=true)
+        },onReady,false,landscape=true,preserveCurrent=true)
     }
 
     private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean,
