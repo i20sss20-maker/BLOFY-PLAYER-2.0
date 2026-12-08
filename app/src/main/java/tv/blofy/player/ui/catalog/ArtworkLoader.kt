@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 object ArtworkLoader {
     private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
     private const val MAX_DIRECT_CACHE_BYTES = 384 * 1024
-    private const val MAX_DISK_BYTES = 260L * 1024L * 1024L
+    private const val MAX_DISK_BYTES = 512L * 1024L * 1024L
     private const val NEGATIVE_CACHE_MS = 5 * 60_000L
     private const val MAX_FAILED_URLS = 2_048
 
@@ -108,9 +108,18 @@ object ArtworkLoader {
     fun loadLogo(view:ImageView,url:String?,onReady:()->Unit,onExhausted:()->Unit) =
         loadInternal(view,listOf(url),onExhausted,onReady,false)
 
-    private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean) {
+    fun loadVerifiedBackdrop(view:ImageView,official:String?,fallback:List<String?>) {
+        val verified=tv.blofy.player.data.remote.ExternalArtworkPolicy.safeUrl(official)
+        if(verified==null) loadInternal(view,fallback,null,null,true,landscape=true)
+        else loadInternal(view,listOf(verified),{
+            loadInternal(view,fallback,null,null,true,landscape=true,preserveCurrent=true)
+        },null,true,landscape=true,preserveCurrent=true)
+    }
+
+    private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean,
+        landscape:Boolean=false,preserveCurrent:Boolean=false) {
         val urls = candidates.mapNotNull(::normalizeUrl).distinct()
-        val target = target(view.context)
+        val target = if(landscape) Target(1280,720,1280) else target(view.context)
         val requestKey = urls.joinToString("|") + "@${target.diskBucket}"
         if(view.tag==requestKey) {
             if(displayed[view]==requestKey) { onReady?.invoke();return }
@@ -122,7 +131,7 @@ object ArtworkLoader {
         view.tag = requestKey
         view.alpha = 1f
         displayed.remove(view)
-        if(!keepPrevious) view.setImageDrawable(if(placeholder) skeleton() else null)
+        if(!keepPrevious && !(preserveCurrent && view.drawable!=null)) view.setImageDrawable(if(placeholder) skeleton() else null)
         if (urls.isEmpty()) { onExhausted?.invoke(); return }
 
         urls.firstNotNullOfOrNull { url -> cache.get(cacheKey(url, target))?.takeIf { bmp -> !bmp.isRecycled } }?.let {
@@ -139,7 +148,7 @@ object ArtworkLoader {
             for (url in urls) {
                 if (Thread.currentThread().isInterrupted) return@FutureTask
                 bitmap = cache.get(cacheKey(url, target))?.takeUnless { it.isRecycled }
-                    ?: readPinned(app, url, target) ?: readDisk(app.cacheDir, url, target)
+                    ?: readDisk(app.cacheDir, url, target) ?: readPinned(app, url, target)
                 if (bitmap != null) {
                     cache.put(cacheKey(url, target), bitmap)
                     retainLocally(app, url, target, bitmap)
@@ -204,6 +213,7 @@ object ArtworkLoader {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) { file.delete(); return@synchronized null }
+        if(target.diskBucket==1280 && bounds.outWidth<900)return@synchronized null
         BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.RGB_565
             inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, target.width, target.height)
@@ -256,7 +266,7 @@ object ArtworkLoader {
 
     private fun retainLocally(context: android.content.Context, url: String, target: Target, bitmap: Bitmap) {
         // Promote older disposable-cache hits without making the visible image wait for a write.
-        if (isPersisted(context, url)) return
+        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || isPersisted(context, url)) return
         synchronized(pendingWrites) {
             // A fast scroll through legacy cache must not retain an unbounded bitmap queue.
             if (pendingWrites.size >= 24 || !pendingWrites.add(url)) return
@@ -269,7 +279,7 @@ object ArtworkLoader {
 
     private fun saveDownloaded(context: android.content.Context, url: String, target: Target, bitmap: Bitmap, encoded: ByteArray? = null) {
         // No space or write permission must not turn a successfully decoded image into a failure.
-        if (runCatching { writePinned(context, url, target, bitmap, encoded) }.isFailure) {
+        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || target.diskBucket==1280 || runCatching { writePinned(context, url, target, bitmap, encoded) }.isFailure) {
             writeDisk(context.cacheDir, url, target, bitmap, encoded)
         }
     }
@@ -427,8 +437,8 @@ object ArtworkLoader {
         if (isNegative(key) || download.future.isCancelled) return null
         var encoded: ByteArray? = null
         val bitmap = cache.get(key)?.takeUnless { it.isRecycled }
-            ?: readPinned(context, url, target)
             ?: readDisk(context.cacheDir, url, target)
+            ?: readPinned(context, url, target)
             ?: runCatching {
                 val preferred = tv.blofy.player.data.remote.ExternalArtworkPolicy.preferredDownloadUrl(url,target.width)
                 val first = runCatching { execute(download,preferred) }.getOrNull()
@@ -516,13 +526,14 @@ object ArtworkLoader {
         // Reuse existing artwork after an image-quality change or an upgrade from the old cache.
         val dir = File(cacheDir, "blofy_posters")
         val candidates = listOf(diskFile(cacheDir, url, target)) +
-            listOf(640, 420, 280).filter { it != target.diskBucket }
+            (if(target.diskBucket==1280) emptyList() else listOf(640, 420, 280,1280)).filter { it != target.diskBucket }
                 .map { File(dir, hash("$url@$it") + ".jpg") } + File(dir, hash(url) + ".jpg")
         for (file in candidates) {
             if (!file.isFile || file.length() <= 0L) continue
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) { file.delete(); continue }
+            if(target.diskBucket==1280 && bounds.outWidth<900)continue
             val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.RGB_565
                 inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, target.width, target.height)
@@ -542,15 +553,16 @@ object ArtworkLoader {
         synchronized(fileLock(url)) {
             if (!file.isFile || file.length() <= 0L) runCatching { writeAtomic(file, target, bitmap, encoded) }
         }
-        if (trimCounter.incrementAndGet() % 32 == 0) trimDisk(dir)
+        if (trimCounter.incrementAndGet() % 64 == 0) trimDisk(dir)
     }
 
     private fun trimDisk(dir: File) {
         val files = dir.listFiles()?.filter { it.isFile } ?: return
         var total = files.sumOf { it.length() }
-        if (total <= MAX_DISK_BYTES) return
+        val budget=minOf(MAX_DISK_BYTES,(dir.usableSpace/8).coerceAtLeast(96L*1024L*1024L))
+        if (total <= budget) return
         files.sortedBy { it.lastModified() }.forEach { file ->
-            if (total <= MAX_DISK_BYTES) return
+            if (total <= budget) return
             total -= file.length()
             file.delete()
         }
@@ -586,7 +598,8 @@ object ArtworkLoader {
         while (w / (s * 2) >= tw && h / (s * 2) >= th) s *= 2
         // Limit decompressed pixels, including very wide/tall image responses.
         // Encoded byte limits alone cannot prevent excessive bitmap allocations.
-        while ((w / s).toLong() * (h / s).toLong() > 4_000_000L && s < (1 shl 29)) s *= 2
+        val pixelBudget=(tw.toLong()*th*3).coerceIn(250_000L,3_000_000L)
+        while ((w / s).toLong() * (h / s).toLong() > pixelBudget && s < (1 shl 29)) s *= 2
         return s
     }
 
