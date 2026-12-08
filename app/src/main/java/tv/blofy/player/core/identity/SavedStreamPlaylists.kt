@@ -1,0 +1,107 @@
+package tv.blofy.player.core.identity
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import tv.blofy.player.data.CatalogSyncState
+import tv.blofy.player.data.local.BlofyDatabase
+import tv.blofy.player.ui.login.StartupEntryState
+
+/** Each saved selection owns its own existing catalog. The legacy paid catalog has
+ * a single fixed identity, so never let a second paid account overwrite it. */
+internal object SavedStreamPlaylists {
+    enum class Kind { PAID, EXTERNAL, M3U }
+    data class Entry(val id:String,val kind:Kind,val name:String,val active:Boolean)
+    private val gate=Mutex()
+    fun hasParkedPaid(context:Context)=StreamCodeSession.parkedToken(context)!=null
+    fun hasSaved(context:Context)=hasParkedPaid(context) ||
+        ExternalStreamConnectStore.parkedIds(context).isNotEmpty() || LocalM3uSession.savedIds(context).isNotEmpty()
+    suspend fun list(context:Context):List<Entry> = withContext(Dispatchers.IO) {
+        val dao=BlofyDatabase.get(context).dao()
+        val active=dao.activeProviderId()
+        val result=ArrayList<Entry>()
+        val paid=StreamCodeSession.isClaimed(context)
+        if(paid || hasParkedPaid(context)) {
+            if(dao.provider(StreamCodeSession.providerId)!=null)
+                result.add(Entry(StreamCodeSession.providerId,Kind.PAID,"BLOFY STREAM",paid && active==StreamCodeSession.providerId))
+        }
+        val ext=ExternalStreamConnectStore.loadStaged(context)
+        val externalIds=(ExternalStreamConnectStore.parkedIds(context)+listOfNotNull(ext?.providerId)).distinct()
+        externalIds.forEachIndexed { i,id ->
+            val profile=if(ext?.providerId==id) ext else ExternalStreamConnectStore.parked(context,id)
+            if(profile!=null && dao.provider(id)!=null)
+                result.add(Entry(id,Kind.EXTERNAL,"Xtream ${i+1}",id==active && ext?.providerId==id && !paid))
+        }
+        val m3u=LocalM3uSession.hint(context)
+        (LocalM3uSession.savedIds(context)+listOfNotNull(m3u)).forEachIndexed { i,id ->
+            val row=dao.provider(id)
+            if(LocalM3uSession.matches(row))
+                result.add(Entry(id,Kind.M3U,row?.name?.take(80)?.ifBlank { "M3U ${i+1}" } ?: "M3U ${i+1}",id==active && id==m3u))
+        }
+        result
+    }
+    private suspend fun parkCurrent(context:Context) {
+        val dao=BlofyDatabase.get(context).dao()
+        when {
+            StreamCodeSession.isClaimed(context)->{
+                check(StreamCodeSession.token(context)!=null)
+                StreamCodeSession.park(context)
+                dao.deactivateProvider(StreamCodeSession.providerId)
+            }
+            NativeExternalCatalogSession.hasStaged(context)->NativeExternalCatalogSession.park(context)
+            LocalM3uSession.hint(context)!=null->LocalM3uSession.park(context)
+        }
+        dao.disableAllProviders()
+        StartupEntryState.clear(context)
+    }
+    suspend fun beginAdd(context:Context)=gate.withLock {
+        withContext(Dispatchers.IO+NonCancellable) { parkCurrent(context) }
+    }
+    suspend fun select(context:Context,entry:Entry):Boolean=gate.withLock {
+        withContext(Dispatchers.IO) {
+            val dao=BlofyDatabase.get(context).dao()
+            val current=list(context).firstOrNull { it.id==entry.id && it.kind==entry.kind } ?: return@withContext false
+            if(current.active)return@withContext true
+            if(!CatalogSyncState.isReady(context,current.id) || !dao.hasCatalog(current.id))return@withContext false
+            // Verify the target before parking a working subscription. A timeout
+            // is not permission to switch to an unverified paid/external account.
+            val allowed=when(current.kind) {
+                Kind.PAID -> StreamCodeSession.parkedToken(context)?.let { StreamCodeClient.verifySession(it) }==true
+                Kind.EXTERNAL -> ExternalStreamConnectStore.parked(context,current.id)?.let {
+                    ExternalStreamConnectVerifier.verify(it.credentials).status==ExternalStreamConnectVerifier.Status.ACTIVE
+                }==true
+                Kind.M3U -> LocalM3uSession.matches(dao.provider(current.id)) && current.id in LocalM3uSession.savedIds(context)
+            }
+            if(!allowed)return@withContext false
+            withContext(NonCancellable) {
+                parkCurrent(context)
+                try {
+                    when(current.kind) {
+                        Kind.PAID -> {
+                            StreamCodeSession.restoreParked(context)
+                            dao.activateExistingProvider(current.id)
+                        }
+                        Kind.EXTERNAL -> {
+                            ExternalStreamConnectStore.restoreParked(context,current.id)
+                            dao.activateExistingProvider(current.id)
+                        }
+                        Kind.M3U -> LocalM3uSession.restoreParked(context,current.id)
+                    }
+                    check(dao.activeProviderId()==current.id)
+                    true
+                } catch(error:Exception) {
+                    // Fail closed: archived sessions are still recoverable through
+                    // the login's saved-playlists picker; never leave a mismatched
+                    // credential and active provider combination.
+                    runCatching { parkCurrent(context) }
+                    dao.disableAllProviders()
+                    StartupEntryState.clear(context)
+                    throw error
+                }
+            }
+        }
+    }
+}
