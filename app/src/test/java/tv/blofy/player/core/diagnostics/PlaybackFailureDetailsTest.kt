@@ -68,6 +68,17 @@ class PlaybackFailureDetailsTest {
         assertFalse(PlaybackFailureDetails.isUltraHdFormat(null))
     }
 
+    @Test fun eightKAndFourKLabelsUseActualDimensions() {
+        assertEquals("8K", PlaybackFailureDetails.resolutionLabel(7680,4320))
+        assertEquals("8K", PlaybackFailureDetails.resolutionLabel(7680,3200))
+        assertEquals("4K", PlaybackFailureDetails.resolutionLabel(3840,2160))
+        assertEquals("4K", PlaybackFailureDetails.resolutionLabel(3840,1600))
+        assertEquals("1080p", PlaybackFailureDetails.resolutionLabel(1920,1080))
+        assertEquals("VIDEO", PlaybackFailureDetails.resolutionLabel(-1,-1))
+        assertTrue(PlaybackFailureDetails.isUltraHdFormat(Format.Builder().setWidth(7680).setHeight(4320).build()))
+        assertFalse(PlaybackFailureDetails.is8kDecoderFailure(IOException("network"),Format.Builder().setWidth(7680).setHeight(4320).build()))
+    }
+
     @Test fun previewIsReportedAsLiveInsteadOfUnknown() {
         assertEquals("live", DiagnosticsSanitizer.sanitizeContentKind("live_preview"))
     }
