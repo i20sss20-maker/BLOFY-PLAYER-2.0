@@ -60,6 +60,10 @@ internal class OfficialTrailerPreview(
     private var officialFailed=false
     private var nativeAttempted=false
     private val nativePreview=fallbackRoute?.let { AuthorizedContentPreview(activity,box,still,handler,it) {} }
+    private val heading=TextView(activity).apply {
+        text=if(ar) "المعاينة السينمائية" else "Cinema preview"
+        textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
+    }
     private val opt=Button(activity).apply {
         ContentScreenStyle.styleAction(this,false)
         setOnClickListener { toggle() }
@@ -75,11 +79,14 @@ internal class OfficialTrailerPreview(
             if(visible && enabled() && web==null && nativePreview?.active!=true && !nativeAttempted) {
                 val video=key
                 if(video!=null && playedVideo!=video && !officialFailed) {
-                    playedVideo=video; startPlayer(video)
+                    playedVideo=video
+                    heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
+                    startPlayer(video)
                 } else if(nativePreview!=null && (video==null || officialFailed) &&
                     firstRenderedAt>0 && android.os.SystemClock.elapsedRealtime()-firstRenderedAt>=4500L &&
                     !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
                     nativeAttempted=true
+                    heading.text=if(ar) "معاينة من المحتوى • اشتراكك" else "Content preview · your subscription"
                     nativePreview.start(if(lowRam) 8 else 15)
                 }
             }
@@ -91,10 +98,7 @@ internal class OfficialTrailerPreview(
         host.visibility=View.GONE
         val width=activity.resources.configuration.screenWidthDp
         val height=if(inlineHero) ((width*.45f-36)*9/16).toInt().coerceIn(200,240) else if(width>=600) 240 else 210
-        host.addView(TextView(activity).apply {
-            text=if(ar) "المعاينة السينمائية" else "Cinema preview"
-            textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
-        },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
+        host.addView(heading,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
         box.setBackgroundColor(Color.BLACK)
         box.addView(still,FrameLayout.LayoutParams(-1,-1))
         host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
@@ -118,8 +122,8 @@ internal class OfficialTrailerPreview(
         }
         AlertDialog.Builder(activity)
             .setTitle(if(ar) "المعاينة التلقائية" else "Automatic preview")
-            .setMessage(if(ar) "تشغيل الإعلان الرسمي بالصوت عند دخوله في الشاشة. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
-            else "Play a short official preview with sound when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
+            .setMessage(if(ar) "تشغيل المعاينة بالصوت عند ظهور التفاصيل. قد تُستخدم لقطة قصيرة من اشتراكك عند غياب الإعلان. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
+            else "Play a short preview with sound when visible. If no official trailer is available, a short excerpt from your subscription may play. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
             .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
                 prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;officialFailed=false;nativeAttempted=false;updateLabel()
             }.setNegativeButton(android.R.string.cancel,null).show()
