@@ -57,4 +57,15 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.build("EN - John Wick: Chapter 4 (2023) [HD]","2019",null,null))
         assertEquals("AR Story",UniversalMetadataIdentity.build("AR Story (2023)",null,null,null)?.title)
     }
+    @Test fun idHintsAreBoundToKindAndRejectConflictingEvidence() {
+        assertEquals(123,CatalogMetadataIds.tmdb(123.0,"123"))
+        assertNull(CatalogMetadataIds.tmdb(123,124))
+        assertNull(CatalogMetadataIds.tmdb(123.5))
+        assertEquals("tt1234567",CatalogMetadataIds.imdb("tt1234567"))
+        assertNull(CatalogMetadataIds.imdb("1234567"))
+        val missingYear=UniversalMetadataIdentity.forCatalog("movie","[AR] Cinema Test",null,null,null,123,null)
+        assertEquals(UniversalMetadataIdentity.Lookup("Cinema Test",null,123,null),missingYear)
+        assertNull(UniversalMetadataIdentity.forCatalog("movie","Cinema Test (2018)","2019",null,null,123,null))
+        assertNull(UniversalMetadataIdentity.forCatalog("live","Cinema Test",null,null,null,123,null))
+    }
 }
