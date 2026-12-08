@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 internal object BlofyActivationDns : Dns {
     private const val PRIMARY = "api.blofyplayer.com"
-    private const val RAILWAY = "blofy-activation-portal-production.up.railway.app"
+    private const val ACCOUNT = "blofyplayer.com"
     private val ipv4Pattern = Regex("(?:\\d{1,3}\\.){3}\\d{1,3}")
 
     private val dohClient by lazy {
@@ -56,7 +56,7 @@ internal object BlofyActivationDns : Dns {
         try {
             return system(hostname).takeIf { it.isNotEmpty() } ?: throw UnknownHostException(hostname)
         } catch (error: UnknownHostException) {
-            if (hostname != PRIMARY && hostname != RAILWAY) throw error
+            if (hostname != PRIMARY && hostname != ACCOUNT) throw error
             runCatching { Log.w("BlofyNetwork", "System DNS unavailable for activation origin; trying secure DNS") }
         }
         return try {
