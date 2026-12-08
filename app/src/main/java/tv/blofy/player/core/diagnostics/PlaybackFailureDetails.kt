@@ -55,6 +55,22 @@ object PlaybackFailureDetails {
         return fields.joinToString(";").take(512)
     }
 
+    fun resolutionLabel(width: Int, height: Int): String = when {
+        height >= 4320 || width >= 7680 -> "8K"
+        height >= 2160 || width >= 3840 -> "4K"
+        height >= 1440 -> "1440p"
+        height >= 1080 -> "1080p"
+        height >= 720 -> "720p"
+        height > 0 -> "${height}p"
+        else -> "VIDEO"
+    }
+
+    fun is8kDecoderFailure(error: Throwable, videoFormat: Format? = null): Boolean {
+        val format = (error as? ExoPlaybackException)?.rendererFormat ?: videoFormat
+        return format != null && resolutionLabel(format.width, format.height) == "8K" &&
+            isUltraHdDecoderFailure(error, videoFormat)
+    }
+
     fun isUltraHdFormat(format: Format?): Boolean {
         if (format == null) return false
         val codec = format.codecs.orEmpty().lowercase()
