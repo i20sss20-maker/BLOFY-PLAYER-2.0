@@ -401,7 +401,7 @@ class HomeActivity : AppCompatActivity() {
                 if (BuildConfig.CODE_ONLY_LOGIN) StreamCatalogDeltaWorker.enqueueIfDue(applicationContext, activeId)
                 else CatalogRefreshWorker.enqueueIfStale(applicationContext, activeId)
                 RecentEpisodesRefreshWorker.enqueueIfDue(applicationContext, activeId)
-                if (displayedHomeData != null && displayedHomeData?.providerId != activeId) {
+                if (displayedHomeData?.providerId != activeId) {
                     lastHomeInputAtMs = SystemClock.elapsedRealtime()
                     loadHomeExperience()
                 }
@@ -443,7 +443,11 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun refreshQuietHomeIfChanged() {
-        val shown = displayedHomeData ?: return
+        val shown = displayedHomeData
+        if (shown == null) {
+            if (homeResumed && homeFeed != null && homeLoadJob?.isActive != true) loadHomeExperience()
+            return
+        }
         val epoch = CatalogSyncState.lastSyncedAt(applicationContext, shown.providerId)
         if (homeResumed && homeLoadJob?.isActive!=true && epoch > displayedCatalogEpoch && epoch > requestedCatalogEpoch) {
             requestedCatalogEpoch = epoch
@@ -491,7 +495,7 @@ class HomeActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed || homeLoadJob?.isActive == true) return
         homeLoadJob = lifecycleScope.launch {
             val data = try {
-                withContext(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(12_000L) { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 // Home uses identity/name only; displaying local rows must not wait for Keystore.
                 val activeId = dao.activeProviderId() ?: return@withContext null
@@ -580,7 +584,7 @@ class HomeActivity : AppCompatActivity() {
                     sourceSeries = sourceSeries,
                     artwork = homeArtwork
                 )
-                }
+                } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -590,6 +594,7 @@ class HomeActivity : AppCompatActivity() {
 
             if (data == null) {
                 requestedCatalogEpoch=displayedCatalogEpoch
+                android.util.Log.w("BlofyStreamHome", "catalog_snapshot_empty_or_timeout")
                 // Never make a previously visible catalog vanish if a manual
                 // refresh temporarily monopolizes the DB. Keep existing views
                 // and their focus; on a cold launch show usable sidebar buttons.
