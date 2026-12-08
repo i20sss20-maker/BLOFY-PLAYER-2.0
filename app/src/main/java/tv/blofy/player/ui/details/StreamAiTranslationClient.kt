@@ -26,6 +26,8 @@ internal object StreamAiTranslationClient {
     }
     private val URL = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/translate"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val translationSlot=kotlinx.coroutines.sync.Semaphore(1)
+    @Volatile private var rateLimitedUntil=0L
     private val client = OkHttpClient.Builder()
         .dns(BlofyActivationDns)
         .callTimeout(26, TimeUnit.SECONDS)
@@ -44,6 +46,7 @@ internal object StreamAiTranslationClient {
         if (originalTitle.isBlank() && originalOverview.isBlank())
             return Outcome.Unavailable(Problem.INVALID)
         return withContext(Dispatchers.IO) {
+            if(android.os.SystemClock.elapsedRealtime()<rateLimitedUntil || !translationSlot.tryAcquire()) return@withContext Outcome.Unavailable(Problem.RATE_LIMIT)
             try {
                 val payload = JSONObject()
                     .put("title", originalTitle).put("overview", originalOverview)
@@ -56,6 +59,10 @@ internal object StreamAiTranslationClient {
                     .build()
                 client.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
+                        if(response.code==429) {
+                            val delay=(response.header("Retry-After")?.toLongOrNull() ?: 60L).coerceIn(5L,900L)*1000L
+                            rateLimitedUntil=android.os.SystemClock.elapsedRealtime()+delay
+                        }
                         return@withContext Outcome.Unavailable(when (response.code) {
                             401, 403 -> Problem.SESSION
                             429 -> Problem.RATE_LIMIT
@@ -79,7 +86,7 @@ internal object StreamAiTranslationClient {
                 // Keep the source text as-is; never confuse an error with a
                 // translation or store malformed text in the local cache.
                 Outcome.Unavailable(Problem.CONNECTION)
-            }
+            } finally { translationSlot.release() }
         }
     }
 }
