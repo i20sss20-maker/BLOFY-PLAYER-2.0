@@ -317,7 +317,7 @@ internal object UniversalMetadataClient {
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
-            if (!providerAvailable) {
+            if (MetadataConfigCachePolicy.shouldInvalidate(configConfirmed, providerAvailable)) {
                 synchronized(posterCache) { posterCache.clear() }
                 synchronized(matchedCache) { matchedCache.clear() }
             }
@@ -482,4 +482,10 @@ internal object UniversalMetadataClient {
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
             crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
             countries=if(extra.tmdbMatched) extra.countries else base?.countries.orEmpty(),originalLanguage=extra.originalLanguage ?: base?.originalLanguage,status=extra.status ?: base?.status,networks=base?.networks.orEmpty())
+}
+
+/** A failed config request is not an authoritative provider shutdown. Keep only
+ * already valid, unexpired cache entries; never extend a provider's licensed TTL. */
+internal object MetadataConfigCachePolicy {
+    fun shouldInvalidate(confirmed: Boolean, available: Boolean): Boolean = confirmed && !available
 }
