@@ -335,8 +335,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             actions.addView(presenter.button,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@SeriesDetailsActivity)
-            val heroPreview=layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable).also { detailsPreview=it }
+            layout.addLowerSection(previewHost,LinearLayout.LayoutParams(-1,-2))
+            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,manualOnly=true).also { detailsPreview=it }
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val episodeHost = LinearLayout(this@SeriesDetailsActivity)
                 layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
