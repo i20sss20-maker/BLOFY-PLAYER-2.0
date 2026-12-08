@@ -124,13 +124,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
             info.addView(logo, layout.logoParams())
             val titleView = TextView(this@MovieDetailsActivity).apply {
                 text = title
-                textSize = if (metadata?.logoUrl.isNullOrBlank()) 32f else 18f
+                textSize = 29f
                 typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
                 setTextColor(Color.WHITE)
                 gravity = contentGravity
                 maxLines = 2
                 includeFontPadding = false
-                alpha = if (metadata?.logoUrl.isNullOrBlank()) 1f else .9f
+                alpha = 1f
             }
             info.addView(titleView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
             val originalTitleView = TextView(this@MovieDetailsActivity).apply {
@@ -147,7 +147,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
             fun metadataStats(metadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?) = buildList {
                     add(getString(R.string.details_movie_type))
-                    addAll(ContentPresentation.of(stream).badges)
+                    addAll(ContentPresentation.of(stream).badges.filter { it in setOf("8K","4K","FHD","HD","SD","HDR","HDR10","DV") }.take(2))
                     (metadata?.releaseDate?.take(4) ?: stream.year)?.takeIf(String::isNotBlank)?.let(::add)
                     metadata?.runtimeMinutes?.takeIf { it > 0 }?.let { add(getString(R.string.details_minutes, it)) }
                         ?: stream.duration?.takeIf(String::isNotBlank)?.let(::add)
@@ -158,20 +158,18 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     val genres = metadata?.genres?.filter(String::isNotBlank).orEmpty().map {
                         tv.blofy.player.ui.catalog.MovieGenres.label(it, initialArabic)
                     }
-                    if (genres.isNotEmpty()) add(genres.take(3).joinToString(" / "))
+                    if (genres.isNotEmpty()) add(genres.take(2).joinToString(" / "))
                     else stream.genre?.takeIf(String::isNotBlank)?.let {
                         add(it.split(Regex("[,/|]")).joinToString(" / ") { part ->
                             tv.blofy.player.ui.catalog.MovieGenres.label(part.trim(), initialArabic)
                         })
                     }
                     metadata?.countries?.takeIf { it.isNotEmpty() && (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || metadata.tmdbMatched) }?.let { add(getString(R.string.details_country, it.take(2).joinToString(" / "))) }
-                    metadata?.originalLanguage?.takeIf(String::isNotBlank)?.let { add(it.uppercase()) }
-                    stream.extension?.takeIf(String::isNotBlank)?.let { add(it.uppercase()) }
                 }
             val statsView = DetailsMetadataChips.build(this@MovieDetailsActivity, metadataStats(metadata))
-            info.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            info.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             val ratingCards = SourceRatingCards.build(this@MovieDetailsActivity,metadata)
-            info.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(10) })
+            info.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
 
             info.addView(TextView(this@MovieDetailsActivity).apply {
                 text = getString(R.string.details_story)
@@ -186,21 +184,21 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 text = metadata?.overview?.takeIf(String::isNotBlank)
                     ?: stream.plot?.takeIf(String::isNotBlank)
                     ?: getString(R.string.details_movie_no_description)
-                textSize = 15f
+                textSize = 13.5f
                 typeface = BlofyTvDesign.preferredTypeface(this)
-                maxLines = 7
+                maxLines = 6
                 setTextColor(BlofyTvDesign.TextSecondary)
                 gravity = contentGravity
-                setLineSpacing(0f, 1.18f)
-                setPadding(0, dp(8), 0, dp(10))
+                setLineSpacing(0f, 1.10f)
+                setPadding(0, dp(3), 0, dp(5))
             }
-            info.addView(overviewView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            info.addView(overviewView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             val presenter = ArabicDetailsPresenter(
                 this@MovieDetailsActivity, stream, titleView, overviewView, originalTitleView
             )
             arabicPresenter = presenter
             info.addView(presenter.button, LinearLayout.LayoutParams(-2, dp(42)).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(6)
             })
 
             val crewView = TextView(this@MovieDetailsActivity).apply {
@@ -272,7 +270,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     }
                 }, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply {marginEnd=dp(9)})
                 info.addView(libraryActions, LinearLayout.LayoutParams(-1, -2).apply {
-                    bottomMargin = dp(10)
+                    bottomMargin = dp(6)
                 })
             }
 
@@ -322,15 +320,19 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
                     val logoUrl = updated?.logoUrl
-                    logo.visibility = if (logoUrl.isNullOrBlank()) View.GONE else View.VISIBLE
-                    titleView.textSize = if (logoUrl.isNullOrBlank()) 32f else 18f
-                    titleView.alpha = 1f
-                    if (!logoUrl.isNullOrBlank()) {
-                        ArtworkLoader.load(logo,listOf(logoUrl)) {
-                            logo.visibility = View.GONE
-                            titleView.textSize = 32f
-                        }
-                    } else ArtworkLoader.cancel(logo)
+                    if(logoUrl.isNullOrBlank()) {
+                        ArtworkLoader.cancel(logo)
+                        logo.visibility=View.GONE
+                        titleView.textSize=29f
+                    } else {
+                        ArtworkLoader.loadLogo(logo,logoUrl,onReady={
+                            logo.visibility=View.VISIBLE
+                            titleView.textSize=17f
+                        },onExhausted={
+                            logo.visibility=View.GONE
+                            titleView.textSize=29f
+                        })
+                    }
                 }.start(metadata)
 
             if (layout.isTv) play.requestFocus()
