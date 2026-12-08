@@ -274,6 +274,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 })
             }
 
+            var officialTrailerUrl: String? = null
+            val officialTrailer = actionButton(if(initialArabic) "الإعلان الرسمي" else "Official trailer") {
+                officialTrailerUrl?.let(::openExternal)
+            }.apply { visibility = View.GONE }
+            info.addView(officialTrailer, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply {
+                bottomMargin = dp(8)
+            })
             val castContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
@@ -295,6 +302,9 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     SourceRatingCards.update(ratingCards,updated)
+                    officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
+                        ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
+                    officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
