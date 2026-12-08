@@ -49,6 +49,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
     private var renderedCollectionId: Int? = null
     private var lastSimilarKeys: List<String> = emptyList()
     private var lastSimilarGenres: List<String>? = null
+    private var lastRecommendedIds: List<Int> = emptyList()
 
     override fun onContentReady(savedInstanceState: Bundle?) {
         val providerId = intent.getStringExtra(EXTRA_PROVIDER_ID).orEmpty()
@@ -318,13 +319,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
             showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer)
             ProviderDetailsBinding(this@MovieDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
-                    showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer)
+                    showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer,updated?.recommendedTmdbIds.orEmpty())
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
-                    officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
+                    officialTrailerUrl = updated?.takeIf { it.trailerSource in setOf("TMDB","IMDb") }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.contentDescription = if (officialTrailerUrl != null) {
-                        if (initialArabic) "الإعلان الرسمي" else "Official trailer"
+                        if (initialArabic) "الإعلان الرسمي • ${updated?.trailerSource}" else "Official trailer · ${updated?.trailerSource}"
                     } else if (initialArabic) "البحث عن الإعلان في YouTube" else "Search for trailer on YouTube"
                     officialTrailer.visibility = View.VISIBLE
                     trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
@@ -411,18 +412,27 @@ class MovieDetailsActivity : ContentAccessActivity() {
         providerId: String,
         film: StreamEntity,
         detailGenres: List<String>,
-        container: LinearLayout
+        container: LinearLayout,
+        recommendedIds: List<Int> = emptyList()
     ) {
-        if (lastSimilarGenres == detailGenres && (similarMoviesJob?.isActive == true || lastSimilarKeys.isNotEmpty())) return
+        if (lastSimilarGenres == detailGenres && lastRecommendedIds == recommendedIds && (similarMoviesJob?.isActive == true || lastSimilarKeys.isNotEmpty())) return
         lastSimilarGenres = detailGenres.toList()
+        lastRecommendedIds = recommendedIds.toList()
         similarMoviesJob?.cancel()
         similarMoviesJob = lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
+                    val verifiedIds = recommendedIds.filter { it > 0 }.distinct().take(40)
+                    val verifiedRows = if (verifiedIds.isEmpty()) emptyList() else
+                        dao.catalogByTmdbIds(providerId,"movie",verifiedIds,80)
+                            .filter { it.key != film.key && it.catalogTmdbId != film.catalogTmdbId }
+                            .sortedBy { verifiedIds.indexOf(it.catalogTmdbId ?: 0) }
+                            .distinctBy { it.catalogTmdbId }.take(10)
+                    if (verifiedRows.size >= 10) return@withContext verifiedRows
                     val categoryNames = dao.categories(providerId, "movie").first()
                         .associate { it.remoteId to it.name }
                     val genres = SimilarMoviePolicy.genreKeys(film, detailGenres, categoryNames[film.categoryId])
-                    if (genres.isEmpty()) return@withContext emptyList<StreamEntity>()
+                    if (genres.isEmpty()) return@withContext verifiedRows
                     val explicitGenreMatches = genres.take(2).flatMap { key ->
                         dao.catalogPageForMovieGenre(
                             MovieGenres.catalogQuery(providerId, null, key, limit = 64)
@@ -440,9 +450,9 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     val related = (explicitGenreMatches + categoryPage + fallbackPage).distinctBy { it.key }
                     val detailCache = ProviderMetadataCache.readGenresForPage(
                         applicationContext, related.map { it.key })
-                    SimilarMoviePolicy.rank(
+                    (verifiedRows + SimilarMoviePolicy.rank(
                         film, detailGenres, related, categoryNames, 10, cachedGenres = detailCache
-                    )
+                    )).distinctBy { it.key }.take(10)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
