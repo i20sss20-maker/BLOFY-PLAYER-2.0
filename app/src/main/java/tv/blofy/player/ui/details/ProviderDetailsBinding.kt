@@ -63,6 +63,7 @@ internal class ProviderDetailsBinding(
                 val cachedAtStart = cachedMetadata
                 val initialIdentity = UniversalMetadataClient.lookupIdentity(stream,cachedAtStart)
                 var extra: ProviderMetadata.Metadata? = null
+                val scores=if(BuildConfig.CODE_ONLY_LOGIN) async { UniversalMetadataClient.posterRatings(stream) } else null
                 val central = if (BuildConfig.CODE_ONLY_LOGIN && initialIdentity != null) async {
                     UniversalMetadataClient.fetch(stream,cachedAtStart).also { found ->
                         if (found != null) {
@@ -85,6 +86,10 @@ internal class ProviderDetailsBinding(
                 val knownExtra = extra
                 render(if (knownExtra != null) UniversalMetadataClient.overlay(cachedMetadata,knownExtra) else cachedMetadata)
                 central?.await()
+                if(scores?.await()!=null && !activity.isFinishing && !activity.isDestroyed) {
+                    // The rating cache is independent of the full metadata payload.
+                    onMetadata(extra?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata)
+                }
                 val currentIdentity = UniversalMetadataClient.lookupIdentity(stream,cachedMetadata)
                 // A newly recovered year may make a previously impossible match possible.
                 // Do not repeat an identical failed lookup immediately.
