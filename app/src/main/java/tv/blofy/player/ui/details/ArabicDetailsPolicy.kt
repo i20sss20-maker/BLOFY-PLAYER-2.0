@@ -21,12 +21,22 @@ internal object ArabicDetailsPolicy {
         return providerTitle?.takeIf(String::isNotBlank) ?: streamTitle
     }
 
+    private fun localizedParagraphs(value:String?,arabic:Boolean):String? {
+        val raw=value?.takeIf { it.isNotBlank() } ?: return null
+        val lines=raw.lines().map(String::trim).filter(String::isNotBlank)
+        val ar=lines.filter { hasArabic(it) }
+        val en=lines.filter { !hasArabic(it) && Regex("[A-Za-z]{3,}").containsMatchIn(it) }
+        // Only separate explicitly bilingual multiline provider descriptions.
+        // Preserve English names within Arabic sentences and single-language plots.
+        if(ar.isEmpty() || en.isEmpty())return raw
+        return (if(arabic) ar else en).joinToString("\n")
+    }
+
     fun preferredOverview(sourcePlot: String?, providerOverview: String?, arabic: Boolean): String? {
         if (arabic) {
-            if (hasArabic(sourcePlot)) return sourcePlot
-            if (hasArabic(providerOverview)) return providerOverview
+            if (hasArabic(providerOverview)) return localizedParagraphs(providerOverview,true)
+            if (hasArabic(sourcePlot)) return localizedParagraphs(sourcePlot,true)
         }
-        return providerOverview?.takeIf(String::isNotBlank)
-            ?: sourcePlot?.takeIf(String::isNotBlank)
+        return localizedParagraphs(providerOverview,arabic) ?: localizedParagraphs(sourcePlot,arabic)
     }
 }
