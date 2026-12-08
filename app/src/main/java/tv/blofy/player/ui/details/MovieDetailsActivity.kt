@@ -131,7 +131,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 setTextColor(BlofyTvDesign.PurpleBright)
                 gravity = contentGravity
                 setPadding(0, dp(2), 0, dp(4))
-            }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
             val initialArabic = if (android.os.Build.VERSION.SDK_INT >= 24)
                 resources.configuration.locales[0].language == "ar"
@@ -227,9 +227,6 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 this@MovieDetailsActivity, stream, titleView, overviewView, originalTitleView
             )
             arabicPresenter = presenter
-            info.addView(presenter.button, LinearLayout.LayoutParams(-2, dp(42)).apply {
-                bottomMargin = dp(6)
-            })
 
             val crewView = TextView(this@MovieDetailsActivity).apply {
                 textSize = 11.5f
@@ -313,6 +310,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 if(!handled) { detailsPreview?.stopForPlayback();openExternal(link) }
             }.apply { visibility = View.VISIBLE }
             actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
+            actions.addView(presenter.button,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@MovieDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
@@ -337,7 +335,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 visibility = View.GONE
             }
             layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
-            showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer)
+            showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer,metadata?.recommendedTmdbIds.orEmpty())
+            showCollection(dao,stream,metadata?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
             ProviderDetailsBinding(this@MovieDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer,updated?.recommendedTmdbIds.orEmpty())
