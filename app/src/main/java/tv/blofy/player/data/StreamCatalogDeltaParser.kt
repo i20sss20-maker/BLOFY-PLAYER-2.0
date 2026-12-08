@@ -68,6 +68,10 @@ internal object StreamCatalogDeltaParser {
                 tv.blofy.player.data.metadata.RatingDisplay.catalog(data["effective_rating"] ?: data["rating"], data["rating_5based"]) else old?.rating,
             ratingOrigin = if (data.containsKey("rating") || data.containsKey("effective_rating") || data.containsKey("rating_5based"))
                 tv.blofy.player.data.metadata.RatingDisplay.catalogOrigin(data["rating_origin"], data["effective_rating"] ?: data["rating"], data["rating_5based"]) else old?.ratingOrigin,
+            catalogTmdbId = if(kind=="live") null else if(listOf("tmdb_id","tmdb","tmdbId").any { data.containsKey(it) })
+                tv.blofy.player.data.metadata.CatalogMetadataIds.tmdb(data["tmdb_id"],data["tmdb"],data["tmdbId"]) else old?.catalogTmdbId,
+            catalogImdbId = if(kind=="live") null else if(listOf("imdb_id","imdb","imdbId").any { data.containsKey(it) })
+                tv.blofy.player.data.metadata.CatalogMetadataIds.imdb(data["imdb_id"],data["imdb"],data["imdbId"]) else old?.catalogImdbId,
             duration = data.text("episode_run_time") ?: old?.duration,
             backdrop = backdrop,
             archiveEnabled = data.text("tv_archive")?.let { it == "1" || it == "true" }
