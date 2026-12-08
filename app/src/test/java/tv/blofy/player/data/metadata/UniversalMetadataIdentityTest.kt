@@ -68,6 +68,16 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.forCatalog("movie","Cinema Test (2018)","2019",null,null,123,null))
         assertNull(UniversalMetadataIdentity.forCatalog("live","Cinema Test",null,null,null,123,null))
     }
+    @Test fun topShelfAndQualityEditionsMatchButRealTopTitlesAndPartsStayLiteral() {
+        val expected=UniversalMetadataIdentity.Identity("John Wick: Chapter 4",2023)
+        assertEquals(expected,UniversalMetadataIdentity.build("TOP 100 - 8K-NF - John Wick: Chapter 4 (2023) [4320P]",null,null,null))
+        assertEquals(expected,UniversalMetadataIdentity.build("[TOP IMDb] John Wick: Chapter 4 (2023) - HDR",null,null,null))
+        assertEquals(expected,UniversalMetadataIdentity.build("[VIP] [8K] John Wick: Chapter 4 (2023)",null,null,null))
+        assertEquals("Top Gun",UniversalMetadataIdentity.build("Top Gun (1986)",null,null,null)?.title)
+        assertEquals("Top Five",UniversalMetadataIdentity.build("Top Five (2014)",null,null,null)?.title)
+        assertNull(UniversalMetadataIdentity.build("TOP - John Wick: Chapter 4 (2023)","2019",null,null))
+        assertNotEquals(expected,UniversalMetadataIdentity.build("TOP - John Wick: Chapter 3 (2019)",null,null,null))
+    }
     @Test fun osnSeriesIdentityMatchesWithoutSourcePrefix() {
         assertEquals(UniversalMetadataIdentity.Identity("And Just Like That...",2021),
             UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))
