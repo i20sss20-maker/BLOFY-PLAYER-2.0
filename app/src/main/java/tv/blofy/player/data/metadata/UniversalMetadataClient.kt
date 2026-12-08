@@ -3,6 +3,7 @@ package tv.blofy.player.data.metadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -78,6 +79,10 @@ internal object UniversalMetadataClient {
     private data class PendingPoster(val key: String,val kind: String,val identity: UniversalMetadataIdentity.Lookup,
         val reply: kotlinx.coroutines.CompletableDeferred<PosterRatings?>)
     private val pendingPosters = ArrayList<PendingPoster>()
+    private val inFlightPosters = HashMap<String, kotlinx.coroutines.CompletableDeferred<PosterRatings?>>()
+    private val batchMissAt = object : LinkedHashMap<String,Long>(128,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Long>?) = size>8192
+    }
     private val batchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
     private var batchScheduled=false
     private val posterNetworkPace=kotlinx.coroutines.sync.Mutex()
@@ -97,17 +102,22 @@ internal object UniversalMetadataClient {
         } finally { posterNetworkPace.unlock() }
     }
     private suspend fun batchPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
-        val reply=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
-        batchMutex.lock()
-        try {
-            if(pendingPosters.size>=128) return null
-            pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,reply))
+        cachedPosterRatings(stream.key)?.let { return it }
+        val reply = batchMutex.withLock {
+            val old=inFlightPosters[stream.key]
+            if(old!=null) return@withLock old
+            if ((batchMissAt[stream.key] ?: 0L)>android.os.SystemClock.elapsedRealtime() ||
+                pendingPosters.size>=64) return null
+            val next=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
+            inFlightPosters[stream.key]=next
+            pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,next))
             if(!batchScheduled) {
                 batchScheduled=true
                 batchScope.launch { drainPosterBatch() }
             }
-        } finally { batchMutex.unlock() }
-        return try { reply.await() } finally { if(!reply.isCompleted) reply.cancel() }
+            next
+        }
+        return reply.await()
     }
     private suspend fun drainPosterBatch() {
         try {
@@ -126,7 +136,9 @@ internal object UniversalMetadataClient {
                         chosen.add(p)
                     }
                     if(chosen.isEmpty()) {
-                        pendingPosters.removeAt(0).reply.complete(null)
+                        val dropped=pendingPosters.removeAt(0)
+                        inFlightPosters.remove(dropped.key)
+                        dropped.reply.complete(null)
                         continue
                     }
                     batch=chosen.toList()
@@ -138,7 +150,13 @@ internal object UniversalMetadataClient {
                         if(batch.any { !it.reply.isCancelled }) requestPosterBatch(batch)
                     }
                 } finally {
-                    batch.forEach { it.reply.complete(null) }
+                    batchMutex.withLock {
+                        batch.forEach {
+                            if(cachedPosterRatings(it.key)==null) batchMissAt[it.key]=android.os.SystemClock.elapsedRealtime()+30_000L
+                            inFlightPosters.remove(it.key)
+                            it.reply.complete(null)
+                        }
+                    }
                 }
             }
         } finally {
@@ -247,37 +265,8 @@ internal object UniversalMetadataClient {
             posterCache[stream.key]?.let { it.value == null && it.expires > android.os.SystemClock.elapsedRealtime() } == true
         }
         if (knownMiss) return null
-        val firstIdentity=lookupIdentity(stream,null)
-        if(firstIdentity!=null) {
-            cachedMatchedPoster(stream,firstIdentity)?.let { return it }
-            batchPoster(stream,firstIdentity)?.let { return it }
-        }
-        posterMutex.lock()
-        try {
-            val entry = synchronized(posterCache) { posterCache[stream.key] }
-            if (entry != null && entry.expires > android.os.SystemClock.elapsedRealtime()) return entry.value
-            val detail = if(lookupIdentity(stream,null)==null)
-                withContext(Dispatchers.IO) { tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) } }
-                else null
-            val identity = lookupIdentity(stream,detail)
-                ?: return null
-            if (!enabled()) return null
-            val existing = synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] }
-            if(existing != null && existing.expires > android.os.SystemClock.elapsedRealtime()) {
-                val summary=posterSummary(existing.metadata)
-                rememberPosterRatings(stream.key,summary,existing.expires-android.os.SystemClock.elapsedRealtime())
-                return summary
-            }
-            awaitPosterNetworkSlot()
-            val result = fetch(stream,detail)?.let(::posterSummary)
-            val ttl = when {
-                result == null -> 30_000L
-                result.imdb == null || result.tmdb == null || result.artwork.isEmpty() -> 45_000L
-                else -> 300_000L
-            }
-            rememberPosterRatings(stream.key,result,ttl)
-            return cachedPosterRatings(stream.key) ?: result
-        } finally { posterMutex.unlock() }
+        val identity=lookupIdentity(stream,null) ?: return null
+        return cachedMatchedPoster(stream,identity) ?: batchPoster(stream,identity)
     }
     private val artworkRetryAt=object:LinkedHashMap<String,Long>(128,.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>2048
