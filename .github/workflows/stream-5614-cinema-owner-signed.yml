@@ -23,7 +23,7 @@ jobs:
       contents: read
       actions: read
     env:
-      SOURCE_SHA: '2ae819eb0238bb40b3140cd8e5be16f2bd817089'
+      SOURCE_SHA: 'ee1b91c176c98c81cf5a3e008516838aabae6cf6'
       EXPECTED_CERT: C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
       ANDROID_NDK_VERSION: '28.0.13004108'
       ANDROID_BUILD_TOOLS_VERSION: '35.0.0'
@@ -51,7 +51,7 @@ jobs:
           exit 1
       - uses: actions/checkout@v4
         with:
-          ref: 2ae819eb0238bb40b3140cd8e5be16f2bd817089
+          ref: ee1b91c176c98c81cf5a3e008516838aabae6cf6
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
