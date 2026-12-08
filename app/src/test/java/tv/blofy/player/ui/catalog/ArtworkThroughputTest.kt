@@ -206,4 +206,37 @@ class ArtworkThroughputTest {
             await("Image must still be saved durably") { ArtworkLoader.isPersisted(app, url) }
         } finally { sendResponse.countDown(); ArtworkLoader.cancel(view); server.shutdown() }
     }
+
+    @Test fun exhaustedCandidatesCanRecoverUsingLateMetadataWithoutASecondPrimaryRequest() {
+        ArtworkLoader.clearMemory()
+        val server = MockWebServer().apply {
+            enqueue(MockResponse().setResponseCode(404))
+            enqueue(image())
+            start()
+        }
+        val view = ImageView(app)
+        var exhausted = 0
+        try {
+            ArtworkLoader.load(view,listOf(server.url("/broken-catalog").toString())) {
+                exhausted++
+                ArtworkLoader.load(view,server.url("/matched-metadata-poster").toString())
+            }
+            await("Matched artwork must replace the placeholder") { view.drawable is BitmapDrawable }
+            assertEquals(1,exhausted)
+            assertEquals(2,server.requestCount)
+        } finally { ArtworkLoader.cancel(view); server.shutdown() }
+    }
+
+    @Test fun successfulArtworkNeverRequestsTheLateFallback() {
+        ArtworkLoader.clearMemory()
+        val server = MockWebServer().apply { enqueue(image());start() }
+        val view = ImageView(app)
+        var exhausted = false
+        try {
+            ArtworkLoader.load(view,listOf(server.url("/good-primary").toString())) { exhausted=true }
+            await("Good artwork") { view.drawable is BitmapDrawable }
+            assertFalse(exhausted)
+            assertEquals(1,server.requestCount)
+        } finally { ArtworkLoader.cancel(view); server.shutdown() }
+    }
 }
