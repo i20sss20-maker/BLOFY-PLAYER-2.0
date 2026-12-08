@@ -76,6 +76,7 @@ object CinemaStyle {
             gravity = Gravity.CENTER
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
+            isClickable = true
             isFocusable = true
             isFocusableInTouchMode = DeviceClass.detect(context) == DeviceClass.Kind.TV
             stateListAnimator = null
@@ -85,7 +86,7 @@ object CinemaStyle {
             setTextColor(if (primary && (!StreamAppearance.cinema || hasFocus())) Background else White)
             setOnFocusChangeListener { view, focused ->
                 background = buttonBackground(context, primary, focused)
-                setTextColor(if (primary) Background else White)
+                setTextColor(if (primary && (!StreamAppearance.cinema || focused)) Background else White)
                 view.animate().cancel()
                 val targetScale = if (focused) TvUiTuning.focusScale(context, 1.028f) else 1f
                 view.animate()
@@ -105,6 +106,8 @@ object CinemaStyle {
         overScrollMode = View.OVER_SCROLL_NEVER
         isFocusable = false
         isFocusableInTouchMode = false
+        descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+        isFillViewport = false
         layoutDirection = context.resources.configuration.layoutDirection
         clipToPadding = false
         val inset = (3 * resources.displayMetrics.density).toInt()
