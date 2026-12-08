@@ -49,4 +49,12 @@ class UniversalMetadataIdentityTest {
         assertEquals(original,UniversalMetadataIdentity.build("NF - John Wick: Chapter 4 (2023)",null,null,null))
         assertNotEquals(original,UniversalMetadataIdentity.build("John Wick: Chapter 3 (2019)",null,null,null))
     }
+    @Test fun externalXtreamAndM3uEditionsShareExactMetadataIdentity() {
+        val expected=UniversalMetadataIdentity.Identity("John Wick: Chapter 4",2023)
+        assertEquals(expected,UniversalMetadataIdentity.build("[AR] 4K-NF - John Wick: Chapter 4 (2023) [2160P]",null,null,null))
+        assertEquals(expected,UniversalMetadataIdentity.build("EN | John Wick: Chapter 4 [FHD] (2023)",null,null,null))
+        assertNull(UniversalMetadataIdentity.build("[AR] John Wick: Chapter 4 [4K]",null,null,null))
+        assertNull(UniversalMetadataIdentity.build("EN - John Wick: Chapter 4 (2023) [HD]","2019",null,null))
+        assertEquals("AR Story",UniversalMetadataIdentity.build("AR Story (2023)",null,null,null)?.title)
+    }
 }
