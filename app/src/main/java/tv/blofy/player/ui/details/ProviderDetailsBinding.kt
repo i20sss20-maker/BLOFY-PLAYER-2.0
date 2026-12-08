@@ -52,7 +52,7 @@ internal class ProviderDetailsBinding(
         if (job?.isActive == true) return
         feedback.setText(R.string.details_metadata_loading)
         feedback.isEnabled = false
-        feedback.visibility = View.VISIBLE
+        feedback.visibility = if(cachedMetadata==null && stream.plot.isNullOrBlank()) View.VISIBLE else View.GONE
         job = activity.lifecycleScope.launch {
             supervisorScope {
                 // Display whichever independent source completes first. All view updates
@@ -90,7 +90,7 @@ internal class ProviderDetailsBinding(
                 render(if (resolved != null) UniversalMetadataClient.overlay(cachedMetadata,resolved) else cachedMetadata)
                 val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN &&
                     currentIdentity != null && resolved?.tmdbMatched != true && UniversalMetadataClient.creditsMayBeAvailable())
-                feedback.visibility = if (retry) View.VISIBLE else View.GONE
+                feedback.visibility = if (retry && (resolved==null && cachedMetadata==null)) View.VISIBLE else View.GONE
                 val visible = resolved?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata
                 val hasDetails = !visible?.overview.isNullOrBlank() || !stream.plot.isNullOrBlank() ||
                     visible?.cast?.isNotEmpty() == true || visible?.imdbRating != null || visible?.tmdbRating != null
@@ -140,7 +140,7 @@ internal class ProviderDetailsBinding(
             fun heading(title: String, subtitle: String? = null) {
                 cast.addView(TextView(activity).apply {
                     text = title
-                    textSize = 20f
+                    textSize = 17f
                     typeface = BlofyTvDesign.HeadingTypeface
                     setTextColor(BlofyTvDesign.TextPrimary)
                     gravity = Gravity.START
@@ -156,18 +156,13 @@ internal class ProviderDetailsBinding(
                 }, LinearLayout.LayoutParams(-1,-2))
             }
             fun row(people: List<ProviderMetadata.Person>, prefix: String) {
-                if (people.isNotEmpty()) cast.addView(CastStrip.build(activity,people,prefix), LinearLayout.LayoutParams(-1,dp(if(activity.resources.configuration.screenWidthDp < 600) 208 else 230)))
+                if (people.isNotEmpty()) cast.addView(CastStrip.build(activity,people,prefix), LinearLayout.LayoutParams(-1,dp(if(activity.resources.configuration.screenWidthDp < 600) 158 else 174)))
             }
-            heading(if (arabic) "طاقم التمثيل · ${actors.size}" else "Cast · ${actors.size}",
+            if(actors.isNotEmpty()) heading(if (arabic) "طاقم التمثيل · ${actors.size}" else "Cast · ${actors.size}",
                 if (verified) "TMDB" else if (actors.isNotEmpty()) {
                     if (arabic) "بيانات مزود الاشتراك • غير مؤكدة" else "Subscription source • unverified"
                 } else null)
-            if (actors.isEmpty()) cast.addView(TextView(activity).apply {
-                setText(R.string.details_cast_unavailable)
-                textSize = 12f
-                setTextColor(BlofyTvDesign.TextSecondary)
-            }, LinearLayout.LayoutParams(-1,-2))
-            else row(actors,"cast")
+            if(actors.isNotEmpty()) row(actors,"cast")
             if (directors.isNotEmpty()) {
                 heading(if (arabic) "الإخراج" else "Direction","TMDB")
                 row(directors.map { ProviderMetadata.Person(it.name.hashCode(),it.name,roleLabel(it.job),it.profileUrl,it.tmdbId) },"director")
@@ -176,7 +171,7 @@ internal class ProviderDetailsBinding(
                 heading(if (arabic) "الكتابة وصنّاع العمل" else "Writing & creators","TMDB")
                 row(writers.map { ProviderMetadata.Person(it.name.hashCode(),it.name,it.job,it.profileUrl,it.tmdbId) },"writer")
             }
-            cast.addView(feedback, LinearLayout.LayoutParams(-1,dp(40)).apply { topMargin=dp(6) })
+            cast.addView(feedback, LinearLayout.LayoutParams(-2,dp(36)).apply { topMargin=dp(6) })
             if (focusedTag != null) cast.findViewWithTag<View>(focusedTag)?.requestFocus()
         }
         // Apply language selection after the raw provider overview is assigned.
