@@ -45,6 +45,24 @@ class PlaylistManager(
     private fun externalArtwork(vararg urls: String?): String? =
         urls.firstNotNullOfOrNull { tv.blofy.player.data.remote.ExternalArtworkPolicy.providerUrl(it, artworkCredentials) }
 
+    suspend fun syncFirstM3u(provider:ProviderEntity,onProgress:suspend (PlaylistSyncProgress)->Unit):PlaylistSyncResult {
+        require(provider.providerType.equals("m3u",true) && !externalCatalog)
+        check(!dao.hasCatalog(provider.id))
+        var processed=0
+        onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U,1,1))
+        ExternalM3uCatalog.loadBatches(provider,provider.id) { batch ->
+            currentCoroutineContext().ensureActive()
+            dao.upsertCategories(batch.categories)
+            dao.applyChangedCatalogRows(batch.streams)
+            processed+=batch.streams.size
+            onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U,1,1,processedItems=processed))
+        }
+        val count=dao.streamCountForProvider(provider.id)
+        check(count>0) { "Empty M3U catalog" }
+        onProgress(PlaylistSyncProgress(PlaylistSyncStage.M3U,1,1,100))
+        return PlaylistSyncResult(count)
+    }
+
     suspend fun syncAll(
         provider: ProviderEntity,
         completedSections: Set<String> = emptySet(),
@@ -124,7 +142,7 @@ class PlaylistManager(
                     onSectionComplete("series")
                 }
             ),
-            preferSegmentation = externalCatalog,
+            preferSegmentation = externalCatalog || BuildConfig.CODE_ONLY_LOGIN,
             onRetry = { section, attempt ->
                 val stage = listOf(PlaylistSyncStage.LIVE, PlaylistSyncStage.MOVIES, PlaylistSyncStage.SERIES)[section]
                 onProgress(PlaylistSyncProgress(stage, section + 1, 3, retryAttempt = attempt))
