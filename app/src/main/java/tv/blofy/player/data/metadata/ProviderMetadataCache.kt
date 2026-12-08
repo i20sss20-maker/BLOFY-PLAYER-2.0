@@ -75,6 +75,29 @@ object ProviderMetadataCache {
      * item with an empty list icon is permanently stuck on its placeholder even
      * after a successful provider-detail request. This is a batched LOCAL read.
      */
+    fun readPageDecorations(context:Context,contentKeys:List<String>):Pair<Map<String,List<String>>,Map<String,List<String>>> {
+        val genres=LinkedHashMap<String,List<String>>()
+        val artwork=LinkedHashMap<String,List<String>>()
+        val keys=contentKeys.asSequence().filter(String::isNotBlank).distinct().toList()
+        if(keys.isEmpty())return genres to artwork
+        val db=helper(context).readableDatabase
+        for(chunk in keys.chunked(128)) {
+            val binds=List(chunk.size) { "?" }.joinToString(",")
+            db.query(TABLE,arrayOf("content_key","payload_json"),"content_key IN ($binds)",chunk.toTypedArray(),null,null,null).use { cursor ->
+                while(cursor.moveToNext()) {
+                    val key=cursor.getString(0) ?: continue
+                    val value=runCatching { gson.fromJson(cursor.getString(1),ProviderMetadata.Metadata::class.java) }.getOrNull() ?: continue
+                    val tags=value.genres.orEmpty().filter(String::isNotBlank)
+                    if(tags.isNotEmpty())genres[key]=tags
+                    val urls=listOfNotNull(value.posterUrl,value.backdropUrl).map(String::trim)
+                        .filter { it.startsWith("https://",true)||it.startsWith("http://",true) }.distinct()
+                    if(urls.isNotEmpty())artwork[key]=urls
+                }
+            }
+        }
+        return genres to artwork
+    }
+
     fun readArtworkForPage(context: Context, contentKeys: List<String>): Map<String, List<String>> {
         if (contentKeys.isEmpty()) return emptyMap()
         val keys = contentKeys.asSequence().filter(String::isNotBlank).distinct().toList()
