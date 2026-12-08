@@ -81,8 +81,8 @@ object ArtworkLoader {
 
     fun trimMemory(level: Int) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> clearMemory()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> clearMemory()
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
                 cache.trimToSize(cache.size() / 2)
                 failedUntil.trimToSize(failedUntil.size() / 2)
             }
