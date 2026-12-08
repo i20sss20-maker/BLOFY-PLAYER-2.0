@@ -232,7 +232,9 @@ internal class EpisodeCardAdapter(
         holder.progressBar.visibility = if (pct in 1..99) View.VISIBLE else View.GONE
         holder.progressBar.progress = pct.coerceIn(0, 100)
         val artwork = listOfNotNull(extra?.stillUrl,seasonMetadata?.takeIf { it.number == episode.season }?.posterUrl,seriesArt)
-        if (artwork.isNotEmpty()) ArtworkLoader.load(holder.image, artwork) else {
+        if (artwork.isNotEmpty()) ArtworkLoader.load(holder.image, artwork) {
+            if(holder.image.isAttachedToWindow)holder.image.setImageResource(R.drawable.blofy_logo)
+        } else {
             ArtworkLoader.cancel(holder.image)
             holder.image.setImageResource(R.drawable.blofy_logo)
         }
