@@ -59,6 +59,8 @@ internal class OfficialTrailerPreview(
     private var firstRenderedAt=0L
     private var officialFailed=false
     private var nativeAttempted=false
+    private var manualRequested=false
+    private var officialStarted=false
     private val nativePreview=fallbackRoute?.let { AuthorizedContentPreview(activity,box,still,handler,it) {} }
     private val heading=TextView(activity).apply {
         text=if(ar) "المعاينة السينمائية" else "Cinema preview"
@@ -76,13 +78,13 @@ internal class OfficialTrailerPreview(
                 if(web!=null) releasePlayer()
                 if(nativePreview?.active==true) nativePreview.stop()
             }
-            if(visible && enabled() && web==null && nativePreview?.active!=true && !nativeAttempted) {
+            if(visible && (enabled() || manualRequested) && web==null && nativePreview?.active!=true) {
                 val video=key
                 if(video!=null && playedVideo!=video && !officialFailed) {
                     playedVideo=video
                     heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
                     startPlayer(video)
-                } else if(nativePreview!=null && (video==null || officialFailed) &&
+                } else if(!nativeAttempted && nativePreview!=null && enabled() && (video==null || officialFailed) &&
                     firstRenderedAt>0 && android.os.SystemClock.elapsedRealtime()-firstRenderedAt>=4500L &&
                     !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
                     nativeAttempted=true
@@ -118,7 +120,7 @@ internal class OfficialTrailerPreview(
     private fun toggle() {
         if(enabled()) {
             prefs.edit().putBoolean("automatic_official_preview",false).apply()
-            releasePlayer();nativePreview?.stop();updateLabel();return
+            manualRequested=false;releasePlayer();nativePreview?.stop();updateLabel();return
         }
         AlertDialog.Builder(activity)
             .setTitle(if(ar) "المعاينة التلقائية" else "Automatic preview")
@@ -132,7 +134,7 @@ internal class OfficialTrailerPreview(
         val id=keyFromUrl(officialUrl) ?: key
         if(firstRenderedAt!=0L && id==key && art==artwork)return
         if(firstRenderedAt==0L)firstRenderedAt=android.os.SystemClock.elapsedRealtime()
-        if(id!=key) { releasePlayer(); playedVideo=null; officialFailed=false }
+        if(id!=key) { releasePlayer(); nativePreview?.stop(); playedVideo=null; officialFailed=false; nativeAttempted=false }
         key=id;art=artwork
         host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
@@ -141,12 +143,26 @@ internal class OfficialTrailerPreview(
     }
     private fun eligible():Boolean {
         if((key==null && nativePreview==null) || !StreamAppearance.cinema || !host.isShown ||
-            !activity.hasWindowFocus() || !enabled() || box.width<dp(160) || box.height<dp(90)) return false
+            !activity.hasWindowFocus() || (!enabled() && !manualRequested) || box.width<dp(160) || box.height<dp(90)) return false
         val visible=Rect()
         if(!box.getGlobalVisibleRect(visible))return false
         return visible.width().toLong()*visible.height()*2L>box.width.toLong()*box.height
     }
+    fun playOfficialManually(url:String):Boolean {
+        val video=keyFromUrl(url) ?: return false
+        if(!StreamAppearance.cinema) return false
+        releasePlayer();nativePreview?.stop()
+        key=video;playedVideo=null;officialFailed=false;manualRequested=true
+        host.visibility=View.VISIBLE;onAvailability(true)
+        host.post {
+            if(!activity.isFinishing && !activity.isDestroyed)
+                host.requestRectangleOnScreen(Rect(0,0,host.width,host.height),false)
+        }
+        return true
+    }
     private fun startPlayer(id:String) {
+        officialStarted=false
+        heading.text=if(ar) "جاري تحميل الإعلان الرسمي…" else "Loading official trailer…"
         try {
             @Suppress("DEPRECATION")
             val focus = audioManager?.requestAudioFocus(audioListener, android.media.AudioManager.STREAM_MUSIC,
@@ -172,7 +188,8 @@ internal class OfficialTrailerPreview(
                 override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
                     if(!request.isForMainFrame)return false
                     val url=request.url
-                    if(url.scheme=="https" && url.host in setOf("www.youtube.com","youtube.com","youtu.be")) {
+                    // Do not launch another app in response to automatic iframe navigation.
+                    if(request.hasGesture() && url.scheme=="https" && url.host in setOf("www.youtube.com","youtube.com","youtu.be")) {
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW,url)) }
                     }
                     return true
@@ -187,13 +204,35 @@ internal class OfficialTrailerPreview(
             }
             player.webChromeClient=object:WebChromeClient() {
                 override fun onReceivedTitle(view:WebView,title:String?) {
-                    if(title=="blofy-preview-unavailable" || title=="blofy-preview-finished") handler.post { if(web===view) { officialFailed=title=="blofy-preview-unavailable"; releasePlayer() } }
+                    if(title=="blofy-preview-playing") {
+                        officialStarted=true
+                        heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
+                    } else if(title?.startsWith("blofy-preview-unavailable")==true || title=="blofy-preview-finished") handler.post {
+                        if(web===view) {
+                            officialFailed=title.startsWith("blofy-preview-unavailable")
+                            if(officialFailed) {
+                                android.util.Log.w("BlofyCinemaPreview",title)
+                                heading.text=if(ar) "تعذر تشغيل الإعلان • يمكن فتحه في YouTube" else "Trailer unavailable · Open in YouTube"
+                            }
+                            manualRequested=false
+                            releasePlayer()
+                        }
+                    }
                 }
             }
             still.visibility=View.GONE
             box.addView(player,FrameLayout.LayoutParams(-1,-1))
             player.loadDataWithBaseURL(origin+"/",html(id,origin,if(lowRam) 8 else 20),"text/html","UTF-8",null)
-            handler.postDelayed({ if(web===player) releasePlayer() }, if(lowRam) 24_000L else 40_000L)
+            handler.postDelayed({
+                if(web===player) {
+                    if(!officialStarted) {
+                        officialFailed=true
+                        android.util.Log.w("BlofyCinemaPreview","official_start_timeout")
+                        heading.text=if(ar) "تعذر تحميل الإعلان" else "Trailer load timeout"
+                    }
+                    manualRequested=false;releasePlayer()
+                }
+            }, if(lowRam) 24_000L else 40_000L)
         } catch(_:Exception) { officialFailed=true; releasePlayer() }
     }
     private fun releasePlayer() {
@@ -212,9 +251,9 @@ internal class OfficialTrailerPreview(
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;handler.removeCallbacks(poll);handler.post(poll)
     }
-    fun stopForPlayback() { playedVideo=key; nativeAttempted=true; releasePlayer(); nativePreview?.stop() }
+    fun stopForPlayback() { manualRequested=false; playedVideo=key; nativeAttempted=true; releasePlayer(); nativePreview?.stop() }
     override fun onPause(owner:LifecycleOwner) {
-        stopped=true;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop()
+        stopped=true;manualRequested=false;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop()
     }
     override fun onDestroy(owner:LifecycleOwner) {
         stopped=true;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop();ArtworkLoader.cancel(still)
@@ -231,7 +270,7 @@ internal class OfficialTrailerPreview(
             </head><body><div id="player"></div>
             <script src="https://www.youtube.com/iframe_api"></script><script>
             var player,started=false,done=false,begin=0,timer;
-            function fail(){document.title='blofy-preview-unavailable'}
+            function fail(e){document.title='blofy-preview-unavailable-'+((e&&e.data)||'blocked-or-timeout')}
             function onYouTubeIframeAPIReady(){
               player=new YT.Player('player',{width:'100%',height:'100%',videoId:'$id',
                 playerVars:{playsinline:1,controls:1,origin:'$origin'},
@@ -239,7 +278,7 @@ internal class OfficialTrailerPreview(
                   onStateChange:function(e){
                     if(e.data===YT.PlayerState.ENDED){document.title="blofy-preview-finished";return;}
                     if(e.data===YT.PlayerState.PLAYING&&!started){
-                      started=true;begin=e.target.getCurrentTime();
+                      started=true;begin=e.target.getCurrentTime();document.title='blofy-preview-playing';
                       timer=setInterval(function(){
                         if(!done&&player.getCurrentTime()-begin>=$seconds){
                           done=true;clearInterval(timer);player.pauseVideo();document.title="blofy-preview-finished";
