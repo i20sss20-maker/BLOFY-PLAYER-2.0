@@ -663,6 +663,7 @@ class HomeActivity : AppCompatActivity() {
         heroTitle?.apply {
             text = ContentPresentation.of(item).title
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         }
         val bidi = android.text.BidiFormatter.getInstance(uiDirection == View.LAYOUT_DIRECTION_RTL)
         heroMeta?.apply {
@@ -767,7 +768,7 @@ class HomeActivity : AppCompatActivity() {
         if (BuildConfig.CODE_ONLY_LOGIN) {
             // Keep the original movie/series shelves unchanged in source order.
             // Personal sections use local playback history and source genre only.
-            if (data.continueWatching.isNotEmpty()) {
+            if (data.continueWatching.size >= 3) {
                 addShelf(feed, getString(R.string.stream_home_continue),
                     getString(R.string.stream_home_continue_hint), "continue", data.providerId,
                     data.continueWatching, data.watchStates)
@@ -784,6 +785,8 @@ class HomeActivity : AppCompatActivity() {
                 addShelf(feed, getString(R.string.home_series), getString(R.string.home_series_subtitle),
                     "series", data.providerId, data.sourceSeries)
             }
+            if (data.continueWatching.size in 1..2) addShelf(feed, getString(R.string.stream_home_continue),
+                getString(R.string.stream_home_continue_hint), "continue", data.providerId, data.continueWatching, data.watchStates)
             if (data.genreAction.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_action),
                 getString(R.string.stream_home_genre_hint), "action", data.providerId, data.genreAction)
             if (data.genreComedy.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_comedy),
@@ -1248,7 +1251,7 @@ class HomeActivity : AppCompatActivity() {
         header.addView(serverLabel, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(buildRefreshControl(compact = false),
             LinearLayout.LayoutParams(dp(180), dp(62)).apply { marginStart = dp(12) })
-        main.addView(header, LinearLayout.LayoutParams(-1, dp(64)))
+        main.addView(header, LinearLayout.LayoutParams(-1, dp(if (BuildConfig.CODE_ONLY_LOGIN && remote) 46 else 64)))
         val scroll = ScrollView(this).apply {
             tag = "blofy_home_feed_scroll"
             isVerticalScrollBarEnabled = false
@@ -1627,7 +1630,7 @@ class HomeActivity : AppCompatActivity() {
         row.addView(heroButton(getString(R.string.home_explore_movies), "hero_movies", contentIntent("movie"), false), LinearLayout.LayoutParams(dp(122), dp(layoutSpec.actionHeight)))
         content.addView(CinemaStyle.actionStrip(this@HomeActivity, row))
         val available = layoutSpec.width - layoutSpec.gutter * 2 - layoutSpec.railWidth - 22
-        val contentWidth = if (layoutSpec.compact) -1 else dp((available * .74f).toInt().coerceAtLeast(280).coerceAtMost(available))
+        val contentWidth = if (layoutSpec.compact) -1 else dp((available * (if (BuildConfig.CODE_ONLY_LOGIN) .64f else .74f)).toInt().coerceAtLeast(280).coerceAtMost(available))
         addView(content, FrameLayout.LayoutParams(contentWidth, if (layoutSpec.compact) -2 else -1,
             Gravity.START or if (layoutSpec.compact) Gravity.BOTTOM else Gravity.TOP))
     }
