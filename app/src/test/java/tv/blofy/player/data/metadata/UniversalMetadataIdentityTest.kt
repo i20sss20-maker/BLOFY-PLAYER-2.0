@@ -68,4 +68,8 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.forCatalog("movie","Cinema Test (2018)","2019",null,null,123,null))
         assertNull(UniversalMetadataIdentity.forCatalog("live","Cinema Test",null,null,null,123,null))
     }
+    @Test fun osnSeriesIdentityMatchesWithoutSourcePrefix() {
+        assertEquals(UniversalMetadataIdentity.Identity("And Just Like That...",2021),
+            UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))
+    }
 }
