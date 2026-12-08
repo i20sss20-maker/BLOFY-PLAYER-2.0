@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.provider.ProviderKind
 import tv.blofy.player.core.provider.ProviderProfile
 import tv.blofy.player.data.local.ProviderEntity
@@ -35,7 +36,7 @@ class LiveRouteParityRegressionTest {
 
         val route = ContentUrlResolver.liveRoute(provider, profile, stream)
         assertEquals("http://cf.tstor8k.xyz:9090/live/user/pass/100.ts?token=a1", route.primaryUrl)
-        assertEquals("http://panel.example.com:8080/live/user/pass/100.ts", route.fallbackUrl)
+        assertEquals(if(BuildConfig.CODE_ONLY_LOGIN) null else "http://panel.example.com:8080/live/user/pass/100.ts", route.fallbackUrl)
         assertNotEquals(route.primaryUrl, route.fallbackUrl)
         assertEquals(route.primaryUrl, ContentUrlResolver.live(provider, profile, stream))
         assertEquals(route.fallbackUrl, ContentUrlResolver.liveFallback(provider, profile, stream))

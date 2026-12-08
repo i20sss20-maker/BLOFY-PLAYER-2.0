@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.provider.ProviderKind
 import tv.blofy.player.core.provider.ProviderProfile
 import tv.blofy.player.data.local.ProviderEntity
@@ -20,14 +21,13 @@ class ContentUrlResolverTest {
         assertEquals(listOf(
             "https://panel.example:8443/tokenized/play?token=a%2Fb&edge=4",
             "https://panel.example:8443/live/user/pass/7.ts",
-            "https://panel.example:8443/live/user/pass/7.m3u8",
-        ), route.fallbackUrls)
+        ) + if(BuildConfig.CODE_ONLY_LOGIN) emptyList() else listOf("https://panel.example:8443/live/user/pass/7.m3u8"), route.fallbackUrls)
     }
 
     @Test fun canonicalLiveGetsAlternateFormatWithoutDuplicatePrimary() {
         val provider = ProviderEntity(id = "plain-routes", name = "provider", baseUrl = "https://panel.example", username = "u", password = "p")
         val stream = StreamEntity(key = "plain-routes:live:7", providerId = "plain-routes", remoteId = "7", categoryId = null, kind = "live", name = "Channel")
-        assertEquals(listOf("https://panel.example/live/u/p/7.m3u8"), ContentUrlResolver.liveRoute(provider, xtreamProfile, stream).fallbackUrls)
+        assertEquals(if(BuildConfig.CODE_ONLY_LOGIN) emptyList<String>() else listOf("https://panel.example/live/u/p/7.m3u8"), ContentUrlResolver.liveRoute(provider, xtreamProfile, stream).fallbackUrls)
     }
 
     private val xtreamProfile = ProviderProfile(
@@ -57,12 +57,12 @@ class ContentUrlResolverTest {
         val primary = ContentUrlResolver.live(provider, xtreamProfile, stream)
         assertEquals("http://cf.tstor8k.xyz/live/user/pass/100.ts", primary)
         assertEquals(
-            "http://panel.example.com/live/user/pass/100.ts",
+            if(BuildConfig.CODE_ONLY_LOGIN) null else "http://panel.example.com/live/user/pass/100.ts",
             ContentUrlResolver.liveFallback(provider, xtreamProfile, stream)
         )
 
         val legacyFallback = ContentUrlResolver.directFallback(stream)
-        assertEquals("http://panel.example.com/live/user/pass/100.ts", legacyFallback)
+        assertEquals(if(BuildConfig.CODE_ONLY_LOGIN) null else "http://panel.example.com/live/user/pass/100.ts", legacyFallback)
         assertNotEquals(primary, legacyFallback)
     }
 
@@ -91,7 +91,7 @@ class ContentUrlResolverTest {
             ContentUrlResolver.movie(provider, stream)
         )
         assertEquals(
-            "http://panel.example.com:8080/movie/user/pass/77.mkv",
+            if(BuildConfig.CODE_ONLY_LOGIN) null else "http://panel.example.com:8080/movie/user/pass/77.mkv",
             ContentUrlResolver.movieFallback(provider, stream)
         )
     }
@@ -119,7 +119,7 @@ class ContentUrlResolverTest {
         val primary = ContentUrlResolver.movie(provider, stream)
         val fallback = ContentUrlResolver.directFallback(provider, stream)
         assertEquals("https://cdn.example.net/movie/user/pass/77.mkv", primary)
-        assertEquals("https://panel.example.com/movie/user/pass/77.mkv", fallback)
+        assertEquals(if(BuildConfig.CODE_ONLY_LOGIN) null else "https://panel.example.com/movie/user/pass/77.mkv", fallback)
         assertNotEquals(primary, fallback)
     }
 
@@ -151,7 +151,7 @@ class ContentUrlResolverTest {
     @Test
     fun retriesTsAsHlsWithoutChangingQuery() {
         assertEquals(
-            "https://example.com/live/user/pass/100.m3u8?token=test",
+            if(BuildConfig.CODE_ONLY_LOGIN) null else "https://example.com/live/user/pass/100.m3u8?token=test",
             ContentUrlResolver.alternateLiveFormat(
                 "https://example.com/live/user/pass/100.ts?token=test",
                 xtreamProfile
@@ -162,7 +162,7 @@ class ContentUrlResolverTest {
     @Test
     fun retriesHlsAsTsWithoutChangingFragment() {
         assertEquals(
-            "https://example.com/live/user/pass/100.ts#live",
+            if(BuildConfig.CODE_ONLY_LOGIN) null else "https://example.com/live/user/pass/100.ts#live",
             ContentUrlResolver.alternateLiveFormat(
                 "https://example.com/live/user/pass/100.M3U8#live",
                 xtreamProfile
@@ -183,6 +183,38 @@ class ContentUrlResolverTest {
                 xtreamProfile
             )
         )
+    }
+
+    @Test fun protectedStreamRouteNeverExposesProviderCredentialsOrDirectSource() {
+        if(!BuildConfig.CODE_ONLY_LOGIN) {
+            assertFalse(ProviderProfile("fixture").allowVlcFallback)
+            return
+        }
+        val provider=ProviderEntity(id="paid",name="fixture",baseUrl=tv.blofy.player.core.identity.StreamCodeSession.HOST,username="fixture-user",password="fixture-secret")
+        val profile=ProviderProfile(provider.id,providerKind=ProviderKind.XTREAM)
+        val item=StreamEntity("paid:live:100","paid","100",null,"live","fixture",directSource="https://untrusted.example/live/u/p/100.ts")
+        val expected=tv.blofy.player.core.identity.StreamCodeSession.HOST+"/api/v1/stream/media/live/100.ts"
+        val route=ContentUrlResolver.liveRoute(provider,profile,item)
+        assertEquals(expected,route.primaryUrl)
+        assertEquals(emptyList<String>(),route.fallbackUrls)
+        assertNull(ContentUrlResolver.directFallback(provider,item))
+        assertNull(ContentUrlResolver.alternateLiveFormat(expected,profile))
+        assertEquals(listOf(expected),ContentUrlResolver.recoveryUrls(provider,profile,item))
+    }
+
+    @Test fun nativeExternalRoutesKeepExactProviderAndNeverRewriteForeignUrls() {
+        val id="external-12345678-1234-1234-1234-123456789abc"
+        val profile=ProviderProfile(id,providerKind=ProviderKind.XTREAM)
+        val transport=tv.blofy.player.core.identity.NativeExternalMediaTransport
+        val ts=transport.route(id,"live","100","ts")
+        val hls=transport.route(id,"live","100","m3u8")
+        if(BuildConfig.CODE_ONLY_LOGIN) {
+            assertEquals(hls,ContentUrlResolver.alternateLiveFormat(ts,profile))
+            assertEquals(ts,ContentUrlResolver.alternateLiveFormat(hls,profile))
+            assertNull(ContentUrlResolver.alternateLiveFormat(ts+"?token=fixture",profile))
+            assertNull(ContentUrlResolver.alternateLiveFormat(ts.replace("external-xtream.invalid","foreign.example"),profile))
+            assertNull(ContentUrlResolver.alternateLiveFormat(ts,profile.copy(providerKey="external-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")))
+        } else assertNull(ContentUrlResolver.alternateLiveFormat(ts,profile))
     }
 
     @Test

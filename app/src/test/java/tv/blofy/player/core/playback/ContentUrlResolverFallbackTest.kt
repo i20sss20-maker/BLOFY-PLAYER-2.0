@@ -3,6 +3,7 @@ package tv.blofy.player.core.playback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import tv.blofy.player.BuildConfig
 import tv.blofy.player.data.local.StreamEntity
 
 class ContentUrlResolverFallbackTest {
@@ -15,7 +16,7 @@ class ContentUrlResolverFallbackTest {
     @Test
     fun context_free_fallback_preserves_public_host() {
         val url = "https://cdn.example.net/vod/1.mp4?token=x"
-        assertEquals(url, ContentUrlResolver.directFallback(stream(url)))
+        assertEquals(if(BuildConfig.CODE_ONLY_LOGIN) null else url, ContentUrlResolver.directFallback(stream(url)))
     }
 
     private fun stream(url: String) = StreamEntity(
