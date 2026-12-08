@@ -963,10 +963,11 @@ class HomeActivity : AppCompatActivity() {
             listOf(item.backdrop) + savedArtwork.asReversed() + listOf(item.icon)
         else listOf(item.icon) + savedArtwork + listOf(item.backdrop)
         var artworkRequested = false
+        var resolvedArtwork = emptyList<String>()
         val requestArtwork = {
             if (!artworkRequested) {
                 artworkRequested = true
-                ArtworkLoader.loadPriority(poster, posterUrls)
+                ArtworkLoader.loadPriority(poster, resolvedArtwork + posterUrls)
             }
         }
         if (!BuildConfig.CODE_ONLY_LOGIN) requestArtwork()
@@ -1008,6 +1009,11 @@ class HomeActivity : AppCompatActivity() {
         }
         addView(labels,FrameLayout.LayoutParams(-1,dp(60),Gravity.BOTTOM))
         fun bindHomeRatings(scores: tv.blofy.player.data.metadata.UniversalMetadataClient.PosterRatings?) {
+            val art = scores?.artwork.orEmpty()
+            if (art.isNotEmpty() && art != resolvedArtwork) {
+                resolvedArtwork = art
+                if (artworkRequested) ArtworkLoader.loadPriority(poster, resolvedArtwork + posterUrls)
+            }
             val raw = tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
             val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }
             val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
@@ -1249,6 +1255,12 @@ class HomeActivity : AppCompatActivity() {
             isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
         }
         header.addView(serverLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        if (BuildConfig.CODE_ONLY_LOGIN) {
+            val switchLabel = if (uiDirection == View.LAYOUT_DIRECTION_RTL) "اشتراكاتي" else "My playlists"
+            header.addView(actionHeroButton(switchLabel,"home_switch_playlist",false) {
+                tv.blofy.player.ui.login.SavedPlaylistPicker.show(this@HomeActivity)
+            },LinearLayout.LayoutParams(dp(112),dp(layoutSpec.actionHeight)).apply { marginStart=dp(8) })
+        }
         header.addView(buildRefreshControl(compact = false),
             LinearLayout.LayoutParams(dp(180), dp(62)).apply { marginStart = dp(12) })
         main.addView(header, LinearLayout.LayoutParams(-1, dp(if (BuildConfig.CODE_ONLY_LOGIN && remote) 46 else 64)))
