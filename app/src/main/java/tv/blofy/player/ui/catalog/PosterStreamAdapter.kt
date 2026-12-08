@@ -73,7 +73,7 @@ class PosterStreamAdapter(
     }
 
     private fun artworkCandidates(item: StreamEntity): List<String?> =
-        listOf(item.icon) + cachedArtworkUrls[item.key].orEmpty() + listOf(item.backdrop)
+        (listOf(item.icon) + cachedArtworkUrls[item.key].orEmpty() + listOf(item.backdrop)).filterNotNull().filter(String::isNotBlank).distinct()
 
     /** Source categories are already in the local DB; use them as optional genre evidence. */
     fun updateCategoryNames(categories: List<CategoryEntity>) {
@@ -272,8 +272,7 @@ class PosterStreamAdapter(
         }
         if (payloads.isNotEmpty() && payloads.all { it == ARTWORK_META_PAYLOAD }) {
             val item = items[position]
-            holder.artworkCandidates = artworkCandidates(item)
-            ArtworkLoader.load(holder.image, holder.artworkCandidates)
+            loadPoster(holder,item)
             return
         }
         super.onBindViewHolder(holder, position, payloads)
@@ -292,9 +291,8 @@ class PosterStreamAdapter(
         bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
         if(holder.itemView.isAttachedToWindow) requestRatings(holder,item)
         renderFocus(holder, holder.itemView.hasFocus())
-        holder.artworkCandidates = artworkCandidates(item)
         holder.image.scaleType = if (item.kind == "live") ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
-        ArtworkLoader.load(holder.image, holder.artworkCandidates)
+        loadPoster(holder,item)
         holder.itemView.setOnClickListener { onClick(item) }
         holder.itemView.setOnFocusChangeListener { view, focused ->
             view.animate().cancel()
@@ -338,13 +336,39 @@ class PosterStreamAdapter(
             badge(holder.secondRating,null,null)
         }
     }
+    private fun loadPoster(holder: Holder,item: StreamEntity) {
+        holder.artworkFailed = false
+        val known = UniversalMetadataClient.cachedPosterRatings(item.key)?.artwork.orEmpty()
+        holder.artworkCandidates = (artworkCandidates(item)+known).distinct()
+        ArtworkLoader.load(holder.image,holder.artworkCandidates) {
+            if(holder.itemView.tag == item.key) {
+                holder.artworkFailed = true
+                repairPoster(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+            }
+        }
+    }
+
+    private fun repairPoster(holder: Holder,item: StreamEntity,scores: UniversalMetadataClient.PosterRatings?) {
+        if(!holder.artworkFailed || holder.itemView.tag != item.key) return
+        val fallback = scores?.artwork.orEmpty().filterNot { it in holder.artworkCandidates }
+        if(fallback.isEmpty()) return
+        holder.artworkCandidates = (holder.artworkCandidates+fallback).distinct()
+        holder.artworkFailed = false
+        ArtworkLoader.load(holder.image,fallback) {
+            if(holder.itemView.tag==item.key) holder.artworkFailed=true
+        }
+    }
+
     private fun requestRatings(holder: Holder,item: StreamEntity) {
         if(holder.ratingJob?.isActive == true || item.kind !in setOf("movie","series")) return
         holder.ratingJob = CoroutineScope(Dispatchers.Main.immediate).launch {
             // Delay until scroll settles; queued requests cancel when the card leaves the screen.
             kotlinx.coroutines.delay(500L)
             val scores = UniversalMetadataClient.posterRatings(item)
-            if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) bindRatings(holder,item,scores)
+            if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) {
+                bindRatings(holder,item,scores)
+                repairPoster(holder,item,scores)
+            }
         }
     }
 
@@ -361,6 +385,7 @@ class PosterStreamAdapter(
         holder.ratingJob = null
         ArtworkLoader.cancel(holder.image)
         holder.artworkCandidates = emptyList()
+        holder.artworkFailed = false
         holder.image.setImageDrawable(null)
         holder.itemView.animate().cancel()
         holder.itemView.scaleX = 1f
@@ -387,11 +412,9 @@ class PosterStreamAdapter(
             if (item != null) {
                 bindGenreLine(holder,item,ContentPresentation.of(item).badges)
                 bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+                if(holder.image.tag == null) loadPoster(holder,item)
                 requestRatings(holder,item)
             }
-        }
-        if (holder.image.tag == null && holder.artworkCandidates.isNotEmpty()) {
-            ArtworkLoader.load(holder.image, holder.artworkCandidates)
         }
     }
 
@@ -410,6 +433,7 @@ class PosterStreamAdapter(
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
         var ratingJob: Job? = null
+        var artworkFailed: Boolean = false
     }
 
     private fun card(focused: Boolean, radius: Float, stroke: Int) = GradientDrawable(
