@@ -57,7 +57,9 @@ internal class AuthorizedContentPreview(
                 val profile=ProviderProfile(providerKey=provider.id,providerKind=ProviderKind.from(provider.providerType),
                     transport=if(provider.preferredTransport.equals("http",true)) TransportPreference.HTTP_FIRST else TransportPreference.CRONET_FIRST,
                     allowCrossProtocolRedirects=provider.allowCrossProtocolRedirects)
-                val playerView=PlayerView(activity).apply {
+                val playerView=(activity.layoutInflater.inflate(tv.blofy.player.R.layout.blofy_cinema_background_preview,box,false) as PlayerView).apply {
+                    alpha=0f;isClickable=false;isLongClickable=false
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     useController=false; isFocusable=false; isFocusableInTouchMode=false
                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                     resizeMode=androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -68,22 +70,47 @@ internal class AuthorizedContentPreview(
                 session=playback; output=playerView
                 CatalogPlaybackGate.playerStarted(); registered=true
                 playback.player.trackSelectionParameters=playback.player.trackSelectionParameters.buildUpon()
-                    .setMaxVideoSize(1280,720).build()
+                    .setMaxVideoSize(1280,720)
+                    .setExceedVideoConstraintsIfNecessary(false).build()
+                playback.player.volume=0f
                 playerView.player=playback.player
                 box.addView(playerView,FrameLayout.LayoutParams(-1,-1))
+                var rendered=false
+                var firstFrameAt=0L
+                var bufferingAt=0L
                 playback.player.addListener(object:Player.Listener {
                     override fun onRenderedFirstFrame() {
-                        if(token==generation && session===playback) still.visibility=View.INVISIBLE
+                        if(token!=generation || session!==playback)return
+                        rendered=true
+                        if(firstFrameAt==0L)firstFrameAt=android.os.SystemClock.elapsedRealtime()
+                        bufferingAt=0L
+                        playerView.alpha=1f
+                        still.visibility=View.INVISIBLE
+                        playback.player.volume=1f
                     }
                     override fun onPlaybackStateChanged(playbackState:Int) {
+                        if(token!=generation || session!==playback)return
+                        if(playbackState==Player.STATE_BUFFERING) {
+                            bufferingAt=android.os.SystemClock.elapsedRealtime()
+                            playerView.alpha=0f
+                            still.visibility=View.VISIBLE
+                            playback.player.volume=0f
+                            rendered=false
+                        }
                         if(playbackState==Player.STATE_ENDED) handler.post { if(token==generation) stop() }
                     }
                 })
                 playback.play(target.url)
-                val deadline=android.os.SystemClock.elapsedRealtime()+if(seconds<=8) 15_000L else 22_000L
+                val started=android.os.SystemClock.elapsedRealtime()
+                val deadline=started+8_000L+seconds*1000L
                 while(token==generation && android.os.SystemClock.elapsedRealtime()<deadline) {
+                    val now=android.os.SystemClock.elapsedRealtime()
                     if(!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-                        !activity.hasWindowFocus() || playback.player.currentPosition>=seconds*1000L) break
+                        !activity.hasWindowFocus() ||
+                        (firstFrameAt==0L && now-started>=8_000L) ||
+                        (firstFrameAt!=0L && now-firstFrameAt>=seconds*1000L) ||
+                        (firstFrameAt!=0L && bufferingAt!=0L && now-bufferingAt>=1500L) ||
+                        (firstFrameAt!=0L && !rendered && playback.player.playbackState==Player.STATE_READY)) break
                     delay(200L)
                 }
             } catch(cancelled:CancellationException) { throw cancelled }
@@ -99,6 +126,8 @@ internal class AuthorizedContentPreview(
     private fun release() {
         val old=session; session=null
         val view=output; output=null
+        still.visibility=View.VISIBLE
+        view?.alpha=0f
         try { old?.release { view?.player=null } }
         catch(_:Exception) { }
         finally {
