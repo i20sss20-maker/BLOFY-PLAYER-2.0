@@ -283,6 +283,9 @@ class MovieDetailsActivity : ContentAccessActivity() {
             info.addView(officialTrailer, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply {
                 bottomMargin = dp(8)
             })
+            val previewHost=LinearLayout(this@MovieDetailsActivity)
+            layout.addLowerSection(previewHost,LinearLayout.LayoutParams(-1,-2))
+            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key)
             val castContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
@@ -312,6 +315,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
+                    trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     showCollection(dao,stream,updated?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
                     presenter.render(updated)
