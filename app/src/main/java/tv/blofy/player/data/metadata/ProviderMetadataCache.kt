@@ -227,6 +227,26 @@ object ProviderMetadataCache {
         } finally {db.endTransaction()}
     }
 
+    fun writeEpisodeArtwork(context:Context,providerId:String,artwork:Map<String,List<String>>) {
+        if(providerId.isBlank() || artwork.isEmpty())return
+        val db=helper(context).writableDatabase
+        val now=System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            for((key,urls) in artwork.entries.take(4000)) {
+                if(!key.startsWith("$providerId:episode:") || urls.isEmpty())continue
+                val metadata=ProviderMetadata.Metadata(kind="episode",title="",overview=null,rating=null,
+                    releaseDate=null,runtimeMinutes=null,genres=emptyList(),posterUrl=urls.firstOrNull(),
+                    backdropUrl=urls.getOrNull(1),logoUrl=null,cast=emptyList(),crew=emptyList())
+                db.insertWithOnConflict(TABLE,null,ContentValues().apply {
+                    put("content_key",key);put("provider_id",providerId)
+                    put("payload_json",gson.toJson(metadata));put("updated_at",now)
+                },SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+    }
+
     fun count(context: Context, providerId: String): Int {
         helper(context).readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM $TABLE WHERE provider_id = ?",
