@@ -86,6 +86,14 @@ internal object OfflineDownloadUi {
                 return@launch
             }
             confirmDownloads(activity, allowed, size)
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+              catch(failure:Exception) {
+                android.util.Log.w("BlofyDownload","preflight_failed:"+failure.javaClass.simpleName)
+                if(!activity.isFinishing && !activity.isDestroyed) {
+                    AlertDialog.Builder(activity).setTitle(R.string.stream_downloads_failure_title)
+                        .setMessage(R.string.stream_downloads_failure_generic)
+                        .setPositiveButton(android.R.string.ok,null).show()
+                }
             } finally {
                 promptGate.leave(activity)
             }
@@ -109,7 +117,7 @@ internal object OfflineDownloadUi {
                             OfflineDownloadStore.enqueue(
                                 activity.applicationContext,plan.providerId,plan.contentKey,
                                 plan.kind,plan.title,plan.url,plan.extension
-                            ).fold(onSuccess={queued++},onFailure={errors++})
+                            ).fold(onSuccess={queued++},onFailure={error-> errors++; android.util.Log.w("BlofyDownload","enqueue_failed:"+error.javaClass.simpleName) })
                         }
                         queued to errors
                     }
