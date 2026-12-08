@@ -83,7 +83,7 @@ internal class OfficialTrailerPreview(
         activity.lifecycle.addObserver(this)
     }
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
-    private fun enabled()=prefs.getBoolean("automatic_official_preview",false)
+    private fun enabled()=prefs.getBoolean("automatic_official_preview",true)
     private fun updateLabel() {
         opt.text=if(enabled()) {
             if(ar) "إيقاف المعاينة" else "Disable preview"
@@ -116,7 +116,7 @@ internal class OfficialTrailerPreview(
     }
     private fun eligible():Boolean {
         if(key==null || !StreamAppearance.cinema || lowRam || !host.isShown ||
-            !activity.hasWindowFocus() || !enabled() || box.width<dp(200) || box.height<dp(200)) return false
+            !activity.hasWindowFocus() || !enabled() || box.width<dp(160) || box.height<dp(90)) return false
         val visible=Rect()
         if(!box.getGlobalVisibleRect(visible))return false
         return visible.width().toLong()*visible.height()*2L>box.width.toLong()*box.height
@@ -184,12 +184,6 @@ internal class OfficialTrailerPreview(
         owner.lifecycle.removeObserver(this)
     }
     companion object {
-        private val played=LinkedHashSet<String>()
-        private fun markFirst(value:String):Boolean=synchronized(played) {
-            if(value in played)return@synchronized false
-            if(played.size>=512)played.remove(played.first())
-            played.add(value)
-        }
         internal fun keyFromUrl(value:String?):String? =
             Regex("""https://www[.]youtube[.]com/watch[?]v=([A-Za-z0-9_-]{11})""")
                 .matchEntire(value.orEmpty())?.groupValues?.get(1)
