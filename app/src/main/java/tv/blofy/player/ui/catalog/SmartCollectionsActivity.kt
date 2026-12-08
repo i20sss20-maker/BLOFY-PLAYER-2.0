@@ -144,34 +144,64 @@ class SmartCollectionsActivity : AppCompatActivity() {
             else if(ar) "جاري مطابقة قائمة TMDB مع مكتبتك..." else "Matching TMDB titles to your library..."
         collectionJob = lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val provider = withContext(Dispatchers.IO) { dao.providersStored().first().firstOrNull() } ?: run { finish(); return@launch }
+            val owner = withContext(Dispatchers.IO) { dao.activeProviderId() }
+            if (owner.isNullOrBlank()) {
+                subtitleView.text=if(ar) "لا يوجد اشتراك نشط" else "No active subscription"
+                return@launch
+            }
+            var sourceLabel=requestedDiscovery
+            var recentFallback=false
             val items = try {
-                withContext(Dispatchers.IO) {
-                    if(mode==MODE_TOP_RATED && requestedDiscovery!=null) {
+                kotlinx.coroutines.withTimeoutOrNull(20_000L) { withContext(Dispatchers.IO) {
+                    val hidden=dao.categorySnapshot(owner,requestedKind).filter { it.hidden }.map { it.remoteId }.toSet()
+                    fun visible(item:StreamEntity)=!item.locked && item.categoryId !in hidden && item.providerId==owner
+                    suspend fun matchedDiscovery(source:String):List<StreamEntity> {
                         val metadata=tv.blofy.player.data.metadata.UniversalMetadataClient
-                        val titles=metadata.discover(requestedKind,requestedDiscovery)
-                        // Match kind, normalized title and year; never show titles outside this subscription.
-                        titles.mapNotNull { title ->
+                        val titles=metadata.discover(requestedKind,source)
+                        val ids=titles.mapNotNull { it.tmdbId }.distinct()
+                        val byId=if(ids.isEmpty()) emptyMap() else dao.catalogByTmdbIds(owner,requestedKind,ids,180)
+                            .filter(::visible).groupBy { it.catalogTmdbId }
+                        return titles.mapNotNull { title ->
                             val names=listOfNotNull(title.title,title.originalTitle).distinct()
-                            names.flatMap { name -> dao.searchCatalog(provider.id,requestedKind,name,40) }
+                            val direct=title.tmdbId?.let { byId[it] }.orEmpty()
+                            direct.firstOrNull { item ->
+                                val identity=metadata.lookupIdentity(item,null)
+                                identity?.year==null || identity.year==title.year
+                            } ?: names.flatMap { name -> dao.searchCatalog(owner,requestedKind,name,40) }
                                 .distinctBy { it.key }.firstOrNull { item ->
-                                    !item.locked && metadata.lookupIdentity(item,null)?.let { identity ->
-                                        identity.year==title.year && names.any { it.trim().equals(identity.title.trim(),ignoreCase=true) }
+                                    visible(item) && metadata.lookupIdentity(item,null)?.let { identity ->
+                                        identity.year==title.year &&
+                                            (identity.tmdbId==null || title.tmdbId==null || identity.tmdbId==title.tmdbId) &&
+                                            names.any { it.trim().equals(identity.title.trim(),ignoreCase=true) }
                                     }==true
                                 }
                         }.distinctBy { it.key }
-                    } else if (mode == MODE_TOP_RATED) dao.highestRated(provider.id, requestedKind, 100)
-                    else select(mode, dao.latestHomeStreams(provider.id, 1600))
-                }
+                    }
+                    if(mode==MODE_TOP_RATED) {
+                        val ranked=if(requestedDiscovery==null) dao.highestRated(owner,requestedKind,100)
+                        else matchedDiscovery(requestedDiscovery)
+                        if(ranked.isNotEmpty()) ranked
+                        else if(requestedDiscovery==null) {
+                            val verified=if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) matchedDiscovery("top_rated") else emptyList()
+                            if(verified.isNotEmpty()) { sourceLabel="top_rated"; verified }
+                            else {
+                                recentFallback=true
+                                dao.catalogPageAfterAll(owner,requestedKind,0L,100).filter(::visible)
+                            }
+                        } else emptyList()
+                    } else select(mode,dao.latestHomeStreams(owner,1600))
+                } } ?: throw java.io.IOException("collection_timeout")
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(_:Exception) {
                 subtitleView.text=if(ar) "تعذر التحميل؛ اختر المصدر لإعادة المحاولة" else "Could not load; select the source to retry"
                 return@launch
             }
-            if(requestedKind!=ratedKind || requestedDiscovery!=discoveryMode)return@launch
-            if(requestedDiscovery!=null) subtitleView.text=if(items.isEmpty()) {
+            if(requestedKind!=ratedKind || requestedDiscovery!=discoveryMode || withContext(Dispatchers.IO) { dao.activeProviderId() }!=owner)return@launch
+            if(recentFallback) subtitleView.text=if(ar) "مختارات من المكتبة · التقييمات غير متاحة بعد" else "Library picks · ratings not available yet"
+            else if(sourceLabel!=null) subtitleView.text=if(items.isEmpty()) {
                 if(ar) "لا توجد مطابقات مؤكدة من TMDB في مكتبتك" else "No verified TMDB matches in your library"
             } else if(ar) "المصدر TMDB · المحتوى المتاح في اشتراكك" else "Source: TMDB · available in your subscription"
+            if(items.isEmpty() && sourceLabel==null && !recentFallback) subtitleView.text=if(ar) "لا توجد نتائج في هذا القسم" else "No items in this section"
             adapter.replace(items)
             countView.text = getString(R.string.smart_collection_count, items.size)
             ArtworkLoader.prefetch(this@SmartCollectionsActivity, items.take(24).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
