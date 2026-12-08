@@ -99,6 +99,15 @@ internal class ProviderDetailsBinding(
                     feedback.text = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
                 } else feedback.setText(R.string.details_metadata_retry)
                 feedback.isEnabled = retry
+                if(resolved?.tmdbMatched==true && resolved.awards.isNullOrEmpty()) {
+                    val id=resolved.tmdbId
+                    if(id!=null) {
+                        val records=UniversalMetadataClient.fetchAwards(stream.kind,id)
+                        if(records.isNotEmpty() && !activity.isFinishing && !activity.isDestroyed) {
+                            render(UniversalMetadataClient.overlay(cachedMetadata,resolved.copy(awards=records)))
+                        }
+                    }
+                }
             }
         }
     }
