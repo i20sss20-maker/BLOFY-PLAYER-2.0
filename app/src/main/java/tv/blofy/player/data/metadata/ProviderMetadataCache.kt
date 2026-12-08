@@ -204,7 +204,7 @@ object ProviderMetadataCache {
             put("updated_at", System.currentTimeMillis())
         }
         val db=helper(context).writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             check(db.insertWithOnConflict(TABLE,null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L) {
                 "Unable to persist metadata"
@@ -231,7 +231,7 @@ object ProviderMetadataCache {
         if(providerId.isBlank() || artwork.isEmpty())return
         val db=helper(context).writableDatabase
         val now=System.currentTimeMillis()
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for((key,urls) in artwork.entries.take(4000)) {
                 if(!key.startsWith("$providerId:episode:") || urls.isEmpty())continue
@@ -275,7 +275,7 @@ object ProviderMetadataCache {
     }
 
     private fun helper(context: Context): Helper = helper ?: synchronized(this) {
-        helper ?: Helper(context.applicationContext).also { helper = it }
+        helper ?: Helper(context.applicationContext).also { it.setWriteAheadLoggingEnabled(true); helper = it }
     }
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
