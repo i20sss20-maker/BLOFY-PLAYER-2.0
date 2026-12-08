@@ -101,6 +101,10 @@ object ExternalStreamConnectStore {
 
     @Synchronized internal fun loadStaged(context: Context): StagedProfile? {
         val value = prefs(context).getString("native_stage_v1", null) ?: return null
+        return decodeStaged(value)
+    }
+
+    private fun decodeStaged(value:String):StagedProfile? {
         return runCatching {
             val bytes = Base64.decode(value, Base64.NO_WRAP)
             require(bytes.size in 29..8192)
@@ -124,6 +128,26 @@ object ExternalStreamConnectStore {
         }.getOrNull()
     }
 
+    private const val PARK_PREFIX="parked_external_v1:"
+    @Synchronized internal fun parkedIds(context:Context):List<String> =
+        prefs(context).all.keys.filter { it.startsWith(PARK_PREFIX) }.map { it.removePrefix(PARK_PREFIX) }.sorted()
+    @Synchronized internal fun parked(context:Context,id:String):StagedProfile? =
+        prefs(context).getString(PARK_PREFIX+id,null)?.let(::decodeStaged)?.takeIf { it.providerId==id }
+    @Synchronized internal fun park(context:Context) {
+        val profile=checkNotNull(loadStaged(context))
+        val p=prefs(context)
+        val sealed=checkNotNull(p.getString("native_stage_v1",null))
+        check(parkedIds(context).size<20 || profile.providerId in parkedIds(context))
+        check(p.edit().putString(PARK_PREFIX+profile.providerId,sealed).remove("native_stage_v1").commit())
+    }
+    @Synchronized internal fun restoreParked(context:Context,id:String) {
+        check(parked(context,id)!=null)
+        val p=prefs(context)
+        check(p.edit().putString("native_stage_v1",checkNotNull(p.getString(PARK_PREFIX+id,null))).commit())
+    }
+    @Synchronized internal fun forgetParked(context:Context,id:String) {
+        check(prefs(context).edit().remove(PARK_PREFIX+id).commit())
+    }
     @Synchronized internal fun clearStaged(context: Context) {
         check(prefs(context).edit().remove("native_stage_v1").commit()) {
             "تعذر حذف الاشتراك المؤقت"
@@ -135,7 +159,7 @@ object ExternalStreamConnectStore {
         check(prefs(context).edit().remove(SEALED).commit()) {
             "تعذر حذف اشتراك CONNECT"
         }
-        if (!prefs(context).contains("native_stage_v1")) runCatching {
+        if (!prefs(context).contains("native_stage_v1") && parkedIds(context).isEmpty()) runCatching {
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS) }
         }
     }
