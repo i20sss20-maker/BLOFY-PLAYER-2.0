@@ -88,7 +88,9 @@ data class StreamEntity(
     val archiveDurationDays: Int = 0,
     val favorite: Boolean = false,
     val locked: Boolean = false,
-    val ratingOrigin: String? = null
+    val ratingOrigin: String? = null,
+    val catalogTmdbId: Int? = null,
+    val catalogImdbId: String? = null
 )
 
 @Entity(tableName = "episodes", indices = [Index("providerId"), Index("seriesId"), Index("season")])
