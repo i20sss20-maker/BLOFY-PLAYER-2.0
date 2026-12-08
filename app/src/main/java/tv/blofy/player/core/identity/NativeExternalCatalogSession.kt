@@ -67,12 +67,21 @@ internal object NativeExternalCatalogSession {
         return ExternalStreamConnectVerifier.verify(profile.credentials)
     }
 
+    suspend fun park(context:Context)=gate.withLock {
+        withContext(Dispatchers.IO) {
+            val profile=checkNotNull(ExternalStreamConnectStore.loadStaged(context))
+            tv.blofy.player.data.NativeExternalCatalogRefreshWorker.cancel(context)
+            ExternalStreamConnectStore.park(context)
+            BlofyDatabase.get(context).dao().deactivateProvider(profile.providerId)
+        }
+    }
     suspend fun signOut(context: Context) = gate.withLock {
         withContext(Dispatchers.IO) {
             val profile = ExternalStreamConnectStore.loadStaged(context)
             ExternalStreamConnectStore.clearStaged(context)
             tv.blofy.player.data.NativeExternalCatalogRefreshWorker.cancel(context)
             if (profile != null) {
+                ExternalStreamConnectStore.forgetParked(context,profile.providerId)
                 val dao = BlofyDatabase.get(context.applicationContext).dao()
                 val row = dao.provider(profile.providerId)
                 if (row?.baseUrl == ExternalXtreamCatalogTransport.ORIGIN) {
