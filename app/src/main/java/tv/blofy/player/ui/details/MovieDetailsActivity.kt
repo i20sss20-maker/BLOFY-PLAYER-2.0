@@ -42,6 +42,7 @@ import tv.blofy.player.ui.library.OfflineDownloadUi
 
 class MovieDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
+    private var downloadConnectionJob: Job? = null
     private var detailsPreview: OfficialTrailerPreview? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
@@ -288,12 +289,27 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     gravity = contentGravity
                 }
                 libraryActions.addView(actionButton(getString(R.string.stream_download_movie), icon="↓") {
-                    lifecycleScope.launch {
-                        val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
-                        val current = dao.stream(contentKey)?.takeIf { it.providerId == connected.id } ?: return@launch
-                        OfflineDownloadUi.show(this@MovieDetailsActivity, listOf(
-                            OfflineDownloadUi.plan(connected.id,current.key,"movie",current.name,ContentUrlResolver.movie(connected,current),current.extension)
-                        ))
+                    if (downloadConnectionJob?.isActive != true) {
+                        Toast.makeText(this@MovieDetailsActivity,R.string.stream_downloads_preparing,Toast.LENGTH_SHORT).show()
+                        downloadConnectionJob=lifecycleScope.launch {
+                            try {
+                                val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
+                                val current = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                                    dao.stream(contentKey)?.takeIf { it.providerId == connected.id }
+                                }
+                                if(current==null) {
+                                    Toast.makeText(this@MovieDetailsActivity,R.string.stream_downloads_unavailable,Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                                OfflineDownloadUi.show(this@MovieDetailsActivity, listOf(
+                                    OfflineDownloadUi.plan(connected.id,current.key,"movie",current.name,ContentUrlResolver.movie(connected,current),current.extension)
+                                ))
+                            } catch(cancelled:CancellationException) { throw cancelled }
+                            catch(failure:Exception) {
+                                android.util.Log.w("BlofyDownload","prepare_failed:"+failure.javaClass.simpleName)
+                                Toast.makeText(this@MovieDetailsActivity,R.string.stream_downloads_unavailable,Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                 }, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply {marginEnd=dp(9)})
                 val download=libraryActions.getChildAt(0)
