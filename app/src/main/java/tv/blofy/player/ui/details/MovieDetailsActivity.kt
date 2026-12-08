@@ -88,6 +88,9 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 return@launch
             }
             val watch = dao.watchState(contentKey)
+            initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
+            ArtworkLoader.loadPriority(backdrop,listOf(stream.backdrop,stream.icon))
+            ArtworkLoader.loadPriority(poster,listOf(stream.icon,stream.backdrop))
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.movie(provider, stream)
             }
@@ -168,7 +171,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 }
             val statsView = DetailsMetadataChips.build(this@MovieDetailsActivity, metadataStats(metadata))
             info.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-            val ratingCards = SourceRatingCards.build(this@MovieDetailsActivity,metadata)
+            val ratingCards = SourceRatingCards.build(this@MovieDetailsActivity,metadata,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
             info.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
 
             info.addView(TextView(this@MovieDetailsActivity).apply {
@@ -188,6 +191,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 textSize = 13.5f
                 typeface = BlofyTvDesign.preferredTypeface(this)
                 maxLines = 6
+                ellipsize=android.text.TextUtils.TruncateAt.END
+                isFocusable=true
+                isClickable=true
+                setOnClickListener { maxLines=if(maxLines==6) Int.MAX_VALUE else 6 }
                 setTextColor(BlofyTvDesign.TextSecondary)
                 gravity = contentGravity
                 setLineSpacing(0f, 1.10f)
@@ -309,7 +316,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 castContainer, provider, stream) { updated ->
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer)
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
-                    SourceRatingCards.update(ratingCards,updated)
+                    SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
