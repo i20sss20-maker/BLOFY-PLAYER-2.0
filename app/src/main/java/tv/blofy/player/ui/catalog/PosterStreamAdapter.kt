@@ -415,6 +415,21 @@ class PosterStreamAdapter(
             kotlinx.coroutines.delay(180L)
             val scores = UniversalMetadataClient.posterRatings(item)
             if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) {
+                if(scores!=null)bindRatings(holder,item,scores)
+                repairPoster(holder,item,scores)
+            }
+            fun visible():Boolean {
+                val rect=android.graphics.Rect()
+                val view=holder.itemView
+                return view.tag==item.key && view.isAttachedToWindow && view.isShown &&
+                    view.windowVisibility==View.VISIBLE && view.hasWindowFocus() &&
+                    view.getGlobalVisibleRect(rect) && rect.width()>0 && rect.height()>0
+            }
+            if(scores?.imdb==null || scores.tmdb==null) {
+                kotlinx.coroutines.delay(1200L)
+                if(visible()) UniversalMetadataClient.visiblePosterRatings(item,::visible)
+            }
+            if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) {
                 val verified=UniversalMetadataClient.cachedPosterRatings(item.key) ?: scores
                 if(verified!=null) bindRatings(holder,item,verified)
                 repairPoster(holder,item,verified)
