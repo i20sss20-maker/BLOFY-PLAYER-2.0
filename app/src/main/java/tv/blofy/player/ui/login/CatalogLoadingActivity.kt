@@ -171,7 +171,10 @@ class CatalogLoadingActivity : AppCompatActivity() {
                     preflight = false
                     cachedButton.visibility = if (hasCachedCatalog && forceRefresh) View.VISIBLE else View.GONE
                     val catalogReady = CatalogSyncState.isReady(applicationContext, providerId)
-                    if (!forceRefresh && hasCachedCatalog &&
+                    if (BuildConfig.CODE_ONLY_LOGIN && hasCachedCatalog && tv.blofy.player.data.InitialCatalogContinuation.pending(applicationContext,providerId)) {
+                        tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,providerId)
+                        openHome(providerId)
+                    } else if (!forceRefresh && hasCachedCatalog &&
                         (BuildConfig.CODE_ONLY_LOGIN || CatalogSyncState.isEntryReady(applicationContext, providerId))) {
                         openHome(providerId)
                     } else if (!forceRefresh && catalogReady && hasCachedCatalog) {
@@ -500,13 +503,30 @@ class CatalogLoadingActivity : AppCompatActivity() {
         try {
             render(5, getString(if (firstLoad) R.string.catalog_start_full else R.string.catalog_start_refresh))
             persistence.prepareFirstImport()
-            val result = PlaylistSyncPolicy.run {
-                withContext(Dispatchers.IO) {
-                    PlaylistManager(XtreamClient.api, dao).syncAll(syncProvider,
-                        completedSections = persistence.completedSections,
-                        onSectionComplete = persistence::sectionCompleted) { p ->
-                        withContext(Dispatchers.Main.immediate) { renderProgress(p) }
+            val fastEntry=BuildConfig.CODE_ONLY_LOGIN && firstLoad && !localM3u
+            val result = try {
+                PlaylistSyncPolicy.run {
+                    withContext(Dispatchers.IO) {
+                        val manager=PlaylistManager(XtreamClient.api, dao)
+                        if(firstLoad && localM3u) manager.syncFirstM3u(syncProvider) { p ->
+                            withContext(Dispatchers.Main.immediate) { renderProgress(p) }
+                        } else manager.syncAll(syncProvider,
+                            completedSections = persistence.completedSections,
+                            onSectionComplete = { kind ->
+                                persistence.sectionCompleted(kind)
+                                if(fastEntry && persistence.completedSections.size<3 &&
+                                    dao.catalogCountAll(syncProvider.id,kind)>0)
+                                    throw tv.blofy.player.data.FirstCatalogSectionReady()
+                            }) { p ->
+                            withContext(Dispatchers.Main.immediate) { renderProgress(p) }
+                        }
                     }
+                }
+            } catch(ready:tv.blofy.player.data.FirstCatalogSectionReady) {
+                currentCoroutineContext().ensureActive()
+                withContext(Dispatchers.IO) {
+                    tv.blofy.player.data.InitialCatalogContinuation.save(applicationContext,providerId,persistence.completedSections)
+                    tv.blofy.player.data.PlaylistSyncResult(dao.streamCountForProvider(providerId))
                 }
             }
             check(result.freshItemCount > 0) { getString(R.string.catalog_invalid_content) }
@@ -618,6 +638,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
             }
         } finally {
             if (persistence.catalogCommitted) forceRefreshOnRetry = false
+            else if(firstLoad) tv.blofy.player.data.InitialCatalogContinuation.clear(applicationContext,providerId)
         }
     }
 
@@ -703,6 +724,7 @@ class CatalogLoadingActivity : AppCompatActivity() {
         }
         // The durable worker owns deep metadata/episode/artwork enrichment. It survives process
         // death and resumes from a disk checkpoint without blocking entry into Home.
+        tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,providerId)
         FullLibrarySyncWorker.enqueue(applicationContext, providerId)
         startActivity(Intent(this, HomeActivity::class.java))
         finish()
