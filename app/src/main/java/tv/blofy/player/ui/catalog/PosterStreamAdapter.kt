@@ -127,7 +127,7 @@ class PosterStreamAdapter(
     }
     fun append(newItems: List<StreamEntity>) { if (newItems.isEmpty()) return; val start = items.size; items.addAll(newItems); notifyItemRangeInserted(start, newItems.size) }
     fun itemAt(position: Int): StreamEntity? = items.getOrNull(position)
-    override fun getItemId(position: Int): Long = items[position].key.hashCode().toLong()
+    override fun getItemId(position: Int): Long = items[position].key.fold(-3750763034362895579L) { hash,c -> (hash xor c.code.toLong()) * 1099511628211L }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val density = parent.resources.displayMetrics.density
@@ -296,7 +296,7 @@ class PosterStreamAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val item = items[position]
-        if(holder.itemView.tag != item.key) holder.lastRatings=null
+        if(holder.itemView.tag != item.key) { holder.lastRatings=null;holder.verifiedArtwork=emptyList() }
         holder.itemView.tag = item.key
         val presentation = ContentPresentation.of(item)
         holder.title.text = presentation.title
@@ -365,6 +365,7 @@ class PosterStreamAdapter(
     private fun loadPoster(holder: Holder,item: StreamEntity) {
         holder.artworkFailed = false
         val known = UniversalMetadataClient.cachedPosterRatings(item.key)?.artwork.orEmpty()
+        holder.verifiedArtwork=known
         holder.artworkCandidates = (known+artworkCandidates(item)).distinct()
         ArtworkLoader.load(holder.image,holder.artworkCandidates) {
             if(holder.itemView.tag == item.key) {
@@ -376,13 +377,15 @@ class PosterStreamAdapter(
     }
 
     private fun repairPoster(holder: Holder,item: StreamEntity,scores: UniversalMetadataClient.PosterRatings?) {
-        if(!holder.artworkFailed || holder.itemView.tag != item.key) return
-        val fallback = scores?.artwork.orEmpty().filterNot { it in holder.artworkCandidates }
-        if(fallback.isEmpty()) return
-        holder.artworkCandidates = (holder.artworkCandidates+fallback).distinct()
-        holder.artworkFailed = false
-        ArtworkLoader.load(holder.image,fallback) {
-            if(holder.itemView.tag==item.key) holder.artworkFailed=true
+        if(holder.itemView.tag != item.key) return
+        val verified=scores?.artwork.orEmpty()
+        if(verified.isEmpty() || verified==holder.verifiedArtwork) return
+        holder.verifiedArtwork=verified
+        holder.artworkCandidates=(verified+artworkCandidates(item)).distinct()
+        holder.artworkFailed=false
+        // No wait for every broken provider image to time out before trying the official art.
+        ArtworkLoader.load(holder.image,holder.artworkCandidates) {
+            if(holder.itemView.tag==item.key) { holder.artworkFailed=true; requestMissingArtwork(holder,item) }
         }
     }
 
@@ -429,6 +432,7 @@ class PosterStreamAdapter(
         holder.artworkJob?.cancel();holder.artworkJob=null
         ArtworkLoader.cancel(holder.image)
         holder.artworkCandidates = emptyList()
+        holder.verifiedArtwork=emptyList()
         holder.artworkFailed = false
         holder.image.setImageDrawable(null)
         holder.itemView.animate().cancel()
@@ -478,6 +482,7 @@ class PosterStreamAdapter(
         val stroke: Int
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
+        var verifiedArtwork:List<String> = emptyList()
         var lastRatings: UniversalMetadataClient.PosterRatings? = null
         var ratingJob: Job? = null
         var artworkJob: Job? = null
