@@ -46,6 +46,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var relatedSeriesJob: Job? = null
     private var lastRelatedKeys: List<String> = emptyList()
+    private var lastRelatedGenres: List<String>? = null
 
     override fun onContentReady(savedInstanceState: Bundle?) {
         val providerId = intent.getStringExtra(EXTRA_PROVIDER_ID).orEmpty()
@@ -323,6 +324,11 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     }, onOpenAll={ openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl) })
                 inlineEpisodes?.start(allEpisodes,statesByKey)
             }
+            val relatedContainer = LinearLayout(this@SeriesDetailsActivity).apply {
+                orientation=LinearLayout.VERTICAL
+                tag="blofy_related_series"
+            }
+            layout.addLowerSection(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
             val castContainer = LinearLayout(this@SeriesDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
@@ -333,11 +339,6 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 visibility = View.GONE
             }
             layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
-            val relatedContainer = LinearLayout(this@SeriesDetailsActivity).apply {
-                orientation=LinearLayout.VERTICAL
-                tag="blofy_related_series"
-            }
-            layout.addLowerSection(relatedContainer,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
             showRelatedSeries(dao,provider.id,stream,metadata?.genres.orEmpty(),relatedContainer)
             ProviderDetailsBinding(this@SeriesDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
@@ -382,6 +383,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         genres: List<String>,
         container: LinearLayout
     ) {
+        if (lastRelatedGenres == genres && (relatedSeriesJob?.isActive == true || lastRelatedKeys.isNotEmpty())) return
+        lastRelatedGenres = genres.toList()
         relatedSeriesJob?.cancel()
         relatedSeriesJob=lifecycleScope.launch {
             val related=try {
@@ -399,7 +402,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             } catch(cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {emptyList()}
-            if(isFinishing||isDestroyed||related.map{it.key}==lastRelatedKeys)return@launch
+            if(isFinishing||isDestroyed||related.isEmpty()||related.map{it.key}==lastRelatedKeys)return@launch
             lastRelatedKeys=related.map {it.key}
             container.removeAllViews()
             if(related.isEmpty())return@launch
