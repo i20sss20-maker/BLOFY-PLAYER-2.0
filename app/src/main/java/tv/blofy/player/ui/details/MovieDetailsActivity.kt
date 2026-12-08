@@ -400,22 +400,40 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 typeface=BlofyTvDesign.HeadingTypeface
                 setPadding(dp(4),dp(16),dp(4),dp(8))
             })
-            val list=androidx.recyclerview.widget.RecyclerView(this@MovieDetailsActivity).apply {
-                layoutManager=androidx.recyclerview.widget.LinearLayoutManager(this@MovieDetailsActivity,androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL,false)
-                isNestedScrollingEnabled=false
-                setHasFixedSize(true)
-                clipToPadding=false
+            val row=LinearLayout(this@MovieDetailsActivity).apply {
+                orientation=LinearLayout.HORIZONTAL
+                setPadding(dp(3),0,dp(3),dp(9))
             }
-            val cards=tv.blofy.player.ui.catalog.PosterStreamAdapter(onClick={ item ->
-                if(item.key!=film.key) startActivity(Intent(this@MovieDetailsActivity,MovieDetailsActivity::class.java).apply {
-                    putExtra(EXTRA_PROVIDER_ID,item.providerId)
-                    putExtra(EXTRA_CONTENT_KEY,item.key)
-                })
-            })
-            list.adapter=cards
-            cards.rememberArtworkUrls(rows.mapNotNull { (part,item) -> part.posterUrl?.let { item.key to listOf(it) } }.toMap())
-            cards.replace(rows.map { it.second })
-            host.addView(list,LinearLayout.LayoutParams(-1,dp(if(tv.blofy.player.core.device.DeviceClass.isTv(this@MovieDetailsActivity)) 290 else 270)))
+            rows.forEach { (part,item) ->
+                val card=LinearLayout(this@MovieDetailsActivity).apply {
+                    orientation=LinearLayout.VERTICAL
+                    isFocusable=true;isClickable=true
+                    contentDescription=item.name
+                    setOnClickListener {
+                        if(item.key!=film.key) startActivity(Intent(this@MovieDetailsActivity,MovieDetailsActivity::class.java).apply {
+                            putExtra(EXTRA_PROVIDER_ID,item.providerId)
+                            putExtra(EXTRA_CONTENT_KEY,item.key)
+                        })
+                    }
+                }
+                BlofyTvDesign.installTvFocus(card)
+                val cover=ImageView(this@MovieDetailsActivity).apply {
+                    scaleType=ImageView.ScaleType.CENTER_CROP
+                    contentDescription=item.name
+                    clipToOutline=true
+                }
+                card.addView(cover,LinearLayout.LayoutParams(-1,dp(155)))
+                ArtworkLoader.load(cover,listOf(part.posterUrl,item.icon,item.backdrop))
+                card.addView(TextView(this@MovieDetailsActivity).apply {
+                    text=item.name;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+                    textSize=12f;setTextColor(BlofyTvDesign.TextSecondary)
+                    setPadding(dp(3),dp(6),dp(3),0)
+                },LinearLayout.LayoutParams(-1,dp(42)))
+                row.addView(card,LinearLayout.LayoutParams(dp(118),dp(202)).apply {marginEnd=dp(12)})
+            }
+            host.addView(HorizontalScrollView(this@MovieDetailsActivity).apply {
+                isHorizontalScrollBarEnabled=false;clipToPadding=false;addView(row)
+            },LinearLayout.LayoutParams(-1,dp(218)))
             host.visibility=View.VISIBLE
         }
     }
