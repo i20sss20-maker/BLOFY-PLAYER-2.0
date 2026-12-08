@@ -491,6 +491,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
 
     private fun openEpisodes(providerId: String,stream: StreamEntity,verified: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?,backdrop: String?) {
         if(mediaConnectionJob?.isActive == true) return
+        detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
             DetailsConnection.resolve(this@SeriesDetailsActivity,providerId,true) ?: return@launch
             startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
