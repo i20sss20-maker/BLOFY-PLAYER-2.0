@@ -518,6 +518,9 @@ internal object UniversalMetadataClient {
             releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
             backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=extra.trailerUrl,
+            imdbRating=extra.imdbRating ?: base?.imdbRating,tmdbRating=extra.tmdbRating ?: base?.tmdbRating,
+            imdbVotes=if(extra.imdbRating!=null) extra.imdbVotes else base?.imdbVotes,
+            tmdbVotes=if(extra.tmdbRating!=null) extra.tmdbVotes else base?.tmdbVotes,
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
             crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
             countries=if(extra.tmdbMatched) extra.countries else base?.countries.orEmpty(),originalLanguage=extra.originalLanguage ?: base?.originalLanguage,status=extra.status ?: base?.status,networks=base?.networks.orEmpty())
