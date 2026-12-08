@@ -80,8 +80,10 @@ class BlofyPlaybackSession(
         override fun run() {
             if(closing || contentKind !in setOf("movie","episode","vod","series"))return
             checkVodStartup()
-            if(!closing && !vodStartupTerminal && !currentAttemptRenderedFrame)
+            if(!closing && !vodStartupTerminal && !currentAttemptRenderedFrame) {
+                retryHandler.removeCallbacks(this)
                 retryHandler.postDelayed(this,2_000L)
+            }
         }
     }
 
