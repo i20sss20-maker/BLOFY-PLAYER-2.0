@@ -361,13 +361,14 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 collection.parts.take(24).mapNotNull { part ->
                     val aliases=listOfNotNull(part.originalTitle,part.title).distinct()
                     val candidates=aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,80) }.distinctBy { it.key }
-                    val match=candidates.firstOrNull { candidate ->
+                    val match=candidates.firstOrNull { !it.locked && it.catalogTmdbId==part.id }
+                        ?: candidates.firstOrNull { candidate ->
                         if (candidate.locked) return@firstOrNull false
                         val identity=tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent("movie",candidate.name,candidate.year,candidate.releaseDate,null)
                         identity?.year==part.year && aliases.any { it.equals(identity?.title,true) }
                     } ?: return@mapNotNull null
                     part to match
-                }
+                }.distinctBy { it.second.key }
             }
             if(isFinishing || isDestroyed || rows.none { it.second.key != film.key }) return@launch
             renderedCollectionId=id
