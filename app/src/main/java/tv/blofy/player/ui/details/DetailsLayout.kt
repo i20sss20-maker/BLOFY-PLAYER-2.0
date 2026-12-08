@@ -166,38 +166,32 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         root.setBackgroundColor(tv.blofy.player.ui.common.StreamAppearance.detailBase)
         val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val hero = FrameLayout(activity).apply {
-            minimumHeight = dp((activity.resources.configuration.screenHeightDp * .61f).toInt().coerceIn(340,560))
+            minimumHeight = dp((activity.resources.configuration.screenHeightDp * .48f).toInt().coerceIn(250,380))
             setBackgroundColor(tv.blofy.player.ui.common.StreamAppearance.detailBase)
         }
-        // Poster is a fallback under the landscape art, not a second floating panel.
-        val fallbackWidth = (activity.resources.configuration.screenWidthDp*.39f).toInt()
-        poster.scaleType = ImageView.ScaleType.FIT_CENTER
-        poster.background = null
-        backdrop.alpha = .74f
-        backdrop.scaleType = ImageView.ScaleType.FIT_CENTER
-        hero.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
-        hero.addView(View(activity).apply {
-            background = GradientDrawable(if (rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(tv.blofy.player.ui.common.StreamAppearance.detailBase,(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xF0000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xA0000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0x18000000,tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF))
+        // Full-bleed viewport backdrop, independent of the height of the scrolling hero.
+        // CENTER_CROP eliminates the vertical bars from FIT_CENTER and does not stretch artwork.
+        val base=tv.blofy.player.ui.common.StreamAppearance.detailBase
+        hero.setBackgroundColor(Color.TRANSPARENT)
+        lowerSections.setBackgroundColor((base and 0x00FFFFFF) or 0xDC000000.toInt())
+        backdrop.scaleType=ImageView.ScaleType.CENTER_CROP
+        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        root.addView(View(activity).apply {
+            background=GradientDrawable(
+                if(rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xED090810.toInt(),0xC9090810.toInt(),0x79090810,0x26090810))
         },FrameLayout.LayoutParams(-1,-1))
-        hero.addView(View(activity).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(tv.blofy.player.ui.common.StreamAppearance.detailBase,(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0xE8000000.toInt(),(tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF) or 0x50000000,tv.blofy.player.ui.common.StreamAppearance.detailBase and 0x00FFFFFF))
+        root.addView(View(activity).apply {
+            background=GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(base,0xA0090810.toInt(),0x08090810))
         },FrameLayout.LayoutParams(-1,-1))
-        val artGlow = View(activity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(22).toFloat()
-                colors = intArrayOf(0x355E367B,0x00151520)
-                orientation = GradientDrawable.Orientation.TL_BR
-            }
-        }
-        if (tv.blofy.player.ui.common.StreamAppearance.cinema) hero.addView(artGlow,FrameLayout.LayoutParams(dp((fallbackWidth*.84f).toInt()),dp((activity.resources.configuration.screenHeightDp*.57f).toInt().coerceIn(216,410)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
-            topMargin=dp(18)
-            if(rtl) leftMargin=dp(18) else rightMargin=dp(18)
-        })
-        hero.addView(poster,FrameLayout.LayoutParams(dp((fallbackWidth*.70f).toInt()),dp((activity.resources.configuration.screenHeightDp*.53f).toInt().coerceIn(200,390)),(if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
-            topMargin=dp(26)
+        val posterHeight=(activity.resources.configuration.screenHeightDp*.39f).toInt().coerceIn(150,260)
+        poster.scaleType=ImageView.ScaleType.CENTER_CROP
+        poster.background=GradientDrawable().apply {cornerRadius=dp(10).toFloat();setColor(0xFF17121F.toInt())}
+        poster.clipToOutline=true
+        hero.addView(poster,FrameLayout.LayoutParams(dp(posterHeight*2/3),dp(posterHeight),
+            (if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
+            topMargin=dp(24)
             if(rtl) leftMargin=dp(30) else rightMargin=dp(30)
         })
         val foreground = LinearLayout(activity).apply {
