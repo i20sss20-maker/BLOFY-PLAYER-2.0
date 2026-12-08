@@ -44,4 +44,17 @@ class PlaybackRecoveryPolicyTest {
         assertEquals(65_000L to 1,PlaybackRecoveryPolicy.failureWindowCount(65_000,5000,4))
         assertEquals(42L to 1,PlaybackRecoveryPolicy.failureWindowCount(42,5000,4))
     }
+    @Test fun cleanEndStabilityCountsOnlyActualPlayback() {
+        val clock=LiveActivePlaybackClock()
+        assertEquals(0L,clock.elapsed(20000))
+        clock.update(true,20000)
+        clock.update(false,22000)
+        assertEquals(2000L,clock.elapsed(50000))
+        assertEquals(2,LiveCleanEndRecoveryPolicy.next(clock.elapsed(50000),1)?.quickEnds)
+        clock.update(true,50000)
+        assertEquals(17000L,clock.elapsed(65000))
+        assertEquals(0,LiveCleanEndRecoveryPolicy.next(clock.elapsed(65000),2)?.quickEnds)
+        clock.reset()
+        assertEquals(0L,clock.elapsed(66000))
+    }
 }
