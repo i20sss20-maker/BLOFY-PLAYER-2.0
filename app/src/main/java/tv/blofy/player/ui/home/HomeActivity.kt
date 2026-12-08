@@ -1629,7 +1629,14 @@ class HomeActivity : AppCompatActivity() {
             setTextColor(TEXT_PRIMARY); gravity = Gravity.START or Gravity.CENTER_VERTICAL
             isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -1, 1f))
-    }.also { it.layoutParams = LinearLayout.LayoutParams(-1, dp(railRowHeight)).apply { bottomMargin = dp(7) } }
+    }.also {
+        // STREAM has nine rail rows (including AI), rather than PLAYER's eight.
+        // At 540dp the old 44+7dp rows plus logo clipped Settings.
+        val compactStreamRail=BuildConfig.CODE_ONLY_LOGIN && remote && layoutSpec.height<=600
+        it.layoutParams=LinearLayout.LayoutParams(-1,dp(if(compactStreamRail) 40 else railRowHeight)).apply {
+            bottomMargin=dp(if(compactStreamRail) 4 else 7)
+        }
+    }
 
     private fun sideSelected(icon: Int, label: String) = sideBase(icon, label).apply {
         id = View.generateViewId(); tag = "side_home"
