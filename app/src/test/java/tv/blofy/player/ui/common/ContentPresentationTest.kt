@@ -35,4 +35,9 @@ class ContentPresentationTest {
         assertEquals(listOf("4K"), result.badges)
         assertEquals(result.title, ContentPresentation.title(result.title))
     }
+    @Test fun osnQualityIsSeparateFromTitle() {
+        val result=ContentPresentation.of("4K-OSN+ - And Just Like That... (2021)","series")
+        assertEquals("And Just Like That... (2021)",result.title)
+        assertEquals(listOf("4K"),result.badges)
+    }
 }
