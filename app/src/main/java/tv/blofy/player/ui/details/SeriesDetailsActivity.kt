@@ -296,6 +296,9 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             panel.addView(officialTrailer, LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply {
                 bottomMargin = dp(8)
             })
+            val previewHost=LinearLayout(this@SeriesDetailsActivity)
+            layout.addLowerSection(previewHost,LinearLayout.LayoutParams(-1,-2))
+            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key)
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val episodeHost = LinearLayout(this@SeriesDetailsActivity)
                 layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
@@ -338,6 +341,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
+                    trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
