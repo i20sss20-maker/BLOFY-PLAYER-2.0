@@ -1,4 +1,4 @@
-name: BLOFY STREAM 56.0.15 CINEMA original signed APK
+name: BLOFY STREAM 56.0.15 CINEMA ULTIMATE private signed QA
 on:
   workflow_dispatch:
   push:
@@ -23,7 +23,7 @@ jobs:
       contents: read
       actions: read
     env:
-      SOURCE_SHA: '5a562b977cefb46e1d134d7dc3608d4da8b8b05f'
+      SOURCE_SHA: 'b51e798794cb38081a45202c81d634c8735caf84'
       EXPECTED_CERT: C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
       ANDROID_NDK_VERSION: '28.0.13004108'
       ANDROID_BUILD_TOOLS_VERSION: '35.0.0'
@@ -34,13 +34,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          payload="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47989527185")"
+          payload="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48007303274")"
           test "$(jq -r .head_sha <<<"$payload")" = "$SOURCE_SHA"
           test "$(jq -r .head_branch <<<"$payload")" = 'fix/stream-56-0-14-cinema-navigation-20261207'
           test "$(jq -r .conclusion <<<"$payload")" = success
       - uses: actions/checkout@v4
         with:
-          ref: 5a562b977cefb46e1d134d7dc3608d4da8b8b05f
+          ref: b51e798794cb38081a45202c81d634c8735caf84
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
