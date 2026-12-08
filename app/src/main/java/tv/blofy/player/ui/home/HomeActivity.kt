@@ -182,6 +182,7 @@ class HomeActivity : AppCompatActivity() {
             CatalogRefreshWorker.scheduleAutomatic(applicationContext, StreamCodeSession.providerId)
             StreamCatalogDeltaWorker.schedule(applicationContext, StreamCodeSession.providerId)
             showReadyHome()
+            tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,StreamCodeSession.providerId)
             // Paint Home first, then schedule both catalog and recent-episode
             // checks. Neither worker owns a loading overlay or steals TV focus.
             lifecycleScope.launch(Dispatchers.IO) {
@@ -246,6 +247,7 @@ class HomeActivity : AppCompatActivity() {
                         else CatalogRefreshWorker.enqueueIfStale(applicationContext, it.id)
                         RecentEpisodesRefreshWorker.enqueueIfDue(applicationContext, it.id)
                     }
+                    tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,it.id)
                     FullLibrarySyncWorker.enqueue(applicationContext, it.id)
                 }
                 showReadyHome()
@@ -370,6 +372,7 @@ class HomeActivity : AppCompatActivity() {
                     return@launch
                 }
                 if (!homeResumed || activeId.isNullOrBlank()) return@launch
+                tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,activeId)
                 if (scheduledProviderId != activeId) {
                     scheduledProviderId = activeId
                     tv.blofy.player.data.NativeExternalCatalogRefreshWorker.schedule(applicationContext,activeId)
@@ -425,7 +428,7 @@ class HomeActivity : AppCompatActivity() {
     private fun refreshQuietHomeIfChanged() {
         val shown = displayedHomeData ?: return
         val epoch = CatalogSyncState.lastSyncedAt(applicationContext, shown.providerId)
-        if (homeResumed && epoch > displayedCatalogEpoch && epoch > requestedCatalogEpoch) {
+        if (homeResumed && homeLoadJob?.isActive!=true && epoch > displayedCatalogEpoch && epoch > requestedCatalogEpoch) {
             requestedCatalogEpoch = epoch
             loadHomeExperience()
         }
@@ -566,6 +569,7 @@ class HomeActivity : AppCompatActivity() {
             }
 
             if (data == null) {
+                requestedCatalogEpoch=displayedCatalogEpoch
                 // Never make a previously visible catalog vanish if a manual
                 // refresh temporarily monopolizes the DB. Keep existing views
                 // and their focus; on a cold launch show usable sidebar buttons.
@@ -766,6 +770,10 @@ class HomeActivity : AppCompatActivity() {
         actionViews.keys.filter { it.startsWith("poster_") || it.startsWith("top10_") || it.endsWith("_story") || it.startsWith("stats_") || it == "featured" }.toList().forEach { actionViews.remove(it) }
         while (feed.childCount > 1) feed.removeViewAt(1)
         if (BuildConfig.CODE_ONLY_LOGIN) {
+            if(tv.blofy.player.data.InitialCatalogContinuation.pending(applicationContext,data.providerId)) {
+                feed.addView(emptyState(if(uiDirection==View.LAYOUT_DIRECTION_RTL) "مزامنة المكتبة في الخلفية" else "Library syncing in background",
+                    if(uiDirection==View.LAYOUT_DIRECTION_RTL) "المحتوى المتوفر جاهز للمشاهدة؛ بقية الأقسام تظهر عند اكتمالها." else "Available content is ready; remaining sections appear when completed."))
+            }
             // Keep the original movie/series shelves unchanged in source order.
             // Personal sections use local playback history and source genre only.
             if (data.continueWatching.size >= 3) {
@@ -882,7 +890,7 @@ class HomeActivity : AppCompatActivity() {
         val landscape = false
         val cardWidth = posterWidth
         val cardHeight = posterCardHeight
-        items.take(18).forEachIndexed { index, item ->
+        items.take(if(BuildConfig.CODE_ONLY_LOGIN) 10 else 18).forEachIndexed { index, item ->
             row.addView(
                 posterCard(providerId, item, "poster_${prefix}_${item.kind}_$index", states[item.key], landscape),
                 LinearLayout.LayoutParams(dp(cardWidth), dp(cardHeight)).apply { marginStart = dp(9); marginEnd = dp(3) }
@@ -1403,6 +1411,11 @@ class HomeActivity : AppCompatActivity() {
                     setText(R.string.home_catalog_refresh_no_source_v74)
                     visibility = View.VISIBLE
                 }
+                return@launch
+            }
+            if(tv.blofy.player.data.InitialCatalogContinuation.pending(applicationContext,providerId)) {
+                tv.blofy.player.data.InitialCatalogContinuation.enqueue(applicationContext,providerId)
+                refreshHint?.apply { text=if(uiDirection==View.LAYOUT_DIRECTION_RTL) "المكتبة تُستكمل في الخلفية" else "Library syncing in background";visibility=View.VISIBLE }
                 return@launch
             }
             if (!CatalogSyncState.isEntryReady(applicationContext, providerId)) {
