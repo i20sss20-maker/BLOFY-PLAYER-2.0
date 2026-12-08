@@ -112,7 +112,11 @@ internal object NativeExternalCatalogSession {
             val same = previous != null && previous.credentials.host == credentials.host &&
                 previous.credentials.username == credentials.username &&
                 previous.credentials.password == credentials.password
-            val profile = if (same) checkNotNull(previous) else
+            val saved=ExternalStreamConnectStore.parkedIds(app).asSequence()
+                .mapNotNull { ExternalStreamConnectStore.parked(app,it) }
+                .firstOrNull { it.credentials.host==credentials.host &&
+                    it.credentials.username==credentials.username && it.credentials.password==credentials.password }
+            val profile = if (same) checkNotNull(previous) else saved ?:
                 ExternalStreamConnectStore.StagedProfile("external-" + UUID.randomUUID(), credentials)
             val dao = BlofyDatabase.get(app).dao()
             if (previous != null && !same) {
@@ -124,9 +128,11 @@ internal object NativeExternalCatalogSession {
             if (previous != null && !same) {
                 val old = dao.provider(previous.providerId)
                 if (old != null && !old.enabled && old.baseUrl == ExternalXtreamCatalogTransport.ORIGIN) {
-                    dao.discardStagedCatalog(previous.providerId)
-                    CatalogSyncState.clear(app, previous.providerId)
-                    FirstImportCheckpoint.clear(app, previous.providerId)
+                    if(previous.providerId !in ExternalStreamConnectStore.parkedIds(app)) {
+                        dao.discardStagedCatalog(previous.providerId)
+                        CatalogSyncState.clear(app, previous.providerId)
+                        FirstImportCheckpoint.clear(app, previous.providerId)
+                    }
                 }
             }
             verify(profile.credentials)
