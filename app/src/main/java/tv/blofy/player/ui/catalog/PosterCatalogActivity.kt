@@ -448,9 +448,14 @@ class PosterCatalogActivity : AppCompatActivity() {
                     else ->
                         dao.catalogPageAfterInCategory(providerId, kind, requestCategoryId, cursor, PAGE_SIZE)
                 }
-                page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
+                val decorations=if(reset && page.isNotEmpty()) {
+                    ProviderMetadataCache.readPageDecorations(applicationContext,page.take(24).map { it.key })
+                } else emptyMap<String,List<String>>() to emptyMap<String,List<String>>()
+                Triple(page,page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor,decorations)
             }
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
+            posterAdapter.rememberMovieGenres(result.third.first)
+            posterAdapter.rememberArtworkUrls(result.third.second)
             lastRowId = result.second
             hasMore = result.first.size >= PAGE_SIZE
             if (reset) {
@@ -524,8 +529,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 // trigger another network round-trip just to paint its genre.
                 val (snapshot, artwork) = withContext(Dispatchers.IO) {
                     val keys = visible.map { it.key }
-                    ProviderMetadataCache.readGenresForPage(applicationContext, keys) to
-                        ProviderMetadataCache.readArtworkForPage(applicationContext, keys)
+                    ProviderMetadataCache.readPageDecorations(applicationContext, keys)
                 }
                 if (generation != currentGeneration || providerId != owner ||
                     selectedCategoryId != category) return@launch
@@ -738,8 +742,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         val keys = loadedItems.drop(first).take((last - first + gridColumns + 1).coerceAtMost(32)).map { it.key }
         genreRefreshJob = lifecycleScope.launch {
             val (snapshot, artwork) = withContext(Dispatchers.IO) {
-                ProviderMetadataCache.readGenresForPage(applicationContext, keys) to
-                    ProviderMetadataCache.readArtworkForPage(applicationContext, keys)
+                ProviderMetadataCache.readPageDecorations(applicationContext, keys)
             }
             if (generation != expectedGeneration || providerId != owner) return@launch
             posterAdapter.rememberMovieGenres(snapshot, reset = false, notifyExisting = true)
