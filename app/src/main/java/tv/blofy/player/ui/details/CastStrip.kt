@@ -22,10 +22,10 @@ internal object CastStrip {
     fun build(context: Context, people: List<ProviderMetadata.Person>, section: String = "cast"): View {
         fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
         val compact = context.resources.configuration.screenWidthDp < 600
-        val portraitWidth = if (compact) 86 else 104
+        val portraitWidth = if (compact) 72 else 86
         val portraitHeight = portraitWidth
         val cardWidth = portraitWidth + 24
-        val cardHeight = portraitHeight + 76
+        val cardHeight = portraitHeight + 68
         fun surface(focused: Boolean) = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
             orientation = GradientDrawable.Orientation.TOP_BOTTOM
@@ -83,12 +83,7 @@ internal object CastStrip {
             val image = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(portraitWidth).toFloat() / 2f
-                    setColor(BlofyTvDesign.Surface)
-                    setStroke(dp(1), BlofyTvDesign.Divider)
-                }
-                clipToOutline = true
+                visibility=View.INVISIBLE
             }
             val portrait = FrameLayout(context).apply {
                 background = GradientDrawable().apply {
@@ -107,7 +102,9 @@ internal object CastStrip {
                 if (!person.profileUrl.isNullOrBlank()) addView(image, FrameLayout.LayoutParams(-1, -1))
             }
             card.addView(portrait, LinearLayout.LayoutParams(dp(portraitWidth), dp(portraitHeight)))
-            person.profileUrl?.let { ArtworkLoader.load(image, it) }
+            person.profileUrl?.let { url ->
+                ArtworkLoader.loadLogo(image,url,onReady={ image.visibility=View.VISIBLE },onExhausted={ image.visibility=View.INVISIBLE })
+            }
             card.addView(TextView(context).apply {
                 text = person.name
                 textSize = if (compact) 12f else 13f
