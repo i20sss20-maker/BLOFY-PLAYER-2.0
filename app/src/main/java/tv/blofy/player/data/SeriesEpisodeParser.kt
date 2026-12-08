@@ -86,6 +86,25 @@ object SeriesEpisodeParser {
         return ParsedSeriesEpisodes(episodes, payloadPresent = true)
     }
 
+    /** Only explicit image fields on actual episode rows; never infer a still from a playback URL. */
+    fun artwork(response:Any?):Map<String,List<String>> {
+        val decoded=decodeJsonContainer(response)
+        val payload=findNamedEpisodesPayload(decoded) ?: decoded.takeIf { containsEpisodeRows(it) || isTopLevelListPayload(it) } ?: return emptyMap()
+        val candidates=mutableListOf<Candidate>()
+        collectCandidates(decodeJsonContainer(payload),null,null,null,candidates)
+        val keys=listOf("movie_image","still_url","still_path","still","episode_image","cover_big","cover","stream_icon","poster_path","thumbnail","image")
+        val result=LinkedHashMap<String,List<String>>()
+        for(candidate in candidates.take(4000)) {
+            val row=candidate.row
+            val id=episodeIdKeys.firstNotNullOfOrNull { normalizedId(row.value(it)) } ?: normalizedId(candidate.keyHint) ?: continue
+            val info=decodeJsonContainer(row.value("info")) as? Map<*,*>
+            val urls=(keys.mapNotNull { info?.stringValue(it) }+keys.mapNotNull { row.stringValue(it) })
+                .filter { it.length<=2048 && !it.startsWith("{") && !it.startsWith("[") }.distinct().take(4)
+            if(urls.isNotEmpty())result[id]=urls
+        }
+        return result
+    }
+
     /** Normalizes IDs accidentally persisted as Gson decimal strings, e.g. `8742.0`. */
     fun normalizeSeriesIdForRequest(seriesId: String): String {
         val trimmed = seriesId.trim()
