@@ -45,7 +45,7 @@ internal class OfficialTrailerPreview(
     private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
     private val handler=Handler(Looper.getMainLooper())
-    private val lowRam=(activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice==true
+    private val lowRam=tv.blofy.player.core.device.StreamDeviceCompatibility.current(activity).lowMemory
     private val audioManager=activity.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
     private var audioHeld=false
     private val audioListener=android.media.AudioManager.OnAudioFocusChangeListener { change ->
@@ -94,7 +94,10 @@ internal class OfficialTrailerPreview(
                     nativePreview.start(if(lowRam) 8 else 15)
                 }
             }
-            handler.postDelayed(this,500L)
+            val waitingForTrailer = manualRequested || web!=null || nativePreview?.active==true ||
+                (!nativeAttempted && nativePreview!=null && enabled()) ||
+                (backgroundTarget==null && enabled() && key!=null && playedVideo!=key && !officialFailed)
+            if(waitingForTrailer) handler.postDelayed(this,500L)
         }
     }
     init {
@@ -110,6 +113,10 @@ internal class OfficialTrailerPreview(
         host.addView(opt,LinearLayout.LayoutParams(-2,-2))
         updateLabel()
         activity.lifecycle.addObserver(this)
+    }
+    private fun wakePoll() {
+        if(stopped)return
+        handler.removeCallbacks(poll);handler.post(poll)
     }
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
     private fun enabled()=prefs.getBoolean("automatic_official_preview",true)
@@ -130,7 +137,7 @@ internal class OfficialTrailerPreview(
             .setMessage(if(ar) "تشغيل المعاينة بالصوت عند ظهور التفاصيل. قد تُستخدم لقطة قصيرة من اشتراكك عند غياب الإعلان. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
             else "Play a short preview with sound when visible. If no official trailer is available, a short excerpt from your subscription may play. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
             .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
-                prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;officialFailed=false;nativeAttempted=false;updateLabel()
+                prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;officialFailed=false;nativeAttempted=false;updateLabel();wakePoll()
             }.setNegativeButton(android.R.string.cancel,null).show()
     }
     fun render(officialUrl:String?,artwork:String?) {
@@ -146,6 +153,7 @@ internal class OfficialTrailerPreview(
         onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE && backgroundTarget==null) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
+        wakePoll()
     }
     private fun eligible():Boolean {
         if((key==null && nativePreview==null) || !StreamAppearance.cinema || !host.isShown ||
@@ -166,6 +174,7 @@ internal class OfficialTrailerPreview(
         host.post {
             if(!activity.isFinishing && !activity.isDestroyed)
                 host.requestRectangleOnScreen(Rect(0,0,host.width,host.height),false)
+            wakePoll()
         }
         return true
     }
