@@ -344,13 +344,16 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)
                         logo.visibility=View.GONE
+                        titleView.visibility=View.VISIBLE
                         titleView.textSize=27f
                     } else {
                         ArtworkLoader.loadLogo(logo,logoUrl,onReady={
                             logo.visibility=View.VISIBLE
+                            titleView.visibility=View.GONE
                             titleView.textSize=17f
                         },onExhausted={
                             logo.visibility=View.GONE
+                            titleView.visibility=View.VISIBLE
                             titleView.textSize=29f
                         })
                     }
