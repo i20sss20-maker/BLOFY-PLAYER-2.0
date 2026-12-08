@@ -299,12 +299,13 @@ internal object UniversalMetadataClient {
     }
     /** A persisted rating-only hit must never prevent missing posters from recovering.
      * One shared paced lane; no extra request when the matched cache already has artwork. */
-    suspend fun posterArtwork(stream:StreamEntity):PosterRatings? {
+    suspend fun posterArtwork(stream:StreamEntity,requireRatings:Boolean=false):PosterRatings? {
+        fun complete(value:PosterRatings)=value.artwork.isNotEmpty() && (!requireRatings || value.imdb!=null && value.tmdb!=null)
         if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
-        cachedPosterRatings(stream.key)?.takeIf { it.artwork.isNotEmpty() }?.let { return it }
+        cachedPosterRatings(stream.key)?.takeIf(::complete)?.let { return it }
         posterMutex.lock()
         try {
-            cachedPosterRatings(stream.key)?.takeIf { it.artwork.isNotEmpty() }?.let { return it }
+            cachedPosterRatings(stream.key)?.takeIf(::complete)?.let { return it }
             val now=android.os.SystemClock.elapsedRealtime()
             synchronized(artworkRetryAt) {
                 if((artworkRetryAt[stream.key]?:0L)>now)return null
@@ -319,7 +320,7 @@ internal object UniversalMetadataClient {
             }
             if(local!=null) {
                 val summary=posterSummary(local.metadata)
-                if(summary.artwork.isNotEmpty()) {
+                if(complete(summary)) {
                     rememberPosterRatings(stream.key,summary,local.expires-now)
                     return cachedPosterRatings(stream.key)?:summary
                 }
