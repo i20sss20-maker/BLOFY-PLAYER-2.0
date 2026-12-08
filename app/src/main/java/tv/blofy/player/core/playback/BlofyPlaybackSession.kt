@@ -165,7 +165,13 @@ class BlofyPlaybackSession(
                             .setMaxVideoSize(1920, 1080)
                             .build()
                         automaticRetries = MAX_AUTOMATIC_RETRIES
-                        retryHandler.post { retrySameUrl() }
+                        val generation = liveRecoveryGeneration
+                        val failedItem = currentMediaItem
+                        retryHandler.post {
+                            if (!closing && generation == liveRecoveryGeneration &&
+                                player.currentMediaItem == failedItem && player.playerError != null)
+                                retrySameUrl()
+                        }
                         return
                     }
                     val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
@@ -182,12 +188,21 @@ class BlofyPlaybackSession(
                         error.errorCode, PlaybackRecoveryPolicy.httpStatus(error),
                         automaticRetries, repeatedPlayerErrors
                     )
+                    val generation = liveRecoveryGeneration
+                    val failedItem = currentMediaItem
                     if (automaticRetries < MAX_AUTOMATIC_RETRIES && delay != null) {
                         automaticRetries++
-                        retryHandler.postDelayed({ if (!closing) retrySameUrl() }, delay)
+                        retryHandler.postDelayed({
+                            // A manual retry, channel change, or successful recovery invalidates
+                            // the old error. Never interrupt the newly working player.
+                            if (!closing && generation == liveRecoveryGeneration &&
+                                player.currentMediaItem == failedItem && player.playerError != null)
+                                retrySameUrl()
+                        }, delay)
                     } else if (failedUrl.isNotBlank()) {
                         retryHandler.post {
-                            if (closing) return@post
+                            if (closing || generation != liveRecoveryGeneration ||
+                                player.currentMediaItem != failedItem || player.playerError == null) return@post
                             // A configured provider-origin fallback exists specifically to escape an
                             // unreachable direct/hidden host. Try that route before changing .ts/.m3u8
                             // on the same failed origin; otherwise a dead hidden hostname costs another
