@@ -499,7 +499,7 @@ class HomeActivity : AppCompatActivity() {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 // Home uses identity/name only; displaying local rows must not wait for Keystore.
                 val activeId = dao.activeProviderId() ?: return@withContext null
-                val provider = dao.providersStored().first().firstOrNull { it.id == activeId } ?: return@withContext null
+                val provider = dao.providerStored(activeId) ?: return@withContext null
                 // Preserve the original Xtream order for primary movie/series rows.
                 // Smart shelves below are additional, optional recommendations.
                 val sourceMovies = if (BuildConfig.CODE_ONLY_LOGIN)
@@ -512,16 +512,43 @@ class HomeActivity : AppCompatActivity() {
                     sourceMovies.ifEmpty { sourceSeries.ifEmpty { sourceLive } }
                 else dao.latestHomeStreams(provider.id, 100)
                 if (latest.isEmpty()) return@withContext null
+                // Paint the committed source catalog BEFORE optional ranking, history and artwork.
+                // A slow optional query must never blank a fresh Home.
+                if (BuildConfig.CODE_ONLY_LOGIN && dao.activeProviderId()==provider.id) {
+                    val basic = HomeData(
+                        providerId=provider.id, providerName=provider.name,
+                        heroItems=(sourceMovies+sourceSeries).filter { !it.locked }.take(5).ifEmpty { latest.take(1) },
+                        continueWatching=emptyList(), recentlyWatched=emptyList(), watchStates=emptyMap(),
+                        latest=latest.take(22), topRated=emptyList(), topTen=emptyList(),
+                        arabic=emptyList(), ultraHd=emptyList(), featured=null,
+                        sourceMovies=sourceMovies, sourceSeries=sourceSeries
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!isFinishing && !isDestroyed && displayedHomeData==null) {
+                            displayedHomeData=basic
+                            serverLabel?.text=basic.providerName.ifBlank { "BLOFY" }
+                            heroProviderId=basic.providerId
+                            heroCandidates=basic.heroItems
+                            heroIndex=0
+                            heroItem=heroCandidates.firstOrNull()
+                            heroItem?.let(::renderHero)
+                            renderHeroDots()
+                            renderHomeFeed(basic)
+                            restoreDynamicFocus()
+                        }
+                    }
+                }
                 val all = if (BuildConfig.CODE_ONLY_LOGIN) latest else {
                     val snapshot = HomeSnapshotStore.read(applicationContext, provider.id)
                     snapshot?.candidateKeys?.mapNotNull { dao.stream(it) }?.takeIf { it.isNotEmpty() }
                         ?: dao.latestHomeStreams(provider.id, 320)
                 }
-                val history = HomeWatchHistory.load(dao, provider.id)
+                val history = kotlinx.coroutines.withTimeoutOrNull(1_800L) { HomeWatchHistory.load(dao, provider.id) }
+                    ?: HomeWatchHistory.Snapshot(emptyList(),emptyList(),emptyMap())
                 val smartCandidates = if (BuildConfig.CODE_ONLY_LOGIN)
-                    dao.latestHomeStreams(provider.id, 240) else emptyList()
+                    kotlinx.coroutines.withTimeoutOrNull(1_800L) { dao.latestHomeStreams(provider.id, 240) } ?: (sourceMovies+sourceSeries) else emptyList()
                 val smartGenres = if (BuildConfig.CODE_ONLY_LOGIN) {
-                    dao.categories(provider.id, "movie").first().associate { it.remoteId to it.name }
+                    kotlinx.coroutines.withTimeoutOrNull(1_000L) { dao.categories(provider.id, "movie").first().associate { it.remoteId to it.name } }.orEmpty()
                 } else emptyMap()
                 val recommended = if (BuildConfig.CODE_ONLY_LOGIN)
                     SmartHomeEngine.recommend(history.recentItems, smartCandidates, history.continueItems)
@@ -532,8 +559,8 @@ class HomeActivity : AppCompatActivity() {
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "comedy") else emptyList()
                 val dramaMovies = if (BuildConfig.CODE_ONLY_LOGIN)
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "drama") else emptyList()
-                val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) dao.highestRated(provider.id, "movie", 12) else emptyList()
-                val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) dao.highestRated(provider.id, "series", 12) else emptyList()
+                val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "movie", 12) }.orEmpty() else emptyList()
+                val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "series", 12) }.orEmpty() else emptyList()
                 val rated = (if (BuildConfig.CODE_ONLY_LOGIN) topMovies + topSeries else all)
                     .asSequence().filter { ratingValue(it.rating) > 0.0 }
                     .sortedByDescending { ratingValue(it.rating) }.take(24).toList()
@@ -557,7 +584,8 @@ class HomeActivity : AppCompatActivity() {
                         sourceMovies + sourceSeries + history.continueItems +
                         history.recentItems).map { it.key }.distinct().take(240)
                     // Optional disk metadata must not prevent the local catalog from rendering.
-                    try { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }
+                    try { kotlinx.coroutines.withTimeoutOrNull(1_000L) { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }.orEmpty() }
+                    catch (cancelled:CancellationException) { throw cancelled }
                     catch (_: Exception) { emptyMap() }
                 } else emptyMap()
                 HomeData(
