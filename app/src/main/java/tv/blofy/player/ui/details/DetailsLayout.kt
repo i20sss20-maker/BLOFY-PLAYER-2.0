@@ -24,6 +24,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
     private val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    private var previewColumn:LinearLayout?=null
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
@@ -208,7 +209,14 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 24),dp(12),dp(16),dp(6))
         val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
-        foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
+        if(!compactCinemaTv && tv.blofy.player.ui.common.StreamAppearance.cinema) {
+            previewColumn=LinearLayout(activity).apply {
+                orientation=LinearLayout.VERTICAL
+                setPadding(dp(12),dp(24),dp(24),dp(8))
+                visibility=View.VISIBLE
+            }
+            foreground.addView(previewColumn,LinearLayout.LayoutParams(0,-2,100f-infoWeight))
+        } else foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
         hero.addView(foreground,FrameLayout.LayoutParams(-1,-2))
         page.addView(hero,LinearLayout.LayoutParams(-1,-2))
         page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
@@ -217,6 +225,17 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
 
     fun addLowerSection(view: View, params: LinearLayout.LayoutParams) {
         (if(cinemaTv) lowerSections else info).addView(view,params)
+    }
+
+    fun addPreviewSection(host:LinearLayout):Boolean {
+        val column=previewColumn
+        if(column==null) {addLowerSection(host,LinearLayout.LayoutParams(-1,-2));return false}
+        column.addView(host,LinearLayout.LayoutParams(-1,-2))
+        return true
+    }
+
+    fun previewAvailable(visible:Boolean) {
+        if(previewColumn!=null)poster.visibility=if(visible) View.INVISIBLE else View.VISIBLE
     }
 
     fun attachActions(row: LinearLayout) {
@@ -242,7 +261,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             setPadding(dp(16), dp(10), dp(16), dp(10))
             setBackgroundColor(CinemaStyle.Background)
         }
-        dock.addView(primary, LinearLayout.LayoutParams(dp(148), dp(48)).apply { marginEnd = dp(8) })
+        dock.addView(primary, LinearLayout.LayoutParams(dp(if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) 54 else 148), dp(48)).apply { marginEnd = dp(8) })
         for (index in 0 until row.childCount) {
             row.getChildAt(index).layoutParams = (row.getChildAt(index).layoutParams as LinearLayout.LayoutParams).apply { height = dp(48) }
         }
