@@ -365,9 +365,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
         collectionJob=lifecycleScope.launch {
             val collection=tv.blofy.player.data.metadata.UniversalMetadataClient.fetchCollection(id) ?: return@launch
             val rows=withContext(Dispatchers.IO) {
-                collection.parts.take(24).mapNotNull { part ->
+                val parts=collection.parts.take(60)
+                val ids=parts.map { it.id }.distinct()
+                val byId=if(ids.isEmpty()) emptyMap() else dao.catalogByTmdbIds(film.providerId,"movie",ids,180).groupBy { it.catalogTmdbId }
+                parts.mapNotNull { part ->
                     val aliases=listOfNotNull(part.originalTitle,part.title).distinct()
-                    val candidates=aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,80) }.distinctBy { it.key }
+                    val direct=byId[part.id].orEmpty()
+                    val candidates=direct.ifEmpty { aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,40) }.distinctBy { it.key } }
                     val match=candidates.firstOrNull { !it.locked && it.catalogTmdbId==part.id }
                         ?: candidates.firstOrNull { candidate ->
                         if (candidate.locked) return@firstOrNull false
