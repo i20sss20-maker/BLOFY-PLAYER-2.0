@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.os.ConfigurationCompat
 import tv.blofy.player.data.metadata.ProviderMetadata
+import tv.blofy.player.data.metadata.UniversalMetadataClient
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -17,26 +18,26 @@ import java.util.Locale
 internal object SourceRatingCards {
     data class Rating(val source: String, val score: Double, val votes: Long?, val accent: Int)
 
-    fun ratings(metadata: ProviderMetadata.Metadata?): List<Rating> = buildList {
-        metadata?.imdbRating?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
-            add(Rating("IMDb",it,metadata.imdbVotes?.takeIf { n -> n >= 0 },0xFFF5C518.toInt()))
+    fun ratings(metadata: ProviderMetadata.Metadata?,summary:UniversalMetadataClient.PosterRatings?=null): List<Rating> = buildList {
+        (metadata?.imdbRating ?: summary?.imdb)?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
+            add(Rating("IMDb",it,metadata?.imdbVotes?.takeIf { n -> n >= 0 },0xFFF5C518.toInt()))
         }
-        metadata?.tmdbRating?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
-            add(Rating("TMDB",it,metadata.tmdbVotes?.takeIf { n -> n >= 0 },0xFF38D5C0.toInt()))
+        (metadata?.tmdbRating ?: summary?.tmdb)?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
+            add(Rating("TMDB",it,metadata?.tmdbVotes?.takeIf { n -> n >= 0 },0xFF38D5C0.toInt()))
         }
     }
 
-    fun build(context: Context, metadata: ProviderMetadata.Metadata?): LinearLayout =
+    fun build(context: Context, metadata: ProviderMetadata.Metadata?,summary:UniversalMetadataClient.PosterRatings?=null): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             layoutDirection = context.resources.configuration.layoutDirection
             tag = "blofy_source_rating_cards"
-            update(this,metadata)
+            update(this,metadata,summary)
         }
 
-    fun update(host: LinearLayout, metadata: ProviderMetadata.Metadata?) {
-        val ratings = ratings(metadata)
+    fun update(host: LinearLayout, metadata: ProviderMetadata.Metadata?,summary:UniversalMetadataClient.PosterRatings?=null) {
+        val ratings = ratings(metadata,summary)
         if (host.tag == ratings) return
         host.tag = ratings
         host.removeAllViews()
@@ -55,7 +56,7 @@ internal object SourceRatingCards {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
-                setPadding(dp(context,9),dp(context,5),dp(context,9),dp(context,5))
+                setPadding(dp(context,7),dp(context,3),dp(context,7),dp(context,3))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context,20).toFloat()
                     setColor(0xD914141B.toInt())
@@ -83,7 +84,7 @@ internal object SourceRatingCards {
             capsule.addView(header,LinearLayout.LayoutParams(-2,dp(context,22)).apply {rightMargin=dp(context,6)})
             capsule.addView(TextView(context).apply {
                 text = String.format(Locale.US,"%.1f",rating.score)
-                textSize = if(compact) 15f else 17f
+                textSize = if(compact) 14f else 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
                 includeFontPadding = false
