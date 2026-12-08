@@ -19,7 +19,7 @@ import java.util.Locale
 /** Optional server enrichment only. Missing or unverified facts never appear as invented data. */
 internal object CinemaExtraMetadata {
     fun render(host: LinearLayout, metadata: ProviderMetadata.Metadata?) {
-        val m = metadata?.takeIf { it.tmdbMatched || it.awards.isNotEmpty() }
+        val m = metadata?.takeIf { it.tmdbMatched || !it.awards.isNullOrEmpty() }
         val signature = m?.let { listOf(it.studios,it.networkLogos,it.budgetUsd,it.revenueUsd,it.collectionName,it.awards) }
         if (host.tag == signature) return
         host.tag = signature
@@ -105,15 +105,15 @@ internal object CinemaExtraMetadata {
                 },LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(6) })
             }
         }
-        if (m.awards.isNotEmpty()) {
+        if (!m.awards.isNullOrEmpty()) {
             heading("الجوائز والترشيحات","Awards & nominations")
-            val wins=m.awards.count { it.won }
-            val nominations=m.awards.size-wins
+            val wins=m.awards.orEmpty().count { it.won }
+            val nominations=m.awards.orEmpty().size-wins
             host.addView(TextView(context).apply {
                 text=if(ar) "🏆 $wins فوز • $nominations ترشيح (السجلات المتاحة)" else "🏆 $wins wins · $nominations nominations (available records)"
                 textSize=14f;setTextColor(0xFFE8C379.toInt());setPadding(dp(8),dp(6),dp(8),dp(10))
             },LinearLayout.LayoutParams(-1,-2))
-            m.awards.take(20).forEach { award ->
+            m.awards.orEmpty().take(20).forEach { award ->
                 host.addView(TextView(context).apply {
                     val status=if(award.won) (if(ar) "فوز" else "Winner") else (if(ar) "ترشيح" else "Nominee")
                     text=listOfNotNull(award.name,award.category,award.year?.toString(),status,award.source).joinToString(" • ")
