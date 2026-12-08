@@ -50,6 +50,8 @@ internal class InlineEpisodeShelf(
     private var season:Int?=null
     private var page=0
     private var tmdbId:Int?=null
+    private var seriesArtwork:List<String?> = listOf(series.backdrop,series.icon)
+    private var retrySeasonAt=0L
     private var request:Job?=null
     private var requestedSeason:Int?=null
     private var loadJob:Job?=null
@@ -99,9 +101,15 @@ internal class InlineEpisodeShelf(
         host.requestRectangleOnScreen(android.graphics.Rect(0,0,host.width,dp(180)),true)
         (tabs.getChildAt(0) ?: reload.takeIf { it.visibility==View.VISIBLE } ?: row.getChildAt(0))?.requestFocus()
     }
+    fun updateArtwork(backdrop:String?,poster:String?) {
+        val next=listOf(backdrop,poster,series.backdrop,series.icon).distinct()
+        if(seriesArtwork==next)return
+        seriesArtwork=next
+        applyMetadata(season?.let { metadata[it] })
+    }
     fun updateIdentity(id:Int?) {
         if(id==tmdbId || (id==null && tmdbId!=null))return
-        tmdbId=id; request?.cancel(); metadata.clear()
+        tmdbId=id; request?.cancel(); metadata.clear();retrySeasonAt=0L
         applyMetadata(null); enrich()
     }
     private fun setEpisodes(items:List<EpisodeEntity>) {
@@ -241,10 +249,15 @@ internal class InlineEpisodeShelf(
             c.rating.visibility=if(rating==null) View.GONE else View.VISIBLE
             c.rating.text=rating?.let { String.format(java.util.Locale.US,"%.1f",it) }.orEmpty()
             if(rating!=null && !OfficialRatingLogo.attach(c.rating,"tmdb",compact=true)) c.rating.text="TMDB "+c.rating.text
-            ArtworkLoader.load(c.image,e?.stillUrl)
+            val artwork=(listOf(e?.stillUrl,info?.posterUrl)+seriesArtwork).filterNotNull().filter(String::isNotBlank).distinct()
+            if(artwork.isEmpty()) { ArtworkLoader.cancel(c.image);c.image.setImageResource(R.drawable.blofy_logo) }
+            else ArtworkLoader.load(c.image,artwork) {
+                if(c.image.isAttachedToWindow)c.image.setImageResource(R.drawable.blofy_logo)
+            }
         }
     }
     override fun onResume(owner:LifecycleOwner) {
+        enrich()
         activity.lifecycleScope.launch {
             states=dao.watchStatesForSeries(series.providerId,series.remoteId).associateBy { it.contentKey }
             cards.forEach { c ->
@@ -264,11 +277,13 @@ internal class InlineEpisodeShelf(
         val selectedSeason=season ?: return
         if(metadata.containsKey(selectedSeason))return
         if(request?.isActive==true && requestedSeason==selectedSeason)return
+        if(requestedSeason==selectedSeason && android.os.SystemClock.elapsedRealtime()<retrySeasonAt)return
         request?.cancel()
         requestedSeason=selectedSeason
         request=activity.lifecycleScope.launch {
             delay(300L)
-            val info=UniversalMetadataClient.fetchSeason(id,selectedSeason) ?: return@launch
+            val info=UniversalMetadataClient.fetchSeason(id,selectedSeason)
+            if(info==null || info.episodes.isEmpty()) { retrySeasonAt=android.os.SystemClock.elapsedRealtime()+30_000L;return@launch }
             if(tmdbId!=id || season!=selectedSeason)return@launch
             if(metadata.size>=8) metadata.remove(metadata.keys.first())
             metadata[selectedSeason]=info;applyMetadata(info)
