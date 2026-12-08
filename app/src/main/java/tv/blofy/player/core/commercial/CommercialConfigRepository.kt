@@ -38,12 +38,16 @@ object CommercialConfigRepository {
     private const val MAX_STALE_MS = 30L * 24L * 60L * 60L * 1000L
 
     private val gson = Gson()
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(7, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    // Local feature checks must not initialize TLS or networking. If a device's
+    // TLS provider fails to initialize, only a remote refresh should fail.
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     suspend fun refresh(context: Context, force: Boolean = false): Config {
         val app = context.applicationContext
@@ -82,9 +86,9 @@ object CommercialConfigRepository {
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_CACHE, null)
             ?: return null
-        return runCatching { gson.fromJson(raw, Config::class.java) }
-            .getOrNull()
-            ?.takeIf(::valid)
+        // Gson can assign null to non-null Kotlin fields in malformed JSON.
+        // Validate within the guard so corrupt optional config cannot crash artwork/UI.
+        return runCatching { gson.fromJson(raw, Config::class.java)?.takeIf(::valid) }.getOrNull()
     }
 
     fun current(context: Context): Config = cached(context) ?: defaults(System.currentTimeMillis())

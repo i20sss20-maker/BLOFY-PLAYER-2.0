@@ -23,6 +23,20 @@ import okhttp3.mockwebserver.MockWebServer
 class CommercialPreparationTest {
     private val app get() = RuntimeEnvironment.getApplication()
 
+    @Test fun cachedCommercialFlagsRemainUsableWithNoNetworkOrMalformedConfig() {
+        val prefs=app.getSharedPreferences("blofy_commercial_config",0)
+        val config=tv.blofy.player.core.commercial.CommercialConfigRepository
+        try {
+            prefs.edit().clear().commit()
+            assertTrue(config.enabled(app,"image_fade"))
+            prefs.edit().putString("last_known_good","""{"revision":1,"flags":null,"rollouts":{},"imageMode":"balanced","fetchedAt":1}""").commit()
+            assertNull(config.cached(app))
+            assertTrue(config.enabled(app,"image_fade"))
+            prefs.edit().putString("last_known_good","""{"revision":2,"flags":{"image_fade":false},"rollouts":{},"imageMode":"balanced","fetchedAt":1}""").commit()
+            assertFalse(config.enabled(app,"image_fade"))
+        } finally { prefs.edit().clear().commit() }
+    }
+
     @Test fun diagnosticsRequireExplicitOptInAndCanBeStopped() {
         app.getSharedPreferences("blofy_privacy", 0).edit().clear().commit()
         assertFalse(PrivacyPreferences.diagnosticsEnabled(app))
