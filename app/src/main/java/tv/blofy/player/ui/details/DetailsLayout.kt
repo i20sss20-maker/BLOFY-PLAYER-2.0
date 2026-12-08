@@ -205,7 +205,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             gravity = Gravity.TOP
         }
         info.background = null
-        info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 32),dp(16),dp(18),dp(8))
+        info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 24),dp(12),dp(16),dp(6))
         val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
         foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
@@ -225,7 +225,10 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
             row.addView(profileActions, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply {
                 marginStart = dp(8)
             })
-            info.addView(CinemaStyle.actionStrip(activity, row))
+            val strip=CinemaStyle.actionStrip(activity,row)
+            val story=info.findViewWithTag<View>("blofy_story_heading")
+            val index=if(story?.parent==info) info.indexOfChild(story) else info.childCount
+            info.addView(strip,index,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
             return
         }
         val primary = row.getChildAt(0)
@@ -251,7 +254,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
 
     fun logoParams() = LinearLayout.LayoutParams(
         if (isTv) dp(if (shortTv) 320 else 390) else -1,
-        dp(if (shortTv) 64 else if (isTv) 86 else 64)
+        dp(if (shortTv) 48 else if (isTv) 62 else 52)
     ).apply {
         gravity = Gravity.START
         topMargin = dp(3)
