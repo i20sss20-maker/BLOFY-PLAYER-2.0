@@ -134,7 +134,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             panel.addView(logo, layout.logoParams())
             val titleView = TextView(this@SeriesDetailsActivity).apply {
                 text = title
-                textSize = 29f
+                textSize = 27f
                 typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.START
@@ -258,7 +258,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             }
             var primary: Button? = null
             resume?.let { currentResume ->
-                val resumeButton = actionButton(getString(R.string.details_resume_episode), true) {
+                val resumeButton = actionButton(getString(R.string.details_resume_episode), true, icon="play") {
                     launchEpisode(provider, currentResume.episode, currentResume.positionMs)
                 }
                 primary = resumeButton
@@ -268,7 +268,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             }
 
             var inlineEpisodes: InlineEpisodeShelf? = null
-            val episodes = actionButton(getString(R.string.details_seasons_episodes), primary == null) {
+            val episodes = actionButton(getString(R.string.details_seasons_episodes), primary == null, icon="episodes") {
                 inlineEpisodes?.focusFirst() ?: openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl)
             }
             if (primary == null) primary = episodes
@@ -358,7 +358,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)
                         logo.visibility=View.GONE
-                        titleView.textSize=29f
+                        titleView.textSize=27f
                     } else {
                         ArtworkLoader.loadLogo(logo,logoUrl,onReady={
                             logo.visibility=View.VISIBLE
@@ -515,13 +515,11 @@ class SeriesDetailsActivity : ContentAccessActivity() {
 
     private fun compactAction(button:Button,icon:String,label:String) {
         if(!BuildConfig.CODE_ONLY_LOGIN) { button.text=label;return }
-        button.text=icon
-        button.contentDescription=label
-        if(android.os.Build.VERSION.SDK_INT>=26)button.tooltipText=label
-        button.textSize=19f
-        button.minimumWidth=dp(48)
-        button.minWidth=dp(48)
-        button.setPadding(dp(9),0,dp(9),0)
+        val kind=when(icon) {
+            "★"->"favorite_on";"☆"->"favorite";"↻"->"restart";"↓"->"download";"▷"->"trailer"
+            else->icon
+        }
+        tv.blofy.player.ui.common.CinemaActionIcon.bind(button,kind,label)
     }
 
     override fun onDestroy() {
