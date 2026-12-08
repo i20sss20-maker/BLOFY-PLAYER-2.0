@@ -41,7 +41,7 @@ internal object InitialCatalogContinuation {
     fun pending(context:Context,id:String):Boolean =
         prefs(context).getStringSet("remaining:"+id,emptySet()).orEmpty().isNotEmpty()
     fun matches(context:Context,id:String):Boolean =
-        scope(context,id)?.let { it==prefs(context).getString("scope:"+id,null) }==true
+        runCatching { scope(context,id)?.let { it==prefs(context).getString("scope:"+id,null) }==true }.getOrDefault(false)
     fun remaining(context:Context,id:String):Set<String> =
         prefs(context).getStringSet("remaining:"+id,emptySet()).orEmpty().toSet()
     fun save(context:Context,id:String,completed:Set<String>) {
@@ -49,11 +49,18 @@ internal object InitialCatalogContinuation {
         check(prefs(context).edit().putString("scope:"+id,owner)
             .putStringSet("remaining:"+id,FirstImportCheckpoint.sections.toSet()-completed).commit())
     }
+    fun attempt(context:Context,id:String,kind:String):Int {
+        val p=prefs(context);val key="attempt:"+id+":"+kind
+        val previous=p.getInt(key,0)
+        check(p.edit().putInt(key,(previous+1).coerceAtMost(5)).commit())
+        return previous
+    }
     fun done(context:Context,id:String,kind:String) {
-        check(prefs(context).edit().putStringSet("remaining:"+id,remaining(context,id)-kind).commit())
+        check(prefs(context).edit().putStringSet("remaining:"+id,remaining(context,id)-kind).remove("attempt:"+id+":"+kind).commit())
     }
     fun clear(context:Context,id:String) {
-        prefs(context).edit().remove("scope:"+id).remove("remaining:"+id).apply()
+        val edit=prefs(context).edit().remove("scope:"+id).remove("remaining:"+id)
+        FirstImportCheckpoint.sections.forEach { edit.remove("attempt:"+id+":"+it) };edit.apply()
     }
     fun enqueue(context:Context,id:String) {
         if(!BuildConfig.CODE_ONLY_LOGIN || !pending(context,id))return
@@ -100,18 +107,18 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                             else PlaylistManager.forProvider(app,provider,dao)
                         suspend fun progress(percent:Int) {
                             if(CatalogPlaybackGate.isPlaying)throw PlaybackInProgressException()
-                            if(!InitialCatalogContinuation.matches(app,id))throw CancellationException("Import authorization changed")
                         }
                         suspend fun fetch(segmented:Boolean):Int=when(kind) {
                             "live" -> manager.syncLive(staged,recoverByCategory=segmented,onProgress=::progress)
                             "movie" -> manager.syncVod(staged,recoverByCategory=segmented,onProgress=::progress)
                             else -> manager.syncSeries(staged,recoverByCategory=segmented,onProgress=::progress)
                         }
+                        val attempt=InitialCatalogContinuation.attempt(app,id,kind)
                         val finished=withTimeoutOrNull(6*60_000L) {
-                            try { fetch(runAttemptCount>0) }
+                            try { fetch(attempt%2==1) }
                             catch(c:CancellationException){throw c}
                             catch(e:Exception) {
-                                if(runAttemptCount==0 && CatalogSectionRetry.isRecoverableForSegmentation(e)) fetch(true) else throw e
+                                if(attempt%2==0 && CatalogSectionRetry.isRecoverableForSegmentation(e)) fetch(true) else throw e
                             }
                         } ?: return@withProviderLock Result.retry()
                         if(CatalogPlaybackGate.isPlaying)return@withProviderLock Result.retry()
