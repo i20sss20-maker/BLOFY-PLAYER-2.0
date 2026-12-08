@@ -377,17 +377,23 @@ internal object UniversalMetadataClient {
         UniversalMetadataIdentity.forCatalog(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate,
             stream.catalogTmdbId,stream.catalogImdbId)
 
+    fun cachedDetails(stream:StreamEntity,detail:ProviderMetadata.Metadata?=null):ProviderMetadata.Metadata? {
+        val identity=lookupIdentity(stream,detail) ?: return null
+        return synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] }
+            ?.takeIf { it.expires>android.os.SystemClock.elapsedRealtime() }?.metadata
+    }
+
     suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
         val identity = lookupIdentity(stream,detail) ?: return@withContext null
         val title = identity.title
         val year = identity.year
-        if (!enabled()) return@withContext null
         val key = matchKey(stream.kind,identity)
         synchronized(matchedCache) { matchedCache[key] }?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let {
             rememberPosterRatings(stream.key,posterSummary(it.metadata),it.expires-android.os.SystemClock.elapsedRealtime())
             return@withContext it.metadata
         }
+        if (!enabled()) return@withContext null
         try {
             val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
                 .put("tmdbId",identity.tmdbId).put("imdbId",identity.imdbId)
