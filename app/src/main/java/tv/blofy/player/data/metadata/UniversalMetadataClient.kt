@@ -404,7 +404,7 @@ internal object UniversalMetadataClient {
         } finally { configMutex.unlock() }
     }
 
-    data class Discovery(val kind: String, val title: String, val originalTitle: String?, val year: Int)
+    data class Discovery(val kind: String, val title: String, val originalTitle: String?, val year: Int, val tmdbId: Int? = null)
 
     private data class DiscoveryEntry(val rows:List<Discovery>,val until:Long)
     private val discoveryCache=HashMap<String,DiscoveryEntry>()
@@ -439,7 +439,7 @@ internal object UniversalMetadataClient {
                     val title = text(item,"title",200) ?: return@mapNotNull null
                     val year = item.optInt("year").takeIf { it in 1888..2100 } ?: return@mapNotNull null
                     if (item.optString("kind") != kind) return@mapNotNull null
-                    Discovery(kind,title,text(item,"originalTitle",200),year)
+                    Discovery(kind,title,text(item,"originalTitle",200),year,item.optInt("tmdbId").takeIf { it>0 })
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
