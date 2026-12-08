@@ -91,7 +91,12 @@ internal object UniversalMetadataClient {
             if (wait > 0) kotlinx.coroutines.delay(wait)
             nextPosterRequest = android.os.SystemClock.elapsedRealtime()+2000L
             val result = fetch(stream,detail)?.let(::posterSummary)
-            rememberPosterRatings(stream.key,result,if(result==null) 30_000L else 300_000L)
+            val ttl = when {
+                result == null -> 30_000L
+                result.imdb == null || result.tmdb == null || result.artwork.isEmpty() -> 45_000L
+                else -> 300_000L
+            }
+            rememberPosterRatings(stream.key,result,ttl)
             return result
         } finally { posterMutex.unlock() }
     }
