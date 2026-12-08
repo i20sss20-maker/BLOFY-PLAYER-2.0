@@ -13,10 +13,12 @@ internal object UniversalMetadataIdentity {
     // Strip merchandising tags ONLY when explicitly bracketed or separated.
     // Top Gun, Top Five and all numbered sequels remain literal titles.
     private val shelfPrefix=Regex("""^(?:\[(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|أفلام\s+الأعلى\s+تقييمًا|الأعلى\s+تقييما|ترند)\]\s*|(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|الأعلى\s+تقييما|ترند)\s*[-:|–—]\s+)""",RegexOption.IGNORE_CASE)
+    // Explicit compound provider edition codes observed in the catalog.
+    private val compoundPrefix=Regex("""^(?:AR-AS-S|4K-SH)\s*[-:|]\s+""",RegexOption.IGNORE_CASE)
     private fun cleanEdition(value: String): String {
         var current=value.trim()
         repeat(8) {
-            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(current,""),""),""),""),"").trim()
+            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(compoundPrefix.replace(current,""),""),""),""),""),"").trim()
             if(next==current || next.isBlank()) return current
             current=next
         }
