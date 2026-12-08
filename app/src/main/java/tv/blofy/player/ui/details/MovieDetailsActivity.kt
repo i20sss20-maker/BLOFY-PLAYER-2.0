@@ -289,8 +289,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
             actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@MovieDetailsActivity)
-            layout.addLowerSection(previewHost,LinearLayout.LayoutParams(-1,-2))
-            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key)
+            val heroPreview=layout.addPreviewSection(previewHost)
+            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable)
             val castContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(22))
