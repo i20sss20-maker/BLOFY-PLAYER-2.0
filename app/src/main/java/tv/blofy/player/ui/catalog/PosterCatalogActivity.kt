@@ -407,41 +407,19 @@ class PosterCatalogActivity : AppCompatActivity() {
 
         val cached = CatalogPageMemory.get(memoryKey(id))
         if (cached != null && cached.items.isNotEmpty()) {
-            // In-memory catalog pages do not include the separately persisted
-            // genre metadata. Read that cache BEFORE rendering, just like a
-            // fresh DB page, or labels vanish when the category changes.
-            loadingPage = true
-            val expectedGeneration = generation
-            val snapshot = cached.items.toList()
-            posterAdapter.replace(emptyList())
-            countView.text = "…"
-            pageJob = lifecycleScope.launch {
-                val metadataSnapshot = if (kind == KIND_MOVIE || kind == KIND_SERIES) {
-                    withContext(Dispatchers.IO) {
-                        val keys = snapshot.map { it.key }
-                        ProviderMetadataCache.readGenresForPage(applicationContext, keys) to
-                            ProviderMetadataCache.readArtworkForPage(applicationContext, keys)
-                    }
-                } else emptyMap<String, List<String>>() to emptyMap<String, List<String>>()
-                if (generation != expectedGeneration || selectedCategoryId != id) return@launch
-                loadedItems.clear()
-                loadedItems.addAll(snapshot)
-                displayedCategoryId = id
-                lastRowId = cached.lastRowId
-                hasMore = cached.total == Int.MAX_VALUE
-                posterAdapter.rememberMovieGenres(metadataSnapshot.first, reset = true)
-                posterAdapter.rememberArtworkUrls(metadataSnapshot.second, reset = true)
-                posterAdapter.replace(snapshot)
-                cached.focusedKey?.let { focusedPosterKeys.putIfAbsent(memoryKey(id), it) }
-                loadingPage = false
-                updateCount()
-                requestInitialContentFocus()
-                requestVisibleGenreWarmup()
-            }.also { job ->
-                job.invokeOnCompletion {
-                    if (expectedGeneration == generation) runOnUiThread { loadingPage = false }
-                }
-            }
+            // Restore visible rows immediately. The existing visible-window cache
+            // warmer decorates them independently; never blank a cached category.
+            loadedItems.clear()
+            loadedItems.addAll(cached.items)
+            displayedCategoryId=id
+            lastRowId=cached.lastRowId
+            hasMore=cached.total==Int.MAX_VALUE
+            posterAdapter.replace(cached.items)
+            cached.focusedKey?.let { focusedPosterKeys.putIfAbsent(memoryKey(id),it) }
+            loadingPage=false
+            updateCount()
+            requestInitialContentFocus()
+            requestVisibleGenreWarmup()
             return
         }
 
@@ -469,16 +447,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                     else ->
                         dao.catalogPageAfterInCategory(providerId, kind, requestCategoryId, cursor, PAGE_SIZE)
                 }
-                val cachedGenres = if (kind == KIND_MOVIE || kind == KIND_SERIES) {
-                    ProviderMetadataCache.readGenresForPage(
-                        applicationContext, page.map { it.key }
-                    )
-                } else emptyMap()
-                val cachedArtwork = if (kind == KIND_MOVIE || kind == KIND_SERIES) {
-                    ProviderMetadataCache.readArtworkForPage(applicationContext, page.map { it.key })
-                } else emptyMap()
-                Triple(page, page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor,
-                    cachedGenres to cachedArtwork)
+                page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
             }
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
             lastRowId = result.second
@@ -487,18 +456,14 @@ class PosterCatalogActivity : AppCompatActivity() {
                 loadedItems.clear()
                 loadedItems.addAll(result.first)
                 displayedCategoryId = requestCategoryId
-                posterAdapter.rememberMovieGenres(result.third.first, reset = true)
-                posterAdapter.rememberArtworkUrls(result.third.second, reset = true)
                 posterAdapter.replace(result.first)
             } else {
                 loadedItems.addAll(result.first)
-                posterAdapter.rememberMovieGenres(result.third.first, reset = false)
-                posterAdapter.rememberArtworkUrls(result.third.second, reset = false)
                 posterAdapter.append(result.first)
             }
             updateCount()
             ArtworkLoader.prefetch(this@PosterCatalogActivity, result.first.take(6).map { item ->
-                (listOf(item.icon) + result.third.second[item.key].orEmpty() + listOf(item.backdrop))
+                (listOf(item.icon,item.backdrop))
                     .firstOrNull { it?.startsWith("http://", true) == true ||
                         it?.startsWith("https://", true) == true }
             })
