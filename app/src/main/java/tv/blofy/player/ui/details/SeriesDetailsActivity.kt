@@ -391,7 +391,13 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 withContext(Dispatchers.IO) {
                     val categories=dao.categories(providerId,"series").first()
                         .associate { it.remoteId to it.name }
-                    val sample=(dao.catalogPageAfterInCategory(
+                    val genreKeys = tv.blofy.player.ui.catalog.MovieGenres.identify(
+                        listOfNotNull(current.genre,genres.joinToString(",")).joinToString(","),categories[current.categoryId])
+                    val genreMatches = genreKeys.take(2).flatMap { genre ->
+                        dao.catalogPageForMovieGenre(tv.blofy.player.ui.catalog.MovieGenres.catalogQuery(
+                            providerId,null,genre,limit=64,kind="series"))
+                    }
+                    val sample=(genreMatches + dao.catalogPageAfterInCategory(
                         providerId,"series",current.categoryId.orEmpty(),0L,140
                     ) + dao.catalogPageAfterAll(providerId,"series",0L,110))
                         .distinctBy { it.key }
