@@ -73,3 +73,13 @@ class UniversalMetadataIdentityTest {
             UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))
     }
 }
+
+class MetadataConfigCachePolicyTest {
+    @Test fun transientConfigFailureDoesNotEraseValidCache() {
+        assertFalse(MetadataConfigCachePolicy.shouldInvalidate(false,false))
+    }
+    @Test fun explicitProviderShutdownInvalidatesCache() {
+        assertTrue(MetadataConfigCachePolicy.shouldInvalidate(true,false))
+        assertFalse(MetadataConfigCachePolicy.shouldInvalidate(true,true))
+    }
+}
