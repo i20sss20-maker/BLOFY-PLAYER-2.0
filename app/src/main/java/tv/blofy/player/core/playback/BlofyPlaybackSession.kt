@@ -363,6 +363,12 @@ class BlofyPlaybackSession(
         if(vodStartupRecoveries>=2) {
             vodStartupTerminal=true
             android.util.Log.w("BlofyVodRecovery","startup_recovery_exhausted")
+            metric?.let {
+                val updated=PlaybackDiagnostics.error(it,"VOD_STARTUP_TIMEOUT",
+                    "phase=startup;reason=no_frame_or_buffer_timeout")
+                metric=updated
+                PlaybackDiagnosticsUploader.enqueue(appContext,updated)
+            }
             p.pause()
             if(url.isNotBlank())onTerminalError?.invoke(url)
             return
