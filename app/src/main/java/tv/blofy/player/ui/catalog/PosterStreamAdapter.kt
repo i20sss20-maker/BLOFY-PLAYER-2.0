@@ -330,6 +330,9 @@ class PosterStreamAdapter(
                 val currentPosition = holder.bindingAdapterPosition
                 if (currentPosition != RecyclerView.NO_POSITION) onFocus(item, currentPosition)
                 requestMissingArtwork(holder,item)
+            } else {
+                holder.artworkJob?.cancel()
+                holder.artworkJob=null
             }
         }
     }
@@ -390,12 +393,14 @@ class PosterStreamAdapter(
     }
 
     private fun requestMissingArtwork(holder:Holder,item:StreamEntity) {
-        if(!holder.artworkFailed || holder.artworkJob?.isActive==true ||
+        val known=UniversalMetadataClient.cachedPosterRatings(item.key)
+        val needsRatings=known?.imdb==null || known.tmdb==null
+        if((!holder.artworkFailed && !needsRatings) || holder.artworkJob?.isActive==true ||
             !holder.itemView.isAttachedToWindow || !holder.itemView.hasFocus() || item.kind !in setOf("movie","series"))return
         holder.artworkJob=CoroutineScope(Dispatchers.Main.immediate).launch {
-            kotlinx.coroutines.delay(250L)
-            if(holder.itemView.tag!=item.key || !holder.itemView.isAttachedToWindow || !holder.artworkFailed)return@launch
-            val found=UniversalMetadataClient.posterArtwork(item)
+            kotlinx.coroutines.delay(if(holder.artworkFailed) 250L else 850L)
+            if(holder.itemView.tag!=item.key || !holder.itemView.isAttachedToWindow || !holder.itemView.hasFocus())return@launch
+            val found=UniversalMetadataClient.posterArtwork(item,requireRatings=needsRatings)
             if(holder.itemView.tag==item.key && holder.itemView.isAttachedToWindow) {
                 if(found!=null)bindRatings(holder,item,found)
                 repairPoster(holder,item,found)
