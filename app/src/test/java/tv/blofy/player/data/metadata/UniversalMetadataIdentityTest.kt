@@ -42,4 +42,11 @@ class UniversalMetadataIdentityTest {
         assertEquals(UniversalMetadataIdentity.Identity("NF Story",2026),
             UniversalMetadataIdentity.forContent("series","NF Story (2026)",null,null,null))
     }
+    @Test fun qualityAndNetflixEditionShareTitleButDifferentPartsStaySeparate() {
+        val original = UniversalMetadataIdentity.build("John Wick: Chapter 4 (2023)",null,null,null)
+        assertEquals(UniversalMetadataIdentity.Identity("John Wick: Chapter 4",2023),original)
+        assertEquals(original,UniversalMetadataIdentity.build("4K-NF - John Wick: Chapter 4 (2023)",null,null,null))
+        assertEquals(original,UniversalMetadataIdentity.build("NF - John Wick: Chapter 4 (2023)",null,null,null))
+        assertNotEquals(original,UniversalMetadataIdentity.build("John Wick: Chapter 3 (2019)",null,null,null))
+    }
 }
