@@ -43,6 +43,11 @@ internal class OfficialTrailerPreview(
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
     private val handler=Handler(Looper.getMainLooper())
     private val lowRam=(activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice==true
+    private val audioManager=activity.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    private var audioHeld=false
+    private val audioListener=android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        if(change<0) handler.post { releasePlayer() }
+    }
     private val box=FrameLayout(activity)
     private val still=ImageView(activity).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
     private var web:WebView?=null
@@ -98,8 +103,8 @@ internal class OfficialTrailerPreview(
         }
         AlertDialog.Builder(activity)
             .setTitle(if(ar) "المعاينة التلقائية" else "Automatic preview")
-            .setMessage(if(ar) "تشغيل الإعلان الرسمي الصامت لمدة 8 ثوانٍ عند ظهوره. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
-            else "Play an eight-second muted official preview when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
+            .setMessage(if(ar) "تشغيل الإعلان الرسمي بالصوت عند دخوله في الشاشة. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
+            else "Play a short official preview with sound when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
             .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
                 prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;updateLabel()
             }.setNegativeButton(android.R.string.cancel,null).show()
@@ -109,13 +114,13 @@ internal class OfficialTrailerPreview(
         if(id==key && art==artwork)return
         if(id!=key) { releasePlayer(); playedVideo=null }
         key=id;art=artwork
-        host.visibility=if(id!=null && StreamAppearance.cinema && !lowRam) View.VISIBLE else View.GONE
+        host.visibility=if(id!=null && StreamAppearance.cinema) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
     }
     private fun eligible():Boolean {
-        if(key==null || !StreamAppearance.cinema || lowRam || !host.isShown ||
+        if(key==null || !StreamAppearance.cinema || !host.isShown ||
             !activity.hasWindowFocus() || !enabled() || box.width<dp(160) || box.height<dp(90)) return false
         val visible=Rect()
         if(!box.getGlobalVisibleRect(visible))return false
@@ -123,6 +128,11 @@ internal class OfficialTrailerPreview(
     }
     private fun startPlayer(id:String) {
         try {
+            @Suppress("DEPRECATION")
+            val focus = audioManager?.requestAudioFocus(audioListener, android.media.AudioManager.STREAM_MUSIC,
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            if(focus != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+            audioHeld=true
             val origin="https://"+activity.packageName.lowercase(java.util.Locale.ROOT)
             val player=WebView(activity)
             web=player
@@ -162,8 +172,8 @@ internal class OfficialTrailerPreview(
             }
             still.visibility=View.GONE
             box.addView(player,FrameLayout.LayoutParams(-1,-1))
-            player.loadDataWithBaseURL(origin+"/",html(id,origin),"text/html","UTF-8",null)
-            handler.postDelayed({ if(web===player) releasePlayer() }, 30_000L)
+            player.loadDataWithBaseURL(origin+"/",html(id,origin,if(lowRam) 8 else 20),"text/html","UTF-8",null)
+            handler.postDelayed({ if(web===player) releasePlayer() }, if(lowRam) 24_000L else 40_000L)
         } catch(_:Exception) { releasePlayer() }
     }
     private fun releasePlayer() {
@@ -171,6 +181,11 @@ internal class OfficialTrailerPreview(
         if(player!=null) {
             box.removeView(player)
             runCatching { player.onPause();player.stopLoading();player.destroy() }
+        }
+        if(audioHeld) {
+            audioHeld=false
+            @Suppress("DEPRECATION")
+            audioManager?.abandonAudioFocus(audioListener)
         }
         still.visibility=View.VISIBLE
     }
@@ -188,7 +203,7 @@ internal class OfficialTrailerPreview(
         internal fun keyFromUrl(value:String?):String? =
             Regex("""https://www[.]youtube[.]com/watch[?]v=([A-Za-z0-9_-]{11})""")
                 .matchEntire(value.orEmpty())?.groupValues?.get(1)
-        private fun html(id:String,origin:String)="""
+        private fun html(id:String,origin:String,seconds:Int)="""
             <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
             <meta name="referrer" content="strict-origin-when-cross-origin"><title>BLOFY official trailer</title>
             <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}</style>
@@ -199,13 +214,13 @@ internal class OfficialTrailerPreview(
             function onYouTubeIframeAPIReady(){
               player=new YT.Player('player',{width:'100%',height:'100%',videoId:'$id',
                 playerVars:{playsinline:1,controls:1,origin:'$origin'},
-                events:{onReady:function(e){e.target.mute();e.target.playVideo()},
+                events:{onReady:function(e){e.target.unMute();e.target.playVideo()},
                   onStateChange:function(e){
                     if(e.data===YT.PlayerState.ENDED){document.title="blofy-preview-finished";return;}
                     if(e.data===YT.PlayerState.PLAYING&&!started){
                       started=true;begin=e.target.getCurrentTime();
                       timer=setInterval(function(){
-                        if(!done&&player.getCurrentTime()-begin>=8){
+                        if(!done&&player.getCurrentTime()-begin>=$seconds){
                           done=true;clearInterval(timer);player.pauseVideo();document.title="blofy-preview-finished";
                         }
                       },250)
