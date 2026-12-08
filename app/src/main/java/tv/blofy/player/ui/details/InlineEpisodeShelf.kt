@@ -52,6 +52,8 @@ internal class InlineEpisodeShelf(
     private var tmdbId:Int?=null
     private var seriesArtwork:List<String?> = listOf(series.backdrop,series.icon)
     private var retrySeasonAt=0L
+    private var providerArtwork=emptyMap<String,List<String>>()
+    private var artworkRead:Job?=null
     private var request:Job?=null
     private var requestedSeason:Int?=null
     private var loadJob:Job?=null
@@ -103,9 +105,11 @@ internal class InlineEpisodeShelf(
     }
     fun updateArtwork(backdrop:String?,poster:String?) {
         val next=listOf(backdrop,poster,series.backdrop,series.icon).distinct()
-        if(seriesArtwork==next)return
-        seriesArtwork=next
-        applyMetadata(season?.let { metadata[it] })
+        if(seriesArtwork!=next) {
+            seriesArtwork=next
+            applyMetadata(season?.let { metadata[it] })
+        }
+        refreshProviderArtwork()
     }
     fun updateIdentity(id:Int?) {
         if(id==tmdbId || (id==null && tmdbId!=null))return
@@ -234,10 +238,25 @@ internal class InlineEpisodeShelf(
             }
         }
         applyMetadata(season?.let { metadata[it] })
+        refreshProviderArtwork()
         scroll.post {
             val restore = focusedKey?.let { row.findViewWithTag<View>(it) }
             if (restore != null) restore.requestFocus()
             else if (!row.hasFocus()) scroll.scrollTo(if (rtl) (row.width - scroll.width).coerceAtLeast(0) else 0, 0)
+        }
+    }
+    private fun refreshProviderArtwork() {
+        artworkRead?.cancel()
+        val keys=cards.map { it.episode.key }
+        if(keys.isEmpty())return
+        artworkRead=activity.lifecycleScope.launch {
+            val found=withContext(Dispatchers.IO) {
+                tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(activity.applicationContext,keys)
+            }
+            if(cards.map { it.episode.key }==keys && providerArtwork!=found) {
+                providerArtwork=found
+                applyMetadata(season?.let { metadata[it] })
+            }
         }
     }
     private fun applyMetadata(info:UniversalMetadataClient.SeasonInfo?) {
@@ -249,7 +268,7 @@ internal class InlineEpisodeShelf(
             c.rating.visibility=if(rating==null) View.GONE else View.VISIBLE
             c.rating.text=rating?.let { String.format(java.util.Locale.US,"%.1f",it) }.orEmpty()
             if(rating!=null && !OfficialRatingLogo.attach(c.rating,"tmdb",compact=true)) c.rating.text="TMDB "+c.rating.text
-            val artwork=(listOf(e?.stillUrl,info?.posterUrl)+seriesArtwork).filterNotNull().filter(String::isNotBlank).distinct()
+            val artwork=(listOf(e?.stillUrl)+providerArtwork[c.episode.key].orEmpty()+listOf(info?.posterUrl)+seriesArtwork).filterNotNull().filter(String::isNotBlank).distinct()
             if(artwork.isEmpty()) { ArtworkLoader.cancel(c.image);c.image.setImageResource(R.drawable.blofy_logo) }
             else ArtworkLoader.load(c.image,artwork) {
                 if(c.image.isAttachedToWindow)c.image.setImageResource(R.drawable.blofy_logo)
@@ -268,7 +287,7 @@ internal class InlineEpisodeShelf(
         }
     }
     override fun onDestroy(owner:LifecycleOwner) {
-        request?.cancel();loadJob?.cancel()
+        request?.cancel();loadJob?.cancel();artworkRead?.cancel()
         cards.forEach { ArtworkLoader.cancel(it.image) }
         owner.lifecycle.removeObserver(this)
     }
