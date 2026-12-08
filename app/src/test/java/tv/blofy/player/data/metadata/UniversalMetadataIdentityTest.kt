@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UniversalMetadataIdentityTest {
+    @Test fun compoundCatalogEditionLabelsPreserveActualIdentity() {
+        assertEquals(UniversalMetadataIdentity.Identity("Dream",2026),
+            UniversalMetadataIdentity.forContent("series","AR-AS-S - Dream (2026)",null,null,null))
+        assertEquals(UniversalMetadataIdentity.Identity("جريمة قلب",2026),
+            UniversalMetadataIdentity.forContent("series","4K-SH - جريمة قلب (2026)",null,null,null))
+        assertEquals("AR-AS-S Story",UniversalMetadataIdentity.build("AR-AS-S Story (2026)",null,null,null)?.title)
+        assertNull(UniversalMetadataIdentity.build("4K-SH - Dream (2026)","2025",null,null))
+    }
+
     @Test fun knownQualityPrefixRemovedButPartNumberPreserved() {
         assertEquals(UniversalMetadataIdentity.Identity("The Godfather",1972),
             UniversalMetadataIdentity.build("4K-SC - The Godfather (1972)",null,null,null))
