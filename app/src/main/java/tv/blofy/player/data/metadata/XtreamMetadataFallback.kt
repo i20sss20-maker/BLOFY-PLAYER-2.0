@@ -50,7 +50,7 @@ object XtreamMetadataFallback {
                     }
                 }
                 .addQueryParameter("action", action)
-                .addQueryParameter(idKey, stream.remoteId)
+                .addQueryParameter(idKey, if(kind=="tv") tv.blofy.player.data.SeriesEpisodeParser.normalizeSeriesIdForRequest(stream.remoteId) else stream.remoteId)
                 .build().toString()
         }.getOrNull() ?: return null
 
@@ -66,6 +66,21 @@ object XtreamMetadataFallback {
         } else XtreamClient.episodeApi
         val root = withTimeout(25_000L) { api.objectResponse(url) }
         check(root.isNotEmpty()) { "Provider returned no details" }
+        if(kind=="tv") {
+            val context=BlofyApp.contextOrNull()
+            if(context!=null) {
+                val dao=tv.blofy.player.data.local.BlofyDatabase.get(context.applicationContext).dao()
+                if(dao.activeProviderId()==provider.id && dao.stream(stream.key)?.providerId==provider.id) {
+                    val parsed=tv.blofy.player.data.SeriesEpisodeParser.parse(provider.id,stream.remoteId,root)
+                    if(parsed.episodes.isNotEmpty()) {
+                        val safe=if(external) parsed.episodes.map { it.copy(directSource=null) } else parsed.episodes
+                        val merged=tv.blofy.player.data.SeriesEpisodeRetentionPolicy.preserveCached(
+                            dao.episodeSnapshot(provider.id,stream.remoteId),safe)
+                        dao.replaceEpisodes(provider.id,stream.remoteId,merged)
+                    }
+                }
+            }
+        }
         return parseResponse(provider, stream, root, kind, artworkCredentials)
     }
 
