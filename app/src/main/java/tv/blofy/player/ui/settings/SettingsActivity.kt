@@ -193,8 +193,8 @@ class SettingsActivity : AppCompatActivity() {
         addCard(actionCard(copy("اشتراكي", "My subscription"),
             copy("حالة الكود وتاريخ انتهاء الاشتراك", "Status and subscription expiry")) { showStreamSubscription() })
         addCard(actionCard(copy("تبديل الاشتراك","Change subscription"),
-            copy("الدخول بكود أو Xtream أو M3U آخر","Sign in with a different code, Xtream or M3U")) {
-            confirmStreamSignOut(switchSubscription=true)
+            copy("القوائم المحفوظة • إضافة وتبديل","Saved playlists • add and switch")) {
+            tv.blofy.player.ui.login.SavedPlaylistPicker.show(this)
         }.apply { tag = "stream_switch_subscription" })
         refreshCard = actionCard(copy("تحديث المحتوى", "Refresh content"),
             copy("تحديث تلقائي في الخلفية • اضغط للفحص الآن",
@@ -334,6 +334,7 @@ class SettingsActivity : AppCompatActivity() {
                     // Invalidate only local readiness markers, not the installation binding.
                     // Otherwise a different redeemed code might re-open the previous code's
                     // cached catalog without downloading its own authorized content.
+                    StreamCodeSession.forgetParked(applicationContext)
                     StreamCodeSession.clearClaim(applicationContext)
                     CatalogSyncState.clear(applicationContext, StreamCodeSession.providerId)
                     StartupEntryState.clear(applicationContext)
