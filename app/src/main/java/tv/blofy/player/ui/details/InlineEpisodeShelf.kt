@@ -161,7 +161,7 @@ internal class InlineEpisodeShelf(
             val state=states[episode.key]
             val tile=LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL;setPadding(dp(5),dp(5),dp(5),dp(8))
-                isFocusable=true;isClickable=true
+                id=View.generateViewId();isFocusable=true;isClickable=true
                 background=CinemaStyle.surface(activity,false,radiusDp=12)
                 setOnFocusChangeListener { v,focused -> v.background=CinemaStyle.surface(activity,focused,radiusDp=12) }
                 setOnClickListener { onPlay(episode,states[episode.key]?.takeUnless { it.completed }?.positionMs?:0L) }
@@ -192,8 +192,26 @@ internal class InlineEpisodeShelf(
             row.addView(tile,LinearLayout.LayoutParams(dp(cardWidth),-2).apply {marginEnd=dp(8)})
             cards.add(Card(episode,image,title,description,score,progress))
         }
+        val rtl = row.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        for (index in 0 until row.childCount) {
+            val tile = row.getChildAt(index)
+            val before = row.getChildAt(index - 1)?.id ?: tile.id
+            val after = row.getChildAt(index + 1)?.id ?: tile.id
+            tile.nextFocusLeftId = if (rtl) after else before
+            tile.nextFocusRightId = if (rtl) before else after
+            tile.setOnKeyListener { _, keyCode, event ->
+                if (keyCode != android.view.KeyEvent.KEYCODE_DPAD_LEFT && keyCode != android.view.KeyEvent.KEYCODE_DPAD_RIGHT) false
+                else {
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                        val delta = if ((keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) != rtl) 1 else -1
+                        row.getChildAt(index + delta)?.requestFocus()
+                    }
+                    true
+                }
+            }
+        }
         applyMetadata(season?.let { metadata[it] })
-        scroll.scrollTo(0,0)
+        scroll.post { if (!row.hasFocus()) scroll.scrollTo(if (rtl) (row.width - scroll.width).coerceAtLeast(0) else 0, 0) }
     }
     private fun applyMetadata(info:UniversalMetadataClient.SeasonInfo?) {
         cards.forEach { c ->
