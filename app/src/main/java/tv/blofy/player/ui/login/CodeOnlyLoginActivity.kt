@@ -52,6 +52,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     private lateinit var submitButton: Button
     private lateinit var statusText: TextView
     private var busy = false
+    private val auxiliaryActions = mutableListOf<Button>()
     private var importPercent = 0
     private var importStage: tv.blofy.player.data.PlaylistSyncStage? = null
     private var importItems = 0
@@ -261,6 +262,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             }
             setOnClickListener { chooseStreamLanguage() }
         }
+        auxiliaryActions.add(languageButton)
         panel.addView(languageButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 50 else 46)).apply {
                 topMargin = dp(18)
@@ -287,14 +289,17 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 }
             }
         }
+        auxiliaryActions.add(m3uButton)
         panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         if(NativeExternalCatalogSession.qaEnabled(this)) panel.addView(Button(this).apply {
             text="Xtream Codes"
+            auxiliaryActions.add(this)
             tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
             setOnClickListener { if(!busy && !StreamCodeSession.isClaimed(this@CodeOnlyLoginActivity)) openXtreamForm() }
         },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
         if(SavedStreamPlaylists.hasSaved(this)) panel.addView(Button(this).apply {
             text=if(ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar") "قوائم الاشتراكات المحفوظة" else "Saved playlists"
+            auxiliaryActions.add(this)
             tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
             setOnClickListener { if(!busy) SavedPlaylistPicker.show(this@CodeOnlyLoginActivity,allowAdd=false) }
         },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
@@ -328,6 +333,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     }
 
     private fun chooseStreamLanguage() {
+        if (busy || isFinishing || isDestroyed) return
         val languages = arrayOf(getString(R.string.stream_ui_arabic),
             getString(R.string.stream_ui_english))
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -360,9 +366,11 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         busy = working
         codeInput.isEnabled = !working
         submitButton.isEnabled = !working
+        auxiliaryActions.forEach { it.isEnabled = !working }
     }
 
     private fun openXtreamForm() {
+        if (busy || isFinishing || isDestroyed) return
         val ar=ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar"
         val form=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))
@@ -384,6 +392,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         dialog.show()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (busy || isFinishing || isDestroyed) return@setOnClickListener
             val raw=host.text.toString().trim()
             val url=tv.blofy.player.core.identity.ExternalStreamConnectClient.parseHost(raw)
             val user=username.text.toString().trim()

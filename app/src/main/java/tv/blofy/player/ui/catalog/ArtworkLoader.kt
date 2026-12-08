@@ -62,6 +62,7 @@ object ArtworkLoader {
     private val cancellationPool = Executors.newSingleThreadScheduledExecutor()
     private val requestLock = Any()
     private val trimCounter = AtomicInteger(0)
+    private val durableTrimCounter = AtomicInteger(0)
     private val inFlight = HashMap<String, Download>()
     // Broken artwork can have a different URL for every catalog row. Bound those entries too.
     private val failedUntil = LruCache<String, Long>(MAX_FAILED_URLS)
@@ -218,6 +219,14 @@ object ArtworkLoader {
         }
     }
 
+    internal fun hasDurablePosterCopy(context: android.content.Context, rawUrl: String): Boolean {
+        val app = context.applicationContext
+        val url = normalizeUrl(rawUrl) ?: return false
+        return synchronized(fileLock(url)) {
+            isPersisted(app,url) || diskFile(app.filesDir,url,target(app)).let { it.isFile && it.length()>0L }
+        }
+    }
+
     private fun readPinned(context: android.content.Context, url: String, target: Target): Bitmap? = synchronized(fileLock(url)) {
         // Older Android AtomicFile implementations write directly to the base file.
         // Readers must wait for finishWrite instead of decoding/deleting a partial image.
@@ -242,7 +251,7 @@ object ArtworkLoader {
         if (isPersisted(app, url)) return@withContext true
         if (app.filesDir.usableSpace < 64L * 1024L * 1024L) throw StorageFull()
         val bitmap = cache.get(cacheKey(url, target))?.takeUnless { it.isRecycled }
-            ?: readDisk(app.cacheDir, url, target)
+            ?: readReusableDisk(app, url, target)
             ?: awaitDownload(app, url, target)
             ?: return@withContext false
         currentCoroutineContext().ensureActive()
@@ -586,7 +595,10 @@ object ArtworkLoader {
         synchronized(fileLock(url)) {
             if (!file.isFile || file.length() <= 0L) runCatching { writeAtomic(file, target, bitmap, encoded) }
         }
-        if (cacheDir.name != "cache" || trimCounter.incrementAndGet() % 64 == 0) trimDisk(dir)
+        // Amortize directory scans; storage backpressure must not stall every poster write.
+        val persistent = cacheDir.name != "cache"
+        val writes = if (persistent) durableTrimCounter.incrementAndGet() else trimCounter.incrementAndGet()
+        if (writes == 1 || writes % (if (persistent) 16 else 64) == 0) trimDisk(dir)
     }
 
     private fun trimDisk(dir: File) {

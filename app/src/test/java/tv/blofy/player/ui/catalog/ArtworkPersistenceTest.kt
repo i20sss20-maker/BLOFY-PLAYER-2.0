@@ -54,7 +54,7 @@ class ArtworkPersistenceTest {
         val second = ImageView(app)
         try {
             ArtworkLoader.load(first, url)
-            await("initial poster and durable write") { first.drawable is BitmapDrawable && ArtworkLoader.hasReusableDiskCopy(app, url) && (if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) File(app.filesDir,"blofy_posters").listFiles()?.any { it.extension == "jpg" } == true else ArtworkLoader.isPersisted(app,url)) }
+            await("initial poster and durable write") { first.drawable is BitmapDrawable && ArtworkLoader.hasDurablePosterCopy(app,url) }
             assertEquals(1, server.requestCount)
             ArtworkLoader.cancel(first)
             ArtworkLoader.clearMemory()
@@ -144,7 +144,7 @@ class ArtworkPersistenceTest {
         val view = ImageView(app)
         try {
             ArtworkLoader.load(view, url)
-            await("legacy poster is visible and retained") { view.drawable is BitmapDrawable && (if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) File(app.filesDir,"blofy_posters").listFiles()?.any { it.extension == "jpg" } == true else ArtworkLoader.isPersisted(app,url)) }
+            await("legacy poster is visible and retained") { view.drawable is BitmapDrawable && ArtworkLoader.hasDurablePosterCopy(app,url) }
             ArtworkLoader.cancel(view); ArtworkLoader.clearMemory()
             File(app.cacheDir,"blofy_posters").deleteRecursively()
             ArtworkLoader.load(view,url)
