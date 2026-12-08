@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import tv.blofy.player.data.metadata.UniversalMetadataClient
 import tv.blofy.player.data.metadata.RatingDisplay
 import android.os.Build
@@ -32,6 +35,8 @@ class PosterStreamAdapter(
     private val onFocus: (StreamEntity, Int) -> Unit = { _, _ -> }
 ) : RecyclerView.Adapter<PosterStreamAdapter.Holder>() {
     private val items = ArrayList<StreamEntity>(256)
+    private var attachedList:RecyclerView?=null
+    private var pageRatingJob:Job?=null
 
     private var categoryNames: Map<String, String> = emptyMap()
     private val cachedMovieGenres: MutableMap<String, List<String>> = HashMap()
@@ -114,6 +119,7 @@ class PosterStreamAdapter(
     private companion object {
         const val GENRE_META_PAYLOAD = "movie_genre_line_only"
         const val ARTWORK_META_PAYLOAD = "movie_artwork_only"
+        const val RATING_META_PAYLOAD = "poster_scores_only"
     }
 
     init { setHasStableIds(true) }
@@ -124,8 +130,48 @@ class PosterStreamAdapter(
         items.clear()
         items.addAll(newItems)
         notifyDataSetChanged()
+        warmPageRatings(0)
     }
-    fun append(newItems: List<StreamEntity>) { if (newItems.isEmpty()) return; val start = items.size; items.addAll(newItems); notifyItemRangeInserted(start, newItems.size) }
+    fun append(newItems: List<StreamEntity>) {
+        if(newItems.isEmpty())return
+        val start=items.size
+        items.addAll(newItems)
+        notifyItemRangeInserted(start,newItems.size)
+        if(pageRatingJob?.isActive!=true)warmPageRatings(start)
+    }
+    override fun onAttachedToRecyclerView(recyclerView:RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedList=recyclerView
+        warmPageRatings(0)
+    }
+    override fun onDetachedFromRecyclerView(recyclerView:RecyclerView) {
+        pageRatingJob?.cancel();pageRatingJob=null
+        if(attachedList===recyclerView)attachedList=null
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+    private fun warmPageRatings(start:Int) {
+        pageRatingJob?.cancel()
+        val list=attachedList ?: return
+        val page=items.drop(start).take(36).filter { it.kind in setOf("movie","series") }
+        if(page.isEmpty())return
+        pageRatingJob=CoroutineScope(Dispatchers.Main.immediate).launch {
+            kotlinx.coroutines.delay(200L)
+            for(group in page.chunked(12)) {
+                if(attachedList!==list || !list.isShown || list.windowVisibility!=View.VISIBLE)break
+                // Cache-only batch lookups, never one external provider resolve for every row.
+                val found=coroutineScope {
+                    group.map { item -> async {
+                        item.key to UniversalMetadataClient.posterRatings(item)
+                    } }.awaitAll()
+                }.filter { it.second!=null }.map { it.first }.toSet()
+                if(found.isNotEmpty()) list.post {
+                    if(attachedList===list)items.forEachIndexed { index,item ->
+                        if(item.key in found)notifyItemChanged(index,RATING_META_PAYLOAD)
+                    }
+                }
+            }
+        }
+    }
     fun itemAt(position: Int): StreamEntity? = items.getOrNull(position)
     override fun getItemId(position: Int): Long = items[position].key.fold(-3750763034362895579L) { hash,c -> (hash xor c.code.toLong()) * 1099511628211L }
 
@@ -284,6 +330,13 @@ class PosterStreamAdapter(
         if (payloads.isNotEmpty() && payloads.all { it == GENRE_META_PAYLOAD }) {
             val item = items[position]
             bindGenreLine(holder, item, ContentPresentation.of(item).badges)
+            return
+        }
+        if(payloads.isNotEmpty() && payloads.all { it==RATING_META_PAYLOAD }) {
+            val item=items[position]
+            val ratings=UniversalMetadataClient.cachedPosterRatings(item.key)
+            bindRatings(holder,item,ratings)
+            repairPoster(holder,item,ratings)
             return
         }
         if (payloads.isNotEmpty() && payloads.all { it == ARTWORK_META_PAYLOAD }) {
