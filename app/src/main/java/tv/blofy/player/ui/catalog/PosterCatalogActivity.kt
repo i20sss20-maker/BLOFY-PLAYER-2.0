@@ -79,6 +79,8 @@ class PosterCatalogActivity : AppCompatActivity() {
     private var lastRowId = 0L
     private var loadingPage = false
     private var generation = 0
+    private var pageReadRetries = 0
+    private var pageNeedsRetry = false
     private var gridColumns = 6
     private val focusedPosterKeys = mutableMapOf<String, String>()
     private val kind by lazy { intent.getStringExtra(EXTRA_KIND).orEmpty().ifBlank { KIND_MOVIE } }
@@ -391,7 +393,9 @@ class PosterCatalogActivity : AppCompatActivity() {
             if (loadingPage) return
         }
 
+        if (selectedCategoryId != id || !force) pageReadRetries = 0
         selectedCategoryId = id
+        pageNeedsRetry = false
         genreRefreshJob?.cancel()
         // Keep the last committed page interactive until the next query succeeds.
         generation++
@@ -438,13 +442,14 @@ class PosterCatalogActivity : AppCompatActivity() {
         val cursor = if (reset) 0L else lastRowId
         val offset = if (reset) 0 else loadedItems.size
         val requestedSort = sortMode
+        val hadSamePage = reset && displayedCategoryId == requestCategoryId && displayedSort == requestedSort && loadedItems.isNotEmpty()
         val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
         loadingPage = true
         pageJob = lifecycleScope.launch {
             try {
             val result = kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
-                val page = when {
+                suspend fun readPage() = when {
                     requestedSort != CatalogSortPolicy.Mode.SOURCE ->
                         dao.catalogSortedPage(CatalogSortPolicy.query(
                             providerId, kind, requestCategoryId, requestedSort, offset, PAGE_SIZE))
@@ -453,6 +458,13 @@ class PosterCatalogActivity : AppCompatActivity() {
                     else ->
                         dao.catalogPageAfterInCategory(providerId, kind, requestCategoryId, cursor, PAGE_SIZE)
                 }
+                var page = readPage()
+                // Confirm an unexpected empty replacement before discarding visible rows.
+                if (hadSamePage && page.isEmpty()) {
+                    kotlinx.coroutines.delay(350L)
+                    page = readPage()
+                }
+                if (dao.activeProviderId() != providerId) throw java.io.IOException("catalog_owner_changed")
                 page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
             } } ?: throw java.io.IOException("catalog_read_timeout")
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
@@ -462,6 +474,8 @@ class PosterCatalogActivity : AppCompatActivity() {
                 posterGrid.post { if(!isFinishing && !isDestroyed && requestGeneration==generation) loadStreams(selectedCategoryId,force=true) }
                 return@launch
             }
+            pageReadRetries = 0
+            pageNeedsRetry = false
             lastRowId = result.second
             hasMore = result.first.size >= PAGE_SIZE
             if (reset) {
@@ -488,13 +502,24 @@ class PosterCatalogActivity : AppCompatActivity() {
             requestVisibleGenreWarmup()
             // Decorations cannot delay committing the local catalog page.
             } catch(cancelled:CancellationException) { throw cancelled }
-            catch(_:Exception) {
+            catch(failure:Exception) {
+                android.util.Log.w("BlofyCatalogPage", "page_read_failed:" + failure.javaClass.simpleName)
                 if(requestGeneration==generation) {
+                    pageNeedsRetry = true
                     countView.text = "↻"
                     countView.contentDescription = "Retry catalog"
                     hasMore=false
-                    countView.setOnClickListener { loadStreams(selectedCategoryId,force=true) }
+                    countView.setOnClickListener { pageReadRetries=0; loadStreams(selectedCategoryId,force=true) }
                     countView.isFocusable=true
+                    if (reset && pageReadRetries < 2) {
+                        pageReadRetries++
+                        posterGrid.postDelayed({
+                            if (!isFinishing && !isDestroyed && requestGeneration == generation &&
+                                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                loadStreams(selectedCategoryId,force=true)
+                            }
+                        }, 2_000L * pageReadRetries)
+                    }
                 }
             } finally {
                 if(requestGeneration==generation) loadingPage=false
@@ -754,7 +779,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         }
         if (providerId.isNotBlank()) {
             val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
-            if(!loadingPage && (loadedItems.isEmpty() || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId)) loadStreams(selectedCategoryId,force=true)
+            if(!loadingPage && (pageNeedsRetry || loadedItems.isEmpty() || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode)) loadStreams(selectedCategoryId,force=true)
             else if(!loadingPage && exactCount==null) refreshExactCount()
         }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
@@ -780,7 +805,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         genreWarmJob?.cancel()
         genreRefreshJob?.cancel()
         countJob?.cancel()
-        if(loadingPage) { generation++;pageJob?.cancel();loadingPage=false }
+        if(loadingPage) { generation++;pageJob?.cancel();loadingPage=false;pageNeedsRetry=true }
         saveMemorySnapshot()
         super.onPause()
     }
