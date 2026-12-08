@@ -94,3 +94,19 @@ internal object LiveCleanEndRecoveryPolicy {
         return Plan(quickEnds = quickEnds, delayMs = backoff)
     }
 }
+
+/** Buffering and paused time must not count as successful live playback. */
+internal class LiveActivePlaybackClock {
+    private var accumulated=0L
+    private var started:Long?=null
+    fun reset() { accumulated=0; started=null }
+    fun update(playing:Boolean,now:Long) {
+        if(playing) {
+            if(started==null) started=now
+        } else {
+            started?.let { accumulated+=(now-it).coerceAtLeast(0L) }
+            started=null
+        }
+    }
+    fun elapsed(now:Long):Long=accumulated+(started?.let { (now-it).coerceAtLeast(0L) }?:0L)
+}
