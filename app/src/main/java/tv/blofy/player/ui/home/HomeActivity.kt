@@ -93,6 +93,9 @@ class HomeActivity : AppCompatActivity() {
     private val railRowHeight get() = layoutSpec.railRowHeight
     private val posterWidth get() = layoutSpec.posterWidth
     private val posterHeight get() = posterWidth * 3 / 2
+    private val posterCardHeight get() = posterHeight + 60
+    private val homePosterReaders=linkedMapOf<View,()->Unit>()
+    private var visiblePosterJob: Job?=null
     private var firstAction: View? = null
     private val actionViews = linkedMapOf<String, View>()
     private var homeFocusController: HomeFocusController? = null
@@ -344,6 +347,7 @@ class HomeActivity : AppCompatActivity() {
             }
         }
         homeResumed = true
+        startVisiblePosterReaders()
         if (homeFeed != null) {
             // Returning from playback must NOT rebuild every hero/poster shelf.
             // That destroyed the focused View and caused a TV focus jump/flicker.
@@ -386,6 +390,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        visiblePosterJob?.cancel();visiblePosterJob=null
         homeResumed = false
         refreshScheduler.stop()
         historyObserver.stop()
@@ -394,6 +399,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        visiblePosterJob?.cancel();homePosterReaders.clear()
         homeFocusController?.dispose()
         homeFocusController = null
         refreshScheduler.stop()
@@ -738,7 +744,7 @@ class HomeActivity : AppCompatActivity() {
             repeat(if (remote) 5 else 6) {
                 row.addView(View(this).apply { background = skeletonSurface() }, LinearLayout.LayoutParams(dp(posterWidth), dp(posterHeight)).apply { marginStart = dp(10) })
             }
-            feed.addView(row, LinearLayout.LayoutParams(-1, dp(posterHeight + 22)))
+            feed.addView(row, LinearLayout.LayoutParams(-1, dp(posterCardHeight + 22)))
         }
         if (hero != null) feed.requestLayout()
     }
@@ -865,9 +871,9 @@ class HomeActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
         }
-        val landscape = prefix == "continue"
-        val cardWidth = if (landscape) if (layoutSpec.compact) 208 else 224 else posterWidth
-        val cardHeight = if (landscape) cardWidth * 9 / 16 + 24 else posterHeight
+        val landscape = false
+        val cardWidth = posterWidth
+        val cardHeight = posterCardHeight
         items.take(18).forEachIndexed { index, item ->
             row.addView(
                 posterCard(providerId, item, "poster_${prefix}_${item.kind}_$index", states[item.key], landscape),
@@ -896,12 +902,27 @@ class HomeActivity : AppCompatActivity() {
             }
             wrap.addView(number, FrameLayout.LayoutParams(dp(52), -1, Gravity.START or Gravity.BOTTOM))
             val card = posterCard(providerId, item, "top10_${index}", null)
-            wrap.addView(card, FrameLayout.LayoutParams(dp(posterWidth), dp(posterHeight), Gravity.END or Gravity.CENTER_VERTICAL))
-            row.addView(wrap, LinearLayout.LayoutParams(dp(posterWidth + 52), dp(posterHeight + 8)).apply { marginStart = dp(8) })
+            wrap.addView(card, FrameLayout.LayoutParams(dp(posterWidth), dp(posterCardHeight), Gravity.END or Gravity.CENTER_VERTICAL))
+            row.addView(wrap, LinearLayout.LayoutParams(dp(posterWidth + 52), dp(posterCardHeight + 8)).apply { marginStart = dp(8) })
         }
         scroll.addView(row, FrameLayout.LayoutParams(-2, -1))
         scroll.doOnLayout { scroll.scrollTo(if (uiDirection == View.LAYOUT_DIRECTION_RTL) (row.width - scroll.width).coerceAtLeast(0) else 0, 0) }
-        parent.addView(scroll, LinearLayout.LayoutParams(-1, dp(posterHeight + 28)))
+        parent.addView(scroll, LinearLayout.LayoutParams(-1, dp(posterCardHeight + 28)))
+    }
+
+    private fun startVisiblePosterReaders() {
+        if(!BuildConfig.CODE_ONLY_LOGIN || visiblePosterJob?.isActive==true)return
+        visiblePosterJob=lifecycleScope.launch {
+            while(homeResumed) {
+                kotlinx.coroutines.delay(600L)
+                if(!homeResumed || !hasWindowFocus())continue
+                val rect=android.graphics.Rect()
+                homePosterReaders.entries.toList().asSequence().filter { (v,_) ->
+                    v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(rect) &&
+                        rect.width().toLong()*rect.height()*2L>v.width.toLong()*v.height
+                }.take(24).forEach { it.value.invoke() }
+            }
+        }
     }
 
     private fun sectionTitle(title: String, subtitle: String) = LinearLayout(this).apply {
@@ -923,8 +944,12 @@ class HomeActivity : AppCompatActivity() {
         clipChildren = false
         clipToOutline = true
 
+        val posterFrame=FrameLayout(this@HomeActivity).apply {
+            background=roundedColor(0xFF17101F.toInt(),10);clipToOutline=true
+        }
+        addView(posterFrame,FrameLayout.LayoutParams(-1,dp(posterHeight),Gravity.TOP))
         val poster = ImageView(this@HomeActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF17101F.toInt()) }
-        addView(poster, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+        posterFrame.addView(poster,FrameLayout.LayoutParams(-1,-1))
         val savedArtwork = displayedHomeData?.artwork?.get(item.key).orEmpty()
         ArtworkLoader.loadPriority(poster, if (landscape)
             listOf(item.backdrop) + savedArtwork.asReversed() + listOf(item.icon)
@@ -934,43 +959,47 @@ class HomeActivity : AppCompatActivity() {
         if (badges.isNotEmpty()) {
             val badgeRow = LinearLayout(this@HomeActivity).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = uiDirection; gravity = Gravity.START }
             badges.take(if (compactTv) 1 else 2).forEach { badge -> badgeRow.addView(badgeChip(badge), LinearLayout.LayoutParams(-2, dp(18)).apply { marginStart = dp(4) }) }
-            addView(badgeRow, FrameLayout.LayoutParams(-2, dp(22), Gravity.TOP or Gravity.LEFT).apply { topMargin = dp(8); leftMargin = dp(8) })
+            posterFrame.addView(badgeRow, FrameLayout.LayoutParams(-2, dp(22), Gravity.TOP or Gravity.LEFT).apply { topMargin = dp(8); leftMargin = dp(8) })
         }
         if (tv.blofy.player.ui.catalog.NewContentBadgePolicy.show(item.kind,item.addedAt,System.currentTimeMillis())) {
-            addView(badgeChip("NEW").apply {
+            posterFrame.addView(badgeChip("NEW").apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFFF45165.toInt(),0xFFAD254D.toInt())).apply {
                     cornerRadius=dp(5).toFloat();setStroke(dp(1),0xFFFFA4AD.toInt())
                 }
             },FrameLayout.LayoutParams(-2,dp(21),Gravity.TOP or Gravity.RIGHT).apply {topMargin=dp(8);rightMargin=dp(8)})
         }
 
-        addView(View(this@HomeActivity).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xED0C0812.toInt(), 0x700C0812, Color.TRANSPARENT))
-        }, FrameLayout.LayoutParams(-1, dp(94), Gravity.BOTTOM))
-
-        val text = LinearLayout(this@HomeActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = uiDirection
-            gravity = Gravity.BOTTOM or Gravity.START
-            setPadding(dp(10), dp(8), dp(10), dp(10))
-            addView(TextView(this@HomeActivity).apply { text = ContentPresentation.of(item).title; textSize = 12.2f; typeface = BlofyTvDesign.preferredTypeface(this, bold = true); maxLines = 2; setTextColor(Color.WHITE); gravity = Gravity.START })
-            addView(LinearLayout(this@HomeActivity).apply {
-                orientation=LinearLayout.HORIZONTAL
-                layoutDirection=View.LAYOUT_DIRECTION_LTR
-                gravity=Gravity.CENTER_VERTICAL
-                tag="cinema_home_rating_row"
-            },LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(3)})
-
+        val ratingRow=LinearLayout(this@HomeActivity).apply {
+            orientation=LinearLayout.HORIZONTAL;layoutDirection=View.LAYOUT_DIRECTION_LTR
+            gravity=Gravity.CENTER_VERTICAL
         }
-        addView(text, FrameLayout.LayoutParams(-1, dp(94), Gravity.BOTTOM))
-        val ratingRow = text.findViewWithTag<LinearLayout>("cinema_home_rating_row")
+        posterFrame.addView(ratingRow,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin=dp(10)
+        })
+        val labels=LinearLayout(this@HomeActivity).apply {
+            orientation=LinearLayout.VERTICAL;layoutDirection=uiDirection
+            setPadding(dp(6),dp(4),dp(6),dp(2))
+            addView(TextView(this@HomeActivity).apply {
+                text=ContentPresentation.of(item).title;textSize=12.2f
+                typeface=BlofyTvDesign.preferredTypeface(this,bold=true);maxLines=2
+                ellipsize=android.text.TextUtils.TruncateAt.END;includeFontPadding=false
+                setTextColor(Color.WHITE);gravity=Gravity.START
+            },LinearLayout.LayoutParams(-1,dp(34)))
+            addView(TextView(this@HomeActivity).apply {
+                text=item.year?.take(4)?.takeIf { it.all(Char::isDigit) } ?: item.releaseDate?.take(4).orEmpty()
+                maxLines=1;textSize=10.5f;setTextColor(TEXT_SECONDARY);gravity=Gravity.START
+            },LinearLayout.LayoutParams(-1,dp(18)))
+        }
+        addView(labels,FrameLayout.LayoutParams(-1,dp(60),Gravity.BOTTOM))
         fun bindHomeRatings(scores: tv.blofy.player.data.metadata.UniversalMetadataClient.PosterRatings?) {
-            ratingRow.removeAllViews()
             val raw = tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
             val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }
             val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
             val values = if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
                 else listOfNotNull(raw?.let { (item.ratingOrigin ?: "") to it })
+            if(ratingRow.tag==values)return
+            ratingRow.tag=values
+            ratingRow.removeAllViews()
             values.forEach { (source,value) ->
                 ratingRow.addView(TextView(this@HomeActivity).apply {
                     textSize=10f
@@ -987,9 +1016,25 @@ class HomeActivity : AppCompatActivity() {
         }
         bindHomeRatings(tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(item.key))
         var ratingJob: kotlinx.coroutines.Job?=null
+        var cacheJob: Job?=null
+        var cacheCheckedAt:Long?=null
+        val readCached={
+            val now=SystemClock.elapsedRealtime()
+            if(cacheJob?.isActive!=true && (cacheCheckedAt==null || now-cacheCheckedAt!!>=60000L)) {
+                cacheCheckedAt=now
+                cacheJob=lifecycleScope.launch {
+                    val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterCacheOnly(item)
+                    if(isAttachedToWindow && homeResumed && scores!=null)bindHomeRatings(scores)
+                }
+            }
+        }
         addOnAttachStateChangeListener(object: View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) { ratingJob?.cancel();ratingJob=null }
+            override fun onViewAttachedToWindow(v: View) { homePosterReaders[v]=readCached }
+            override fun onViewDetachedFromWindow(v: View) {
+                homePosterReaders.remove(v)
+                ratingJob?.cancel();ratingJob=null
+                cacheJob?.cancel();cacheJob=null
+            }
         })
 
         if (state != null && state.durationMs > 0L) {
@@ -998,7 +1043,7 @@ class HomeActivity : AppCompatActivity() {
             val fill = View(this@HomeActivity).apply { background = roundedColor(PURPLE_BRIGHT, 4) }
             track.addView(fill, FrameLayout.LayoutParams(0, dp(3)))
             track.doOnLayout { fill.layoutParams = (fill.layoutParams as FrameLayout.LayoutParams).apply { width = (track.width * progress).toInt() } }
-            addView(track, FrameLayout.LayoutParams(-1, dp(4), Gravity.BOTTOM).apply { leftMargin = dp(6); rightMargin = dp(6); bottomMargin = dp(5) })
+            posterFrame.addView(track, FrameLayout.LayoutParams(-1, dp(4), Gravity.BOTTOM).apply { leftMargin = dp(6); rightMargin = dp(6); bottomMargin = dp(5) })
         }
 
         setOnFocusChangeListener { view, focused ->
