@@ -166,7 +166,7 @@ class SmartCollectionsActivity : AppCompatActivity() {
                             val direct=title.tmdbId?.let { byId[it] }.orEmpty()
                             direct.firstOrNull { item ->
                                 val identity=metadata.lookupIdentity(item,null)
-                                identity?.year==null || identity.year==title.year
+                                identity != null && identity.tmdbId==title.tmdbId && (identity.year==null || identity.year==title.year)
                             } ?: names.flatMap { name -> dao.searchCatalog(owner,requestedKind,name,40) }
                                 .distinctBy { it.key }.firstOrNull { item ->
                                     visible(item) && metadata.lookupIdentity(item,null)?.let { identity ->
