@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 object TransportFactory {
     private val cronetExecutor: ExecutorService by lazy { Executors.newCachedThreadPool() }
     @Volatile private var cronetEngine: CronetEngine? = null
+    @Volatile private var secureClient: OkHttpClient? = null
 
     fun create(context: Context, profile: ProviderProfile): DataSource.Factory {
         val appContext = context.applicationContext
@@ -46,8 +47,15 @@ object TransportFactory {
     }
 
     private fun secureStreamHttp(context: Context): HttpDataSource.Factory {
+        val client=secureClient ?: synchronized(this) {
+            secureClient ?: buildSecureClient(context.applicationContext).also { secureClient=it }
+        }
+        return OkHttpDataSource.Factory(client).setUserAgent("BLOFY STREAM/${BuildConfig.VERSION_NAME}")
+    }
+
+    private fun buildSecureClient(context:Context):OkHttpClient {
         val device = StreamDeviceCompatibility.current(context)
-        val client=OkHttpClient.Builder()
+        return OkHttpClient.Builder()
             .followRedirects(true).followSslRedirects(false)
             .connectTimeout(device.connectTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(device.readTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
@@ -64,7 +72,6 @@ object TransportFactory {
                 }
                 chain.proceed(next.build())
             }.build()
-        return OkHttpDataSource.Factory(client).setUserAgent("BLOFY STREAM/${BuildConfig.VERSION_NAME}")
     }
 
     private fun createCronet(context: Context, profile: ProviderProfile): HttpDataSource.Factory? {
