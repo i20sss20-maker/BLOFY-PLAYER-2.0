@@ -35,7 +35,7 @@ object ArtworkLoader {
     private const val NEGATIVE_CACHE_MS = 5 * 60_000L
     private const val MAX_FAILED_URLS = 2_048
 
-    private enum class Priority { VISIBLE, PREFETCH }
+    private enum class Priority { DETAIL, VISIBLE, PREFETCH }
     private data class Target(val width: Int, val height: Int, val diskBucket: Int)
     private data class Downloaded(val bitmap: Bitmap, val encoded: ByteArray?)
     private class ViewRequest {
@@ -56,6 +56,7 @@ object ArtworkLoader {
     private val fileLocks = Array(64) { Any() }
     // A priority queue cannot preempt background calls that already occupy every worker.
     private val networkPool = ThreadPoolExecutor(workerCount, workerCount, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>())
+    private val detailNetworkPool = ThreadPoolExecutor(2,2,30L,TimeUnit.SECONDS,LinkedBlockingQueue<Runnable>())
     private val backgroundWorkerCount = if (Runtime.getRuntime().maxMemory() <= 192L * 1024L * 1024L) 1 else 3
     private val backgroundNetworkPool = ThreadPoolExecutor(backgroundWorkerCount, backgroundWorkerCount, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>())
     private val cancellationPool = Executors.newSingleThreadScheduledExecutor()
@@ -180,7 +181,8 @@ object ArtworkLoader {
             return
         }
         // Completion callbacks do not occupy a coordinator thread while a server is slow.
-        val lease = acquire(view.context.applicationContext, urls[index], Priority.VISIBLE, target) { result ->
+        val priority=if(target.diskBucket==1280) Priority.DETAIL else Priority.VISIBLE
+        val lease = acquire(view.context.applicationContext, urls[index], priority, target) { result ->
             main.post {
                 if (viewRequests[view] !== request || view.tag != requestKey) return@post
                 if (result != null && !result.isRecycled) {
@@ -309,7 +311,7 @@ object ArtworkLoader {
             backgroundPool.execute {
                 try {
                     if (cache.get(key) != null) return@execute
-                    val local = readPinned(app, url, target) ?: readDisk(app.cacheDir, url, target)
+                    val local = readDisk(app.cacheDir, url, target) ?: readPinned(app, url, target)
                     val bmp = local ?: awaitDownload(app, url, target)
                     if (bmp != null && !bmp.isRecycled) {
                         cache.put(key, bmp)
@@ -371,6 +373,7 @@ object ArtworkLoader {
             if (download.users != 0 || download.published) return@synchronized
             if (!download.started) {
                 networkPool.remove(download)
+                detailNetworkPool.remove(download)
                 backgroundNetworkPool.remove(download)
                 download.future.cancel(false)
             } else {
@@ -406,7 +409,7 @@ object ArtworkLoader {
             else download.listeners[lease.token] = listener
         }
         if (fresh) {
-            (if (priority == Priority.VISIBLE) networkPool else backgroundNetworkPool).execute(download)
+            (when(priority) { Priority.DETAIL -> detailNetworkPool; Priority.VISIBLE -> networkPool; Priority.PREFETCH -> backgroundNetworkPool }).execute(download)
         } else if (priority == Priority.VISIBLE && download.priority == Priority.PREFETCH &&
             backgroundNetworkPool.remove(download)) {
             // A queued library image that becomes visible must bypass the library backlog.
@@ -442,8 +445,9 @@ object ArtworkLoader {
             ?: runCatching {
                 val preferred = tv.blofy.player.data.remote.ExternalArtworkPolicy.preferredDownloadUrl(url,target.width)
                 val first = runCatching { execute(download,preferred) }.getOrNull()
-                if (first != null || preferred == url || download.future.isCancelled) first
-                else execute(download,url)
+                // Do not fetch the huge original after a failed CDN thumbnail request.
+                // Other valid candidates are tried by the view loader.
+                first
             }.getOrNull()?.let {
                 encoded = it.encoded
                 it.bitmap
@@ -453,7 +457,7 @@ object ArtworkLoader {
         failedUntil.remove(key)
         // Deliver to views now. Background persist still awaits the atomic durable write.
         publish(download, bitmap)
-        if(download.priority==Priority.VISIBLE) {
+        if(download.priority!=Priority.PREFETCH) {
             // Disk encoding/fsync must not hold the visible network lane.
             val original=encoded
             val queued=synchronized(pendingWrites) {
