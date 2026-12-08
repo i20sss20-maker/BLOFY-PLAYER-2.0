@@ -40,6 +40,18 @@ class PlaybackMediaTypePolicyTest {
     }
 
     @Test
+    fun recognizesExplicitHlsOnDemandWithoutChangingSignedQuery() {
+        for(kind in listOf("movie","episode")) {
+            assertTrue(PlaybackMediaTypePolicy.shouldHintHls(kind,LiveFormat.TS,
+                "https://example.com/vod/123.m3u8?signature=example"))
+            assertFalse(PlaybackMediaTypePolicy.shouldHintHls(kind,LiveFormat.HLS,
+                "https://example.com/vod/123.mkv?file=.m3u8"))
+            assertFalse(PlaybackMediaTypePolicy.shouldHintHls(kind,LiveFormat.HLS,
+                "https://example.com/vod/123.mp4"))
+        }
+    }
+
+    @Test
     fun doesNotForceNonLiveContentToHls() {
         assertFalse(
             PlaybackMediaTypePolicy.shouldHintHls(
