@@ -358,6 +358,23 @@ interface BlofyDao {
     @Query("""UPDATE streams_fts SET providerId = :targetProviderId, contentKey = :targetProviderId || substr(contentKey, length(:stagedProviderId) + 1) WHERE providerId = :stagedProviderId""")
     suspend fun promoteStagedSearchIndexInPlace(stagedProviderId: String, targetProviderId: String)
 
+    /** Publish only a validated missing section under the current account. */
+    @Transaction
+    suspend fun publishInitialCatalogSection(stagedId:String, expected:ProviderEntity, kind:String, authorized:()->Boolean) {
+        require(kind in setOf("live","movie","series") && stagedId!=expected.id)
+        val current=checkNotNull(provider(expected.id))
+        check(sameCatalogSource(current,expected) && activeProviderId()==expected.id && authorized())
+        check(catalogCountAll(expected.id,kind)==0)
+        check(listOf("live","movie","series").filterNot { it==kind }.all { catalogCountAll(stagedId,it)==0 })
+        clearCategories(expected.id,kind)
+        clearSearchIndex(expected.id,kind)
+        promoteStagedCategoriesInPlace(stagedId,expected.id)
+        promoteStagedStreamsInPlace(stagedId,expected.id)
+        promoteStagedSearchIndexInPlace(stagedId,expected.id)
+        check(authorized()) { "Import authorization changed" }
+        deleteProvider(stagedId)
+    }
+
     /** Same-source refreshes must validate the durable candidate before replacing known-good rows. */
     @Transaction
     suspend fun promoteStagedRefresh(
