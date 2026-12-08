@@ -61,6 +61,9 @@ class BlofyPlaybackSession(
     private var vodBufferGeneration = 0
     private var vodBufferRecoveries = 0
     private var lastGoodVodPosition = 0L
+    private var vodStartupRecoveries=0
+    private var vodStartupSince=0L
+    private var vodStartupTerminal=false
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
     private val appContext = context.applicationContext
@@ -70,6 +73,15 @@ class BlofyPlaybackSession(
             if (closing || !contentKind.isLiveContent()) return
             checkLiveStall()
             retryHandler.postDelayed(this, LIVE_STALL_WATCHDOG_INTERVAL_MS)
+        }
+    }
+
+    private val vodStartupWatchdog=object:Runnable {
+        override fun run() {
+            if(closing || contentKind !in setOf("movie","episode","vod","series"))return
+            checkVodStartup()
+            if(!closing && !vodStartupTerminal && !currentAttemptRenderedFrame)
+                retryHandler.postDelayed(this,2_000L)
         }
     }
 
@@ -121,6 +133,8 @@ class BlofyPlaybackSession(
                     if (closing) return
                     automaticRetries = 0
                     currentAttemptRenderedFrame = true
+                    vodStartupSince=0L
+                    retryHandler.removeCallbacks(vodStartupWatchdog)
                     if (!firstFrameRecorded) {
                         metric?.let {
                             val updated = PlaybackDiagnostics.firstFrame(it)
@@ -234,6 +248,9 @@ class BlofyPlaybackSession(
         seekRecoveryGeneration++
         vodBufferGeneration++
         vodBufferRecoveries=0
+        vodStartupRecoveries=0
+        vodStartupTerminal=false
+        vodStartupSince=0L
         lastGoodVodPosition=resumeMs.coerceAtLeast(0L)
         liveRecoveryGeneration++
         liveQuickEnds = 0
@@ -265,6 +282,7 @@ class BlofyPlaybackSession(
         if (resumeMs > 0L) player.seekTo(resumeMs)
         player.playWhenReady = true
         if (contentKind.isLiveContent()) retryHandler.postDelayed(liveStallWatchdog, LIVE_STALL_WATCHDOG_INTERVAL_MS)
+        else armVodStartupWatchdog()
     }
 
     fun retrySameUrl(resumePositionMs: Long? = null) {
@@ -288,6 +306,7 @@ class BlofyPlaybackSession(
         player.prepare()
         if (!contentKind.isLiveContent() && position > 0L) player.seekTo(position)
         player.playWhenReady = true
+        if(!contentKind.isLiveContent()) armVodStartupWatchdog()
     }
 
     private fun scheduleLiveEndRecovery(p:ExoPlayer) {
@@ -312,6 +331,51 @@ class BlofyPlaybackSession(
         },plan.delayMs)
     }
 
+    private fun armVodStartupWatchdog() {
+        if(closing || contentKind !in setOf("movie","episode","vod","series"))return
+        retryHandler.removeCallbacks(vodStartupWatchdog)
+        vodStartupSince=0L
+        vodStartupTerminal=false
+        retryHandler.postDelayed(vodStartupWatchdog,2_000L)
+    }
+
+    private fun checkVodStartup() {
+        if(closing || vodStartupTerminal || currentAttemptRenderedFrame)return
+        val p=player
+        if(p.currentMediaItem==null || !p.playWhenReady || p.playerError!=null ||
+            p.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+            p.playbackState !in setOf(Player.STATE_BUFFERING,Player.STATE_READY)) {
+            vodStartupSince=0L
+            return
+        }
+        // READY with audio only is not a stalled video. Require a selected video track.
+        if(p.playbackState==Player.STATE_READY && !p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+            vodStartupSince=0L
+            return
+        }
+        val now=SystemClock.elapsedRealtime()
+        if(vodStartupSince==0L) { vodStartupSince=now;return }
+        val timeout=if(p.playbackState==Player.STATE_READY) 12_000L else 25_000L
+        if(now-vodStartupSince<timeout)return
+        val url=p.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+        if(vodStartupRecoveries>=2) {
+            vodStartupTerminal=true
+            android.util.Log.w("BlofyVodRecovery","startup_recovery_exhausted")
+            p.pause()
+            if(url.isNotBlank())onTerminalError?.invoke(url)
+            return
+        }
+        vodStartupRecoveries++
+        android.util.Log.w("BlofyVodRecovery",if(p.playbackState==Player.STATE_READY) "no_video_frame" else "startup_buffer_timeout")
+        val alternate=fallbackState.nextConfiguredUrl()
+        if(alternate!=null) {
+            fallbackState.markConfiguredUrlAttempted(alternate)
+            playInternalFallback(alternate)
+        } else {
+            retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
+        }
+    }
+
     private fun scheduleVodBufferRecovery(p:ExoPlayer) {
         if(closing || !p.playWhenReady || vodBufferRecoveries>=2) return
         val generation=++vodBufferGeneration
@@ -321,7 +385,11 @@ class BlofyPlaybackSession(
                 p.currentMediaItem!=item || !p.playWhenReady || p.playerError!=null ||
                 p.playbackState!=Player.STATE_BUFFERING || vodBufferRecoveries>=2) return@postDelayed
             vodBufferRecoveries++
-            retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
+            val alternate=fallbackState.nextConfiguredUrl()
+            if(alternate!=null) {
+                fallbackState.markConfiguredUrlAttempted(alternate)
+                playInternalFallback(alternate)
+            } else retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
         },18_000L)
     }
 
@@ -436,6 +504,7 @@ class BlofyPlaybackSession(
         // A new route needs its own stall window, not the old host's one-minute cooldown.
         lastLiveStallRecoveryAtMs = 0L
         firstFrameRecorded = false
+        currentAttemptRenderedFrame=false
         playStartedAtMs = SystemClock.elapsedRealtime()
         resetLiveStallTimer(keepPosition = false)
         metric?.let { PlaybackDiagnostics.finish(it) }
@@ -443,6 +512,7 @@ class BlofyPlaybackSession(
             PlaybackDiagnostics.begin(profile.providerKey, contentKind, url)
         )
         prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent())
+        if(!contentKind.isLiveContent()) armVodStartupWatchdog()
     }
 
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
