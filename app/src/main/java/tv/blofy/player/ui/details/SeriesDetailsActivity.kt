@@ -97,7 +97,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             layout.info.removeView(initialLoading)
             var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null
             ArtworkLoader.loadPriority(backdrop, listOf(metadata?.backdropUrl, stream.backdrop, stream.icon))
-            ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
+            if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
 
             val allEpisodes = dao.episodes(providerId, stream.remoteId).first()
             val resumeItems = mutableListOf<Resume>()
@@ -306,7 +306,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 val link = officialTrailerUrl ?: Uri.Builder().scheme("https").authority("www.youtube.com")
                     .appendPath("results").appendQueryParameter("search_query",
                         ContentPresentation.title(stream.name,stream.kind)+" official trailer").build().toString()
-                openExternal(link)
+                val handled=officialTrailerUrl?.let { detailsPreview?.playOfficialManually(it) }==true
+                if(!handled) { detailsPreview?.stopForPlayback();openExternal(link) }
             }.apply { visibility = View.VISIBLE }
             actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
@@ -316,7 +317,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@SeriesDetailsActivity)) {
                     { AuthorizedContentPreview.resolve(this@SeriesDetailsActivity,provider.id,stream.key,
                             dao.episodes(provider.id,stream.remoteId).first().firstOrNull { it.season>0 }?.key) }
-                } else null).also { detailsPreview=it }
+                } else null,backgroundTarget=layout.backgroundPreview,backgroundStill=backdrop).also { detailsPreview=it }
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val episodeHost = LinearLayout(this@SeriesDetailsActivity)
                 layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
@@ -366,7 +367,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
-                    ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
+                    if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
                     val logoUrl = updated?.logoUrl
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)
