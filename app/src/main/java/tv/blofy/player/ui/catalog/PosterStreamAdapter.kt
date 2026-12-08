@@ -529,14 +529,14 @@ class PosterStreamAdapter(
         // This is why some genres previously appeared only after scrolling and
         // seemed to disappear again on returning from film details.
         val position = holder.bindingAdapterPosition
-        if (position != RecyclerView.NO_POSITION) {
-            val item = items.getOrNull(position)
-            if (item != null) {
-                bindGenreLine(holder,item,ContentPresentation.of(item).badges)
-                bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
-                if(holder.image.tag == null) loadPoster(holder,item)
-                requestRatings(holder,item)
-            }
+        val boundKey = holder.itemView.tag as? String
+        val item = items.getOrNull(position)?.takeIf { it.key == boundKey }
+            ?: boundKey?.let { key -> items.firstOrNull { it.key == key } }
+        if (item != null) {
+            bindGenreLine(holder,item,ContentPresentation.of(item).badges)
+            bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+            if(holder.image.tag == null) loadPoster(holder,item)
+            requestRatings(holder,item)
         }
     }
 

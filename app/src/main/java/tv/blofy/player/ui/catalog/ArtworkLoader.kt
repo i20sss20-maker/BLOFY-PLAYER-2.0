@@ -81,7 +81,7 @@ object ArtworkLoader {
 
     fun trimMemory(level: Int) {
         when {
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> clearMemory()
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> clearMemory()
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
                 cache.trimToSize(cache.size() / 2)
                 failedUntil.trimToSize(failedUntil.size() / 2)
@@ -149,7 +149,7 @@ object ArtworkLoader {
             for (url in urls) {
                 if (Thread.currentThread().isInterrupted) return@FutureTask
                 bitmap = cache.get(cacheKey(url, target))?.takeUnless { it.isRecycled }
-                    ?: readDisk(app.cacheDir, url, target) ?: readPinned(app, url, target)
+                    ?: readReusableDisk(app, url, target) ?: readPinned(app, url, target)
                 if (bitmap != null) {
                     cache.put(cacheKey(url, target), bitmap)
                     retainLocally(app, url, target, bitmap)
@@ -214,7 +214,7 @@ object ArtworkLoader {
         val url=normalizeUrl(rawUrl) ?: return false
         val size=target(app)
         return synchronized(fileLock(url)) {
-            isPersisted(app,url) || diskFile(app.cacheDir,url,size).let { it.isFile && it.length()>0L }
+            isPersisted(app,url) || diskFile(app.filesDir,url,size).let { it.isFile && it.length()>0L } || diskFile(app.cacheDir,url,size).let { it.isFile && it.length()>0L }
         }
     }
 
@@ -279,7 +279,7 @@ object ArtworkLoader {
 
     private fun retainLocally(context: android.content.Context, url: String, target: Target, bitmap: Bitmap) {
         // Promote older disposable-cache hits without making the visible image wait for a write.
-        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || isPersisted(context, url)) return
+        if (isPersisted(context, url) || (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN && diskFile(context.filesDir,url,target).let { it.isFile && it.length()>0L })) return
         synchronized(pendingWrites) {
             // A fast scroll through legacy cache must not retain an unbounded bitmap queue.
             if (pendingWrites.size >= 24 || !pendingWrites.add(url)) return
@@ -292,7 +292,15 @@ object ArtworkLoader {
 
     private fun saveDownloaded(context: android.content.Context, url: String, target: Target, bitmap: Bitmap, encoded: ByteArray? = null) {
         // No space or write permission must not turn a successfully decoded image into a failure.
-        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || target.diskBucket==1280 || runCatching { writePinned(context, url, target, bitmap, encoded) }.isFailure) {
+        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || target.diskBucket==1280) {
+            // Ordinary posters are bounded, reusable across restarts and cache clearing;
+            // explicit offline library pins remain independent and are never LRU-evicted.
+            if (context.filesDir.usableSpace >= 64L * 1024L * 1024L) {
+                writeDisk(context.filesDir, url, target, bitmap, encoded)
+                if (diskFile(context.filesDir,url,target).let { it.isFile && it.length()>0L }) return
+            }
+            writeDisk(context.cacheDir, url, target, bitmap, encoded)
+        } else if (runCatching { writePinned(context, url, target, bitmap, encoded) }.isFailure) {
             writeDisk(context.cacheDir, url, target, bitmap, encoded)
         }
     }
@@ -451,7 +459,7 @@ object ArtworkLoader {
         if (isNegative(key) || download.future.isCancelled) return null
         var encoded: ByteArray? = null
         val bitmap = cache.get(key)?.takeUnless { it.isRecycled }
-            ?: readDisk(context.cacheDir, url, target)
+            ?: readReusableDisk(context, url, target)
             ?: readPinned(context, url, target)
             ?: runCatching {
                 val preferred = tv.blofy.player.data.remote.ExternalArtworkPolicy.preferredDownloadUrl(url,target.width)
@@ -544,6 +552,9 @@ object ArtworkLoader {
         }
     }
 
+    private fun readReusableDisk(context: android.content.Context, url: String, target: Target): Bitmap? =
+        readDisk(context.filesDir,url,target) ?: readDisk(context.cacheDir,url,target)
+
     private fun readDisk(cacheDir: File, url: String, target: Target): Bitmap? = synchronized(fileLock(url)) {
         // Reuse existing artwork after an image-quality change or an upgrade from the old cache.
         val dir = File(cacheDir, "blofy_posters")
@@ -575,11 +586,11 @@ object ArtworkLoader {
         synchronized(fileLock(url)) {
             if (!file.isFile || file.length() <= 0L) runCatching { writeAtomic(file, target, bitmap, encoded) }
         }
-        if (trimCounter.incrementAndGet() % 64 == 0) trimDisk(dir)
+        if (cacheDir.name != "cache" || trimCounter.incrementAndGet() % 64 == 0) trimDisk(dir)
     }
 
     private fun trimDisk(dir: File) {
-        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val files = dir.listFiles()?.filter { it.isFile && it.extension == "jpg" } ?: return
         var total = files.sumOf { it.length() }
         val budget=minOf(MAX_DISK_BYTES,(dir.usableSpace/8).coerceAtLeast(96L*1024L*1024L))
         if (total <= budget) return

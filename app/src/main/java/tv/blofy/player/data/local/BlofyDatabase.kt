@@ -44,6 +44,16 @@ abstract class BlofyDatabase : RoomDatabase() {
             )
         }
 
+        private fun addStreamColumnIfMissing(db: SupportSQLiteDatabase, name: String, type: String) {
+            val present = db.query("PRAGMA table_info(`streams`)").use { cursor ->
+                val index = cursor.getColumnIndexOrThrow("name")
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(index).equals(name, ignoreCase = true)) { found = true; break }
+                found
+            }
+            if (!present) db.execSQL("ALTER TABLE `streams` ADD COLUMN `$name` $type")
+        }
+
         internal val ALL_MIGRATIONS = arrayOf(
             object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
@@ -264,13 +274,13 @@ abstract class BlofyDatabase : RoomDatabase() {
             object : Migration(14, 15) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     // Add nullable provenance; never guess a source for existing scores.
-                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `ratingOrigin` TEXT")
+                    addStreamColumnIfMissing(db, "ratingOrigin", "TEXT")
                 }
             },
             object : Migration(15, 16) {
                 override fun migrate(db: SupportSQLiteDatabase) {
-                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `catalogTmdbId` INTEGER")
-                    db.execSQL("ALTER TABLE `streams` ADD COLUMN `catalogImdbId` TEXT")
+                    addStreamColumnIfMissing(db, "catalogTmdbId", "INTEGER")
+                    addStreamColumnIfMissing(db, "catalogImdbId", "TEXT")
                 }
             }
         )

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Acceso a la lista de reproducción denegado. Comprueba la suscripción y la URL.</string>
+    <string name="m3u_error_not_found">No se encontró el enlace de la lista de reproducción.</string>
+    <string name="m3u_error_network">No se pudo conectar al servidor de la lista de reproducción.</string>
+    <string name="m3u_error_server">El servidor de la lista de reproducción está ocupado o no disponible.</string>
+    <string name="m3u_error_limit">La lista de reproducción supera los límites de importación.</string>
+    <string name="m3u_error_redirect">La lista de reproducción redirige a una dirección no autorizada.</string>
+    <string name="m3u_error_invalid">Catálogo M3U no válido o incompleto. Usa un enlace de lista de reproducción, no de un canal individual.</string>
+    <string name="m3u_sign_in">Iniciar sesión con M3U</string>
+    <string name="m3u_playlist_url">URL de la lista M3U</string>
+    <string name="stream_top_movies">Mejores películas</string>
+    <string name="stream_top_series">Mejores series</string>
+</resources>

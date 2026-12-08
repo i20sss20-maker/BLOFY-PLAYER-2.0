@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Zugriff auf die Wiedergabeliste verweigert. Prüfe das Abonnement und die URL.</string>
+    <string name="m3u_error_not_found">Link zur Wiedergabeliste nicht gefunden.</string>
+    <string name="m3u_error_network">Keine Verbindung zum Server der Wiedergabeliste möglich.</string>
+    <string name="m3u_error_server">Der Server der Wiedergabeliste ist ausgelastet oder nicht verfügbar.</string>
+    <string name="m3u_error_limit">Die Wiedergabeliste überschreitet die Importgrenzen.</string>
+    <string name="m3u_error_redirect">Die Wiedergabeliste leitet zu einer nicht zugelassenen Adresse weiter.</string>
+    <string name="m3u_error_invalid">Ungültiger oder unvollständiger M3U-Katalog. Verwende einen Wiedergabelistenlink statt eines einzelnen Senders.</string>
+    <string name="m3u_sign_in">Mit M3U anmelden</string>
+    <string name="m3u_playlist_url">URL der M3U-Wiedergabeliste</string>
+    <string name="stream_top_movies">Top-Filme</string>
+    <string name="stream_top_series">Top-Serien</string>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Accesso alla playlist negato. Verifica abbonamento e URL.</string>
+    <string name="m3u_error_not_found">Link della playlist non trovato.</string>
+    <string name="m3u_error_network">Impossibile connettersi al server della playlist.</string>
+    <string name="m3u_error_server">Il server della playlist è occupato o non disponibile.</string>
+    <string name="m3u_error_limit">La playlist supera i limiti di importazione.</string>
+    <string name="m3u_error_redirect">La playlist reindirizza a un indirizzo non autorizzato.</string>
+    <string name="m3u_error_invalid">Catalogo M3U non valido o incompleto. Usa il link di una playlist, non di un singolo canale.</string>
+    <string name="m3u_sign_in">Accedi con M3U</string>
+    <string name="m3u_playlist_url">URL della playlist M3U</string>
+    <string name="stream_top_movies">Migliori film</string>
+    <string name="stream_top_series">Migliori serie</string>
+</resources>

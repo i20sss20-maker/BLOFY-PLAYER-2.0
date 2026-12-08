@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Oynatma listesine erişim reddedildi. Aboneliği ve URL adresini kontrol edin.</string>
+    <string name="m3u_error_not_found">Oynatma listesi bağlantısı bulunamadı.</string>
+    <string name="m3u_error_network">Oynatma listesi sunucusuna bağlanılamadı.</string>
+    <string name="m3u_error_server">Oynatma listesi sunucusu meşgul veya kullanılamıyor.</string>
+    <string name="m3u_error_limit">Oynatma listesi içe aktarma sınırlarını aşıyor.</string>
+    <string name="m3u_error_redirect">Oynatma listesi onaylanmamış bir adrese yönlendiriyor.</string>
+    <string name="m3u_error_invalid">Geçersiz veya eksik M3U kataloğu. Tek kanal yerine oynatma listesi bağlantısı kullanın.</string>
+    <string name="m3u_sign_in">M3U ile oturum aç</string>
+    <string name="m3u_playlist_url">M3U oynatma listesi URL adresi</string>
+    <string name="stream_top_movies">En iyi filmler</string>
+    <string name="stream_top_series">En iyi diziler</string>
+</resources>

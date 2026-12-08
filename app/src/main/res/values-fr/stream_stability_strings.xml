@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m3u_error_auth">Accès à la liste de lecture refusé. Vérifiez votre abonnement et votre URL.</string>
+    <string name="m3u_error_not_found">Lien de la liste de lecture introuvable.</string>
+    <string name="m3u_error_network">Impossible de joindre le serveur de la liste de lecture.</string>
+    <string name="m3u_error_server">Le serveur de la liste de lecture est occupé ou indisponible.</string>
+    <string name="m3u_error_limit">La liste de lecture dépasse les limites de chargement.</string>
+    <string name="m3u_error_redirect">La liste de lecture redirige vers une adresse non autorisée.</string>
+    <string name="m3u_error_invalid">Catalogue M3U invalide ou incomplet. Utilisez un lien de liste de lecture, pas celui d’un canal individuel.</string>
+    <string name="m3u_sign_in">Connexion avec M3U</string>
+    <string name="m3u_playlist_url">URL de la liste M3U</string>
+    <string name="stream_top_movies">Meilleurs films</string>
+    <string name="stream_top_series">Meilleures séries</string>
+</resources>
