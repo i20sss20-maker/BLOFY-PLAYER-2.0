@@ -713,12 +713,12 @@ class HomeActivity : AppCompatActivity() {
         heroPrimary?.text = getString(if (item.kind == "series") R.string.home_view_series else R.string.home_watch_now)
         heroArtwork?.let {
             it.animate().cancel()
-            it.alpha = if(tv.blofy.player.ui.common.TvUiTuning.reducedMotion(this)) .88f else .10f
+            it.alpha = .88f
             ArtworkLoader.loadPriority(it,
                 listOf(item.backdrop) +
                     displayedHomeData?.artwork?.get(item.key).orEmpty().asReversed() +
                     listOf(item.icon))
-            if(!tv.blofy.player.ui.common.TvUiTuning.reducedMotion(this)) it.animate().alpha(.88f).setDuration(330).start()
+            // Avoid repeatedly fading the entire hero when a user navigates with D-pad.
         }
         heroContent?.apply {
             animate().cancel()
@@ -731,7 +731,6 @@ class HomeActivity : AppCompatActivity() {
 
     private fun renderHeroRatings(item: StreamEntity) {
         val row=heroRatingRow ?: return
-        row.removeAllViews()
         row.visibility=if(tv.blofy.player.ui.common.StreamAppearance.cinema) View.VISIBLE else View.GONE
         if(row.visibility!=View.VISIBLE) return
         val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(item.key)
@@ -740,6 +739,13 @@ class HomeActivity : AppCompatActivity() {
         val tmdb=scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
         val values=if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
             else listOfNotNull(raw?.let { (item.ratingOrigin ?: "") to it })
+        val signature=item.key to values
+        if(row.tag==signature) {
+            row.visibility=if(values.isEmpty())View.GONE else View.VISIBLE
+            return
+        }
+        row.tag=signature
+        row.removeAllViews()
         values.forEach { (source,value) ->
             row.addView(TextView(this).apply {
                 val number=String.format(java.util.Locale.US,"%.1f / 10",value)
@@ -914,9 +920,9 @@ class HomeActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
         }
-        val landscape = false
-        val cardWidth = posterWidth
-        val cardHeight = posterCardHeight
+        val landscape = prefix == "continue"
+        val cardWidth = if(landscape) layoutSpec.continueCardWidth else posterWidth
+        val cardHeight = if(landscape) layoutSpec.continueCardHeight else posterCardHeight
         items.take(if(BuildConfig.CODE_ONLY_LOGIN) 10 else 18).forEachIndexed { index, item ->
             row.addView(
                 posterCard(providerId, item, "poster_${prefix}_${item.kind}_$index", states[item.key], landscape),
@@ -990,7 +996,7 @@ class HomeActivity : AppCompatActivity() {
         val posterFrame=FrameLayout(this@HomeActivity).apply {
             background=roundedColor(0xFF17101F.toInt(),10);clipToOutline=true
         }
-        addView(posterFrame,FrameLayout.LayoutParams(-1,dp(posterHeight),Gravity.TOP))
+        addView(posterFrame,FrameLayout.LayoutParams(-1,dp(if(landscape) layoutSpec.continueArtworkHeight else posterHeight),Gravity.TOP))
         val poster = ImageView(this@HomeActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF17101F.toInt()) }
         posterFrame.addView(poster,FrameLayout.LayoutParams(-1,-1))
         val savedArtwork = displayedHomeData?.artwork?.get(item.key).orEmpty()
@@ -1002,7 +1008,8 @@ class HomeActivity : AppCompatActivity() {
         val requestArtwork = {
             if (!artworkRequested) {
                 artworkRequested = true
-                ArtworkLoader.loadPriority(poster, resolvedArtwork + posterUrls)
+                if(landscape) ArtworkLoader.loadLandscape(poster, resolvedArtwork.asReversed()+posterUrls)
+                else ArtworkLoader.loadPriority(poster, resolvedArtwork + posterUrls)
             }
         }
         if (!BuildConfig.CODE_ONLY_LOGIN) requestArtwork()
@@ -1047,7 +1054,10 @@ class HomeActivity : AppCompatActivity() {
             val art = scores?.artwork.orEmpty()
             if (art.isNotEmpty() && art != resolvedArtwork) {
                 resolvedArtwork = art
-                if (artworkRequested) ArtworkLoader.loadPriority(poster, resolvedArtwork + posterUrls)
+                if (artworkRequested) {
+                    if(landscape) ArtworkLoader.loadLandscape(poster,resolvedArtwork.asReversed()+posterUrls)
+                    else ArtworkLoader.loadPriority(poster,resolvedArtwork+posterUrls)
+                }
             }
             val raw = tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
             val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }

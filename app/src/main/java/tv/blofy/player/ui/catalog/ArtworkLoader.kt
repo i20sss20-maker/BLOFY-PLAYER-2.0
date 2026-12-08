@@ -106,6 +106,9 @@ object ArtworkLoader {
     fun load(view: ImageView, candidates: List<String?>, onExhausted: (() -> Unit)?) =
         loadInternal(view,candidates,onExhausted,null,true)
 
+    fun loadLandscape(view:ImageView,candidates:List<String?>) =
+        loadInternal(view,candidates,null,null,true,landscape=true,preserveCurrent=true)
+
     /** Transparent artwork never reserves a visible blank logo rectangle. */
     fun loadLogo(view:ImageView,url:String?,onReady:()->Unit,onExhausted:()->Unit) =
         loadInternal(view,listOf(url),onExhausted,onReady,false)

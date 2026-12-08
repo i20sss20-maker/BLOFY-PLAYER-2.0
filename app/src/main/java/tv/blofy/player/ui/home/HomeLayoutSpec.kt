@@ -12,6 +12,9 @@ internal data class HomeLayoutSpec(val width: Int, val height: Int, val remote: 
         width < 1000 -> 122
         else -> 140
     }
+    val continueCardWidth = (posterWidth * 2).coerceAtLeast(216).coerceAtMost((width - gutter * 2).coerceAtLeast(216))
+    val continueArtworkHeight = continueCardWidth * 9 / 16
+    val continueCardHeight = continueArtworkHeight + 60
     val heroHeight = when {
         compact -> (height * .56f).toInt().coerceIn(340, 430)
         remote && height <= 600 -> 224
