@@ -392,6 +392,7 @@ internal object UniversalMetadataClient {
                 synchronized(posterCache) { posterCache.clear() }
                 synchronized(matchedCache) { matchedCache.clear() }
                 synchronized(editionPosterCache) { editionPosterCache.clear() }
+                synchronized(seasonCache) { seasonCache.clear() }
             }
             configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
             return providerAvailable
@@ -526,7 +527,27 @@ internal object UniversalMetadataClient {
         if(data.optInt("tmdbId")!=tmdbId || data.optString("kind")!=kind)return emptyList()
         return awards(data,"Wikidata")
     }
-    suspend fun fetchSeason(tmdbId: Int, season: Int): SeasonInfo? {
+    private data class SeasonCacheEntry(val info:SeasonInfo,val expires:Long)
+    private val seasonCache=object:LinkedHashMap<Pair<Int,Int>,SeasonCacheEntry>(16,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,Int>,SeasonCacheEntry>?)=size>32
+    }
+    private val seasonLocks=Array(8) { kotlinx.coroutines.sync.Mutex() }
+    fun cachedSeason(tmdbId:Int,season:Int):SeasonInfo? = synchronized(seasonCache) {
+        seasonCache[tmdbId to season]?.takeIf { it.expires>android.os.SystemClock.elapsedRealtime() }?.info
+    }
+    suspend fun fetchSeason(tmdbId:Int,season:Int):SeasonInfo? {
+        if(tmdbId<=0 || season !in 0..500 || !enabled() || !tmdbAvailable)return null
+        cachedSeason(tmdbId,season)?.let { return it }
+        return seasonLocks[(tmdbId.hashCode() and Int.MAX_VALUE)%seasonLocks.size].withLock {
+            cachedSeason(tmdbId,season)?.let { return@withLock it }
+            fetchSeasonNetwork(tmdbId,season)?.also { found ->
+                if(found.episodes.isNotEmpty()) synchronized(seasonCache) {
+                    seasonCache[tmdbId to season]=SeasonCacheEntry(found,android.os.SystemClock.elapsedRealtime()+45_000L)
+                }
+            }
+        }
+    }
+    private suspend fun fetchSeasonNetwork(tmdbId: Int, season: Int): SeasonInfo? {
         if (tmdbId <= 0 || season !in 0..500) return null
         val d = enrichment(JSONObject().put("action","season").put("tmdbId",tmdbId).put("season",season)) ?: return null
         if (d.optInt("tmdbId") != tmdbId || d.optInt("season",-1) != season) return null
