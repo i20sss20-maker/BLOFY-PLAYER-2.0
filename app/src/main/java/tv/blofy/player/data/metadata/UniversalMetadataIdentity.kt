@@ -13,12 +13,36 @@ internal object UniversalMetadataIdentity {
     // Strip merchandising tags ONLY when explicitly bracketed or separated.
     // Top Gun, Top Five and all numbered sequels remain literal titles.
     private val shelfPrefix=Regex("""^(?:\[(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|أفلام\s+الأعلى\s+تقييمًا|الأعلى\s+تقييما|ترند)\]\s*|(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|الأعلى\s+تقييما|ترند)\s*[-:|–—]\s+)""",RegexOption.IGNORE_CASE)
-    // Explicit compound provider edition codes observed in the catalog.
-    private val compoundPrefix=Regex("""^(?:AR-AS-S|4K-SH|GR|EL)\s*[-:|]\s+""",RegexOption.IGNORE_CASE)
+    // 200 recurrent structured edition tags from the 2026-12-08 authorized catalog
+    // inventory (237,552 entries, 823 categories). Never strip arbitrary title words
+    // or numeric franchise labels such as 007. Delimiters are mandatory.
+    private val observedEditionTags = """
+        3D-DE 4K-A+ 4K-AMZ 4K-AR 4K-AR-AS 4K-AR-IN 4K-AR-TR 4K-ART 4K-D+ 4K-DE 4K-DE-DV 4K-DK
+        4K-EN 4K-ES 4K-ES-HDR 4K-FB 4K-FR 4K-FR-HDR 4K-IN 4K-IT 4K-MAX 4K-MRVL 4K-NF 4K-NL
+        4K-OSN+ 4K-PL 4K-SC 4K-SH 4K-TOD 4K-TOP 4K-TR 4K-TR-HDR 4K-WIT 4M-AMZ 8K A+
+        AF AF-EN AF-FR AJ AL AMZ AR AR-4K AR-AI-S-D AR-AI-S-S AR-ALG AR-ANM
+        AR-ANM-D AR-ANM-S AR-ANM-S-S AR-AS AR-AS-D AR-AS-S AR-AS-S-D AR-AS-S-S AR-BDY AR-CAM AR-DE AR-DOC
+        AR-DOC-D AR-DOC-S AR-DSC+D AR-DSC-D AR-DSC-S AR-DUB AR-DZ AR-EG AR-EN-S-D AR-EN-S-S AR-FW AR-GEO
+        AR-HARA AR-IN AR-IN-D AR-IN-S AR-IRQ AR-ISL AR-JOR AR-KH AR-KID AR-LI AR-MA AR-MS
+        AR-POD AR-PSE AR-PTV AR-S-UP AR-SBUS AR-SH AR-SHAM AR-SHR AR-ST-E AR-SUB AR-SUBS AR-T
+        AR-TN AR-TR AR-TR-D AR-TR-S AR-XMAS AR-YE AS BE-FR BE-NL BG BN BR
+        CN CR D+ DE DE-AR DE-DO DE-JO DE-TOP DK DSC+ DWA EN
+        EN-CAM EN-TOP ES ES-4K ES-DO EX FB FI FIFA+ FR FR-4K FR-AR
+        GR HU IL IN IN-BI IN-BS IN-CAM IN-EN IN-GU IN-KD IN-KN IN-MM
+        IN-MR IN-PI IN-TL IN-TM IN-TR IN-TU IR IS IT JP KID-TN KIDS-ISL
+        KU KU-B KU-S LA MAX MRVL MSH MT MV NF NF-DO NICK
+        NL NO P+ PH PK PL PRMT PT QC RO RU SC
+        SC-DO SE SH SHWT SKY SO-AR SO-EN SO-IN SO-TR SOC SOM TOD
+        TOP TR UFC UNV VIU VP VP-NL WIT
+        EL
+    """.trim().split(Regex("\\s+")).toSet()
+    private val observedEditionPrefix=Regex(
+        "^(?:" + observedEditionTags.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) } +
+        """)(?:\s+[-–—]\s*|\s*[:|]\s+)""",RegexOption.IGNORE_CASE)
     private fun cleanEdition(value: String): String {
         var current=value.trim()
         repeat(8) {
-            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(compoundPrefix.replace(current,""),""),""),""),""),"").trim()
+            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(observedEditionPrefix.replace(current,""),""),""),""),""),"").trim()
             if(next==current || next.isBlank()) return current
             current=next
         }
