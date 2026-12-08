@@ -53,17 +53,25 @@ internal class ProviderDetailsBinding(
 
     private fun refresh(force: Boolean = false) {
         if (job?.isActive == true) return
-        feedback.setText(R.string.details_metadata_loading)
+        feedback.text = "↻"
+        feedback.contentDescription = activity.getString(R.string.details_metadata_retry)
         feedback.isEnabled = false
-        feedback.visibility = if(cachedMetadata==null && stream.plot.isNullOrBlank()) View.VISIBLE else View.GONE
+        feedback.visibility = View.GONE
         job = activity.lifecycleScope.launch {
-            supervisorScope {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(35_000L) {
+                    supervisorScope {
                 // Display whichever independent source completes first. All view updates
                 // occur on the lifecycle main dispatcher; the central result stays transient.
                 val cachedAtStart = cachedMetadata
                 val initialIdentity = UniversalMetadataClient.lookupIdentity(stream,cachedAtStart)
                 var extra: ProviderMetadata.Metadata? = null
-                val scores=if(BuildConfig.CODE_ONLY_LOGIN) async { UniversalMetadataClient.posterRatings(stream) } else null
+                val scores=if(BuildConfig.CODE_ONLY_LOGIN) async {
+                    UniversalMetadataClient.posterRatings(stream).also { found ->
+                        if(found!=null && !activity.isFinishing && !activity.isDestroyed)
+                            onMetadata(extra?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata)
+                    }
+                } else null
                 val central = if (BuildConfig.CODE_ONLY_LOGIN && initialIdentity != null) async {
                     UniversalMetadataClient.fetch(stream,cachedAtStart).also { found ->
                         if (found != null) {
@@ -86,10 +94,7 @@ internal class ProviderDetailsBinding(
                 val knownExtra = extra
                 render(if (knownExtra != null) UniversalMetadataClient.overlay(cachedMetadata,knownExtra) else cachedMetadata)
                 central?.await()
-                if(scores?.await()!=null && !activity.isFinishing && !activity.isDestroyed) {
-                    // The rating cache is independent of the full metadata payload.
-                    onMetadata(extra?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata)
-                }
+                scores?.await()
                 val currentIdentity = UniversalMetadataClient.lookupIdentity(stream,cachedMetadata)
                 // A newly recovered year may make a previously impossible match possible.
                 // Do not repeat an identical failed lookup immediately.
@@ -107,8 +112,8 @@ internal class ProviderDetailsBinding(
                     visible?.cast?.isNotEmpty() == true || visible?.imdbRating != null || visible?.tmdbRating != null
                 if (hasDetails) {
                     val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
-                    feedback.text = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
-                } else feedback.setText(R.string.details_metadata_retry)
+                    feedback.contentDescription = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
+                } else feedback.contentDescription=activity.getString(R.string.details_metadata_retry)
                 feedback.isEnabled = retry
                 if(resolved?.tmdbMatched==true && resolved.awards.isNullOrEmpty()) {
                     val id=resolved.tmdbId
@@ -118,6 +123,20 @@ internal class ProviderDetailsBinding(
                             render(UniversalMetadataClient.overlay(cachedMetadata,resolved.copy(awards=records)))
                         }
                     }
+                }
+                    }
+                }
+            } catch(cancelled:kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch(failure:Exception) {
+                android.util.Log.w("BlofyCinemaDetails","refresh_failed:"+failure.javaClass.simpleName)
+            } finally {
+                // Never leave a disabled loading message on screen, including timeouts.
+                if(!activity.isFinishing && !activity.isDestroyed) {
+                    val shown=lastRendered
+                    val missing=shown?.overview.isNullOrBlank() && stream.plot.isNullOrBlank()
+                    if(missing) feedback.visibility=View.VISIBLE
+                    feedback.isEnabled=true
                 }
             }
         }
