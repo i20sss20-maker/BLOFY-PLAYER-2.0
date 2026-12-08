@@ -78,6 +78,13 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.build("TOP - John Wick: Chapter 4 (2023)","2019",null,null))
         assertNotEquals(expected,UniversalMetadataIdentity.build("TOP - John Wick: Chapter 3 (2019)",null,null,null))
     }
+    @Test fun markedSeasonEditionsMatchSeriesButKeepActualTitleAndYearConflicts() {
+        val expected=UniversalMetadataIdentity.Identity("Breaking Bad",2008)
+        assertEquals(expected,UniversalMetadataIdentity.forContent("series","TOP - NF - Breaking Bad [Season 3] (2008)",null,null,null))
+        assertEquals(expected,UniversalMetadataIdentity.forContent("series","Breaking Bad - S03","2010",null,"2008-01-20"))
+        assertNull(UniversalMetadataIdentity.forContent("series","Breaking Bad [S03] (2010)",null,null,"2008-01-20"))
+        assertEquals("The Last Season",UniversalMetadataIdentity.forContent("series","The Last Season (2023)",null,null,null)?.title)
+    }
     @Test fun osnSeriesIdentityMatchesWithoutSourcePrefix() {
         assertEquals(UniversalMetadataIdentity.Identity("And Just Like That...",2021),
             UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))
