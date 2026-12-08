@@ -48,7 +48,7 @@ object ArtworkLoader {
     private val viewRequests = java.util.WeakHashMap<ImageView, ViewRequest>()
     private val displayed = java.util.WeakHashMap<ImageView, String>()
     // Local hits must never queue behind a view waiting for a slow HTTP response.
-    private val localPool = Executors.newFixedThreadPool(2)
+    private val localPool = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>())
     private val backgroundPool = Executors.newFixedThreadPool(2)
     private val storagePool = Executors.newSingleThreadExecutor()
     private val pendingWrites = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -272,10 +272,11 @@ object ArtworkLoader {
         }
     }
 
-    fun cancel(view: ImageView) {
+    fun cancel(view: ImageView, keepDisplayed: Boolean = false) {
+        if (keepDisplayed && view.tag != null && displayed[view] == view.tag && !viewRequests.containsKey(view)) return
         view.animate().cancel()
         viewRequests.remove(view)?.let { request ->
-            request.local?.cancel(true)
+            request.local?.let { task -> task.cancel(true); localPool.remove(task) }
             request.release?.invoke()
         }
         view.tag = null
