@@ -208,18 +208,30 @@ internal object UniversalMetadataClient {
     }
     /** Only attached poster rows request metadata. A single paced lane shares the server
      * budget with details; no full catalog scans, no disk persistence of licensed scores. */
+    private fun cachedMatchedPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
+        val entry = synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] } ?: return null
+        val remaining = entry.expires - android.os.SystemClock.elapsedRealtime()
+        if (remaining <= 0L) return null
+        val summary = posterSummary(entry.metadata)
+        if (summary.imdb == null && summary.tmdb == null && summary.artwork.isEmpty()) return null
+        rememberPosterRatings(stream.key,summary,remaining)
+        return cachedPosterRatings(stream.key) ?: summary
+    }
     /** Visible Home shelves read the shared cache only. A miss must not fan out to providers. */
     suspend fun posterCacheOnly(stream:StreamEntity):PosterRatings? {
         if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
         cachedPosterRatings(stream.key)?.let { return it }
-        return lookupIdentity(stream,null)?.let { batchPoster(stream,it) }
+        return lookupIdentity(stream,null)?.let { cachedMatchedPoster(stream,it) ?: batchPoster(stream,it) }
     }
 
     suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
         if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
         cachedPosterRatings(stream.key)?.let { return it }
         val firstIdentity=lookupIdentity(stream,null)
-        if(firstIdentity!=null) batchPoster(stream,firstIdentity)?.let { return it }
+        if(firstIdentity!=null) {
+            cachedMatchedPoster(stream,firstIdentity)?.let { return it }
+            batchPoster(stream,firstIdentity)?.let { return it }
+        }
         posterMutex.lock()
         try {
             val entry = synchronized(posterCache) { posterCache[stream.key] }
