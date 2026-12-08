@@ -50,11 +50,11 @@ internal object UniversalMetadataClient {
     // Public matched title metadata may be shared by the same movie/series in
     // multiple provider editions, but never across a different kind or year.
     private data class MatchedEntry(val metadata: ProviderMetadata.Metadata,val expires: Long)
-    private val matchedCache = object : LinkedHashMap<Triple<String,String,Int>,MatchedEntry>(64,0.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<String,String,Int>,MatchedEntry>?) = size > 128
+    private val matchedCache = object : LinkedHashMap<UniversalMetadataIdentity.Lookup,MatchedEntry>(64,0.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UniversalMetadataIdentity.Lookup,MatchedEntry>?) = size > 128
     }
-    private fun matchKey(kind: String,identity: UniversalMetadataIdentity.Identity) =
-        Triple(kind,identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "),identity.year)
+    private fun matchKey(kind: String,identity: UniversalMetadataIdentity.Lookup) =
+        identity.copy(title=kind+":"+identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "))
     private fun posterSummary(m: ProviderMetadata.Metadata) = PosterRatings(m.imdbRating,m.tmdbRating,
         listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct())
     private val posterMutex = kotlinx.coroutines.sync.Mutex()
@@ -75,10 +75,10 @@ internal object UniversalMetadataClient {
         try {
             val entry = synchronized(posterCache) { posterCache[stream.key] }
             if (entry != null && entry.expires > android.os.SystemClock.elapsedRealtime()) return entry.value
-            val detail = if(UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null)
+            val detail = if(lookupIdentity(stream,null)==null)
                 withContext(Dispatchers.IO) { tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) } }
                 else null
-            val identity = UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate)
+            val identity = lookupIdentity(stream,detail)
                 ?: return null
             if (!enabled()) return null
             val existing = synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] }
@@ -168,9 +168,13 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { emptyList() }
     }
 
+    fun lookupIdentity(stream: StreamEntity,detail: ProviderMetadata.Metadata?) =
+        UniversalMetadataIdentity.forCatalog(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate,
+            stream.catalogTmdbId,stream.catalogImdbId)
+
     suspend fun fetch(stream: StreamEntity, detail: ProviderMetadata.Metadata? = null): ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
         if (stream.kind !in setOf("movie", "series")) return@withContext null
-        val identity = UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,detail?.releaseDate) ?: return@withContext null
+        val identity = lookupIdentity(stream,detail) ?: return@withContext null
         val title = identity.title
         val year = identity.year
         if (!enabled()) return@withContext null
@@ -181,6 +185,7 @@ internal object UniversalMetadataClient {
         }
         try {
             val body = JSONObject().put("kind", stream.kind).put("title", title).put("year", year).put("locale", "ar")
+                .put("tmdbId",identity.tmdbId).put("imdbId",identity.imdbId)
             val request = Request.Builder().url(ENDPOINT).post(body.toString().toRequestBody(mediaType))
                 .header("Accept", "application/json").build()
             client.newCall(request).awaitResponse().use { response ->
