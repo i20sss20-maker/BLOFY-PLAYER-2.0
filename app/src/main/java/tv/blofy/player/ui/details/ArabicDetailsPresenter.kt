@@ -324,13 +324,12 @@ internal class ArabicDetailsPresenter(
     }
 
     private fun cache(prefix: String, original: String, translation: String) {
-        if (preferences.all.size > 500) {
-            preferences.edit().clear()
-                .putBoolean("enabled", localAutoEnabled)
-                .putBoolean("groq_opt_in_v1", cloudEnabled)
-                .apply()
-        }
-        preferences.edit().putString(prefix + key(original), translation.take(5500)).apply()
+        val entry=prefix+key(original)
+        val edit=preferences.edit()
+        // Never clear every saved translation because a single title exceeds the cap.
+        val stored=preferences.all.keys.filter { it.startsWith("groq_v1_") || it.startsWith("v2_") }
+        if(stored.size>=2048 && entry !in stored) stored.take(128).forEach { edit.remove(it) }
+        edit.putString(entry,translation.take(5500)).apply()
     }
 
     private fun key(value: String) = MessageDigest.getInstance("SHA-256")
