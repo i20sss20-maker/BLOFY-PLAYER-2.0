@@ -456,12 +456,19 @@ object ArtworkLoader {
         if(download.priority==Priority.VISIBLE) {
             // Disk encoding/fsync must not hold the visible network lane.
             val original=encoded
-            synchronized(pendingWrites) {
-                if(pendingWrites.size<24 && pendingWrites.add(url)) storagePool.execute {
-                    try { saveDownloaded(context,url,target,bitmap,original) }
-                    finally { pendingWrites.remove(url) }
-                }
+            val queued=synchronized(pendingWrites) {
+                if(pendingWrites.contains(url)) true
+                else if(pendingWrites.size<24 && pendingWrites.add(url)) {
+                    storagePool.execute {
+                        try { saveDownloaded(context,url,target,bitmap,original) }
+                        finally { pendingWrites.remove(url) }
+                    }
+                    true
+                } else false
             }
+            // Never drop a completed poster merely because the write queue is full.
+            // The visible bitmap was already published; bounded backpressure is on IO only.
+            if(!queued) saveDownloaded(context,url,target,bitmap,original)
         } else saveDownloaded(context, url, target, bitmap, encoded)
         return bitmap
     }
