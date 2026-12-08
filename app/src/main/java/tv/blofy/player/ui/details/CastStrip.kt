@@ -23,7 +23,7 @@ internal object CastStrip {
         fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
         val compact = context.resources.configuration.screenWidthDp < 600
         val portraitWidth = if (compact) 86 else 104
-        val portraitHeight = if (compact) 116 else 138
+        val portraitHeight = portraitWidth
         val cardWidth = portraitWidth + 24
         val cardHeight = portraitHeight + 76
         fun surface(focused: Boolean) = GradientDrawable().apply {
@@ -84,14 +84,18 @@ internal object CastStrip {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(13).toFloat()
+                    cornerRadius = dp(portraitWidth).toFloat() / 2f
                     setColor(BlofyTvDesign.Surface)
                     setStroke(dp(1), BlofyTvDesign.Divider)
                 }
                 clipToOutline = true
             }
             val portrait = FrameLayout(context).apply {
-                background = ContentScreenStyle.softSurface(context, false, 13)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(BlofyTvDesign.Surface)
+                    setStroke(dp(1), BlofyTvDesign.Divider)
+                }
                 clipToOutline = true
                 addView(TextView(context).apply {
                     text = person.name.trim().take(1).uppercase()
