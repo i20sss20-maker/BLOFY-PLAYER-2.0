@@ -457,7 +457,7 @@ internal object UniversalMetadataClient {
     data class SeasonInfo(val number: Int, val posterUrl: String?, val name: String?, val episodes: Map<Int,EpisodeInfo>)
     data class PersonInfo(val name: String, val biography: String?, val birthday: String?, val placeOfBirth: String?, val profileUrl: String?)
 
-    private suspend fun enrichment(payload: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
+    private suspend fun enrichment(payload: JSONObject,expectedSource:String="tmdb"): JSONObject? = withContext(Dispatchers.IO) {
         if (!BuildConfig.CODE_ONLY_LOGIN || !enabled() || !tmdbAvailable) return@withContext null
         try {
             val request = Request.Builder().url(ENDPOINT).post(payload.toString().toRequestBody(mediaType)).build()
@@ -465,13 +465,20 @@ internal object UniversalMetadataClient {
                 val source = response.body?.source() ?: return@withContext null
                 if (!response.isSuccessful || source.request(262145L)) return@withContext null
                 val body = JSONObject(source.readUtf8())
-                if (body.optString("status") != "ready" || body.optString("source") != "tmdb") null
+                if (body.optString("status") != "ready" || body.optString("source") != expectedSource) null
                 else body.optJSONObject("data")
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
     }
 
+    suspend fun fetchAwards(kind:String,tmdbId:Int): List<ProviderMetadata.Award> {
+        if(kind !in setOf("movie","series") || tmdbId<=0)return emptyList()
+        val data=enrichment(JSONObject().put("action","awards").put("tmdbId",tmdbId).put("kind",kind),"wikidata")
+            ?: return emptyList()
+        if(data.optInt("tmdbId")!=tmdbId || data.optString("kind")!=kind)return emptyList()
+        return awards(data,"Wikidata")
+    }
     suspend fun fetchSeason(tmdbId: Int, season: Int): SeasonInfo? {
         if (tmdbId <= 0 || season !in 0..500) return null
         val d = enrichment(JSONObject().put("action","season").put("tmdbId",tmdbId).put("season",season)) ?: return null
