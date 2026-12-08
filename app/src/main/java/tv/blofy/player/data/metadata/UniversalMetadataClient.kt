@@ -211,7 +211,7 @@ internal object UniversalMetadataClient {
                     genres=strings(tmdb,"genres"),countries=strings(tmdb,"countries").map { code ->
                         if(code.length == 2 && code.all(Char::isLetter)) java.util.Locale("",code.uppercase(java.util.Locale.ROOT)).getDisplayCountry(java.util.Locale.getDefault()) else code
                     },originalLanguage=text(tmdb,"originalLanguage",12),status=text(tmdb,"status",80),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
-                    logoUrl=image(tmdb,"logoUrl"),cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    logoUrl=image(tmdb,"logoUrl"),trailerUrl=text(tmdb,"officialTrailerKey",11)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { "https://www.youtube.com/watch?v=$it" },cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
                     imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null,
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
@@ -273,7 +273,7 @@ internal object UniversalMetadataClient {
         extra.copy(title=base?.title?.takeIf(String::isNotBlank) ?: extra.title,overview=extra.overview ?: base?.overview,rating=base?.rating,
             releaseDate=extra.releaseDate ?: base?.releaseDate,runtimeMinutes=extra.runtimeMinutes ?: base?.runtimeMinutes,
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
-            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=base?.trailerUrl,
+            backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=extra.trailerUrl,
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
             crew=if(extra.tmdbMatched) extra.crew else base?.crew.orEmpty(),
             countries=if(extra.tmdbMatched) extra.countries else base?.countries.orEmpty(),originalLanguage=extra.originalLanguage ?: base?.originalLanguage,status=extra.status ?: base?.status,networks=base?.networks.orEmpty())
