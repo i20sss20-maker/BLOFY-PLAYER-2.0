@@ -72,16 +72,19 @@ internal object MovieGenres {
         genreKey: String,
         afterRowId: Long = 0L,
         limit: Int = 64,
-        countOnly: Boolean = false
+        countOnly: Boolean = false,
+        kind: String = "movie"
     ): SimpleSQLiteQuery {
+        require(kind == "movie" || kind == "series")
         val genre = genres.firstOrNull { it.key == genreKey }
             ?: throw IllegalArgumentException("Unknown movie genre")
         val args = ArrayList<Any>()
         val sql = StringBuilder(
             if (countOnly) "SELECT COUNT(*) FROM streams s " else "SELECT s.* FROM streams s "
         )
-        sql.append("WHERE s.providerId = ? AND s.kind = 'movie' ")
+        sql.append("WHERE s.providerId = ? AND s.kind = ? ")
         args += providerId
+        args += kind
         if (categoryId != null) {
             sql.append("AND s.categoryId = ? ")
             args += categoryId
@@ -95,7 +98,7 @@ internal object MovieGenres {
             if (index > 0) sql.append(" OR ")
             sql.append("(s.genre LIKE ? COLLATE NOCASE OR EXISTS (")
             sql.append("SELECT 1 FROM categories c WHERE c.providerId=s.providerId ")
-            sql.append("AND c.kind='movie' AND c.remoteId=s.categoryId ")
+            sql.append("AND c.kind=s.kind AND c.remoteId=s.categoryId ")
             sql.append("AND c.name LIKE ? COLLATE NOCASE))")
             val pattern = "%" + alias.replace("%", "\\%").replace("_", "\\_") + "%"
             args += pattern
