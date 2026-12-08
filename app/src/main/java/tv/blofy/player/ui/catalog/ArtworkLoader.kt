@@ -46,6 +46,7 @@ object ArtworkLoader {
     private val main = Handler(Looper.getMainLooper())
     private val workerCount = adaptiveWorkerCount()
     private val viewRequests = java.util.WeakHashMap<ImageView, ViewRequest>()
+    private val displayed = java.util.WeakHashMap<ImageView, String>()
     // Local hits must never queue behind a view waiting for a slow HTTP response.
     private val localPool = Executors.newFixedThreadPool(2)
     private val backgroundPool = Executors.newFixedThreadPool(2)
@@ -100,18 +101,31 @@ object ArtworkLoader {
     fun load(view: ImageView, candidates: List<String?>) = load(view,candidates,null)
 
     /** Notify the owner only after every candidate has failed, never after cancellation. */
-    fun load(view: ImageView, candidates: List<String?>, onExhausted: (() -> Unit)?) {
-        cancel(view)
+    fun load(view: ImageView, candidates: List<String?>, onExhausted: (() -> Unit)?) =
+        loadInternal(view,candidates,onExhausted,null,true)
+
+    /** Transparent artwork never reserves a visible blank logo rectangle. */
+    fun loadLogo(view:ImageView,url:String?,onReady:()->Unit,onExhausted:()->Unit) =
+        loadInternal(view,listOf(url),onExhausted,onReady,false)
+
+    private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean) {
         val urls = candidates.mapNotNull(::normalizeUrl).distinct()
         val target = target(view.context)
         val requestKey = urls.joinToString("|") + "@${target.diskBucket}"
+        if(view.tag==requestKey) {
+            if(displayed[view]==requestKey) { onReady?.invoke();return }
+            if(viewRequests.containsKey(view))return
+        }
+        cancel(view)
         view.tag = requestKey
         view.alpha = 1f
-        view.setImageDrawable(skeleton())
+        displayed.remove(view)
+        view.setImageDrawable(if(placeholder) skeleton() else null)
         if (urls.isEmpty()) { onExhausted?.invoke(); return }
 
         urls.firstNotNullOfOrNull { url -> cache.get(cacheKey(url, target))?.takeIf { bmp -> !bmp.isRecycled } }?.let {
             show(view, requestKey, it)
+            onReady?.invoke()
             return
         }
 
@@ -136,8 +150,9 @@ object ArtworkLoader {
                 if (local != null) {
                     viewRequests.remove(view)
                     show(view, requestKey, local)
+                    onReady?.invoke()
                 } else {
-                    loadRemote(view, urls, target, requestKey, request, 0,onExhausted)
+                    loadRemote(view, urls, target, requestKey, request, 0,onExhausted,onReady)
                 }
             }
         }
@@ -145,7 +160,7 @@ object ArtworkLoader {
         localPool.execute(task)
     }
 
-    private fun loadRemote(view: ImageView, urls: List<String>, target: Target, requestKey: String, request: ViewRequest, index: Int, onExhausted: (() -> Unit)?) {
+    private fun loadRemote(view: ImageView, urls: List<String>, target: Target, requestKey: String, request: ViewRequest, index: Int, onExhausted: (() -> Unit)?,onReady:(()->Unit)?) {
         request.release?.invoke()
         request.release = null
         if (index >= urls.size) {
@@ -161,7 +176,8 @@ object ArtworkLoader {
                     request.release?.invoke()
                     viewRequests.remove(view)
                     show(view, requestKey, result)
-                } else loadRemote(view, urls, target, requestKey, request, index + 1,onExhausted)
+                    onReady?.invoke()
+                } else loadRemote(view, urls, target, requestKey, request, index + 1,onExhausted,onReady)
             }
         }
         request.release = lease::close
@@ -293,7 +309,8 @@ object ArtworkLoader {
 
     private fun show(view: ImageView, requestKey: String, bitmap: Bitmap) {
         if (view.tag != requestKey) return
-        val fade = CommercialRuntime.feature(view.context, CommercialRuntime.FEATURE_IMAGE_FADE) &&
+        displayed[view]=requestKey
+        val fade = !tv.blofy.player.ui.common.StreamAppearance.cinema && CommercialRuntime.feature(view.context, CommercialRuntime.FEATURE_IMAGE_FADE) &&
             !CommercialRuntime.reducedMotion(view.context)
         view.animate().cancel()
         if (fade) view.alpha = .25f
@@ -421,7 +438,16 @@ object ArtworkLoader {
         failedUntil.remove(key)
         // Deliver to views now. Background persist still awaits the atomic durable write.
         publish(download, bitmap)
-        saveDownloaded(context, url, target, bitmap, encoded)
+        if(download.priority==Priority.VISIBLE) {
+            // Disk encoding/fsync must not hold the visible network lane.
+            val original=encoded
+            synchronized(pendingWrites) {
+                if(pendingWrites.size<12 && pendingWrites.add(url)) storagePool.execute {
+                    try { saveDownloaded(context,url,target,bitmap,original) }
+                    finally { pendingWrites.remove(url) }
+                }
+            }
+        } else saveDownloaded(context, url, target, bitmap, encoded)
         return bitmap
     }
 
