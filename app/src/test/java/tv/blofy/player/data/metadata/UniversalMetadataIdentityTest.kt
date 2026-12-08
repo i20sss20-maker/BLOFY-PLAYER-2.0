@@ -100,6 +100,14 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.build("The Godfather: Part II [1974]","1972",null,null))
         assertEquals("AR Story",UniversalMetadataIdentity.build("AR Story [2023]",null,null,null)?.title)
     }
+    @Test fun observedGreekSeriesLabelsMatchTheSameSeriesBeforeOpeningDetails() {
+        assertEquals(UniversalMetadataIdentity.Identity("Breaking Bad",2008),
+            UniversalMetadataIdentity.forContent("series","GR - Breaking Bad","2008",null,null))
+        assertEquals(UniversalMetadataIdentity.Identity("Reacher",2022),
+            UniversalMetadataIdentity.forContent("series","GR - Reacher (2022)",null,null,null))
+        assertEquals("GR Story",UniversalMetadataIdentity.build("GR Story (2022)",null,null,null)?.title)
+        assertNull(UniversalMetadataIdentity.forContent("series","GR - Reacher (2022)","2023",null,null))
+    }
     @Test fun osnSeriesIdentityMatchesWithoutSourcePrefix() {
         assertEquals(UniversalMetadataIdentity.Identity("And Just Like That...",2021),
             UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))
