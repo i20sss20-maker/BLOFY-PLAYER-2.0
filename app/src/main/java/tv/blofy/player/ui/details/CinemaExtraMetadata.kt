@@ -20,7 +20,7 @@ import java.util.Locale
 internal object CinemaExtraMetadata {
     fun render(host: LinearLayout, metadata: ProviderMetadata.Metadata?) {
         val m = metadata?.takeIf { it.tmdbMatched }
-        val signature = m?.let { listOf(it.studios,it.networkLogos,it.certification,it.budgetUsd,it.revenueUsd,it.collectionName) }
+        val signature = m?.let { listOf(it.studios,it.networkLogos,it.budgetUsd,it.revenueUsd,it.collectionName) }
         if (host.tag == signature) return
         host.tag = signature
         host.removeAllViews()
@@ -89,7 +89,6 @@ internal object CinemaExtraMetadata {
             maximumFractionDigits = 0
         }
         val facts = buildList {
-            m.certification?.takeIf { it.isNotBlank() }?.let { add((if(ar) "التصنيف العمري" else "Certification") to it) }
             m.collectionName?.takeIf { it.isNotBlank() }?.let { add((if(ar) "المجموعة السينمائية" else "Collection") to it) }
             m.budgetUsd?.takeIf { it > 0 }?.let { add((if(ar) "الميزانية" else "Budget") to currency.format(it)) }
             m.revenueUsd?.takeIf { it > 0 }?.let { add((if(ar) "الإيرادات" else "Revenue") to currency.format(it)) }
