@@ -550,11 +550,11 @@ class PosterCatalogActivity : AppCompatActivity() {
                         item.icon.isNullOrBlank() && item.backdrop.isNullOrBlank() &&
                         item.key !in artwork && item.key !in recent
                 }
-                val genres = MovieGenrePrefetchPolicy.candidates(
+                val genres = if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) emptyList() else MovieGenrePrefetchPolicy.candidates(
                     visible, names, snapshot, recent, limit = minOf(4, remaining)
                 )
                 val candidates = (missingPoster + genres)
-                    .distinctBy { it.key }.take(minOf(4, remaining))
+                    .distinctBy { it.key }.take(minOf(if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) 1 else 4, remaining))
                 if (candidates.isEmpty()) return@launch
                 val provider = withContext(Dispatchers.IO) {
                     BlofyDatabase.get(applicationContext).dao().provider(owner)
