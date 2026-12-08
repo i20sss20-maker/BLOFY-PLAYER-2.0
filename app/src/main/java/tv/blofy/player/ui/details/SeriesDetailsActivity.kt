@@ -312,14 +312,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@SeriesDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable,
-                fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@SeriesDetailsActivity)) {
-                    { AuthorizedContentPreview.resolve(this@SeriesDetailsActivity,provider.id,stream.key,
-                            kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                                dao.episodes(provider.id,stream.remoteId).first { rows -> rows.any { it.season>0 } }
-                                    .firstOrNull { it.season>0 }?.key
-                            }) }
-                } else null,backgroundTarget=layout.backgroundPreview,backgroundStill=backdrop).also { detailsPreview=it }
+            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable).also { detailsPreview=it }
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val episodeHost = LinearLayout(this@SeriesDetailsActivity)
                 layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
