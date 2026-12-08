@@ -25,6 +25,10 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
     private val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private var previewColumn:LinearLayout?=null
+    val backgroundPreview:FrameLayout? = if(cinemaTv) FrameLayout(activity).apply {
+        isFocusable=false;isClickable=false
+        descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    } else null
     private val lowerSections = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = activity.resources.configuration.layoutDirection
@@ -175,20 +179,23 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         hero.setBackgroundColor(Color.TRANSPARENT)
         lowerSections.setBackgroundColor((base and 0x00FFFFFF) or 0xDC000000.toInt())
         backdrop.scaleType=ImageView.ScaleType.CENTER_CROP
+        backdrop.alpha=1f
+        backgroundPreview?.let { root.addView(it,FrameLayout.LayoutParams(-1,-1)) }
         root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
         root.addView(View(activity).apply {
             background=GradientDrawable(
                 if(rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xED090810.toInt(),0xC9090810.toInt(),0x79090810,0x26090810))
+                intArrayOf(0xE9090810.toInt(),0xBB090810.toInt(),0x49090810,0x08090810))
         },FrameLayout.LayoutParams(-1,-1))
         root.addView(View(activity).apply {
             background=GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(base,0xA0090810.toInt(),0x08090810))
+                intArrayOf(base,0x85090810.toInt(),0x05090810))
         },FrameLayout.LayoutParams(-1,-1))
         val posterHeight=(activity.resources.configuration.screenHeightDp*.39f).toInt().coerceIn(150,260)
         poster.scaleType=ImageView.ScaleType.CENTER_CROP
         poster.background=GradientDrawable().apply {cornerRadius=dp(10).toFloat();setColor(0xFF17121F.toInt())}
         poster.clipToOutline=true
+        poster.visibility=View.INVISIBLE
         hero.addView(poster,FrameLayout.LayoutParams(dp(posterHeight*2/3),dp(posterHeight),
             (if(rtl) Gravity.LEFT else Gravity.RIGHT) or Gravity.TOP).apply {
             topMargin=dp(24)
@@ -229,7 +236,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     }
 
     fun previewAvailable(visible:Boolean) {
-        if(previewColumn!=null)poster.visibility=if(visible) View.INVISIBLE else View.VISIBLE
+        if(previewColumn!=null)poster.visibility=if(visible || backgroundPreview!=null) View.INVISIBLE else View.VISIBLE
     }
 
     fun attachActions(row: LinearLayout) {
