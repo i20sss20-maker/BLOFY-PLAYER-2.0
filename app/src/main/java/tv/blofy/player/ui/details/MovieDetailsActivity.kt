@@ -422,20 +422,21 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 val parts=collection.parts.take(60)
                 val ids=parts.map { it.id }.distinct()
                 val byId=if(ids.isEmpty()) emptyMap() else dao.catalogByTmdbIds(film.providerId,"movie",ids,180).groupBy { it.catalogTmdbId }
-                parts.mapNotNull { part ->
+                val hidden=dao.categorySnapshot(film.providerId,"movie").filter { it.hidden }.map { it.remoteId }.toSet()
+                parts.map { part ->
                     val aliases=listOfNotNull(part.originalTitle,part.title).distinct()
                     val direct=byId[part.id].orEmpty()
                     val candidates=direct.ifEmpty { aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,40) }.distinctBy { it.key } }
-                    val match=candidates.firstOrNull { !it.locked && it.catalogTmdbId==part.id }
+                    val match=candidates.firstOrNull { !it.locked && it.categoryId !in hidden && it.catalogTmdbId==part.id }
                         ?: candidates.firstOrNull { candidate ->
-                        if (candidate.locked) return@firstOrNull false
+                        if (candidate.locked || candidate.categoryId in hidden) return@firstOrNull false
                         val identity=tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent("movie",candidate.name,candidate.year,candidate.releaseDate,null)
                         identity?.year==part.year && aliases.any { it.equals(identity?.title,true) }
-                    } ?: return@mapNotNull null
+                    }
                     part to match
-                }.distinctBy { it.second.key }
+                }.distinctBy { it.first.id }
             }
-            if(isFinishing || isDestroyed || rows.none { it.second.key != film.key }) return@launch
+            if(isFinishing || isDestroyed || rows.size<2) return@launch
             renderedCollectionId=id
             host.removeAllViews()
             host.addView(TextView(this@MovieDetailsActivity).apply {
@@ -452,10 +453,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
             rows.forEach { (part,item) ->
                 val card=LinearLayout(this@MovieDetailsActivity).apply {
                     orientation=LinearLayout.VERTICAL
-                    isFocusable=true;isClickable=true
-                    contentDescription=item.name
+                    isFocusable=true;isClickable=item!=null
+                    contentDescription=item?.name ?: part.title
                     setOnClickListener {
-                        if(item.key!=film.key) startActivity(Intent(this@MovieDetailsActivity,MovieDetailsActivity::class.java).apply {
+                        if(item!=null && item.key!=film.key) startActivity(Intent(this@MovieDetailsActivity,MovieDetailsActivity::class.java).apply {
                             putExtra(EXTRA_PROVIDER_ID,item.providerId)
                             putExtra(EXTRA_CONTENT_KEY,item.key)
                         })
@@ -464,13 +465,13 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 BlofyTvDesign.installTvFocus(card)
                 val cover=ImageView(this@MovieDetailsActivity).apply {
                     scaleType=ImageView.ScaleType.CENTER_CROP
-                    contentDescription=item.name
+                    contentDescription=item?.name ?: part.title
                     clipToOutline=true
                 }
                 card.addView(cover,LinearLayout.LayoutParams(-1,dp(155)))
-                ArtworkLoader.load(cover,listOf(part.posterUrl,item.icon,item.backdrop))
+                ArtworkLoader.load(cover,listOf(part.posterUrl,item?.icon,item?.backdrop))
                 card.addView(TextView(this@MovieDetailsActivity).apply {
-                    text=item.name;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+                    text=if(item==null) part.title+" • "+(if(resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL) "غير متاح" else "Unavailable") else item.name;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
                     textSize=12f;setTextColor(BlofyTvDesign.TextSecondary)
                     setPadding(dp(3),dp(6),dp(3),0)
                 },LinearLayout.LayoutParams(-1,dp(42)))
