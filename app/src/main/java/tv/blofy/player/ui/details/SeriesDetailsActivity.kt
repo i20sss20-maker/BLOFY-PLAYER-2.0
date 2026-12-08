@@ -88,16 +88,15 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 return@launch
             }
             initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
-            ArtworkLoader.loadVerifiedBackdrop(backdrop,null,listOf(stream.backdrop,stream.icon))
-            if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster,listOf(stream.icon,stream.backdrop))
+            layout.loadHeroArtwork(null,listOf(stream.backdrop,stream.icon),listOf(stream.icon,stream.backdrop))
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.series(provider, stream)
             }
 
             layout.info.removeView(initialLoading)
             var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null
-            ArtworkLoader.loadVerifiedBackdrop(backdrop,null,listOf(metadata?.backdropUrl,stream.backdrop,stream.icon))
-            if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
+            layout.loadHeroArtwork(null,listOf(metadata?.backdropUrl,stream.backdrop,metadata?.posterUrl,stream.icon),
+                listOf(metadata?.posterUrl,stream.icon,stream.backdrop))
 
             val allEpisodes = dao.episodes(providerId, stream.remoteId).first()
             val resumeItems = mutableListOf<Resume>()
@@ -372,9 +371,9 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
-                    ArtworkLoader.loadVerifiedBackdrop(backdrop,updated?.takeIf { it.tmdbMatched }?.backdropUrl,
-                        listOf(metadata?.backdropUrl,stream.backdrop,stream.icon))
-                    if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
+                    layout.loadHeroArtwork(updated?.takeIf { it.tmdbMatched }?.backdropUrl,
+                        listOf(updated?.backdropUrl,metadata?.backdropUrl,stream.backdrop,updated?.posterUrl,stream.icon),
+                        listOf(updated?.posterUrl,metadata?.posterUrl,stream.icon,stream.backdrop))
                     val logoUrl = updated?.logoUrl
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)

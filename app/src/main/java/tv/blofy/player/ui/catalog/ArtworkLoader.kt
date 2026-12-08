@@ -110,12 +110,12 @@ object ArtworkLoader {
     fun loadLogo(view:ImageView,url:String?,onReady:()->Unit,onExhausted:()->Unit) =
         loadInternal(view,listOf(url),onExhausted,onReady,false)
 
-    fun loadVerifiedBackdrop(view:ImageView,official:String?,fallback:List<String?>) {
+    fun loadVerifiedBackdrop(view:ImageView,official:String?,fallback:List<String?>,
+                             onReady:(()->Unit)?=null,onExhausted:(()->Unit)?=null) {
         val verified=tv.blofy.player.data.remote.ExternalArtworkPolicy.safeUrl(official)
-        if(verified==null) loadInternal(view,fallback,null,null,true,landscape=true)
-        else loadInternal(view,listOf(verified),{
-            loadInternal(view,fallback,null,null,true,landscape=true,preserveCurrent=true)
-        },null,true,landscape=true,preserveCurrent=true)
+        // Never replace an already visible hero with a skeleton during enrichment.
+        val candidates=(listOfNotNull(verified)+fallback).distinct()
+        loadInternal(view,candidates,onExhausted,onReady,false,landscape=true,preserveCurrent=true)
     }
 
     private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean,
@@ -339,7 +339,7 @@ object ArtworkLoader {
             backgroundPool.execute {
                 try {
                     if (cache.get(key) != null) return@execute
-                    val local = readDisk(app.cacheDir, url, target) ?: readPinned(app, url, target)
+                    val local = readReusableDisk(app, url, target) ?: readPinned(app, url, target)
                     val bmp = local ?: awaitDownload(app, url, target)
                     if (bmp != null && !bmp.isRecycled) {
                         cache.put(key, bmp)

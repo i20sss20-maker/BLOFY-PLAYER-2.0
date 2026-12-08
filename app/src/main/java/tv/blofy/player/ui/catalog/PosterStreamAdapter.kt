@@ -488,6 +488,20 @@ class PosterStreamAdapter(
                 repairPoster(holder,item,verified)
                 requestMissingArtwork(holder,item)
             }
+            // Revisit only a settled, still-visible card. The shared client enforces
+            // rate limits; rows that missed admission are not abandoned until rebind.
+            repeat(3) {
+                val known=UniversalMetadataClient.cachedPosterRatings(item.key)
+                if(!visible() || (known?.imdb!=null && known.tmdb!=null && !holder.artworkFailed)) return@launch
+                kotlinx.coroutines.delay(32_000L)
+                if(!visible())return@launch
+                val result=UniversalMetadataClient.posterArtwork(item,requireRatings=true,visibleOnly=true,
+                    stillVisible=::visible,requireArtwork=holder.artworkFailed)
+                if(visible() && result!=null) {
+                    bindRatings(holder,item,result)
+                    repairPoster(holder,item,result)
+                }
+            }
         }
     }
 

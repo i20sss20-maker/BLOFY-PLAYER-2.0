@@ -70,6 +70,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private var providerId = ""
     private var selectedCategoryId: String? = null
     private var displayedCategoryId: String? = null
+    private var displayedSort = CatalogSortPolicy.Mode.SOURCE
     private var categoryRows: List<CategoryEntity> = emptyList()
     private var initialFocusRequested = false
     private val loadedItems = ArrayList<StreamEntity>(128)
@@ -391,11 +392,7 @@ class PosterCatalogActivity : AppCompatActivity() {
 
         selectedCategoryId = id
         genreRefreshJob?.cancel()
-        if (force) {
-            loadedItems.clear()
-            displayedCategoryId = null
-            posterAdapter.replace(emptyList())
-        }
+        // Keep the last committed page interactive until the next query succeeds.
         generation++
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
@@ -406,13 +403,14 @@ class PosterCatalogActivity : AppCompatActivity() {
         lastRowId = 0L
         loadingPage = false
 
-        val cached = CatalogPageMemory.get(memoryKey(id))
+        val cached = if(force) null else CatalogPageMemory.get(memoryKey(id))
         if (cached != null && cached.items.isNotEmpty()) {
             // Restore visible rows immediately. The existing visible-window cache
             // warmer decorates them independently; never blank a cached category.
             loadedItems.clear()
             loadedItems.addAll(cached.items)
             displayedCategoryId=id
+            displayedSort=sortMode
             lastRowId=cached.lastRowId
             hasMore=cached.total==Int.MAX_VALUE
             posterAdapter.replace(cached.items)
@@ -438,6 +436,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         loadingPage = true
         pageJob = lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
+            try {
             val result = withContext(Dispatchers.IO) {
                 val page = when {
                     requestedSort != CatalogSortPolicy.Mode.SOURCE ->
@@ -448,20 +447,16 @@ class PosterCatalogActivity : AppCompatActivity() {
                     else ->
                         dao.catalogPageAfterInCategory(providerId, kind, requestCategoryId, cursor, PAGE_SIZE)
                 }
-                val decorations=if(reset && page.isNotEmpty()) {
-                    ProviderMetadataCache.readPageDecorations(applicationContext,page.take(24).map { it.key })
-                } else emptyMap<String,List<String>>() to emptyMap<String,List<String>>()
-                Triple(page,page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor,decorations)
+                page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
             }
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
-            posterAdapter.rememberMovieGenres(result.third.first)
-            posterAdapter.rememberArtworkUrls(result.third.second)
             lastRowId = result.second
             hasMore = result.first.size >= PAGE_SIZE
             if (reset) {
                 loadedItems.clear()
                 loadedItems.addAll(result.first)
                 displayedCategoryId = requestCategoryId
+                displayedSort = requestedSort
                 posterAdapter.replace(result.first)
             } else {
                 loadedItems.addAll(result.first)
@@ -477,8 +472,19 @@ class PosterCatalogActivity : AppCompatActivity() {
             saveMemorySnapshot()
             requestInitialContentFocus()
             requestVisibleGenreWarmup()
-        }.also { job ->
-            job.invokeOnCompletion { if (requestGeneration == generation) runOnUiThread { loadingPage = false } }
+            // Decorations cannot delay committing the local catalog page.
+            } catch(cancelled:CancellationException) { throw cancelled }
+            catch(_:Exception) {
+                if(requestGeneration==generation) {
+                    countView.text = "↻"
+                    countView.contentDescription = "Retry catalog"
+                    hasMore=false
+                    countView.setOnClickListener { loadStreams(selectedCategoryId,force=true) }
+                    countView.isFocusable=true
+                }
+            } finally {
+                if(requestGeneration==generation) loadingPage=false
+            }
         }
     }
 
@@ -651,6 +657,8 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun updateCount() {
         val total = exactCount ?: loadedItems.size
         val suffix = if (exactCount == null && hasMore) "+" else ""
+        countView.setOnClickListener(null)
+        countView.isFocusable=false
         countView.text = CatalogTotals.formatted(total) + suffix
         countView.contentDescription = getString(
             if (kind == KIND_SERIES) R.string.series_count else R.string.movie_count,
@@ -661,7 +669,7 @@ class PosterCatalogActivity : AppCompatActivity() {
 
     private fun saveMemorySnapshot() {
         if (providerId.isBlank() || loadedItems.isEmpty()) return
-        if (displayedCategoryId != selectedCategoryId) return
+        if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
         CatalogPageMemory.put(memoryKey(displayedCategoryId), loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
 
@@ -669,7 +677,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         "$providerId:$kind:${categoryId ?: ALL_CATEGORY_ID}:${sortMode.name}"
 
     private fun requestPosterFocus(): Boolean {
-        if (displayedCategoryId != selectedCategoryId || (loadingPage && lastRowId == 0L)) return false
+        if (loadedItems.isEmpty()) return false
         val remembered = focusedPosterKeys[memoryKey(displayedCategoryId)]
         val index = loadedItems.indexOfFirst { it.key == remembered }.coerceAtLeast(0)
         return TwoPaneFocusGuard.focusItem(posterGrid, index)
@@ -690,7 +698,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun openItem(stream: StreamEntity) {
-        if (displayedCategoryId != selectedCategoryId) return
+        if (stream.providerId != providerId) return
         startActivity(Intent(this, if (kind == KIND_SERIES) SeriesDetailsActivity::class.java else MovieDetailsActivity::class.java).apply {
             putExtra("provider_id", providerId)
             putExtra("content_key", stream.key)
@@ -730,7 +738,10 @@ class PosterCatalogActivity : AppCompatActivity() {
         if (::categoryList.isInitialized && categoryRows.isNotEmpty()) {
             categoryList.post { if (!isFinishing && !isDestroyed) categoryList.requestLayout() }
         }
-        if (providerId.isNotBlank()) refreshExactCount()
+        if (providerId.isNotBlank()) {
+            refreshExactCount()
+            if(loadedItems.isEmpty() && !loadingPage) loadStreams(selectedCategoryId,force=true)
+        }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
         requestVisibleGenreWarmup()
         genreRefreshJob?.cancel()

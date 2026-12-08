@@ -304,7 +304,7 @@ internal object UniversalMetadataClient {
     private val visibleResolveBudget=java.util.ArrayDeque<Long>()
     private fun reserveVisibleResolve(now:Long):Boolean=synchronized(visibleResolveBudget) {
         while(visibleResolveBudget.isNotEmpty() && now-visibleResolveBudget.first>=600_000L) visibleResolveBudget.removeFirst()
-        if(visibleResolveBudget.size>=12 || visibleResolveBudget.count { now-it<60_000L }>=6) false
+        if(visibleResolveBudget.size>=24 || visibleResolveBudget.count { now-it<60_000L }>=12) false
         else { visibleResolveBudget.addLast(now);true }
     }
     suspend fun visiblePosterRatings(stream:StreamEntity,isVisible:()->Boolean):PosterRatings? {
@@ -319,9 +319,9 @@ internal object UniversalMetadataClient {
     }
     /** A persisted rating-only hit must never prevent missing posters from recovering.
      * One shared paced lane; no extra request when the matched cache already has artwork. */
-    suspend fun posterArtwork(stream:StreamEntity,requireRatings:Boolean=false,visibleOnly:Boolean=false,stillVisible:()->Boolean={true}):PosterRatings? {
-        fun complete(value:PosterRatings)=if(visibleOnly) value.imdb!=null && value.tmdb!=null
-            else value.artwork.isNotEmpty() && (!requireRatings || value.imdb!=null && value.tmdb!=null)
+    suspend fun posterArtwork(stream:StreamEntity,requireRatings:Boolean=false,visibleOnly:Boolean=false,stillVisible:()->Boolean={true},requireArtwork:Boolean=!visibleOnly):PosterRatings? {
+        fun complete(value:PosterRatings)=(!requireArtwork || value.artwork.isNotEmpty()) &&
+            (!(requireRatings || visibleOnly) || value.imdb!=null && value.tmdb!=null)
         if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
         cachedPosterRatings(stream.key)?.takeIf(::complete)?.let { return it }
         posterMutex.lock()
@@ -331,7 +331,6 @@ internal object UniversalMetadataClient {
             if(visibleOnly && (!stillVisible() || tv.blofy.player.data.CatalogPlaybackGate.isPlaying))return cachedPosterRatings(stream.key)
             synchronized(artworkRetryAt) {
                 if((artworkRetryAt[stream.key]?:0L)>now)return null
-                artworkRetryAt[stream.key]=now+60_000L
             }
             val detail=localDetail(stream)
             val identity=lookupIdentity(stream,detail) ?: return null
@@ -350,6 +349,7 @@ internal object UniversalMetadataClient {
                 !reserveVisibleResolve(android.os.SystemClock.elapsedRealtime())))return cachedPosterRatings(stream.key)
             awaitPosterNetworkSlot()
             if(visibleOnly && (!stillVisible() || tv.blofy.player.data.CatalogPlaybackGate.isPlaying))return cachedPosterRatings(stream.key)
+            synchronized(artworkRetryAt) { artworkRetryAt[stream.key]=android.os.SystemClock.elapsedRealtime()+60_000L }
             val found=fetch(stream,detail)?.let(::posterSummary)
             return cachedPosterRatings(stream.key)?:found
         } finally { posterMutex.unlock() }

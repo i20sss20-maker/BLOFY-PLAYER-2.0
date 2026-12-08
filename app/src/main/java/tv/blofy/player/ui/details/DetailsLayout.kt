@@ -25,6 +25,8 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
     private val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private var previewColumn:LinearLayout?=null
+    private var heroArtworkReady=false
+    private var foregroundPreviewVisible=false
     val backgroundPreview:FrameLayout? = if(cinemaTv) FrameLayout(activity).apply {
         isFocusable=false;isClickable=false
         descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -235,8 +237,30 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         return true
     }
 
+    fun loadHeroArtwork(official:String?,backdrops:List<String?>,posters:List<String?>) {
+        if (!cinemaTv) {
+            tv.blofy.player.ui.catalog.ArtworkLoader.loadVerifiedBackdrop(backdrop,official,backdrops)
+            tv.blofy.player.ui.catalog.ArtworkLoader.loadPriority(poster,posters)
+            return
+        }
+        // Keep a real portrait visible if a landscape image has not arrived.
+        // A missing or failed backdrop must not leave half of the TV black.
+        tv.blofy.player.ui.catalog.ArtworkLoader.load(poster,posters) {
+            if (!heroArtworkReady) poster.visibility=View.INVISIBLE
+        }
+        if (!heroArtworkReady) poster.visibility=if(foregroundPreviewVisible) View.INVISIBLE else View.VISIBLE
+        tv.blofy.player.ui.catalog.ArtworkLoader.loadVerifiedBackdrop(backdrop,official,backdrops,
+            onReady={heroArtworkReady=true;poster.visibility=View.INVISIBLE},
+            onExhausted={
+                heroArtworkReady=backdrop.drawable is android.graphics.drawable.BitmapDrawable
+                poster.visibility=if(heroArtworkReady || foregroundPreviewVisible) View.INVISIBLE else View.VISIBLE
+            })
+    }
+
     fun previewAvailable(visible:Boolean) {
-        if(previewColumn!=null)poster.visibility=if(visible || backgroundPreview!=null) View.INVISIBLE else View.VISIBLE
+        foregroundPreviewVisible=visible
+        if(cinemaTv) poster.visibility=if(visible || heroArtworkReady) View.INVISIBLE else View.VISIBLE
+        else if(previewColumn!=null)poster.visibility=if(visible) View.INVISIBLE else View.VISIBLE
     }
 
     fun attachActions(row: LinearLayout) {
