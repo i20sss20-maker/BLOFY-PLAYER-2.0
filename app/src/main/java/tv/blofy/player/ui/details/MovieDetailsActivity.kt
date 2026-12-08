@@ -127,7 +127,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
             info.addView(logo, layout.logoParams())
             val titleView = TextView(this@MovieDetailsActivity).apply {
                 text = title
-                textSize = 29f
+                textSize = 27f
                 typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
                 setTextColor(Color.WHITE)
                 gravity = contentGravity
@@ -245,7 +245,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 layoutDirection = uiDirection
                 gravity = contentGravity
             }
-            val play = actionButton(getString(if (resumeMs > 30_000L) R.string.details_resume else R.string.details_watch_now), true) {
+            val play = actionButton(getString(if (resumeMs > 30_000L) R.string.details_resume else R.string.details_watch_now), true, icon="play") {
                 openPlayer(provider, stream, resumeMs)
             }
             actions.addView(play, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
@@ -330,7 +330,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)
                         logo.visibility=View.GONE
-                        titleView.textSize=29f
+                        titleView.textSize=27f
                     } else {
                         ArtworkLoader.loadLogo(logo,logoUrl,onReady={
                             logo.visibility=View.VISIBLE
@@ -536,13 +536,11 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
     private fun compactAction(button:Button,icon:String,label:String) {
         if(!BuildConfig.CODE_ONLY_LOGIN) { button.text=label;return }
-        button.text=icon
-        button.contentDescription=label
-        if(android.os.Build.VERSION.SDK_INT>=26)button.tooltipText=label
-        button.textSize=19f
-        button.minimumWidth=dp(48)
-        button.minWidth=dp(48)
-        button.setPadding(dp(9),0,dp(9),0)
+        val kind=when(icon) {
+            "★"->"favorite_on";"☆"->"favorite";"↻"->"restart";"↓"->"download";"▷"->"trailer"
+            else->icon
+        }
+        tv.blofy.player.ui.common.CinemaActionIcon.bind(button,kind,label)
     }
 
     override fun onDestroy() {
