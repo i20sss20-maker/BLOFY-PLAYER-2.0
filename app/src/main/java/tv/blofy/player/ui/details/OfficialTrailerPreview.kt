@@ -72,7 +72,7 @@ internal class OfficialTrailerPreview(
         val width=activity.resources.configuration.screenWidthDp
         val height=if(inlineHero) ((width*.45f-36)*9/16).toInt().coerceIn(200,240) else if(width>=600) 240 else 210
         host.addView(TextView(activity).apply {
-            text=if(ar) "معاينة الإعلان الرسمي" else "Official trailer preview"
+            text=if(ar) "معاينة الإعلان الرسمي • YouTube" else "Official trailer preview · YouTube"
             textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
         },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
         box.setBackgroundColor(Color.BLACK)
@@ -157,12 +157,13 @@ internal class OfficialTrailerPreview(
             }
             player.webChromeClient=object:WebChromeClient() {
                 override fun onReceivedTitle(view:WebView,title:String?) {
-                    if(title=="blofy-preview-unavailable")handler.post { if(web===view)releasePlayer() }
+                    if(title=="blofy-preview-unavailable" || title=="blofy-preview-finished") handler.post { if(web===view)releasePlayer() }
                 }
             }
             still.visibility=View.GONE
             box.addView(player,FrameLayout.LayoutParams(-1,-1))
             player.loadDataWithBaseURL(origin+"/",html(id,origin),"text/html","UTF-8",null)
+            handler.postDelayed({ if(web===player) releasePlayer() }, 30_000L)
         } catch(_:Exception) { releasePlayer() }
     }
     private fun releasePlayer() {
@@ -200,11 +201,12 @@ internal class OfficialTrailerPreview(
                 playerVars:{playsinline:1,controls:1,origin:'$origin'},
                 events:{onReady:function(e){e.target.mute();e.target.playVideo()},
                   onStateChange:function(e){
+                    if(e.data===YT.PlayerState.ENDED){document.title="blofy-preview-finished";return;}
                     if(e.data===YT.PlayerState.PLAYING&&!started){
                       started=true;begin=e.target.getCurrentTime();
                       timer=setInterval(function(){
                         if(!done&&player.getCurrentTime()-begin>=8){
-                          done=true;clearInterval(timer);player.pauseVideo();
+                          done=true;clearInterval(timer);player.pauseVideo();document.title="blofy-preview-finished";
                         }
                       },250)
                     }
