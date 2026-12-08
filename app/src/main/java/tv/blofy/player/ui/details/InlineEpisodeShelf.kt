@@ -8,6 +8,8 @@ import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import tv.blofy.player.R
@@ -28,7 +30,7 @@ internal class InlineEpisodeShelf(
     private val series: StreamEntity,
     private val onPlay: (EpisodeEntity, Long) -> Unit,
     private val onOpenAll: () -> Unit
-) {
+):DefaultLifecycleObserver {
     private val dao = BlofyDatabase.get(activity.applicationContext).dao()
     private val ar = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val cardWidth = if(activity.resources.configuration.screenWidthDp>=600) 246 else 216
@@ -51,7 +53,7 @@ internal class InlineEpisodeShelf(
     private var request:Job?=null
     private var loadJob:Job?=null
     private val metadata=linkedMapOf<Int,UniversalMetadataClient.SeasonInfo>()
-    private data class Card(val episode:EpisodeEntity,val image:ImageView,val title:TextView,val description:TextView,val rating:TextView)
+    private data class Card(val episode:EpisodeEntity,val image:ImageView,val title:TextView,val description:TextView,val rating:TextView,val progress:ProgressBar)
     private val cards=ArrayList<Card>()
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
     private fun button(label:String, action:()->Unit)=Button(activity).apply {
@@ -84,6 +86,7 @@ internal class InlineEpisodeShelf(
                 }
             }
         }
+        activity.lifecycle.addObserver(this)
         if(initial.isEmpty()) refresh()
     }
     fun focusFirst() {
@@ -161,7 +164,7 @@ internal class InlineEpisodeShelf(
                 isFocusable=true;isClickable=true
                 background=CinemaStyle.surface(activity,false,radiusDp=12)
                 setOnFocusChangeListener { v,focused -> v.background=CinemaStyle.surface(activity,focused,radiusDp=12) }
-                setOnClickListener { onPlay(episode,state?.takeUnless { it.completed }?.positionMs?:0L) }
+                setOnClickListener { onPlay(episode,states[episode.key]?.takeUnless { it.completed }?.positionMs?:0L) }
             }
             val frame=FrameLayout(activity).apply {
                 background=GradientDrawable().apply { cornerRadius=dp(8).toFloat();setColor(0xFF191523.toInt()) }
@@ -187,7 +190,7 @@ internal class InlineEpisodeShelf(
             tile.addView(title,LinearLayout.LayoutParams(-1,dp(42)))
             tile.addView(description,LinearLayout.LayoutParams(-1,dp(56)))
             row.addView(tile,LinearLayout.LayoutParams(dp(cardWidth),-2).apply {marginEnd=dp(8)})
-            cards.add(Card(episode,image,title,description,score))
+            cards.add(Card(episode,image,title,description,score,progress))
         }
         applyMetadata(season?.let { metadata[it] })
         scroll.scrollTo(0,0)
@@ -203,6 +206,21 @@ internal class InlineEpisodeShelf(
             if(rating!=null && !OfficialRatingLogo.attach(c.rating,"tmdb",compact=true)) c.rating.text="TMDB "+c.rating.text
             ArtworkLoader.load(c.image,listOf(e?.stillUrl,series.backdrop,series.icon))
         }
+    }
+    override fun onResume(owner:LifecycleOwner) {
+        activity.lifecycleScope.launch {
+            states=dao.watchStatesForSeries(series.providerId,series.remoteId).associateBy { it.contentKey }
+            cards.forEach { c ->
+                val state=states[c.episode.key]
+                c.progress.progress=if(state!=null && state.durationMs>0)
+                    (1000.0*state.positionMs/state.durationMs).toInt().coerceIn(0,1000) else 0
+            }
+        }
+    }
+    override fun onDestroy(owner:LifecycleOwner) {
+        request?.cancel();loadJob?.cancel()
+        cards.forEach { ArtworkLoader.cancel(it.image) }
+        owner.lifecycle.removeObserver(this)
     }
     private fun enrich() {
         request?.cancel()
