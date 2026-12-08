@@ -207,6 +207,17 @@ object ArtworkLoader {
         pinnedFile(context.applicationContext, url).let { it.isFile && it.length() > 0L }
     }
 
+    /** A normal STREAM poster is reusable from the bounded cache after process restart.
+     * This is not a promise to pin the whole library permanently. */
+    internal fun hasReusableDiskCopy(context:android.content.Context,rawUrl:String):Boolean {
+        val app=context.applicationContext
+        val url=normalizeUrl(rawUrl) ?: return false
+        val size=target(app)
+        return synchronized(fileLock(url)) {
+            isPersisted(app,url) || diskFile(app.cacheDir,url,size).let { it.isFile && it.length()>0L }
+        }
+    }
+
     private fun readPinned(context: android.content.Context, url: String, target: Target): Bitmap? = synchronized(fileLock(url)) {
         // Older Android AtomicFile implementations write directly to the base file.
         // Readers must wait for finishWrite instead of decoding/deleting a partial image.
