@@ -62,7 +62,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         val backdrop = layout.backdrop
         val poster = layout.poster
         val initialLoading = TextView(this).apply {
-            text = getString(R.string.details_metadata_loading)
+            text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "فتح التفاصيل…" else "Opening details…"
             textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -73,16 +73,36 @@ class SeriesDetailsActivity : ContentAccessActivity() {
 
         val panel = layout.info
 
-        lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            // The authorized local catalog is sufficient to render details immediately.
-            // Do not block the screen on portal migration or network availability.
-            val provider = withContext(Dispatchers.IO) { dao.provider(providerId) } ?: run {
+        val startupJob = lifecycleScope.launch {
+            // Keep the authorized catalog read off the UI thread, with a bounded wait.
+            val local = try {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        Triple(dao, dao.provider(providerId), dao.stream(contentKey))
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (failure: Exception) {
+                  android.util.Log.w("BlofyDetailsStartup", "local_read_failed:" + failure.javaClass.simpleName)
+                  null
+              }
+            if (local == null) {
+                android.util.Log.w("BlofyDetailsStartup", "local_read_unavailable")
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "تعذر فتح التفاصيل • اضغط لإعادة المحاولة" else "Unable to open details · Retry"
+                initialLoading.isFocusable = true
+                initialLoading.setOnClickListener { if (!isFinishing && !isDestroyed && contentReady) onContentReady(savedInstanceState) }
+                initialLoading.requestFocus()
+                return@launch
+            }
+            val (dao, storedProvider, storedStream) = local
+            val provider = storedProvider ?: run {
                 initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     "الاشتراك غير موجود في القائمة الحالية" else "Subscription is not available in the current catalog"
                 return@launch
             }
-            val stream = dao.stream(contentKey)?.takeIf { it.providerId == providerId } ?: run {
+            val stream = storedStream?.takeIf { it.providerId == providerId } ?: run {
                 initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     "هذا العمل غير متاح في القائمة الحالية" else "This title is no longer available in the current catalog"
                 return@launch
@@ -93,14 +113,20 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             // Disk and provider enrichment run after the controls are available.
             val metadata = tv.blofy.player.data.metadata.UniversalMetadataClient.cachedDetails(stream)
 
-            layout.info.removeView(initialLoading)
             var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null
             layout.loadHeroArtwork(null,listOf(metadata?.backdropUrl,stream.backdrop,metadata?.posterUrl,stream.icon),
                 listOf(metadata?.posterUrl,stream.icon,stream.backdrop))
 
-            val allEpisodes = dao.episodes(providerId, stream.remoteId).first()
+            val localEpisodes = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                withContext(Dispatchers.IO) {
+                    dao.episodeSnapshot(providerId, stream.remoteId) to
+                        dao.watchStatesForSeries(providerId, stream.remoteId).associateBy { it.contentKey }
+                }
+            }
+            val allEpisodes = localEpisodes?.first.orEmpty()
             val resumeItems = mutableListOf<Resume>()
-            val statesByKey = dao.watchStatesForSeries(providerId, stream.remoteId).associateBy { it.contentKey }
+            val statesByKey = localEpisodes?.second.orEmpty()
+            layout.info.removeView(initialLoading)
             allEpisodes.forEach { episode ->
                 val state = statesByKey[episode.key] ?: return@forEach
                 if (!state.completed && state.positionMs > 15_000L) {
@@ -387,6 +413,20 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 }.start(metadata)
 
             if (layout.isTv) primary?.requestFocus()
+        }
+        // Independent UI watchdog: SQLite IO can outlive coroutine cancellation.
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(4_000L)
+            if (startupJob.isActive && initialLoading.parent != null && !isFinishing && !isDestroyed) {
+                android.util.Log.w("BlofyDetailsStartup", "local_read_slow")
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "فتح التفاصيل يستغرق وقتًا • اضغط للمحاولة مجددًا" else "Details are taking longer · Retry"
+                initialLoading.isFocusable = true
+                initialLoading.setOnClickListener {
+                    startupJob.cancel()
+                    if (!isFinishing && !isDestroyed && contentReady) onContentReady(savedInstanceState)
+                }
+            }
         }
     }
 
