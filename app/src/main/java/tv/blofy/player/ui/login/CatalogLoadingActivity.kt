@@ -530,7 +530,12 @@ class CatalogLoadingActivity : AppCompatActivity() {
                 }
             }
             check(result.freshItemCount > 0) { getString(R.string.catalog_invalid_content) }
-            check(result.failedSectionCount == 0) { getString(R.string.catalog_section_failed) }
+            if(result.failedSectionCount>0 && fastEntry && persistence.completedSections.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    check(dao.hasCatalog(providerId))
+                    tv.blofy.player.data.InitialCatalogContinuation.save(applicationContext,providerId,persistence.completedSections)
+                }
+            } else check(result.failedSectionCount == 0) { getString(R.string.catalog_section_failed) }
             val savingLabel = getString(if (firstLoad) R.string.catalog_finishing else R.string.catalog_saving_refresh)
             render(30, savingLabel)
             // SQLite commit has no measurable percentage. Keep the completed download checkpoint internally,
