@@ -11,6 +11,7 @@ import tv.blofy.player.ui.common.ContentScreenStyle
 /** A compact RTL-aware wrapping row: country and other long labels never disappear offscreen. */
 internal object DetailsMetadataChips {
     class Flow(context: Context) : ViewGroup(context) {
+        internal var lastValues:List<String>?=null
         private val gap = (6 * resources.displayMetrics.density).toInt()
         override fun onMeasure(w: Int, h: Int) {
             val width = MeasureSpec.getSize(w)
@@ -56,20 +57,24 @@ internal object DetailsMetadataChips {
         update(this,values)
     }
     fun update(host: Flow, values: List<String>) {
+        val compact=values.map(String::trim).filter(String::isNotBlank).distinct().take(10)
+        if(host.lastValues==compact)return
+        host.lastValues=compact
         host.removeAllViews()
-        values.map(String::trim).filter(String::isNotBlank).distinct().take(12).forEach { value ->
+        compact.forEach { value ->
             host.addView(TextView(host.context).apply {
-                text = tv.blofy.player.ui.common.RatingBadgeStyle.render(value)
-                textSize = 11.5f
+                text = "• " + tv.blofy.player.ui.common.RatingBadgeStyle.render(value)
+                textSize = 10.5f
                 typeface = BlofyTvDesign.preferredTypeface(this)
                 setTextColor(0xFFDDD3EA.toInt())
                 gravity = Gravity.CENTER
                 textDirection = View.TEXT_DIRECTION_LOCALE
                 includeFontPadding = false
                 maxLines = 2
-                background = ContentScreenStyle.chip(host.context)
+                // Flat inline facts separated by small bullets; no oversized capsules.
+                background = null
                 val d = resources.displayMetrics.density
-                setPadding((10*d).toInt(),(5*d).toInt(),(10*d).toInt(),(5*d).toInt())
+                setPadding((3*d).toInt(),(3*d).toInt(),(3*d).toInt(),(3*d).toInt())
             }, ViewGroup.LayoutParams(-2,-2))
         }
         host.requestLayout()
