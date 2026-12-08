@@ -48,6 +48,8 @@ internal object CastStrip {
             clipChildren = false
             clipToPadding = false
         }
+        val pending=LinkedHashMap<View,Pair<ImageView,String>>()
+        val portraits=ArrayList<ImageView>()
         people.take(24).forEach { person ->
             val card = LinearLayout(context).apply {
                 tag = "blofy_${section}_${person.name}"
@@ -103,7 +105,8 @@ internal object CastStrip {
             }
             card.addView(portrait, LinearLayout.LayoutParams(dp(portraitWidth), dp(portraitHeight)))
             person.profileUrl?.let { url ->
-                ArtworkLoader.loadLogo(image,url,onReady={ image.visibility=View.VISIBLE },onExhausted={ image.visibility=View.INVISIBLE })
+                pending[card]=image to url
+                portraits.add(image)
             }
             card.addView(TextView(context).apply {
                 text = person.name
@@ -132,6 +135,37 @@ internal object CastStrip {
             })
         }
         scroll.addView(row)
+        val visible=android.graphics.Rect()
+        val loadVisible=Runnable {
+            if(scroll.isShown && scroll.getGlobalVisibleRect(visible)) {
+                val ready=pending.entries.filter { (card,_) -> card.getGlobalVisibleRect(visible) }.map { it.key }
+                ready.forEach { card ->
+                    val (image,url)=pending.remove(card) ?: return@forEach
+                    ArtworkLoader.loadLogo(image,url,onReady={ image.visibility=View.VISIBLE },onExhausted={ image.visibility=View.INVISIBLE })
+                }
+            }
+        }
+        val listener=android.view.ViewTreeObserver.OnScrollChangedListener {
+            scroll.removeCallbacks(loadVisible);scroll.postDelayed(loadVisible,120L)
+        }
+        val layoutListener=android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            scroll.removeCallbacks(loadVisible);scroll.postDelayed(loadVisible,120L)
+        }
+        scroll.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v:View) {
+                v.viewTreeObserver.addOnScrollChangedListener(listener)
+                v.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                v.post(loadVisible)
+            }
+            override fun onViewDetachedFromWindow(v:View) {
+                if(v.viewTreeObserver.isAlive) {
+                    v.viewTreeObserver.removeOnScrollChangedListener(listener)
+                    v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                }
+                v.removeCallbacks(loadVisible)
+                portraits.forEach { ArtworkLoader.cancel(it,keepDisplayed=true) }
+            }
+        })
         return scroll
     }
 }
