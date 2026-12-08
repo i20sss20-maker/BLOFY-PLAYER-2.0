@@ -203,7 +203,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 24),dp(12),dp(16),dp(6))
         val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
-        if(!compactCinemaTv && tv.blofy.player.ui.common.StreamAppearance.cinema) {
+        if(tv.blofy.player.ui.common.StreamAppearance.cinema) {
             previewColumn=LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL
                 setPadding(dp(12),dp(24),dp(24),dp(8))
