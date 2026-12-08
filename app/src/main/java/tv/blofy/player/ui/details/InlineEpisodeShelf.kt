@@ -9,6 +9,7 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import tv.blofy.player.R
 import tv.blofy.player.data.PlaylistManager
 import tv.blofy.player.data.local.BlofyDatabase
@@ -85,6 +86,10 @@ internal class InlineEpisodeShelf(
         }
         if(initial.isEmpty()) refresh()
     }
+    fun focusFirst() {
+        host.requestRectangleOnScreen(android.graphics.Rect(0,0,host.width,dp(180)),true)
+        (tabs.getChildAt(0) ?: reload.takeIf { it.visibility==View.VISIBLE } ?: row.getChildAt(0))?.requestFocus()
+    }
     fun updateIdentity(id:Int?) {
         if(id==tmdbId)return
         tmdbId=id; request?.cancel(); metadata.clear()
@@ -156,7 +161,7 @@ internal class InlineEpisodeShelf(
                 isFocusable=true;isClickable=true
                 background=CinemaStyle.surface(activity,false,radiusDp=12)
                 setOnFocusChangeListener { v,focused -> v.background=CinemaStyle.surface(activity,focused,radiusDp=12) }
-                setOnClickListener { onPlay(episode,state?.positionMs?.takeUnless { state.completed }?:0L) }
+                setOnClickListener { onPlay(episode,state?.takeUnless { it.completed }?.positionMs?:0L) }
             }
             val frame=FrameLayout(activity).apply {
                 background=GradientDrawable().apply { cornerRadius=dp(8).toFloat();setColor(0xFF191523.toInt()) }
