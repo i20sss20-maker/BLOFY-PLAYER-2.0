@@ -319,6 +319,8 @@ open class PlayerActivity : ContentAccessActivity() {
                 val detail = if (BuildConfig.CODE_ONLY_LOGIN &&
                     cause != null && cause != StreamConnectionDiagnostics.Cause.OTHER)
                     StreamConnectionDiagnostics.guidance(this@PlayerActivity, cause)
+                else if(BuildConfig.CODE_ONLY_LOGIN && !pendingNetworkRecovery)
+                    StreamConnectionDiagnostics.guidance(this@PlayerActivity,StreamConnectionDiagnostics.Cause.OTHER)
                 else getString(if (pendingNetworkRecovery) R.string.player_offline else R.string.player_retry_error)
                 showConnectionNotice(detail)
             }
