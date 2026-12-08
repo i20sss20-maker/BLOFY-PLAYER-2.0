@@ -35,7 +35,9 @@ import tv.blofy.player.ui.common.StreamAppearance
  * ads suppression, hidden playback, or native JavaScript bridge. */
 internal class OfficialTrailerPreview(
     private val activity:AppCompatActivity, private val host:LinearLayout,
-    private val contentKey:String
+    private val contentKey:String,
+    private val inlineHero:Boolean=false,
+    private val onAvailability:(Boolean)->Unit={}
 ):DefaultLifecycleObserver {
     private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
@@ -67,11 +69,11 @@ internal class OfficialTrailerPreview(
         host.orientation=LinearLayout.VERTICAL
         host.visibility=View.GONE
         val width=activity.resources.configuration.screenWidthDp
-        val height=if(width>=600) 270 else 210
+        val height=if(inlineHero) ((width*.45f-36)*9/16).toInt().coerceIn(200,240) else if(width>=600) 240 else 210
         host.addView(TextView(activity).apply {
             text=if(ar) "معاينة الإعلان الرسمي" else "Official trailer preview"
-            textSize=19f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
-        },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12);bottomMargin=dp(8) })
+            textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
+        },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
         box.setBackgroundColor(Color.BLACK)
         box.addView(still,FrameLayout.LayoutParams(-1,-1))
         host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
@@ -83,9 +85,9 @@ internal class OfficialTrailerPreview(
     private fun enabled()=prefs.getBoolean("automatic_official_preview",false)
     private fun updateLabel() {
         opt.text=if(enabled()) {
-            if(ar) "إيقاف المعاينة التلقائية" else "Disable autoplay preview"
+            if(ar) "إيقاف المعاينة" else "Disable preview"
         } else {
-            if(ar) "تفعيل المعاينة التلقائية" else "Enable autoplay preview"
+            if(ar) "تشغيل المعاينة" else "Enable preview"
         }
     }
     private fun toggle() {
@@ -107,6 +109,7 @@ internal class OfficialTrailerPreview(
         if(id!=key)releasePlayer()
         key=id;art=artwork
         host.visibility=if(id!=null && StreamAppearance.cinema && !lowRam) View.VISIBLE else View.GONE
+        onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
     }
