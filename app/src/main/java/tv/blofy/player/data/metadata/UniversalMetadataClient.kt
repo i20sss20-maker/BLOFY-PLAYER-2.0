@@ -24,6 +24,22 @@ internal object UniversalMetadataClient {
         .followRedirects(false).followSslRedirects(false).build()
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
+    private fun trailerKey(o: JSONObject?): String? =
+        text(o,"officialTrailerKey",32)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+    private fun awards(o: JSONObject?, source: String): List<ProviderMetadata.Award> {
+        val rows=o?.optJSONArray("awards") ?: return emptyList()
+        return (0 until minOf(rows.length(),40)).mapNotNull { index ->
+            val row=rows.optJSONObject(index) ?: return@mapNotNull null
+            val name=text(row,"name",160) ?: return@mapNotNull null
+            if (!row.has("won") || row.opt("won") !is Boolean) return@mapNotNull null
+            ProviderMetadata.Award(name,text(row,"category",160),
+                row.optInt("year").takeIf { it in 1888..2100 },row.optBoolean("won"),source)
+        }.distinct()
+    }
+    private fun recommendedIds(o:JSONObject?): List<Int> {
+        val rows=o?.optJSONArray("recommendedTmdbIds") ?: return emptyList()
+        return (0 until minOf(rows.length(),40)).mapNotNull { rows.optInt(it).takeIf { id -> id>0 } }.distinct()
+    }
     private fun rating(o: JSONObject?) = o?.optDouble("rating")?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
     private fun text(o: JSONObject?, key: String, max: Int = 500) =
         o?.optString(key)?.trim()?.take(max)?.takeIf { it.isNotBlank() && it != "null" }
@@ -411,17 +427,22 @@ internal object UniversalMetadataClient {
                     val job = text(person, "job", 80) ?: return@mapNotNull null
                     ProviderMetadata.Credit(personName, job, image(person,"profileUrl"),person.optInt("id").takeIf { it > 0 })
                 }
+                val tmdbTrailer=trailerKey(tmdb)
+                val imdbTrailer=trailerKey(imdb)
+                val officialTrailer=tmdbTrailer ?: imdbTrailer
                 ProviderMetadata.Metadata(kind=stream.kind,title=title,overview=text(tmdb,"overview",5500),
                     rating=null, releaseDate=text(tmdb,"releaseDate",20),runtimeMinutes=tmdb?.optInt("runtimeMinutes")?.takeIf { it in 1..2000 },
                     genres=strings(tmdb,"genres"),countries=strings(tmdb,"countries").map { code ->
                         if(code.length == 2 && code.all(Char::isLetter)) java.util.Locale("",code.uppercase(java.util.Locale.ROOT)).getDisplayCountry(java.util.Locale.getDefault()) else code
                     },originalLanguage=text(tmdb,"originalLanguage",12),status=text(tmdb,"status",80),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
-                    logoUrl=image(tmdb,"logoUrl"),trailerUrl=tmdb?.optString("officialTrailerKey")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { "https://www.youtube.com/watch?v=$it" },cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    logoUrl=image(tmdb,"logoUrl"),trailerUrl=officialTrailer?.let { "https://www.youtube.com/watch?v=$it" },cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
                     imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null,
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
-                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 }).also {
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 },
+                    trailerSource=if(tmdbTrailer!=null) "TMDB" else if(imdbTrailer!=null) "IMDb" else null,
+                    awards=awards(imdb,"IMDb"),recommendedTmdbIds=recommendedIds(tmdb)).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
                         rememberPosterRatings(stream.key,posterSummary(it),ttl)
