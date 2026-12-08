@@ -483,7 +483,7 @@ class PosterStreamAdapter(
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
         var verifiedArtwork:List<String> = emptyList()
-        var lastRatings: UniversalMetadataClient.PosterRatings? = null
+        internal var lastRatings: UniversalMetadataClient.PosterRatings? = null
         var ratingJob: Job? = null
         var artworkJob: Job? = null
         var artworkFailed: Boolean = false
