@@ -23,6 +23,7 @@ import tv.blofy.player.data.preparation.CatalogLoadPersistence
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import android.os.SystemClock
 
 /** Exit foreground sync only after a fully validated nonempty section. */
 internal class FirstCatalogSectionReady : CancellationException("First catalog section committed")
@@ -84,13 +85,14 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
         if(CatalogPlaybackGate.isPlaying)return@withContext Result.retry()
         try {
             CatalogLoadPersistence.withProviderLock(id) {
+                val started=SystemClock.elapsedRealtime()
                 val dao=BlofyDatabase.get(app).dao()
                 val provider=dao.provider(id) ?: return@withProviderLock Result.success()
                 if(!CatalogSyncState.isReady(app,id) || dao.activeProviderId()!=id)
                     return@withProviderLock Result.success()
                 for(kind in FirstImportCheckpoint.sections.filter { it in InitialCatalogContinuation.remaining(app,id) }) {
                     if(!InitialCatalogContinuation.matches(app,id)||dao.activeProviderId()!=id)return@withProviderLock Result.success()
-                    if(CatalogPlaybackGate.isPlaying)return@withProviderLock Result.retry()
+                    if(CatalogPlaybackGate.isPlaying || SystemClock.elapsedRealtime()-started>6*60_000L)return@withProviderLock Result.retry()
                     // A crash after the atomic publication but before recording the checkpoint
                     // must not cause a completed section to be overwritten.
                     if(dao.catalogCountAll(id,kind)>0) {
@@ -114,13 +116,13 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                             else -> manager.syncSeries(staged,recoverByCategory=segmented,onProgress=::progress)
                         }
                         val attempt=InitialCatalogContinuation.attempt(app,id,kind)
-                        val finished=withTimeoutOrNull(6*60_000L) {
+                        val finished=withTimeoutOrNull((8*60_000L-(SystemClock.elapsedRealtime()-started)).coerceIn(1L,6*60_000L)) {
                             try { fetch(attempt%2==1) }
                             catch(c:CancellationException){throw c}
                             catch(e:Exception) {
                                 if(attempt%2==0 && CatalogSectionRetry.isRecoverableForSegmentation(e)) fetch(true) else throw e
                             }
-                        } ?: return@withProviderLock Result.retry()
+                        } ?: continue
                         if(CatalogPlaybackGate.isPlaying)return@withProviderLock Result.retry()
                         if(!InitialCatalogContinuation.matches(app,id))return@withProviderLock Result.success()
                         dao.publishInitialCatalogSection(stageId,provider,kind) {
@@ -128,13 +130,16 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                         }
                         InitialCatalogContinuation.done(app,id,kind)
                         CatalogSyncState.markCatalogCommitted(app,id)
+                    } catch(c:CancellationException) { throw c }
+                    catch(e:Exception) {
+                        android.util.Log.w("BlofyCatalogContinuation","section_pending:"+kind+":"+e.javaClass.simpleName)
                     } finally {
                         withContext(NonCancellable) { dao.discardStagedCatalog(stageId) }
                     }
                     // WorkManager's ordinary time budget is bounded. Continue the next
                     // section on the next run, not in an unbounded foreground loop.
-                    if(InitialCatalogContinuation.pending(app,id))return@withProviderLock Result.retry()
                 }
+                if(InitialCatalogContinuation.pending(app,id))return@withProviderLock Result.retry()
                 InitialCatalogContinuation.clear(app,id)
                 Result.success()
             }
