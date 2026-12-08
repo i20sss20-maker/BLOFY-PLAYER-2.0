@@ -84,20 +84,20 @@ internal class InlineEpisodeShelf(
     fun start(initial:List<EpisodeEntity>,progress:Map<String,WatchStateEntity>) {
         states=progress; setEpisodes(initial)
         activity.lifecycleScope.launch {
+            var firstSnapshot=true
             dao.episodes(series.providerId,series.remoteId).collect { updated ->
-                if(updated!=episodes) {
+                if(updated!=episodes || firstSnapshot) {
                     states=dao.watchStatesForSeries(series.providerId,series.remoteId).associateBy { it.contentKey }
                     setEpisodes(updated)
+                }
+                if(firstSnapshot) {
+                    firstSnapshot=false
+                    // A slow local reader is not proof the catalog is empty.
+                    if(updated.isEmpty()) refresh()
                 }
             }
         }
         activity.lifecycle.addObserver(this)
-        if(initial.isEmpty()) {
-            activity.lifecycleScope.launch {
-                delay(1500L)
-                if(episodes.isEmpty()) refresh()
-            }
-        }
     }
     fun focusFirst() {
         host.requestRectangleOnScreen(android.graphics.Rect(0,0,host.width,dp(180)),true)
