@@ -48,6 +48,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
     private var collectionJob: Job? = null
     private var renderedCollectionId: Int? = null
     private var lastSimilarKeys: List<String> = emptyList()
+    private var lastSimilarGenres: List<String>? = null
 
     override fun onContentReady(savedInstanceState: Bundle?) {
         val providerId = intent.getStringExtra(EXTRA_PROVIDER_ID).orEmpty()
@@ -291,16 +292,6 @@ class MovieDetailsActivity : ContentAccessActivity() {
             val previewHost=LinearLayout(this@MovieDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
             val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable)
-            val castContainer = LinearLayout(this@MovieDetailsActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, 0, 0, dp(22))
-            }
-            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-            val productionContainer = LinearLayout(this@MovieDetailsActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                visibility = View.GONE
-            }
-            layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
             val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -311,6 +302,16 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 tag = "blofy_similar_movies"
             }
             layout.addLowerSection(similarContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            val castContainer = LinearLayout(this@MovieDetailsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(22))
+            }
+            layout.addLowerSection(castContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            val productionContainer = LinearLayout(this@MovieDetailsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
             showSimilarMovies(dao, provider.id, stream, metadata?.genres.orEmpty(), similarContainer)
             ProviderDetailsBinding(this@MovieDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
@@ -361,13 +362,14 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     val aliases=listOfNotNull(part.originalTitle,part.title).distinct()
                     val candidates=aliases.flatMap { dao.searchCatalog(film.providerId,"movie",it,80) }.distinctBy { it.key }
                     val match=candidates.firstOrNull { candidate ->
+                        if (candidate.locked) return@firstOrNull false
                         val identity=tv.blofy.player.data.metadata.UniversalMetadataIdentity.forContent("movie",candidate.name,candidate.year,candidate.releaseDate,null)
                         identity?.year==part.year && aliases.any { it.equals(identity?.title,true) }
                     } ?: return@mapNotNull null
                     part to match
                 }
             }
-            if(isFinishing || isDestroyed || rows.size<2) return@launch
+            if(isFinishing || isDestroyed || rows.none { it.second.key != film.key }) return@launch
             renderedCollectionId=id
             host.removeAllViews()
             host.addView(TextView(this@MovieDetailsActivity).apply {
@@ -404,6 +406,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
         detailGenres: List<String>,
         container: LinearLayout
     ) {
+        if (lastSimilarGenres == detailGenres && (similarMoviesJob?.isActive == true || lastSimilarKeys.isNotEmpty())) return
+        lastSimilarGenres = detailGenres.toList()
         similarMoviesJob?.cancel()
         similarMoviesJob = lifecycleScope.launch {
             val result = try {
@@ -423,7 +427,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     val fallbackPage = if (explicitGenreMatches.size < 10)
                         dao.catalogPageAfterAll(providerId, "movie", 0L, 96)
                     else emptyList()
-                    val related = (explicitGenreMatches + fallbackPage).distinctBy { it.key }
+                    val categoryPage = if (explicitGenreMatches.size < 10 && !film.categoryId.isNullOrBlank())
+                        dao.catalogPageAfterInCategory(providerId,"movie",film.categoryId.orEmpty(),0L,96)
+                    else emptyList()
+                    val related = (explicitGenreMatches + categoryPage + fallbackPage).distinctBy { it.key }
                     val detailCache = ProviderMetadataCache.readGenresForPage(
                         applicationContext, related.map { it.key })
                     SimilarMoviePolicy.rank(
@@ -435,7 +442,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
             } catch (_: Exception) {
                 emptyList()
             }
-            if (isFinishing || isDestroyed || result.map { it.key } == lastSimilarKeys) return@launch
+            if (isFinishing || isDestroyed || result.isEmpty() || result.map { it.key } == lastSimilarKeys) return@launch
             lastSimilarKeys = result.map { it.key }
             container.removeAllViews()
             if (result.isEmpty()) return@launch
