@@ -516,7 +516,12 @@ class HomeActivity : AppCompatActivity() {
                 val ultra = (if (BuildConfig.CODE_ONLY_LOGIN) smartCandidates else all)
                     .asSequence().filter { qualityBadges(it).any { badge -> badge in setOf("4K", "HDR") } }
                     .take(20).toList()
-                val heroes = if (BuildConfig.CODE_ONLY_LOGIN) latest.take(1)
+                val heroes = if (BuildConfig.CODE_ONLY_LOGIN) {
+                    val candidates = (rated + sourceMovies + sourceSeries).distinctBy { it.key }
+                        .filter { !it.locked && it.kind in setOf("movie", "series") }
+                    val withBackdrop = candidates.filter { !it.backdrop.isNullOrBlank() }
+                    (withBackdrop + candidates).distinctBy { it.key }.take(5).ifEmpty { latest.take(1) }
+                }
                     else latest.filter { !it.backdrop.isNullOrBlank() }.take(6).ifEmpty { latest.take(6) }
                 // One bounded local query for already fetched detail covers.
                 // Home must not leave every shelf blue just because the source
@@ -951,9 +956,17 @@ class HomeActivity : AppCompatActivity() {
         val poster = ImageView(this@HomeActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF17101F.toInt()) }
         posterFrame.addView(poster,FrameLayout.LayoutParams(-1,-1))
         val savedArtwork = displayedHomeData?.artwork?.get(item.key).orEmpty()
-        ArtworkLoader.loadPriority(poster, if (landscape)
+        val posterUrls = if (landscape)
             listOf(item.backdrop) + savedArtwork.asReversed() + listOf(item.icon)
-        else listOf(item.icon) + savedArtwork + listOf(item.backdrop))
+        else listOf(item.icon) + savedArtwork + listOf(item.backdrop)
+        var artworkRequested = false
+        val requestArtwork = {
+            if (!artworkRequested) {
+                artworkRequested = true
+                ArtworkLoader.loadPriority(poster, posterUrls)
+            }
+        }
+        if (!BuildConfig.CODE_ONLY_LOGIN) requestArtwork()
 
         val badges = qualityBadges(item).filterNot { it == "NEW" }
         if (badges.isNotEmpty()) {
@@ -1019,6 +1032,7 @@ class HomeActivity : AppCompatActivity() {
         var cacheJob: Job?=null
         var cacheCheckedAt:Long?=null
         val readCached: ()->Unit = read@{
+            requestArtwork()
             val now=SystemClock.elapsedRealtime()
             if(cacheJob?.isActive!=true && (cacheCheckedAt==null || now-cacheCheckedAt!!>=60000L)) {
                 cacheCheckedAt=now
@@ -1033,6 +1047,10 @@ class HomeActivity : AppCompatActivity() {
             override fun onViewAttachedToWindow(v: View) { homePosterReaders[v]=readCached }
             override fun onViewDetachedFromWindow(v: View) {
                 homePosterReaders.remove(v)
+                if (BuildConfig.CODE_ONLY_LOGIN) {
+                    ArtworkLoader.cancel(poster, keepDisplayed = true)
+                    artworkRequested = poster.tag != null
+                }
                 ratingJob?.cancel();ratingJob=null
                 cacheJob?.cancel();cacheJob=null
             }
@@ -1050,6 +1068,7 @@ class HomeActivity : AppCompatActivity() {
         setOnFocusChangeListener { view, focused ->
             view.background = posterSurface(focused)
             if (focused) {
+                requestArtwork()
                 ratingJob?.cancel()
                 ratingJob=lifecycleScope.launch {
                     kotlinx.coroutines.delay(400L)
