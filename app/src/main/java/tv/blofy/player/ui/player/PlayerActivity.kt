@@ -316,7 +316,13 @@ open class PlayerActivity : ContentAccessActivity() {
                 launchVlcCompatibilityFallback(failedUrl)
             } else {
                 val cause = session.player.playerError?.let(StreamConnectionDiagnostics::classify)
-                val detail = if (BuildConfig.CODE_ONLY_LOGIN &&
+                val decoder8k = session.player.playerError?.let {
+                    tv.blofy.player.core.diagnostics.PlaybackFailureDetails.is8kDecoderFailure(it,session.player.videoFormat)
+                } == true
+                val detail = if (decoder8k && !pendingNetworkRecovery) {
+                    if (streamUiLanguage().startsWith("ar")) "تعذر فك ترميز فيديو 8K على هذا الجهاز. جرّب نسخة 4K أو FHD إن توفرت."
+                    else "This device could not decode the 8K video. Try a 4K or FHD edition if available."
+                } else if (BuildConfig.CODE_ONLY_LOGIN &&
                     cause != null && cause != StreamConnectionDiagnostics.Cause.OTHER)
                     StreamConnectionDiagnostics.guidance(this@PlayerActivity, cause)
                 else if(BuildConfig.CODE_ONLY_LOGIN && !pendingNetworkRecovery)
@@ -2055,14 +2061,7 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun videoLabel(format: Format): String {
-        val resolution = when {
-            format.height >= 2160 -> "4K"
-            format.height >= 1440 -> "1440p"
-            format.height >= 1080 -> "1080p"
-            format.height >= 720 -> "720p"
-            format.height > 0 -> "${format.height}p"
-            else -> "VIDEO"
-        }
+        val resolution = tv.blofy.player.core.diagnostics.PlaybackFailureDetails.resolutionLabel(format.width,format.height)
         val fps = if (format.frameRate > 0) {
             "${format.frameRate.toInt()}fps"
         } else {
