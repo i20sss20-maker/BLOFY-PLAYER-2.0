@@ -272,7 +272,9 @@ object ArtworkLoader {
         }
     }
 
-    fun cancel(view: ImageView, keepDisplayed: Boolean = false) {
+    fun cancel(view: ImageView) = cancel(view, keepDisplayed = false)
+
+    fun cancel(view: ImageView, keepDisplayed: Boolean) {
         if (keepDisplayed && view.tag != null && displayed[view] == view.tag && !viewRequests.containsKey(view)) return
         view.animate().cancel()
         viewRequests.remove(view)?.let { request ->
