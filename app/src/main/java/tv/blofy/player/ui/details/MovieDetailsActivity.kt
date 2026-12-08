@@ -66,7 +66,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
         val backdrop = layout.backdrop
         val poster = layout.poster
         val initialLoading = TextView(this).apply {
-            text = getString(R.string.details_metadata_loading)
+            text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "فتح التفاصيل…" else "Opening details…"
             textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -76,22 +76,43 @@ class MovieDetailsActivity : ContentAccessActivity() {
         layout.info.addView(initialLoading, LinearLayout.LayoutParams(-1,-2))
 
 
-        lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            // The authorized local catalog is sufficient to render details immediately.
-            // Do not block the screen on portal migration or network availability.
-            val provider = withContext(Dispatchers.IO) { dao.provider(providerId) } ?: run {
+        val startupJob = lifecycleScope.launch {
+            // Keep the authorized catalog read off the UI thread, with a bounded wait.
+            val local = try {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        Triple(dao, dao.provider(providerId), dao.stream(contentKey))
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (failure: Exception) {
+                  android.util.Log.w("BlofyDetailsStartup", "local_read_failed:" + failure.javaClass.simpleName)
+                  null
+              }
+            if (local == null) {
+                android.util.Log.w("BlofyDetailsStartup", "local_read_unavailable")
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "تعذر فتح التفاصيل • اضغط لإعادة المحاولة" else "Unable to open details · Retry"
+                initialLoading.isFocusable = true
+                initialLoading.setOnClickListener { if (!isFinishing && !isDestroyed && contentReady) onContentReady(savedInstanceState) }
+                initialLoading.requestFocus()
+                return@launch
+            }
+            val (dao, storedProvider, storedStream) = local
+            val provider = storedProvider ?: run {
                 initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     "الاشتراك غير موجود في القائمة الحالية" else "Subscription is not available in the current catalog"
                 return@launch
             }
-            val stream = dao.stream(contentKey)?.takeIf { it.providerId == providerId } ?: run {
+            val stream = storedStream?.takeIf { it.providerId == providerId } ?: run {
                 initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     "هذا العمل غير متاح في القائمة الحالية" else "This title is no longer available in the current catalog"
                 return@launch
             }
-            val watch = dao.watchState(contentKey)
             initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
+            val watchRead = kotlinx.coroutines.withTimeoutOrNull(1_200L) { Pair(true, dao.watchState(contentKey)) }
+            val watch = watchRead?.second
             layout.loadHeroArtwork(null,listOf(stream.backdrop,stream.icon),listOf(stream.icon,stream.backdrop))
             // First paint uses the local catalog and already verified in-memory details.
             // Disk and provider enrichment run after the controls are available.
@@ -247,7 +268,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 gravity = contentGravity
             }
             val play = actionButton(getString(if (resumeMs > 30_000L) R.string.details_resume else R.string.details_watch_now), true, icon="play") {
-                openPlayer(provider, stream, resumeMs)
+                openPlayer(provider, stream, if(watchRead == null) null else resumeMs)
             }
             actions.addView(play, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(CinemaStyle.ActionHeight)).apply { marginEnd = dp(8) })
             if (resumeMs > 30_000L) {
@@ -355,6 +376,20 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 }.start(metadata)
 
             if (layout.isTv) play.requestFocus()
+        }
+        // Independent UI watchdog: SQLite IO can outlive coroutine cancellation.
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(4_000L)
+            if (startupJob.isActive && initialLoading.parent != null && !isFinishing && !isDestroyed) {
+                android.util.Log.w("BlofyDetailsStartup", "local_read_slow")
+                initialLoading.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    "فتح التفاصيل يستغرق وقتًا • اضغط للمحاولة مجددًا" else "Details are taking longer · Retry"
+                initialLoading.isFocusable = true
+                initialLoading.setOnClickListener {
+                    startupJob.cancel()
+                    if (!isFinishing && !isDestroyed && contentReady) onContentReady(savedInstanceState)
+                }
+            }
         }
     }
 
@@ -542,13 +577,14 @@ class MovieDetailsActivity : ContentAccessActivity() {
         }
     }
 
-    private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, resume: Long) {
+    private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, resume: Long?) {
         if (mediaConnectionJob?.isActive == true) return
         detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
             val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
             val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: return@launch
-            launchConnectedPlayer(connected,current,ContentUrlResolver.movie(connected,current),resume)
+            val position = resume ?: BlofyDatabase.get(applicationContext).dao().watchState(stream.key)?.positionMs ?: 0L
+            launchConnectedPlayer(connected,current,ContentUrlResolver.movie(connected,current),position)
         }
     }
 
