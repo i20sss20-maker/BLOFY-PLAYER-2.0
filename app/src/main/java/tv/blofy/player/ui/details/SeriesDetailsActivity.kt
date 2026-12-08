@@ -42,6 +42,7 @@ import tv.blofy.player.ui.series.EpisodesActivity
 
 class SeriesDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
+    private var detailsPreview: OfficialTrailerPreview? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var relatedSeriesJob: Job? = null
@@ -311,7 +312,11 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@SeriesDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable)
+            val trailerPreview=OfficialTrailerPreview(this@SeriesDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable,
+                fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@SeriesDetailsActivity)) {
+                    { AuthorizedContentPreview.resolve(this@SeriesDetailsActivity,provider.id,stream.key,
+                            dao.episodes(provider.id,stream.remoteId).first().firstOrNull { it.season>0 }?.key) }
+                } else null).also { detailsPreview=it }
             if (BuildConfig.CODE_ONLY_LOGIN) {
                 val episodeHost = LinearLayout(this@SeriesDetailsActivity)
                 layout.addLowerSection(episodeHost,LinearLayout.LayoutParams(-1,-2))
@@ -503,6 +508,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
     }
 
     private fun launchConnectedEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
+        detailsPreview?.stopForPlayback()
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, ContentUrlResolver.episode(provider, episode))
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, episode.key)
