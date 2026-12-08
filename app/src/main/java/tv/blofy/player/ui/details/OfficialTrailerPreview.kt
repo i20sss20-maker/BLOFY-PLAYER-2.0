@@ -77,7 +77,7 @@ internal class OfficialTrailerPreview(
             if(stopped || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             val visible=eligible()
             if(!visible) {
-                if(web!=null) releasePlayer()
+                if(web!=null) { manualRequested=false;releasePlayer() }
                 if(nativePreview?.active==true) nativePreview.stop()
             }
             if(visible && (enabled() || manualRequested) && web==null && nativePreview?.active!=true) {
@@ -158,7 +158,7 @@ internal class OfficialTrailerPreview(
     }
     fun playOfficialManually(url:String):Boolean {
         val video=keyFromUrl(url) ?: return false
-        if(!StreamAppearance.cinema) return false
+        if(!StreamAppearance.cinema || (officialFailed && video==key)) return false
         releasePlayer();nativePreview?.stop()
         key=video;playedVideo=null;officialFailed=false;manualRequested=true
         host.visibility=View.VISIBLE;box.visibility=View.VISIBLE;onAvailability(true)
@@ -176,7 +176,7 @@ internal class OfficialTrailerPreview(
             @Suppress("DEPRECATION")
             val focus = audioManager?.requestAudioFocus(audioListener, android.media.AudioManager.STREAM_MUSIC,
                 android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            if(focus != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { officialFailed=true; return }
+            if(focus != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { officialFailed=true;manualRequested=false;releasePlayer();return }
             audioHeld=true
             val origin="https://"+activity.packageName.lowercase(java.util.Locale.ROOT)
             val player=WebView(activity)
@@ -204,10 +204,10 @@ internal class OfficialTrailerPreview(
                     return true
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError) {
-                    if(request.isForMainFrame) handler.post { if(web===view) { officialFailed=true; releasePlayer() } }
+                    if(request.isForMainFrame) handler.post { if(web===view) { officialFailed=true; manualRequested=false;releasePlayer() } }
                 }
                 override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean {
-                    if(web===view) { officialFailed=true; releasePlayer() }
+                    if(web===view) { officialFailed=true; manualRequested=false;releasePlayer() }
                     return true
                 }
             }
@@ -219,9 +219,9 @@ internal class OfficialTrailerPreview(
                         heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
                     } else if(title?.startsWith("blofy-preview-unavailable")==true || title=="blofy-preview-finished") handler.post {
                         if(web===view) {
-                            officialFailed=title.startsWith("blofy-preview-unavailable")
+                            officialFailed=title.orEmpty().startsWith("blofy-preview-unavailable")
                             if(officialFailed) {
-                                android.util.Log.w("BlofyCinemaPreview",title)
+                                android.util.Log.w("BlofyCinemaPreview",title.orEmpty())
                                 heading.text=if(ar) "تعذر تشغيل الإعلان • يمكن فتحه في YouTube" else "Trailer unavailable · Open in YouTube"
                             }
                             manualRequested=false
@@ -242,7 +242,7 @@ internal class OfficialTrailerPreview(
                     manualRequested=false;releasePlayer()
                 }
             }, if(lowRam) 24_000L else 40_000L)
-        } catch(_:Exception) { officialFailed=true; releasePlayer() }
+        } catch(_:Exception) { officialFailed=true; manualRequested=false;releasePlayer() }
     }
     private fun releasePlayer() {
         val player=web;web=null
