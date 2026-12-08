@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SeriesEpisodeParserTest {
+    @Test fun artworkUsesExactEpisodeIdsAndExplicitImageFieldsOnly() {
+        val response=mapOf("episodes" to mapOf("1" to listOf(
+            mapOf("id" to 7401.0,"episode_num" to 1,"info" to mapOf("movie_image" to "https://example.invalid/first.jpg")),
+            mapOf("id" to 7402,"episode_num" to 2,"still_url" to "https://example.invalid/second.jpg"),
+            mapOf("id" to 7403,"episode_num" to 3,"direct_source" to "https://example.invalid/video.mp4")
+        )))
+        val art=SeriesEpisodeParser.artwork(response)
+        assertEquals(listOf("https://example.invalid/first.jpg"),art["7401"])
+        assertEquals(listOf("https://example.invalid/second.jpg"),art["7402"])
+        assertFalse(art.containsKey("7403"))
+    }
+
     @Test
     fun parsesDocumentedSeasonMapAndNormalizesGsonNumbers() {
         val response = mapOf<String, Any?>(
