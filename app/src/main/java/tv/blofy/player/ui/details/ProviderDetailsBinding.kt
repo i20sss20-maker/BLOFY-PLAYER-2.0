@@ -35,6 +35,8 @@ internal class ProviderDetailsBinding(
 ) {
     private var job: Job? = null
     private var cachedMetadata: ProviderMetadata.Metadata? = null
+    private var rendered=false
+    private var lastRendered:ProviderMetadata.Metadata?=null
     private val feedback = Button(activity).apply {
         tag = "blofy_details_metadata_status"
         CinemaStyle.styleButton(this)
@@ -44,7 +46,8 @@ internal class ProviderDetailsBinding(
 
     fun start(cached: ProviderMetadata.Metadata?) {
         cachedMetadata = cached
-        render(cached)
+        val extra=if(BuildConfig.CODE_ONLY_LOGIN) UniversalMetadataClient.cachedDetails(stream,cached) else null
+        render(extra?.let { UniversalMetadataClient.overlay(cached,it) } ?: cached)
         refresh()
     }
 
@@ -113,6 +116,8 @@ internal class ProviderDetailsBinding(
     }
 
     private fun render(metadata: ProviderMetadata.Metadata?) {
+        if(rendered && lastRendered==metadata)return
+        rendered=true;lastRendered=metadata
         overview.tag = "blofy_details_overview"
         overview.text = metadata?.overview?.takeIf(String::isNotBlank) ?: stream.plot?.takeIf(String::isNotBlank)
             ?: activity.getString(if (stream.kind == "series") R.string.details_series_no_description else R.string.details_movie_no_description)
