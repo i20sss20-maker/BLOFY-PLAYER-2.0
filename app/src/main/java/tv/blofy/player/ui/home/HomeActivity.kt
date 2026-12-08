@@ -1018,11 +1018,12 @@ class HomeActivity : AppCompatActivity() {
         var ratingJob: kotlinx.coroutines.Job?=null
         var cacheJob: Job?=null
         var cacheCheckedAt:Long?=null
-        val readCached={
+        val readCached: ()->Unit = read@{
             val now=SystemClock.elapsedRealtime()
             if(cacheJob?.isActive!=true && (cacheCheckedAt==null || now-cacheCheckedAt!!>=60000L)) {
                 cacheCheckedAt=now
-                cacheJob=lifecycleScope.launch {
+                val parent=visiblePosterJob ?: return@read
+                cacheJob=lifecycleScope.launch(parent) {
                     val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterCacheOnly(item)
                     if(isAttachedToWindow && homeResumed && scores!=null)bindHomeRatings(scores)
                 }
