@@ -33,6 +33,7 @@ import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.core.diagnostics.StreamConnectionDiagnostics
 import tv.blofy.player.core.identity.StreamCodeClient
 import tv.blofy.player.core.identity.StreamCodeSession
+import tv.blofy.player.core.identity.SavedStreamPlaylists
 import tv.blofy.player.core.identity.UnifiedStreamCodeClient
 import tv.blofy.player.core.identity.NativeExternalCatalogSession
 import tv.blofy.player.data.CatalogSyncState
@@ -287,6 +288,11 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             }
         }
         panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        if(SavedStreamPlaylists.hasSaved(this)) panel.addView(Button(this).apply {
+            text=if(ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar") "قوائم الاشتراكات المحفوظة" else "Saved playlists"
+            tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
+            setOnClickListener { if(!busy) SavedPlaylistPicker.show(this@CodeOnlyLoginActivity,allowAdd=false) }
+        },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
         languageButton.nextFocusDownId = m3uButton.id
@@ -362,6 +368,12 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         val code = if (NativeExternalCatalogSession.qaEnabled(this))
             UnifiedStreamCodeClient.normalize(raw).orEmpty()
         else StreamCodeClient.normalizeCode(raw)
+        if (SavedStreamPlaylists.hasParkedPaid(this) && !code.startsWith("BC-") && code.isNotEmpty()) {
+            statusText.text=if(ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar")
+                "اشتراك BLOFY محفوظ بالفعل. اختره من القوائم المحفوظة أو أضف Xtream أو M3U."
+                else "A BLOFY subscription is already saved. Select it or add Xtream or M3U."
+            return
+        }
         if (code.isEmpty()) {
             statusText.text = getString(R.string.stream_ui_code_length)
             codeInput.requestFocus()
@@ -396,8 +408,9 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         }
                     }
                 } else StreamCodeClient.redeem(code, binding)
+                check(!SavedStreamPlaylists.hasParkedPaid(applicationContext)) { "Saved paid playlist must be restored, not overwritten" }
                 if (NativeExternalCatalogSession.hasStaged(applicationContext))
-                    NativeExternalCatalogSession.signOut(applicationContext)
+                    NativeExternalCatalogSession.park(applicationContext)
                 withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao()
                     dao.upsertProvider(ProviderEntity(
