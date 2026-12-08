@@ -46,13 +46,13 @@ internal object UniversalMetadataClient {
     data class PosterRatings(val imdb: Double?,val tmdb: Double?,val artwork: List<String> = emptyList())
     private data class RatingEntry(val value: PosterRatings?,val expires: Long)
     private val posterCache = object : LinkedHashMap<String,RatingEntry>(128,0.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 384
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 8192
     }
     // Public matched title metadata may be shared by the same movie/series in
     // multiple provider editions, but never across a different kind or year.
     private data class MatchedEntry(val metadata: ProviderMetadata.Metadata,val expires: Long)
     private val matchedCache = object : LinkedHashMap<UniversalMetadataIdentity.Lookup,MatchedEntry>(64,0.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UniversalMetadataIdentity.Lookup,MatchedEntry>?) = size > 128
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UniversalMetadataIdentity.Lookup,MatchedEntry>?) = size > 256
     }
     private fun matchKey(kind: String,identity: UniversalMetadataIdentity.Lookup) =
         identity.copy(title=kind+":"+identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "))
@@ -66,6 +66,12 @@ internal object UniversalMetadataClient {
     private var batchScheduled=false
     private val posterNetworkPace=kotlinx.coroutines.sync.Mutex()
     private var nextPosterNetworkAt=0L
+    private var nextBatchAt=0L
+    private suspend fun awaitBatchSlot() {
+        val delay=nextBatchAt-android.os.SystemClock.elapsedRealtime()
+        if(delay>0) kotlinx.coroutines.delay(delay)
+        nextBatchAt=android.os.SystemClock.elapsedRealtime()+350L
+    }
     private suspend fun awaitPosterNetworkSlot() {
         posterNetworkPace.lock()
         try {
@@ -78,7 +84,7 @@ internal object UniversalMetadataClient {
         val reply=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
         batchMutex.lock()
         try {
-            if(pendingPosters.size>=96) return null
+            if(pendingPosters.size>=128) return null
             pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,reply))
             if(!batchScheduled) {
                 batchScheduled=true
@@ -112,7 +118,7 @@ internal object UniversalMetadataClient {
                 } finally { batchMutex.unlock() }
                 try {
                     if(batch.any { !it.reply.isCancelled }) {
-                        awaitPosterNetworkSlot()
+                        awaitBatchSlot()
                         if(batch.any { !it.reply.isCancelled }) requestPosterBatch(batch)
                     }
                 } finally {
@@ -171,7 +177,7 @@ internal object UniversalMetadataClient {
                     )
                     if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
                     rememberPosterRatings(batch[i].key,result,ttl)
-                    batch[i].reply.complete(result)
+                    batch[i].reply.complete(cachedPosterRatings(batch[i].key) ?: result)
                 }
             }
         } catch(cancelled: CancellationException) { throw cancelled }
@@ -183,8 +189,21 @@ internal object UniversalMetadataClient {
         posterCache[key]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.value
     }
     private fun rememberPosterRatings(key: String, value: PosterRatings?, ttl: Long) {
+        if(ttl<=0)return
         synchronized(posterCache) {
-            posterCache[key] = RatingEntry(value,android.os.SystemClock.elapsedRealtime()+ttl)
+            val now=android.os.SystemClock.elapsedRealtime()
+            val old=posterCache[key]?.takeIf { it.expires>now }
+            if(old?.value!=null && value==null)return@synchronized
+            val previous=old?.value
+            if(previous!=null && value!=null) {
+                val retainImdb=value.imdb==null && previous.imdb!=null
+                val retainTmdb=value.tmdb==null && previous.tmdb!=null
+                val retainArt=value.artwork.isEmpty() && previous.artwork.isNotEmpty()
+                val combined=PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,
+                    value.artwork.ifEmpty { previous.artwork })
+                val expiry=if(retainImdb||retainTmdb||retainArt) minOf(old.expires,now+ttl) else now+ttl
+                posterCache[key]=RatingEntry(combined,expiry)
+            } else posterCache[key]=RatingEntry(value,now+ttl)
         }
     }
     /** Only attached poster rows request metadata. A single paced lane shares the server
@@ -225,7 +244,7 @@ internal object UniversalMetadataClient {
                 else -> 300_000L
             }
             rememberPosterRatings(stream.key,result,ttl)
-            return result
+            return cachedPosterRatings(stream.key) ?: result
         } finally { posterMutex.unlock() }
     }
     private val configMutex = kotlinx.coroutines.sync.Mutex()
