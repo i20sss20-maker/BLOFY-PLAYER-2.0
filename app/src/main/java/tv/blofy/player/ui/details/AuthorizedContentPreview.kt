@@ -60,6 +60,7 @@ internal class AuthorizedContentPreview(
                 val playerView=PlayerView(activity).apply {
                     useController=false; isFocusable=false; isFocusableInTouchMode=false
                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    resizeMode=androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 }
                 val playback=BlofyPlaybackSession(activity,profile,target.kind,
@@ -112,6 +113,7 @@ internal class AuthorizedContentPreview(
             val dao=BlofyDatabase.get(activity.applicationContext).dao()
             if(dao.activeProviderId()!=providerId)return null
             val stream=dao.stream(key)?.takeIf { it.providerId==providerId && !it.locked } ?: return null
+            if(stream.kind=="series" && episodeKey==null)return null
             val provider=DetailsConnection.resolve(activity,providerId) ?: return null
             if(dao.activeProviderId()!=provider.id)return null
             val current=dao.stream(key)?.takeIf { it.providerId==provider.id && !it.locked && it.kind==stream.kind } ?: return null
