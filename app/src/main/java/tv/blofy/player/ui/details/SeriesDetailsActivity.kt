@@ -172,7 +172,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                             tv.blofy.player.ui.catalog.MovieGenres.label(part.trim(), initialArabic)
                         })
                     }
-                    metadata?.countries?.takeIf { it.isNotEmpty() }?.let { add(getString(R.string.details_country, it.take(2).joinToString(" / "))) }
+                    metadata?.countries?.takeIf { it.isNotEmpty() && (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || metadata.tmdbMatched) }?.let { add(getString(R.string.details_country, it.take(2).joinToString(" / "))) }
                     metadata?.originalLanguage?.takeIf(String::isNotBlank)?.let { add(it.uppercase()) }
                 }
             val statsView = DetailsMetadataChips.build(this@SeriesDetailsActivity, metadataStats(metadata))
@@ -316,8 +316,14 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
                     val logoUrl = updated?.logoUrl
                     logo.visibility = if (logoUrl.isNullOrBlank()) View.GONE else View.VISIBLE
-                    if (!logoUrl.isNullOrBlank()) ArtworkLoader.load(logo, logoUrl)
                     titleView.textSize = if (logoUrl.isNullOrBlank()) 32f else 18f
+                    titleView.alpha = 1f
+                    if (!logoUrl.isNullOrBlank()) {
+                        ArtworkLoader.load(logo,listOf(logoUrl)) {
+                            logo.visibility = View.GONE
+                            titleView.textSize = 32f
+                        }
+                    } else ArtworkLoader.cancel(logo)
                 }.start(metadata)
 
             if (layout.isTv) primary?.requestFocus()
