@@ -18,14 +18,26 @@ internal object ProviderDetailsRepository {
     private val locks = Array(16) { Mutex() }
     private const val FRESH_FOR_MS = 12 * 60 * 60 * 1000L
 
+    suspend fun freshLocal(context:Context,stream:StreamEntity):Result? {
+        val cached=ProviderMetadataCache.read(context,stream.key) ?: return null
+        val age=System.currentTimeMillis()-ProviderMetadataCache.lastDetailFetch(context,stream.key)
+        if(age !in 0 until FRESH_FOR_MS)return null
+        if(stream.kind=="series") {
+            if(cached.releaseDate.isNullOrBlank() && UniversalMetadataIdentity.forContent(
+                    stream.kind,stream.name,stream.year,stream.releaseDate,null)==null && age>=60_000L)return null
+            val dao=tv.blofy.player.data.local.BlofyDatabase.get(context.applicationContext).dao()
+            if(dao.episodeSnapshot(stream.providerId,stream.remoteId).isEmpty())return null
+        }
+        return Result(cached)
+    }
+
     suspend fun refresh(context: Context, provider: ProviderEntity, stream: StreamEntity, force: Boolean = false): Result {
         if (!provider.providerType.equals("xtream", true) || stream.remoteId.isBlank())
             return Result(ProviderMetadataCache.read(context, stream.key))
         return locks[(stream.key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
             val cached = ProviderMetadataCache.read(context, stream.key)
             val age = System.currentTimeMillis() - ProviderMetadataCache.lastDetailFetch(context, stream.key)
-            if (!force && age in 0 until FRESH_FOR_MS && !(stream.kind == "series" && cached?.releaseDate.isNullOrBlank() &&
-                UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null) == null && age >= 60_000L)) return@withLock Result(cached)
+            if (!force && age in 0 until FRESH_FOR_MS) freshLocal(context,stream)?.let { return@withLock it }
             try {
                 val fetched = if (stream.kind == "series") XtreamMetadataFallback.fetchSeries(provider, stream)
                     else XtreamMetadataFallback.fetchMovie(provider, stream)
