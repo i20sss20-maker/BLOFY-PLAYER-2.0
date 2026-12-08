@@ -56,6 +56,9 @@ internal object CinemaExtraMetadata {
                     setPadding(dp(10),dp(8),dp(10),dp(8))
                     background = surface()
                 }
+                val label=TextView(context).apply {
+                    text=studio.name;textSize=12f;gravity=Gravity.CENTER;maxLines=2;setTextColor(Color.WHITE)
+                }
                 if (!studio.logoUrl.isNullOrBlank()) {
                     val image = ImageView(context).apply {
                         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -68,15 +71,10 @@ internal object CinemaExtraMetadata {
                         setPadding(dp(8),dp(6),dp(8),dp(6))
                     }
                     tile.addView(image,LinearLayout.LayoutParams(-1,dp(34)))
-                    ArtworkLoader.loadLogo(image,studio.logoUrl,onReady={image.visibility=View.VISIBLE},onExhausted={image.visibility=View.GONE})
+                    ArtworkLoader.loadLogo(image,studio.logoUrl,onReady={image.visibility=View.VISIBLE;label.visibility=View.GONE},
+                        onExhausted={image.visibility=View.GONE;label.visibility=View.VISIBLE})
                 }
-                tile.addView(TextView(context).apply {
-                    text = studio.name
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    maxLines = 2
-                    setTextColor(Color.WHITE)
-                },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(6) })
+                tile.addView(label,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(6) })
                 row.addView(tile,LinearLayout.LayoutParams(dp(122),dp(76)).apply { marginEnd=dp(9) })
             }
             host.addView(HorizontalScrollView(context).apply {
