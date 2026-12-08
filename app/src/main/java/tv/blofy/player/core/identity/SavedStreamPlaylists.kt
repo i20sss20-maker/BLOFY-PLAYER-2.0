@@ -16,7 +16,7 @@ internal object SavedStreamPlaylists {
     enum class Kind { PAID, EXTERNAL, M3U }
     data class Entry(val id:String,val kind:Kind,val name:String,val active:Boolean)
     private val gate=Mutex()
-    fun hasParkedPaid(context:Context)=StreamCodeSession.parkedToken(context)!=null
+    fun hasParkedPaid(context:Context)=StreamCodeSession.hasParkedToken(context)
     fun hasSaved(context:Context)=hasParkedPaid(context) ||
         ExternalStreamConnectStore.parkedIds(context).isNotEmpty() || LocalM3uSession.savedIds(context).isNotEmpty()
     suspend fun list(context:Context):List<Entry> = withContext(Dispatchers.IO) {

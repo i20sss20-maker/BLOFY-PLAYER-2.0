@@ -81,6 +81,10 @@ object StreamCodeSession {
         .getString(ENCRYPTED_TOKEN,null)?.let(::decodeToken)
     // A parked paid session retains the existing Keystore ciphertext, never its code.
     private const val PARKED_TOKEN="parked_bearer_v1"
+    // Presence only: UI rendering and overwrite protection must not block on
+    // Android Keystore or interpret a temporary decrypt failure as no saved account.
+    internal fun hasParkedToken(context:Context):Boolean =
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).contains(PARKED_TOKEN)
     internal fun parkedToken(context:Context):String? =
         context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getString(PARKED_TOKEN,null)?.let(::decodeToken)
     internal fun park(context:Context) {

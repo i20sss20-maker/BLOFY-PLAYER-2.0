@@ -426,6 +426,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     private fun activate() {
         if (busy) return
         val raw = codeInput.text.toString()
+        if(raw.isBlank() && StreamCodeSession.isClaimed(this)) {
+            restoreSession()
+            return
+        }
         if (raw.isBlank() && !StreamCodeSession.isClaimed(this) &&
             NativeExternalCatalogSession.hasStaged(this)) {
             restoreNativeExternal()
@@ -454,7 +458,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             try {
                 // Generate the installation binding BEFORE redeeming, allowing
                 // the exact same code to retry if its first response was lost.
-                val binding = StreamCodeSession.installationKey(applicationContext)
+                val binding = withContext(Dispatchers.IO) { StreamCodeSession.installationKey(applicationContext) }
                 val result = if (NativeExternalCatalogSession.qaEnabled(applicationContext)) {
                     when (val unified = UnifiedStreamCodeClient.redeem(code, binding,
                         syntheticLab = packageName == "tv.blofy.player.v2.stream.qa")) {
@@ -582,20 +586,19 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         statusText.text = getString(R.string.stream_ui_restoring)
         lifecycleScope.launch {
             try {
-                val saved = withContext(Dispatchers.IO) {
-                    BlofyDatabase.get(applicationContext).dao()
-                        .provider(StreamCodeSession.providerId)
+                val (saved,token)=withContext(Dispatchers.IO) {
+                    BlofyDatabase.get(applicationContext).dao().provider(StreamCodeSession.providerId) to
+                        StreamCodeSession.token(applicationContext)
                 }
-                val token=StreamCodeSession.token(applicationContext)
                 if (saved == null || token == null) {
-                    StreamCodeSession.clearClaim(applicationContext)
+                    // A temporarily unavailable database/Keystore must not erase
+                    // an existing encrypted subscription. Only authoritative denial may clear it.
                     statusText.text = getString(R.string.stream_ui_restore_failed)
                 } else when (StreamCodeClient.verifySession(token)) {
                     true -> {
                         val dao=BlofyDatabase.get(applicationContext).dao()
                         withContext(Dispatchers.IO) {
-                            dao.disableAllProviders()
-                            dao.activateProvider(StreamCodeSession.providerId)
+                            dao.activateExistingProvider(StreamCodeSession.providerId)
                         }
                         val ready=withContext(Dispatchers.IO) {
                             CatalogSyncState.isReady(applicationContext,StreamCodeSession.providerId) &&
@@ -611,7 +614,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         return@launch
                     }
                     false -> {
-                        StreamCodeSession.clearClaim(applicationContext)
+                        withContext(Dispatchers.IO) { StreamCodeSession.clearClaim(applicationContext) }
                         statusText.text = getString(R.string.stream_ui_subscription_inactive)
                     }
                     null -> {
@@ -628,7 +631,13 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 statusText.text = getString(R.string.stream_ui_verify_failed)
             } finally {
                 setBusy(false)
-                if (!isFinishing) focusFirst()
+                if (!isFinishing) {
+                    if(StreamCodeSession.isClaimed(applicationContext)) {
+                        val ar=ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar"
+                        submitButton.text=if(ar) "إعادة التحقق من الاشتراك" else "Retry subscription check"
+                        submitButton.requestFocus()
+                    } else focusFirst()
+                }
             }
         }
     }
