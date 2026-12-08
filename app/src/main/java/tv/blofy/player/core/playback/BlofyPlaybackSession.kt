@@ -58,6 +58,9 @@ class BlofyPlaybackSession(
     private var liveEndRecoveryPending = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
+    private var vodBufferGeneration = 0
+    private var vodBufferRecoveries = 0
+    private var lastGoodVodPosition = 0L
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
     private val appContext = context.applicationContext
@@ -79,7 +82,13 @@ class BlofyPlaybackSession(
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (closing) return
-                    if (playbackState == Player.STATE_BUFFERING) metric?.let { metric = PlaybackDiagnostics.buffering(it) }
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        metric?.let { metric = PlaybackDiagnostics.buffering(it) }
+                        if (!contentKind.isLiveContent() && firstFrameRecorded && playerError==null) {
+                            lastGoodVodPosition=currentPosition.coerceAtLeast(0L)
+                            scheduleVodBufferRecovery(this@apply)
+                        }
+                    } else vodBufferGeneration++
                     if (playbackState == Player.STATE_READY) {
                         metric?.let { metric = PlaybackDiagnostics.ready(it) }
                         resetLiveStallTimer(keepPosition = true)
@@ -223,6 +232,9 @@ class BlofyPlaybackSession(
         if (closing) return
         retryHandler.removeCallbacksAndMessages(null)
         seekRecoveryGeneration++
+        vodBufferGeneration++
+        vodBufferRecoveries=0
+        lastGoodVodPosition=resumeMs.coerceAtLeast(0L)
         liveRecoveryGeneration++
         liveQuickEnds = 0
         liveEndRecoveryPending = false
@@ -265,6 +277,7 @@ class BlofyPlaybackSession(
         // A stalled seek may report zero or the old position until buffering recovers.
         val position = (resumePositionMs ?: player.currentPosition).coerceAtLeast(0L)
         seekRecoveryGeneration++
+        vodBufferGeneration++
         resetLiveStallTimer(keepPosition = false)
         currentAttemptRenderedFrame = false
         liveActivePlayback.reset()
@@ -297,6 +310,19 @@ class BlofyPlaybackSession(
                 }
             }
         },plan.delayMs)
+    }
+
+    private fun scheduleVodBufferRecovery(p:ExoPlayer) {
+        if(closing || !p.playWhenReady || vodBufferRecoveries>=2) return
+        val generation=++vodBufferGeneration
+        val item=p.currentMediaItem ?: return
+        retryHandler.postDelayed({
+            if(closing || generation!=vodBufferGeneration || contentKind.isLiveContent() ||
+                p.currentMediaItem!=item || !p.playWhenReady || p.playerError!=null ||
+                p.playbackState!=Player.STATE_BUFFERING || vodBufferRecoveries>=2) return@postDelayed
+            vodBufferRecoveries++
+            retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
+        },18_000L)
     }
 
     private fun scheduleSeekRecovery(targetMs: Long) {
@@ -457,6 +483,7 @@ class BlofyPlaybackSession(
             }
         }
         seekRecoveryGeneration++
+        vodBufferGeneration++
         retryHandler.removeCallbacksAndMessages(null)
         try {
             // release() removes Media3's surface callbacks. Clearing PlayerView afterwards
