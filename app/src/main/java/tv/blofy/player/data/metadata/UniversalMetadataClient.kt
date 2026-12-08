@@ -189,6 +189,13 @@ internal object UniversalMetadataClient {
     }
     /** Only attached poster rows request metadata. A single paced lane shares the server
      * budget with details; no full catalog scans, no disk persistence of licensed scores. */
+    /** Visible Home shelves read the shared cache only. A miss must not fan out to providers. */
+    suspend fun posterCacheOnly(stream:StreamEntity):PosterRatings? {
+        if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
+        cachedPosterRatings(stream.key)?.let { return it }
+        return lookupIdentity(stream,null)?.let { batchPoster(stream,it) }
+    }
+
     suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
         if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
         cachedPosterRatings(stream.key)?.let { return it }
