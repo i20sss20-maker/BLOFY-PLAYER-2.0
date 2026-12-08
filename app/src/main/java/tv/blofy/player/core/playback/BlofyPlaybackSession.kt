@@ -66,6 +66,7 @@ class BlofyPlaybackSession(
     private var vodStartupRecoveries=0
     private var vodStartupSince=0L
     private var vodStartupTerminal=false
+    private var vodTerminalReported=false
     private val fallbackState = PlaybackFallbackState()
     private val retryHandler = Handler(context.mainLooper)
     private val appContext = context.applicationContext
@@ -101,7 +102,7 @@ class BlofyPlaybackSession(
                     if (playbackState == Player.STATE_BUFFERING) {
                         metric?.let { metric = PlaybackDiagnostics.buffering(it) }
                         if (!previewOnly && !contentKind.isLiveContent() && firstFrameRecorded && playerError==null) {
-                            lastGoodVodPosition=currentPosition.coerceAtLeast(0L)
+                            lastGoodVodPosition=PlaybackPositionRecovery.choose(currentPosition,lastGoodVodPosition)
                             scheduleVodBufferRecovery(this@apply)
                         }
                     } else vodBufferGeneration++
@@ -130,7 +131,8 @@ class BlofyPlaybackSession(
                 ) {
                     if (closing) return
                     if (reason == Player.DISCONTINUITY_REASON_SEEK && !contentKind.isLiveContent()) {
-                        scheduleSeekRecovery(newPosition.positionMs.coerceAtLeast(0L))
+                        lastGoodVodPosition=newPosition.positionMs.coerceAtLeast(0L)
+                        scheduleSeekRecovery(lastGoodVodPosition)
                     }
                 }
 
@@ -163,7 +165,7 @@ class BlofyPlaybackSession(
 
                 override fun onPlayerError(error: PlaybackException) {
                     // Never attribute a surface-release error to the source.
-                    if (closing) return
+                    if (closing || liveTerminalReported || vodTerminalReported) return
                     metric?.let {
                         val details = PlaybackFailureDetails.describe(error,
                             phase = if (closing) "release" else "playback",
@@ -229,6 +231,10 @@ class BlofyPlaybackSession(
                             // unreachable direct/hidden host. Try that route before changing .ts/.m3u8
                             // on the same failed origin; otherwise a dead hidden hostname costs another
                             // full timeout before the reachable provider is even attempted.
+                            if (BuildConfig.CODE_ONLY_LOGIN && PlaybackRecoveryPolicy.httpStatus(error) in setOf(401,403)) {
+                                if(contentKind.isLiveContent()) reportLiveTerminal(failedUrl) else reportVodTerminal(failedUrl)
+                                return@post
+                            }
                             val configuredFallback = fallbackState.nextConfiguredUrl()
                             if (configuredFallback != null) {
                                 fallbackState.markConfiguredUrlAttempted(configuredFallback)
@@ -245,7 +251,7 @@ class BlofyPlaybackSession(
                                 playInternalFallback(alternateUrl)
                             } else {
                                 if (contentKind.isLiveContent()) reportLiveTerminal(failedUrl)
-                                else onTerminalError?.invoke(failedUrl)
+                                else reportVodTerminal(failedUrl)
                             }
                         }
                     }
@@ -261,6 +267,7 @@ class BlofyPlaybackSession(
         vodBufferRecoveries=0
         vodStartupRecoveries=0
         vodStartupTerminal=false
+        vodTerminalReported=false
         vodStartupSince=0L
         lastGoodVodPosition=resumeMs.coerceAtLeast(0L)
         liveRecoveryGeneration++
@@ -297,6 +304,18 @@ class BlofyPlaybackSession(
         else armVodStartupWatchdog()
     }
 
+    fun retryManually(resumePositionMs: Long? = null) {
+        if(closing) return
+        vodTerminalReported=false
+        vodStartupTerminal=false
+        vodStartupRecoveries=0
+        vodBufferRecoveries=0
+        repeatedPlayerErrors=0
+        playerErrorWindowStartMs=0L
+        automaticRetries=0
+        retrySameUrl(resumePositionMs)
+    }
+
     fun retrySameUrl(resumePositionMs: Long? = null) {
         if (closing) return
         val item = player.currentMediaItem ?: return
@@ -313,7 +332,8 @@ class BlofyPlaybackSession(
             automaticRetries = 0
         }
         // A stalled seek may report zero or the old position until buffering recovers.
-        val position = (resumePositionMs ?: player.currentPosition).coerceAtLeast(0L)
+        val position = if(contentKind.isLiveContent()) 0L else resumePositionMs?.coerceAtLeast(0L)
+            ?: PlaybackPositionRecovery.choose(player.currentPosition,lastGoodVodPosition)
         seekRecoveryGeneration++
         vodBufferGeneration++
         resetLiveStallTimer(keepPosition = false)
@@ -386,13 +406,13 @@ class BlofyPlaybackSession(
                     PlaybackDiagnosticsUploader.enqueue(appContext,updated)
                 }
                 p.pause()
-                item.localConfiguration?.uri?.toString()?.let { onTerminalError?.invoke(it) }
+                item.localConfiguration?.uri?.toString()?.let(::reportVodTerminal)
             }
         }
     }
 
     private fun armVodStartupWatchdog() {
-        if(closing || contentKind !in setOf("movie","episode","vod","series"))return
+        if(closing || vodTerminalReported || contentKind !in setOf("movie","episode","vod","series"))return
         retryHandler.removeCallbacks(vodStartupWatchdog)
         vodStartupSince=0L
         vodStartupTerminal=false
@@ -428,7 +448,7 @@ class BlofyPlaybackSession(
                 PlaybackDiagnosticsUploader.enqueue(appContext,updated)
             }
             p.pause()
-            if(url.isNotBlank())onTerminalError?.invoke(url)
+            reportVodTerminal(url)
             return
         }
         vodStartupRecoveries++
@@ -443,13 +463,17 @@ class BlofyPlaybackSession(
     }
 
     private fun scheduleVodBufferRecovery(p:ExoPlayer) {
-        if(closing || !p.playWhenReady || vodBufferRecoveries>=2) return
+        if(closing || vodTerminalReported || !p.playWhenReady) return
         val generation=++vodBufferGeneration
         val item=p.currentMediaItem ?: return
         retryHandler.postDelayed({
             if(closing || generation!=vodBufferGeneration || contentKind.isLiveContent() ||
                 p.currentMediaItem!=item || !p.playWhenReady || p.playerError!=null ||
-                p.playbackState!=Player.STATE_BUFFERING || vodBufferRecoveries>=2) return@postDelayed
+                p.playbackState!=Player.STATE_BUFFERING || vodTerminalReported) return@postDelayed
+            if(vodBufferRecoveries>=2) {
+                reportVodTerminal(item.localConfiguration?.uri?.toString().orEmpty())
+                return@postDelayed
+            }
             vodBufferRecoveries++
             val alternate=fallbackState.nextConfiguredUrl()
             if(alternate!=null) {
@@ -469,6 +493,16 @@ class BlofyPlaybackSession(
                 retrySameUrl(targetMs)
             }
         }, SEEK_STALL_RECOVERY_MS)
+    }
+
+    private fun reportVodTerminal(url:String) {
+        if(closing || vodTerminalReported || url.isBlank()) return
+        vodTerminalReported=true
+        vodStartupTerminal=true
+        vodBufferGeneration++
+        seekRecoveryGeneration++
+        retryHandler.removeCallbacks(vodStartupWatchdog)
+        onTerminalError?.invoke(url)
     }
 
     private fun reportLiveTerminal(url: String) {
@@ -587,12 +621,9 @@ class BlofyPlaybackSession(
         metric = PlaybackDiagnostics.recovered(
             PlaybackDiagnostics.begin(profile.providerKey, contentKind, url)
         )
-        val resume = if (contentKind.isLiveContent()) 0L else maxOf(lastGoodVodPosition,player.currentPosition.coerceAtLeast(0L))
-        prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent())
-        if(!contentKind.isLiveContent()) {
-            if (resume > player.currentPosition) player.seekTo(resume)
-            armVodStartupWatchdog()
-        }
+        val resume = if (contentKind.isLiveContent()) 0L else PlaybackPositionRecovery.choose(player.currentPosition,lastGoodVodPosition)
+        prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent(), resume)
+        if(!contentKind.isLiveContent()) armVodStartupWatchdog()
     }
 
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
@@ -693,8 +724,8 @@ internal fun createPlaybackPlayerWithTransport(
 }
 
 @OptIn(markerClass = [UnstableApi::class])
-internal fun prepareFallbackItem(player: Player, item: MediaItem, live: Boolean) {
-    val resumeMs = if (live) 0L else player.currentPosition.coerceAtLeast(0L)
+internal fun prepareFallbackItem(player: Player, item: MediaItem, live: Boolean, checkpointMs:Long?=null) {
+    val resumeMs = if (live) 0L else (checkpointMs ?: player.currentPosition).coerceAtLeast(0L)
     player.stop()
     player.setMediaItem(item)
     player.prepare()

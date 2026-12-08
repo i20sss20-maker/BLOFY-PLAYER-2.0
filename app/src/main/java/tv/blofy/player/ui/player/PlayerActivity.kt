@@ -2233,8 +2233,7 @@ open class PlayerActivity : ContentAccessActivity() {
         }
         saveResume()
         val playWhenReady = session.player.playWhenReady
-        session.retrySameUrl()
-        if (kind != KIND_LIVE && checkpoint.positionMs > 0L) session.player.seekTo(checkpoint.positionMs)
+        session.retryManually(if(kind != KIND_LIVE && checkpoint.positionMs > 0L) checkpoint.positionMs else null)
         session.player.playWhenReady = playWhenReady
         showConnectionNotice(getString(R.string.player_reconnecting))
     }

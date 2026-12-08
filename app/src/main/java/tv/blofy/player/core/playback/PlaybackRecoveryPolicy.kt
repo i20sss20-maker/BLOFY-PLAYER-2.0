@@ -110,3 +110,9 @@ internal class LiveActivePlaybackClock {
     }
     fun elapsed(now:Long):Long=accumulated+(started?.let { (now-it).coerceAtLeast(0L) }?:0L)
 }
+
+/** A transient zero after decoder failure must not erase the last known VOD position.
+ * A real backward seek updates the checkpoint before recovery. */
+internal object PlaybackPositionRecovery {
+    fun choose(sampleMs:Long,checkpointMs:Long):Long = if(sampleMs>0L) sampleMs else checkpointMs.coerceAtLeast(0L)
+}

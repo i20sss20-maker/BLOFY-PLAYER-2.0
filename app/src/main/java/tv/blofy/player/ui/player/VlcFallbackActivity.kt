@@ -52,6 +52,7 @@ class VlcFallbackActivity : AppCompatActivity() {
     private var resumeApplied = false
     private var started = false
     private var ended = false
+    private var foreground = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -79,10 +80,13 @@ class VlcFallbackActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!started && playbackUrl.isNotBlank()) startVlc(hardware = true)
+        foreground=true
+        if (!started && !ended && playbackUrl.isNotBlank()) startVlc(hardware = !softwareAttempted)
     }
 
     override fun onStop() {
+        foreground=false
+        mainHandler.removeCallbacksAndMessages(null)
         if (!ended) saveResume()
         releasePlayer()
         super.onStop()
@@ -275,7 +279,7 @@ class VlcFallbackActivity : AppCompatActivity() {
     }
 
     private fun startVlc(hardware: Boolean) {
-        if (isFinishing || playbackUrl.isBlank()) return
+        if (isFinishing || !foreground || ended || playbackUrl.isBlank()) return
         releasePlayer()
         resumeApplied = false
 
@@ -286,7 +290,7 @@ class VlcFallbackActivity : AppCompatActivity() {
 
         runCatching { next.attachViews(videoLayout, null, true, false) }
             .onFailure {
-                started = false
+                releasePlayer()
                 showTerminalFailure()
                 return
             }
@@ -294,6 +298,7 @@ class VlcFallbackActivity : AppCompatActivity() {
         next.setEventListener { event ->
             when (event.type) {
                 VlcMediaPlayer.Event.Playing -> runOnUiThread {
+                    if(player!==next || !foreground || isFinishing)return@runOnUiThread
                     if (!resumeApplied && resumeMs > 0L) {
                         runCatching { next.setTime(resumeMs) }
                         resumeApplied = true
@@ -302,23 +307,26 @@ class VlcFallbackActivity : AppCompatActivity() {
                     updateProgress()
                 }
                 VlcMediaPlayer.Event.TimeChanged,
-                VlcMediaPlayer.Event.LengthChanged -> runOnUiThread { updateProgress() }
+                VlcMediaPlayer.Event.LengthChanged -> runOnUiThread { if(player===next && foreground)updateProgress() }
                 VlcMediaPlayer.Event.Paused -> runOnUiThread {
+                    if(player!==next || !foreground || isFinishing)return@runOnUiThread
                     notice.text = getString(R.string.player_4k_compatibility_paused)
                     notice.visibility = View.VISIBLE
                 }
                 VlcMediaPlayer.Event.EndReached -> runOnUiThread {
+                    if(player!==next || !foreground || isFinishing)return@runOnUiThread
                     ended = true
                     saveResume(completed = true)
                     finish()
                 }
                 VlcMediaPlayer.Event.EncounteredError -> runOnUiThread {
+                    if(player!==next || !foreground || isFinishing)return@runOnUiThread
                     if (!softwareAttempted && !isFinishing) {
                         resumeMs = maxOf(resumeMs, runCatching { next.time }.getOrDefault(0L).coerceAtLeast(0L))
                         softwareAttempted = true
                         notice.text = getString(R.string.player_4k_compatibility_software)
                         notice.visibility = View.VISIBLE
-                        mainHandler.post { if (!isFinishing) startVlc(hardware = false) }
+                        mainHandler.post { if (!isFinishing && foreground && player===next) startVlc(hardware = false) }
                     } else {
                         showTerminalFailure()
                     }
@@ -400,6 +408,7 @@ class VlcFallbackActivity : AppCompatActivity() {
         }
         player = null
         started = false
+        runCatching { active.setEventListener(null) }
         runCatching { active.stop() }
         runCatching { active.detachViews() }
         runCatching { active.release() }

@@ -48,6 +48,14 @@ class PlaybackFallbackResumeTest {
         assertEquals(1, fake.seekCount)
     }
 
+    @Test fun fallbackUsesKnownCheckpointWhenDecoderResetsPosition() {
+        val fake=ResettingPlayer(0L)
+        prepareFallbackItem(fake.player,MediaItem.fromUri("https://example.test/movie.mp4"),false,PlaybackPositionRecovery.choose(0L,734000L))
+        assertEquals(734000L,fake.position)
+        assertEquals(1,fake.seekCount)
+        assertEquals(12000L,PlaybackPositionRecovery.choose(12000L,734000L))
+    }
+
     @Test fun liveFallbackKeepsDefaultLivePositionWithoutSeekingOldTimeline() {
         val fake = ResettingPlayer(734_000L)
         prepareFallbackItem(fake.player, MediaItem.fromUri("https://example.test/live.m3u8"), live = true)
