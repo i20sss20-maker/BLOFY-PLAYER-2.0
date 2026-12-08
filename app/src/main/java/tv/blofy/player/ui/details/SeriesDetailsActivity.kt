@@ -507,6 +507,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
 
     private fun launchEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
         if(mediaConnectionJob?.isActive == true) return
+        detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
             val connected = DetailsConnection.resolve(this@SeriesDetailsActivity,provider.id,true) ?: return@launch
             launchConnectedEpisode(connected,episode,resume)
