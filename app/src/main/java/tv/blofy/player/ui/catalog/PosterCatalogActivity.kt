@@ -359,6 +359,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 categoryRows = listOf(allCategory()) + categories
                 categoryAdapter.submit(categoryRows)
                 posterAdapter.updateCategoryNames(categoryRows)
+                if(loadedItems.isEmpty() && !loadingPage) loadStreams(selectedCategoryId)
                 requestVisibleGenreWarmup()
                 // Some Android TV firmwares defer the category RecyclerView's
                 // first measure until returning from MovieDetailsActivity.
