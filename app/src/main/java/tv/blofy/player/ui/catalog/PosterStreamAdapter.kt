@@ -296,6 +296,7 @@ class PosterStreamAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val item = items[position]
+        if(holder.itemView.tag != item.key) holder.lastRatings=null
         holder.itemView.tag = item.key
         val presentation = ContentPresentation.of(item)
         holder.title.text = presentation.title
@@ -328,6 +329,7 @@ class PosterStreamAdapter(
             if (focused) {
                 val currentPosition = holder.bindingAdapterPosition
                 if (currentPosition != RecyclerView.NO_POSITION) onFocus(item, currentPosition)
+                requestMissingArtwork(holder,item)
             }
         }
     }
@@ -346,9 +348,12 @@ class PosterStreamAdapter(
             view.contentDescription = RatingDisplay.sourceLabel(source)+" "+number+"/10"
             view.setTextColor(Color.WHITE)
         }
+        // Do not discard an unexpired previously bound value on a null network result.
+        val valid=UniversalMetadataClient.cachedPosterRatings(item.key) ?: scores
+        holder.lastRatings=valid
         val raw = RatingDisplay.score(item.rating)
-        val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin == "imdb" }
-        val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin == "tmdb" }
+        val imdb = valid?.imdb ?: raw?.takeIf { item.ratingOrigin == "imdb" }
+        val tmdb = valid?.tmdb ?: raw?.takeIf { item.ratingOrigin == "tmdb" }
         if(imdb != null || tmdb != null) {
             badge(holder.rating,if(imdb!=null) "imdb" else "tmdb",imdb ?: tmdb)
             badge(holder.secondRating,"tmdb",tmdb?.takeIf { imdb!=null })
@@ -383,7 +388,7 @@ class PosterStreamAdapter(
 
     private fun requestMissingArtwork(holder:Holder,item:StreamEntity) {
         if(!holder.artworkFailed || holder.artworkJob?.isActive==true ||
-            !holder.itemView.isAttachedToWindow || item.kind !in setOf("movie","series"))return
+            !holder.itemView.isAttachedToWindow || !holder.itemView.hasFocus() || item.kind !in setOf("movie","series"))return
         holder.artworkJob=CoroutineScope(Dispatchers.Main.immediate).launch {
             kotlinx.coroutines.delay(250L)
             if(holder.itemView.tag!=item.key || !holder.itemView.isAttachedToWindow || !holder.artworkFailed)return@launch
@@ -403,7 +408,7 @@ class PosterStreamAdapter(
             val scores = UniversalMetadataClient.posterRatings(item)
             if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) {
                 val verified=UniversalMetadataClient.cachedPosterRatings(item.key) ?: scores
-                bindRatings(holder,item,verified)
+                if(verified!=null) bindRatings(holder,item,verified)
                 repairPoster(holder,item,verified)
                 requestMissingArtwork(holder,item)
             }
@@ -473,6 +478,7 @@ class PosterStreamAdapter(
         val stroke: Int
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
+        var lastRatings: UniversalMetadataClient.PosterRatings? = null
         var ratingJob: Job? = null
         var artworkJob: Job? = null
         var artworkFailed: Boolean = false
