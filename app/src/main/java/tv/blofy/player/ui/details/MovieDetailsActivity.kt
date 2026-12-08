@@ -295,10 +295,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@MovieDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable,
-                fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@MovieDetailsActivity)) {
-                    { AuthorizedContentPreview.resolve(this@MovieDetailsActivity,provider.id,stream.key) }
-                } else null,backgroundTarget=layout.backgroundPreview,backgroundStill=backdrop).also { detailsPreview=it }
+            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable).also { detailsPreview=it }
             val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
