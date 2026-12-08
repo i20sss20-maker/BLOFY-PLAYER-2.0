@@ -47,6 +47,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
     private var relatedSeriesJob: Job? = null
     private var lastRelatedKeys: List<String> = emptyList()
     private var lastRelatedGenres: List<String>? = null
+    private var lastRecommendedIds: List<Int> = emptyList()
 
     override fun onContentReady(savedInstanceState: Bundle?) {
         val providerId = intent.getStringExtra(EXTRA_PROVIDER_ID).orEmpty()
@@ -345,15 +346,15 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             showRelatedSeries(dao,provider.id,stream,metadata?.genres.orEmpty(),relatedContainer)
             ProviderDetailsBinding(this@SeriesDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
-                    showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer)
+                    showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer,updated?.recommendedTmdbIds.orEmpty())
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     verifiedSeriesMetadata = updated?.takeIf { it.tmdbMatched }
                     inlineEpisodes?.updateIdentity(verifiedSeriesMetadata?.tmdbId)
                     SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
-                    officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
+                    officialTrailerUrl = updated?.takeIf { it.trailerSource in setOf("TMDB","IMDb") }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.contentDescription = if (officialTrailerUrl != null) {
-                        if (initialArabic) "الإعلان الرسمي" else "Official trailer"
+                        if (initialArabic) "الإعلان الرسمي • ${updated?.trailerSource}" else "Official trailer · ${updated?.trailerSource}"
                     } else if (initialArabic) "البحث عن الإعلان في YouTube" else "Search for trailer on YouTube"
                     officialTrailer.visibility = View.VISIBLE
                     trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
@@ -387,14 +388,23 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         providerId: String,
         current: StreamEntity,
         genres: List<String>,
-        container: LinearLayout
+        container: LinearLayout,
+        recommendedIds: List<Int> = emptyList()
     ) {
-        if (lastRelatedGenres == genres && (relatedSeriesJob?.isActive == true || lastRelatedKeys.isNotEmpty())) return
+        if (lastRelatedGenres == genres && lastRecommendedIds == recommendedIds && (relatedSeriesJob?.isActive == true || lastRelatedKeys.isNotEmpty())) return
         lastRelatedGenres = genres.toList()
+        lastRecommendedIds = recommendedIds.toList()
         relatedSeriesJob?.cancel()
         relatedSeriesJob=lifecycleScope.launch {
             val related=try {
                 withContext(Dispatchers.IO) {
+                    val verifiedIds = recommendedIds.filter { it > 0 }.distinct().take(40)
+                    val verifiedRows = if (verifiedIds.isEmpty()) emptyList() else
+                        dao.catalogByTmdbIds(providerId,"series",verifiedIds,80)
+                            .filter { it.key != current.key && it.catalogTmdbId != current.catalogTmdbId }
+                            .sortedBy { verifiedIds.indexOf(it.catalogTmdbId ?: 0) }
+                            .distinctBy { it.catalogTmdbId }.take(10)
+                    if (verifiedRows.size >= 10) return@withContext verifiedRows
                     val categories=dao.categories(providerId,"series").first()
                         .associate { it.remoteId to it.name }
                     val genreKeys = tv.blofy.player.ui.catalog.MovieGenres.identify(
@@ -409,7 +419,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                         .distinctBy { it.key }
                     val cached=ProviderMetadataCache.readGenresForPage(
                         applicationContext,sample.map {it.key})
-                    RelatedSeriesPolicy.rank(current,genres,sample,categories,cached,10)
+                    (verifiedRows + RelatedSeriesPolicy.rank(current,genres,sample,categories,cached,10)).distinctBy { it.key }.take(10)
                 }
             } catch(cancelled: CancellationException) {
                 throw cancelled
