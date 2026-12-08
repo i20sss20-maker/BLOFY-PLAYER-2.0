@@ -307,6 +307,8 @@ class PosterStreamAdapter(
         holder.itemView.contentDescription = if (fresh) "${presentation.title} • NEW" else presentation.title
         bindGenreLine(holder, item, presentation.badges)
         holder.ratingJob?.cancel()
+        holder.artworkJob?.cancel()
+        holder.artworkJob=null
         bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
         if(holder.itemView.isAttachedToWindow) requestRatings(holder,item)
         renderFocus(holder, holder.itemView.hasFocus())
@@ -358,11 +360,12 @@ class PosterStreamAdapter(
     private fun loadPoster(holder: Holder,item: StreamEntity) {
         holder.artworkFailed = false
         val known = UniversalMetadataClient.cachedPosterRatings(item.key)?.artwork.orEmpty()
-        holder.artworkCandidates = (artworkCandidates(item)+known).distinct()
+        holder.artworkCandidates = (known+artworkCandidates(item)).distinct()
         ArtworkLoader.load(holder.image,holder.artworkCandidates) {
             if(holder.itemView.tag == item.key) {
                 holder.artworkFailed = true
                 repairPoster(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
+                requestMissingArtwork(holder,item)
             }
         }
     }
@@ -378,15 +381,31 @@ class PosterStreamAdapter(
         }
     }
 
+    private fun requestMissingArtwork(holder:Holder,item:StreamEntity) {
+        if(!holder.artworkFailed || holder.artworkJob?.isActive==true ||
+            !holder.itemView.isAttachedToWindow || item.kind !in setOf("movie","series"))return
+        holder.artworkJob=CoroutineScope(Dispatchers.Main.immediate).launch {
+            kotlinx.coroutines.delay(250L)
+            if(holder.itemView.tag!=item.key || !holder.itemView.isAttachedToWindow || !holder.artworkFailed)return@launch
+            val found=UniversalMetadataClient.posterArtwork(item)
+            if(holder.itemView.tag==item.key && holder.itemView.isAttachedToWindow) {
+                if(found!=null)bindRatings(holder,item,found)
+                repairPoster(holder,item,found)
+            }
+        }
+    }
+
     private fun requestRatings(holder: Holder,item: StreamEntity) {
         if(holder.ratingJob?.isActive == true || item.kind !in setOf("movie","series")) return
         holder.ratingJob = CoroutineScope(Dispatchers.Main.immediate).launch {
             // Delay until scroll settles; queued requests cancel when the card leaves the screen.
-            kotlinx.coroutines.delay(500L)
+            kotlinx.coroutines.delay(180L)
             val scores = UniversalMetadataClient.posterRatings(item)
             if(holder.itemView.tag == item.key && holder.itemView.isAttachedToWindow) {
-                bindRatings(holder,item,scores)
-                repairPoster(holder,item,scores)
+                val verified=UniversalMetadataClient.cachedPosterRatings(item.key) ?: scores
+                bindRatings(holder,item,verified)
+                repairPoster(holder,item,verified)
+                requestMissingArtwork(holder,item)
             }
         }
     }
@@ -402,6 +421,7 @@ class PosterStreamAdapter(
     override fun onViewRecycled(holder: Holder) {
         holder.ratingJob?.cancel()
         holder.ratingJob = null
+        holder.artworkJob?.cancel();holder.artworkJob=null
         ArtworkLoader.cancel(holder.image)
         holder.artworkCandidates = emptyList()
         holder.artworkFailed = false
@@ -416,6 +436,7 @@ class PosterStreamAdapter(
     override fun onViewDetachedFromWindow(holder: Holder) {
         holder.ratingJob?.cancel()
         holder.ratingJob = null
+        holder.artworkJob?.cancel();holder.artworkJob=null
         ArtworkLoader.cancel(holder.image)
         super.onViewDetachedFromWindow(holder)
     }
@@ -453,6 +474,7 @@ class PosterStreamAdapter(
     ) : RecyclerView.ViewHolder(itemView) {
         var artworkCandidates: List<String?> = emptyList()
         var ratingJob: Job? = null
+        var artworkJob: Job? = null
         var artworkFailed: Boolean = false
     }
 
