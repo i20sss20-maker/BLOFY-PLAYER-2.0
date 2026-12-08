@@ -38,7 +38,9 @@ internal class OfficialTrailerPreview(
     private val contentKey:String,
     private val inlineHero:Boolean=false,
     private val onAvailability:(Boolean)->Unit={},
-    private val fallbackRoute:(suspend ()->AuthorizedContentPreview.Route?)?=null
+    private val fallbackRoute:(suspend ()->AuthorizedContentPreview.Route?)?=null,
+    private val backgroundTarget:FrameLayout?=null,
+    private val backgroundStill:ImageView?=null
 ):DefaultLifecycleObserver {
     private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
@@ -61,7 +63,7 @@ internal class OfficialTrailerPreview(
     private var nativeAttempted=false
     private var manualRequested=false
     private var officialStarted=false
-    private val nativePreview=fallbackRoute?.let { AuthorizedContentPreview(activity,box,still,handler,it) {} }
+    private val nativePreview=fallbackRoute?.let { AuthorizedContentPreview(activity,backgroundTarget ?: box,backgroundStill ?: still,handler,it) {} }
     private val heading=TextView(activity).apply {
         text=if(ar) "المعاينة السينمائية" else "Cinema preview"
         textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
@@ -80,12 +82,12 @@ internal class OfficialTrailerPreview(
             }
             if(visible && (enabled() || manualRequested) && web==null && nativePreview?.active!=true) {
                 val video=key
-                if(video!=null && playedVideo!=video && !officialFailed) {
+                if(video!=null && playedVideo!=video && !officialFailed && (backgroundTarget==null || manualRequested)) {
                     playedVideo=video
                     heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
                     startPlayer(video)
-                } else if(!nativeAttempted && nativePreview!=null && enabled() && (video==null || officialFailed) &&
-                    firstRenderedAt>0 && android.os.SystemClock.elapsedRealtime()-firstRenderedAt>=4500L &&
+                } else if(!manualRequested && !nativeAttempted && nativePreview!=null && enabled() && (backgroundTarget!=null || video==null || officialFailed) &&
+                    firstRenderedAt>0 && android.os.SystemClock.elapsedRealtime()-firstRenderedAt>=1800L &&
                     !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
                     nativeAttempted=true
                     heading.text=if(ar) "معاينة من المحتوى • اشتراكك" else "Content preview · your subscription"
@@ -104,6 +106,7 @@ internal class OfficialTrailerPreview(
         box.setBackgroundColor(Color.BLACK)
         box.addView(still,FrameLayout.LayoutParams(-1,-1))
         host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
+        if(backgroundTarget!=null) box.visibility=View.GONE
         host.addView(opt,LinearLayout.LayoutParams(-2,-2))
         updateLabel()
         activity.lifecycle.addObserver(this)
@@ -134,26 +137,32 @@ internal class OfficialTrailerPreview(
         val id=keyFromUrl(officialUrl) ?: key
         if(firstRenderedAt!=0L && id==key && art==artwork)return
         if(firstRenderedAt==0L)firstRenderedAt=android.os.SystemClock.elapsedRealtime()
-        if(id!=key) { releasePlayer(); nativePreview?.stop(); playedVideo=null; officialFailed=false; nativeAttempted=false }
+        if(id!=key) {
+            releasePlayer();playedVideo=null;officialFailed=false
+            if(backgroundTarget==null) { nativePreview?.stop();nativeAttempted=false }
+        }
         key=id;art=artwork
         host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
-        if(host.visibility==View.VISIBLE) ArtworkLoader.load(still,artwork)
+        if(host.visibility==View.VISIBLE && backgroundTarget==null) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
     }
     private fun eligible():Boolean {
         if((key==null && nativePreview==null) || !StreamAppearance.cinema || !host.isShown ||
-            !activity.hasWindowFocus() || (!enabled() && !manualRequested) || box.width<dp(160) || box.height<dp(90)) return false
+            !activity.hasWindowFocus() || (!enabled() && !manualRequested)) return false
+        val target=if(backgroundTarget!=null && !manualRequested) host else box
+        if(target.width<dp(120) || target.height<dp(30))return false
         val visible=Rect()
-        if(!box.getGlobalVisibleRect(visible))return false
-        return visible.width().toLong()*visible.height()*2L>box.width.toLong()*box.height
+        if(!target.getGlobalVisibleRect(visible))return false
+        return visible.width().toLong()*visible.height()*2L>target.width.toLong()*target.height
     }
     fun playOfficialManually(url:String):Boolean {
         val video=keyFromUrl(url) ?: return false
         if(!StreamAppearance.cinema) return false
         releasePlayer();nativePreview?.stop()
         key=video;playedVideo=null;officialFailed=false;manualRequested=true
-        host.visibility=View.VISIBLE;onAvailability(true)
+        host.visibility=View.VISIBLE;box.visibility=View.VISIBLE;onAvailability(true)
+        ArtworkLoader.load(still,art)
         host.post {
             if(!activity.isFinishing && !activity.isDestroyed)
                 host.requestRectangleOnScreen(Rect(0,0,host.width,host.height),false)
@@ -206,6 +215,7 @@ internal class OfficialTrailerPreview(
                 override fun onReceivedTitle(view:WebView,title:String?) {
                     if(title=="blofy-preview-playing") {
                         officialStarted=true
+                        still.visibility=View.GONE
                         heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
                     } else if(title?.startsWith("blofy-preview-unavailable")==true || title=="blofy-preview-finished") handler.post {
                         if(web===view) {
@@ -220,7 +230,6 @@ internal class OfficialTrailerPreview(
                     }
                 }
             }
-            still.visibility=View.GONE
             box.addView(player,FrameLayout.LayoutParams(-1,-1))
             player.loadDataWithBaseURL(origin+"/",html(id,origin,if(lowRam) 8 else 20),"text/html","UTF-8",null)
             handler.postDelayed({
@@ -247,6 +256,7 @@ internal class OfficialTrailerPreview(
             audioManager?.abandonAudioFocus(audioListener)
         }
         still.visibility=View.VISIBLE
+        if(backgroundTarget!=null && !manualRequested)box.visibility=View.GONE
     }
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;handler.removeCallbacks(poll);handler.post(poll)
