@@ -10,10 +10,13 @@ internal object UniversalMetadataIdentity {
     private val externalPrefix = Regex("""^(?:\[(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|4K|UHD|FHD|HD|SD|720P|1080P|2160P|4320P|8K)\]\s*|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s+[-–—]\s+|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s*[:|]\s+)""")
     private val externalSuffix = Regex("""\s+[\[(](?:4K|UHD|FHD|HD|SD|1080P|2160P|AR|EN|FR|DE|ES|IT|MULTI|DUB)[\])]$""")
     private val qualitySuffix = Regex("""\s+(?:[\[(](?:8K|4320P|2160P|1080P|720P|4K|UHD|FHD|HD|SD|HDR10[+]?|HDR|DOLBY VISION|DV|HEVC|H[.]?265|H[.]?264|AV1|WEB[- ]DL|BLURAY|REMASTERED|EXTENDED|DIRECTOR'S CUT)[\])]|[-|]\s*(?:8K|4320P|2160P|1080P|720P|4K|UHD|FHD|HD|SD|HDR10[+]?|HDR|HEVC|DOLBY VISION|DV|WEB[- ]DL|BLURAY))$""",RegexOption.IGNORE_CASE)
+    // Strip merchandising tags ONLY when explicitly bracketed or separated.
+    // Top Gun, Top Five and all numbered sequels remain literal titles.
+    private val shelfPrefix=Regex("""^(?:\[(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|أفلام\s+الأعلى\s+تقييمًا|الأعلى\s+تقييما|ترند)\]\s*|(?:TOP(?:\s*(?:10|20|50|100|MOVIES|IMDB|TMDB))?|VIP|TRENDING|FEATURED|NEW|POPULAR|BEST|RECOMMENDED|الأعلى\s+تقييما|ترند)\s*[-:|–—]\s+)""",RegexOption.IGNORE_CASE)
     private fun cleanEdition(value: String): String {
         var current=value.trim()
         repeat(8) {
-            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(current,""),""),""),"").trim()
+            val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(current,""),""),""),""),"").trim()
             if(next==current || next.isBlank()) return current
             current=next
         }
