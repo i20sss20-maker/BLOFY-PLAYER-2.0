@@ -1,0 +1,219 @@
+package tv.blofy.player.ui.details
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import tv.blofy.player.ui.catalog.ArtworkLoader
+import tv.blofy.player.ui.common.BlofyTvDesign
+import tv.blofy.player.ui.common.ContentScreenStyle
+import tv.blofy.player.ui.common.StreamAppearance
+
+/** Official embeddable trailer only. No raw video extraction, stream proxies, credentials,
+ * ads suppression, hidden playback, or native JavaScript bridge. */
+internal class OfficialTrailerPreview(
+    private val activity:AppCompatActivity, private val host:LinearLayout,
+    private val contentKey:String
+):DefaultLifecycleObserver {
+    private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
+    private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
+    private val handler=Handler(Looper.getMainLooper())
+    private val lowRam=(activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice==true
+    private val box=FrameLayout(activity)
+    private val still=ImageView(activity).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
+    private var web:WebView?=null
+    private var key:String?=null
+    private var art:String?=null
+    private var stopped=false
+    private val opt=Button(activity).apply {
+        ContentScreenStyle.styleAction(this,false)
+        setOnClickListener { toggle() }
+    }
+    private val poll=object:Runnable {
+        override fun run() {
+            if(stopped || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+            val visible=eligible()
+            if(!visible && web!=null) releasePlayer()
+            if(visible && enabled() && web==null) {
+                val video=key
+                if(video!=null && markFirst(contentKey+":"+video)) startPlayer(video)
+            }
+            handler.postDelayed(this,500L)
+        }
+    }
+    init {
+        host.orientation=LinearLayout.VERTICAL
+        host.visibility=View.GONE
+        val width=activity.resources.configuration.screenWidthDp
+        val height=if(width>=600) 270 else 210
+        host.addView(TextView(activity).apply {
+            text=if(ar) "معاينة الإعلان الرسمي" else "Official trailer preview"
+            textSize=19f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
+        },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12);bottomMargin=dp(8) })
+        box.setBackgroundColor(Color.BLACK)
+        box.addView(still,FrameLayout.LayoutParams(-1,-1))
+        host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
+        host.addView(opt,LinearLayout.LayoutParams(-2,-2))
+        updateLabel()
+        activity.lifecycle.addObserver(this)
+    }
+    private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
+    private fun enabled()=prefs.getBoolean("automatic_official_preview",false)
+    private fun updateLabel() {
+        opt.text=if(enabled()) {
+            if(ar) "إيقاف المعاينة التلقائية" else "Disable autoplay preview"
+        } else {
+            if(ar) "تفعيل المعاينة التلقائية" else "Enable autoplay preview"
+        }
+    }
+    private fun toggle() {
+        if(enabled()) {
+            prefs.edit().putBoolean("automatic_official_preview",false).apply()
+            releasePlayer();updateLabel();return
+        }
+        AlertDialog.Builder(activity)
+            .setTitle(if(ar) "المعاينة التلقائية" else "Automatic preview")
+            .setMessage(if(ar) "تشغيل الإعلان الرسمي الصامت لمدة 8 ثوانٍ عند ظهوره. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
+            else "Play an eight-second muted official preview when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
+            .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
+                prefs.edit().putBoolean("automatic_official_preview",true).apply();updateLabel()
+            }.setNegativeButton(android.R.string.cancel,null).show()
+    }
+    fun render(officialUrl:String?,artwork:String?) {
+        val id=keyFromUrl(officialUrl)
+        if(id==key && art==artwork)return
+        if(id!=key)releasePlayer()
+        key=id;art=artwork
+        host.visibility=if(id!=null && StreamAppearance.cinema && !lowRam) View.VISIBLE else View.GONE
+        if(host.visibility==View.VISIBLE) ArtworkLoader.load(still,artwork)
+        else ArtworkLoader.cancel(still)
+    }
+    private fun eligible():Boolean {
+        if(key==null || !StreamAppearance.cinema || lowRam || !host.isShown ||
+            !activity.hasWindowFocus() || !enabled() || box.width<dp(200) || box.height<dp(200)) return false
+        val visible=Rect()
+        if(!box.getGlobalVisibleRect(visible))return false
+        return visible.width().toLong()*visible.height()*2L>box.width.toLong()*box.height
+    }
+    private fun startPlayer(id:String) {
+        try {
+            val origin="https://"+activity.packageName.lowercase(java.util.Locale.ROOT)
+            val player=WebView(activity)
+            web=player
+            player.settings.apply {
+                javaScriptEnabled=true
+                domStorageEnabled=true
+                allowFileAccess=false
+                allowContentAccess=false
+                mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                mediaPlaybackRequiresUserGesture=false
+                setSupportMultipleWindows(false)
+            }
+            player.setBackgroundColor(Color.BLACK)
+            player.isFocusable=true
+            player.webViewClient=object:WebViewClient() {
+                override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
+                    if(!request.isForMainFrame)return false
+                    val url=request.url
+                    if(url.scheme=="https" && url.host in setOf("www.youtube.com","youtube.com","youtu.be")) {
+                        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW,url)) }
+                    }
+                    return true
+                }
+                override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError) {
+                    if(request.isForMainFrame) handler.post { if(web===view)releasePlayer() }
+                }
+                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean {
+                    if(web===view) releasePlayer()
+                    return true
+                }
+            }
+            player.webChromeClient=object:WebChromeClient() {
+                override fun onReceivedTitle(view:WebView,title:String?) {
+                    if(title=="blofy-preview-unavailable")handler.post { if(web===view)releasePlayer() }
+                }
+            }
+            still.visibility=View.GONE
+            box.addView(player,FrameLayout.LayoutParams(-1,-1))
+            player.loadDataWithBaseURL(origin+"/",html(id,origin),"text/html","UTF-8",null)
+        } catch(_:Exception) { releasePlayer() }
+    }
+    private fun releasePlayer() {
+        val player=web;web=null
+        if(player!=null) {
+            box.removeView(player)
+            runCatching { player.onPause();player.stopLoading();player.destroy() }
+        }
+        still.visibility=View.VISIBLE
+    }
+    override fun onResume(owner:LifecycleOwner) {
+        stopped=false;handler.removeCallbacks(poll);handler.post(poll)
+    }
+    override fun onPause(owner:LifecycleOwner) {
+        stopped=true;handler.removeCallbacks(poll);releasePlayer()
+    }
+    override fun onDestroy(owner:LifecycleOwner) {
+        stopped=true;handler.removeCallbacks(poll);releasePlayer();ArtworkLoader.cancel(still)
+        owner.lifecycle.removeObserver(this)
+    }
+    companion object {
+        private val played=LinkedHashSet<String>()
+        private fun markFirst(value:String):Boolean=synchronized(played) {
+            if(value in played)return@synchronized false
+            if(played.size>=512)played.remove(played.first())
+            played.add(value)
+        }
+        internal fun keyFromUrl(value:String?):String? =
+            Regex("""https://www[.]youtube[.]com/watch[?]v=([A-Za-z0-9_-]{11})""")
+                .matchEntire(value.orEmpty())?.groupValues?.get(1)
+        private fun html(id:String,origin:String)="""
+            <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="referrer" content="strict-origin-when-cross-origin"><title>BLOFY official trailer</title>
+            <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}</style>
+            </head><body><div id="player"></div>
+            <script src="https://www.youtube.com/iframe_api"></script><script>
+            var player,started=false,done=false,begin=0,timer;
+            function fail(){document.title='blofy-preview-unavailable'}
+            function onYouTubeIframeAPIReady(){
+              player=new YT.Player('player',{width:'100%',height:'100%',videoId:'$id',
+                playerVars:{playsinline:1,controls:1,origin:'$origin'},
+                events:{onReady:function(e){e.target.mute();e.target.playVideo()},
+                  onStateChange:function(e){
+                    if(e.data===YT.PlayerState.PLAYING&&!started){
+                      started=true;begin=e.target.getCurrentTime();
+                      timer=setInterval(function(){
+                        if(!done&&player.getCurrentTime()-begin>=8){
+                          done=true;clearInterval(timer);player.pauseVideo();
+                        }
+                      },250)
+                    }
+                  },onError:fail,onAutoplayBlocked:fail}
+              })
+            }
+            setTimeout(function(){if(!started)fail()},16000)
+            </script></body></html>
+        """.trimIndent()
+    }
+}
