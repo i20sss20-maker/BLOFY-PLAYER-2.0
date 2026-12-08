@@ -3,6 +3,7 @@ package tv.blofy.player.data.metadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -57,6 +58,111 @@ internal object UniversalMetadataClient {
         identity.copy(title=kind+":"+identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "))
     private fun posterSummary(m: ProviderMetadata.Metadata) = PosterRatings(m.imdbRating,m.tmdbRating,
         listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct())
+    private val batchMutex = kotlinx.coroutines.sync.Mutex()
+    private data class PendingPoster(val key: String,val kind: String,val identity: UniversalMetadataIdentity.Lookup,
+        val reply: kotlinx.coroutines.CompletableDeferred<PosterRatings?>)
+    private val pendingPosters = ArrayList<PendingPoster>()
+    private val batchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
+    private var batchScheduled=false
+    private var nextBatchAt=0L
+    private suspend fun batchPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
+        val reply=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
+        batchMutex.lock()
+        try {
+            if(pendingPosters.size>=96) return null
+            pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,reply))
+            if(!batchScheduled) {
+                batchScheduled=true
+                batchScope.launch { drainPosterBatch() }
+            }
+        } finally { batchMutex.unlock() }
+        return try { reply.await() } finally { if(!reply.isCompleted) reply.cancel() }
+    }
+    private suspend fun drainPosterBatch() {
+        try {
+            kotlinx.coroutines.delay(150L)
+            while(true) {
+                val batch: List<PendingPoster>
+                batchMutex.lock()
+                try {
+                    pendingPosters.removeAll { it.reply.isCancelled }
+                    if(pendingPosters.isEmpty()) return
+                    // Unicode titles may be long. Limit both item count and UTF-8 request size.
+                    val chosen=ArrayList<PendingPoster>()
+                    for(p in pendingPosters.take(12)) {
+                        val candidate=chosen+p
+                        if(batchBody(candidate).toByteArray(Charsets.UTF_8).size>4096) break
+                        chosen.add(p)
+                    }
+                    if(chosen.isEmpty()) {
+                        pendingPosters.removeAt(0).reply.complete(null)
+                        continue
+                    }
+                    batch=chosen.toList()
+                    pendingPosters.removeAll(batch.toSet())
+                } finally { batchMutex.unlock() }
+                try {
+                    val delayMs=nextBatchAt-android.os.SystemClock.elapsedRealtime()
+                    if(delayMs>0) kotlinx.coroutines.delay(delayMs)
+                    nextBatchAt=android.os.SystemClock.elapsedRealtime()+2000L
+                    if(batch.any { !it.reply.isCancelled }) requestPosterBatch(batch)
+                } finally {
+                    batch.forEach { it.reply.complete(null) }
+                }
+            }
+        } finally {
+            batchMutex.lock()
+            try {
+                batchScheduled=false
+                if(pendingPosters.isNotEmpty()) {
+                    batchScheduled=true
+                    batchScope.launch { drainPosterBatch() }
+                }
+            } finally { batchMutex.unlock() }
+        }
+    }
+    private fun batchBody(batch: List<PendingPoster>): String =
+        JSONObject().put("action","poster_batch").put("items",org.json.JSONArray().apply {
+            batch.forEach { p -> put(JSONObject().put("kind",p.kind).put("title",p.identity.title)
+                .put("year",p.identity.year).put("tmdbId",p.identity.tmdbId).put("imdbId",p.identity.imdbId).put("locale","ar")) }
+        }).toString()
+
+    private suspend fun requestPosterBatch(batch: List<PendingPoster>) {
+        if(!enabled()) return
+        try {
+            val request=Request.Builder().url(ENDPOINT).post(batchBody(batch).toRequestBody(mediaType))
+                .header("Accept","application/json").build()
+            client.newCall(request).awaitResponse().use { response ->
+                val source=response.body?.source() ?: return
+                if(!response.isSuccessful || source.request(32769L)) return
+                val root=JSONObject(source.readUtf8())
+                if(root.optString("status")!="ready") return
+                val hits=root.optJSONArray("items") ?: return
+                if(hits.length()!=batch.size) return
+                val seen=HashSet<Int>()
+                for(i in 0 until hits.length()) {
+                    val hit=hits.optJSONObject(i) ?: return
+                    if(hit.optInt("index",-1)!=i || !seen.add(i)) return
+                }
+                for(i in batch.indices) {
+                    val hit=hits.getJSONObject(i)
+                    if(hit.optString("status")!="hit") continue
+                    val ttl=hit.optLong("ttlMs",0L).coerceIn(0L,300000L)
+                    if(ttl==0L) continue
+                    val result=PosterRatings(
+                        hit.optDouble("imdb").takeIf { it.isFinite()&&it>0&&it<=10 },
+                        hit.optDouble("tmdb").takeIf { it.isFinite()&&it>0&&it<=10 },
+                        strings(hit,"artwork").mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl)
+                    )
+                    if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
+                    rememberPosterRatings(batch[i].key,result,ttl)
+                    batch[i].reply.complete(result)
+                }
+            }
+        } catch(cancelled: CancellationException) { throw cancelled }
+        catch(_: Exception) { }
+    }
+
     private val posterMutex = kotlinx.coroutines.sync.Mutex()
     private var nextPosterRequest = 0L
     fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
@@ -71,6 +177,9 @@ internal object UniversalMetadataClient {
      * budget with details; no full catalog scans, no disk persistence of licensed scores. */
     suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
         if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
+        cachedPosterRatings(stream.key)?.let { return it }
+        val firstIdentity=lookupIdentity(stream,null)
+        if(firstIdentity!=null) batchPoster(stream,firstIdentity)?.let { return it }
         posterMutex.lock()
         try {
             val entry = synchronized(posterCache) { posterCache[stream.key] }
