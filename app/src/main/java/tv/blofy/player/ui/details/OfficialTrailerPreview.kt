@@ -105,12 +105,14 @@ internal class OfficialTrailerPreview(
         host.visibility=View.GONE
         val width=activity.resources.configuration.screenWidthDp
         val height=if(inlineHero) ((width*.45f-36)*9/16).toInt().coerceIn(200,240) else if(width>=600) 240 else 210
-        host.addView(heading,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
+        heading.visibility=View.GONE
+        host.addView(heading,LinearLayout.LayoutParams(-1,-2))
         box.setBackgroundColor(Color.BLACK)
         box.addView(still,FrameLayout.LayoutParams(-1,-1))
         host.addView(box,LinearLayout.LayoutParams(-1,dp(height)))
         if(backgroundTarget!=null) box.visibility=View.GONE
         host.addView(opt,LinearLayout.LayoutParams(-2,-2))
+        if(backgroundTarget!=null)opt.visibility=View.GONE
         updateLabel()
         activity.lifecycle.addObserver(this)
     }
@@ -121,11 +123,9 @@ internal class OfficialTrailerPreview(
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
     private fun enabled()=prefs.getBoolean("automatic_official_preview",true)
     private fun updateLabel() {
-        opt.text=if(enabled()) {
-            if(ar) "إيقاف المعاينة" else "Disable preview"
-        } else {
-            if(ar) "تشغيل المعاينة" else "Enable preview"
-        }
+        opt.text=if(enabled()) "Ⅱ" else "▶"
+        opt.contentDescription=if(enabled()) {if(ar) "إيقاف المعاينة" else "Disable preview"}
+            else {if(ar) "تشغيل المعاينة" else "Enable preview"}
     }
     private fun toggle() {
         if(enabled()) {
@@ -149,16 +149,17 @@ internal class OfficialTrailerPreview(
             if(backgroundTarget==null) { nativePreview?.stop();nativeAttempted=false }
         }
         key=id;art=artwork
-        host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema) View.VISIBLE else View.GONE
+        host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema && (backgroundTarget==null || manualRequested)) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE && backgroundTarget==null) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
         wakePoll()
     }
     private fun eligible():Boolean {
-        if((key==null && nativePreview==null) || !StreamAppearance.cinema || !host.isShown ||
+        if((key==null && nativePreview==null) || !StreamAppearance.cinema ||
             !activity.hasWindowFocus() || (!enabled() && !manualRequested)) return false
-        val target=if(backgroundTarget!=null && !manualRequested) host else box
+        val target=if(backgroundTarget!=null && !manualRequested) backgroundTarget else box
+        if(!target.isShown)return false
         if(target.width<dp(120) || target.height<dp(30))return false
         val visible=Rect()
         if(!target.getGlobalVisibleRect(visible))return false
@@ -265,7 +266,7 @@ internal class OfficialTrailerPreview(
             audioManager?.abandonAudioFocus(audioListener)
         }
         still.visibility=View.VISIBLE
-        if(backgroundTarget!=null && !manualRequested)box.visibility=View.GONE
+        if(backgroundTarget!=null && !manualRequested) {box.visibility=View.GONE;host.visibility=View.GONE}
     }
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;handler.removeCallbacks(poll);handler.post(poll)
