@@ -101,7 +101,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
             layout.info.removeView(initialLoading)
             ArtworkLoader.loadPriority(backdrop, listOf(metadata?.backdropUrl, stream.backdrop, stream.icon))
 
-            ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
+            if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
             val info = layout.info
 
             info.addView(TextView(this@MovieDetailsActivity).apply {
@@ -290,7 +290,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 val link = officialTrailerUrl ?: Uri.Builder().scheme("https").authority("www.youtube.com")
                     .appendPath("results").appendQueryParameter("search_query",
                         ContentPresentation.title(stream.name,stream.kind)+" official trailer").build().toString()
-                openExternal(link)
+                val handled=officialTrailerUrl?.let { detailsPreview?.playOfficialManually(it) }==true
+                if(!handled) { detailsPreview?.stopForPlayback();openExternal(link) }
             }.apply { visibility = View.VISIBLE }
             actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
@@ -299,7 +300,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
             val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable,
                 fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@MovieDetailsActivity)) {
                     { AuthorizedContentPreview.resolve(this@MovieDetailsActivity,provider.id,stream.key) }
-                } else null).also { detailsPreview=it }
+                } else null,backgroundTarget=layout.backgroundPreview,backgroundStill=backdrop).also { detailsPreview=it }
             val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -337,7 +338,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     showCollection(dao,stream,updated?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
                     presenter.render(updated)
                     ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
-                    ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
+                    if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
                     val logoUrl = updated?.logoUrl
                     if(logoUrl.isNullOrBlank()) {
                         ArtworkLoader.cancel(logo)
