@@ -88,15 +88,15 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 return@launch
             }
             initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
-            ArtworkLoader.loadPriority(backdrop,listOf(stream.backdrop,stream.icon))
-            ArtworkLoader.loadPriority(poster,listOf(stream.icon,stream.backdrop))
+            ArtworkLoader.loadVerifiedBackdrop(backdrop,null,listOf(stream.backdrop,stream.icon))
+            if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster,listOf(stream.icon,stream.backdrop))
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.series(provider, stream)
             }
 
             layout.info.removeView(initialLoading)
             var verifiedSeriesMetadata: tv.blofy.player.data.metadata.ProviderMetadata.Metadata? = null
-            ArtworkLoader.loadPriority(backdrop, listOf(metadata?.backdropUrl, stream.backdrop, stream.icon))
+            ArtworkLoader.loadVerifiedBackdrop(backdrop,null,listOf(metadata?.backdropUrl,stream.backdrop,stream.icon))
             if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(metadata?.posterUrl, stream.icon, stream.backdrop))
 
             val allEpisodes = dao.episodes(providerId, stream.remoteId).first()
@@ -366,7 +366,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     presenter.render(updated)
-                    ArtworkLoader.loadPriority(backdrop, listOf(updated?.backdropUrl, stream.backdrop, stream.icon))
+                    ArtworkLoader.loadVerifiedBackdrop(backdrop,updated?.takeIf { it.tmdbMatched }?.backdropUrl,
+                        listOf(metadata?.backdropUrl,stream.backdrop,stream.icon))
                     if(layout.backgroundPreview==null) ArtworkLoader.loadPriority(poster, listOf(updated?.posterUrl, stream.icon, stream.backdrop))
                     val logoUrl = updated?.logoUrl
                     if(logoUrl.isNullOrBlank()) {
