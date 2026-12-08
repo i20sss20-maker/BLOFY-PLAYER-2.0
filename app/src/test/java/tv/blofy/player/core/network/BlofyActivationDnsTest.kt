@@ -35,7 +35,7 @@ class BlofyActivationDnsTest {
     @Test fun successfulSystemDnsDoesNotTriggerAlternateResolver() {
         val expected = listOf(InetAddress.getByAddress(byteArrayOf(1, 2, 3, 4)))
         assertEquals(expected, BlofyActivationDns.lookupWithResolvers(
-            "blofy-activation-portal-production.up.railway.app",
+            "blofyplayer.com",
             { expected },
             { fail("must not call DoH"); emptyList() }
         ))
@@ -50,5 +50,11 @@ class BlofyActivationDnsTest {
             )
             fail("must fail closed")
         } catch (_: UnknownHostException) { }
+    }
+    @Test fun accountOriginUsesSecureFallbackWithoutChangingHost() {
+        val expected = listOf(InetAddress.getByAddress(byteArrayOf(1,2,3,4)))
+        assertEquals(expected,BlofyActivationDns.lookupWithResolvers("blofyplayer.com",
+            { throw UnknownHostException("system unavailable") },
+            { host -> assertEquals("blofyplayer.com",host); expected }))
     }
 }
