@@ -42,11 +42,14 @@ internal object UniversalMetadataIdentity {
      * Use the explicit first-air date from series details when available, but never
      * override a conflicting year embedded in the title.
      */
+    private val seasonTag=Regex("""\s+(?:[\[(](?:SEASON\s+\d{1,3}|S\d{1,3}|الموسم\s+\d{1,3})[\])]|[-|]\s*(?:SEASON\s+\d{1,3}|S\d{1,3}|الموسم\s+\d{1,3}))(?=\s*(?:\(\d{4}\))?\s*$)""",RegexOption.IGNORE_CASE)
+    private fun seriesTitle(name:String)=seasonTag.replace(cleanEdition(name),"").trim()
     fun forContent(kind: String, name: String, catalogYear: String?, releaseDate: String?, detailDate: String?): Identity? {
         if (kind != "series") return build(name,catalogYear,releaseDate,detailDate)
         val premiere = year(detailDate)
-        if (premiere != null) return build(name,null,null,premiere.toString())?.takeIf { it.year == premiere }
-        return build(name,catalogYear,releaseDate,null)
+        val title=seriesTitle(name)
+        if (premiere != null) return build(title,null,null,premiere.toString())?.takeIf { it.year == premiere }
+        return build(title,catalogYear,releaseDate,null)
     }
 
     data class Lookup(val title: String,val year: Int?,val tmdbId: Int?,val imdbId: String?)
@@ -59,7 +62,7 @@ internal object UniversalMetadataIdentity {
         if(exact!=null) return Lookup(exact.title,exact.year,tmdb,imdb)
         if(tmdb==null && imdb==null) return null
         // An ID can recover a missing year, never a conflicting explicit year.
-        val clean=cleanEdition(name)
+        val clean=if(kind=="series") seriesTitle(name) else cleanEdition(name)
         val raw=clean.replace(Regex("""(?<=\(\d{4}\))\s*\(([A-Z]{2})\)$""")) {
             if(it.groupValues[1] in java.util.Locale.getISOCountries()) "" else it.value
         }
