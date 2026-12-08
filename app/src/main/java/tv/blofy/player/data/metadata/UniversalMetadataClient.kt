@@ -78,6 +78,7 @@ internal object UniversalMetadataClient {
         identity.copy(title=kind+":"+identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "))
     private fun posterSummary(m: ProviderMetadata.Metadata) = PosterRatings(m.imdbRating,m.tmdbRating,
         listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct())
+    private val resolveLocks=Array(32) { kotlinx.coroutines.sync.Mutex() }
     private val batchMutex = kotlinx.coroutines.sync.Mutex()
     private data class PendingPoster(val key: String,val kind: String,val identity: UniversalMetadataIdentity.Lookup,
         val reply: kotlinx.coroutines.CompletableDeferred<PosterRatings?>)
@@ -107,6 +108,7 @@ internal object UniversalMetadataClient {
     private suspend fun batchPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
         cachedPosterRatings(stream.key)?.let { return it }
         cachedEditionPoster(stream,identity)?.let { return it }
+        if(tv.blofy.player.data.CatalogPlaybackGate.isPlaying)return null
         val reply = batchMutex.withLock {
             val old=inFlightPosters[stream.key]
             if(old!=null) return@withLock old
@@ -181,7 +183,7 @@ internal object UniversalMetadataClient {
         }).toString()
 
     private suspend fun requestPosterBatch(batch: List<PendingPoster>) {
-        if(!enabled()) return
+        if(tv.blofy.player.data.CatalogPlaybackGate.isPlaying || !enabled()) return
         try {
             val request=Request.Builder().url(ENDPOINT).post(batchBody(batch).toRequestBody(mediaType))
                 .header("Accept","application/json").build()
@@ -405,6 +407,10 @@ internal object UniversalMetadataClient {
     private val discoveryCache=HashMap<String,DiscoveryEntry>()
     private val discoveryMutex=kotlinx.coroutines.sync.Mutex()
     suspend fun discover(kind:String,mode:String):List<Discovery> = discoveryMutex.withLock {
+        if(!enabled() || !tmdbAvailable) {
+            if(configConfirmed && !tmdbAvailable) discoveryCache.clear()
+            return@withLock emptyList()
+        }
         val key="$kind:$mode"
         val now=android.os.SystemClock.elapsedRealtime()
         discoveryCache[key]?.takeIf { it.until>now }?.let { return@withLock it.rows }
@@ -453,6 +459,11 @@ internal object UniversalMetadataClient {
         val title = identity.title
         val year = identity.year
         val key = matchKey(stream.kind,identity)
+        val lock=resolveLocks[(key.hashCode() and Int.MAX_VALUE)%resolveLocks.size]
+        lock.lock()
+        try {
+        // Another screen may already have resolved the same exact movie edition.
+        // Check after acquisition, not before, to avoid duplicate central requests.
         synchronized(matchedCache) { matchedCache[key] }?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() &&
             (!refreshIncomplete || (it.metadata.imdbRating!=null && it.metadata.tmdbRating!=null && !it.metadata.posterUrl.isNullOrBlank())) }?.let {
             rememberPosterRatings(stream.key,posterSummary(it.metadata),it.expires-android.os.SystemClock.elapsedRealtime())
@@ -511,6 +522,7 @@ internal object UniversalMetadataClient {
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+        } finally { lock.unlock() }
     }
 
     data class EpisodeInfo(val number: Int, val title: String?, val overview: String?, val stillUrl: String?,

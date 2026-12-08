@@ -73,7 +73,7 @@ internal class ProviderDetailsBinding(
                     }
                 } else null
                 val central = if (BuildConfig.CODE_ONLY_LOGIN && initialIdentity != null) async {
-                    UniversalMetadataClient.fetch(stream,cachedAtStart).also { found ->
+                    UniversalMetadataClient.fetch(stream,cachedAtStart,refreshIncomplete=force).also { found ->
                         if (found != null) {
                             extra = found
                             render(UniversalMetadataClient.overlay(cachedMetadata,found))
@@ -107,13 +107,18 @@ internal class ProviderDetailsBinding(
                 // Do not repeat an identical failed lookup immediately.
                 if (BuildConfig.CODE_ONLY_LOGIN && extra == null &&
                     currentIdentity != null && currentIdentity != initialIdentity) {
-                    extra = UniversalMetadataClient.fetch(stream,cachedMetadata)
+                    extra = UniversalMetadataClient.fetch(stream,cachedMetadata,refreshIncomplete=force)
                 }
                 val resolved = extra
                 render(if (resolved != null) UniversalMetadataClient.overlay(cachedMetadata,resolved) else cachedMetadata)
                 val retry = result.failed || (BuildConfig.CODE_ONLY_LOGIN &&
                     currentIdentity != null && resolved?.tmdbMatched != true && UniversalMetadataClient.creditsMayBeAvailable())
-                feedback.visibility = if (retry && (resolved==null && cachedMetadata==null)) View.VISIBLE else View.GONE
+                val ratingSummary=UniversalMetadataClient.cachedPosterRatings(stream.key)
+                val missingScores=BuildConfig.CODE_ONLY_LOGIN && currentIdentity!=null &&
+                    ((resolved?.imdbRating ?: ratingSummary?.imdb)==null ||
+                     (resolved?.tmdbRating ?: ratingSummary?.tmdb)==null)
+                // A partial result still needs a visible, manually retryable control.
+                feedback.visibility = if (retry || missingScores) View.VISIBLE else View.GONE
                 val visible = resolved?.let { UniversalMetadataClient.overlay(cachedMetadata,it) } ?: cachedMetadata
                 val hasDetails = !visible?.overview.isNullOrBlank() || !stream.plot.isNullOrBlank() ||
                     visible?.cast?.isNotEmpty() == true || visible?.imdbRating != null || visible?.tmdbRating != null
@@ -121,7 +126,7 @@ internal class ProviderDetailsBinding(
                     val arabic = androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language == "ar"
                     feedback.contentDescription = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
                 } else feedback.contentDescription=activity.getString(R.string.details_metadata_retry)
-                feedback.isEnabled = retry
+                feedback.isEnabled = retry || missingScores
                 if(resolved?.tmdbMatched==true && resolved.awards.isNullOrEmpty()) {
                     val id=resolved.tmdbId
                     if(id!=null) {
@@ -142,7 +147,10 @@ internal class ProviderDetailsBinding(
                 if(!activity.isFinishing && !activity.isDestroyed) {
                     val shown=lastRendered
                     val missing=shown?.overview.isNullOrBlank() && stream.plot.isNullOrBlank()
-                    if(missing) feedback.visibility=View.VISIBLE
+                    val summary=UniversalMetadataClient.cachedPosterRatings(stream.key)
+                    val partialScores=BuildConfig.CODE_ONLY_LOGIN && UniversalMetadataClient.lookupIdentity(stream,cachedMetadata)!=null &&
+                        ((shown?.imdbRating ?: summary?.imdb)==null || (shown?.tmdbRating ?: summary?.tmdb)==null)
+                    if(missing || partialScores) feedback.visibility=View.VISIBLE
                     feedback.isEnabled=true
                 }
             }

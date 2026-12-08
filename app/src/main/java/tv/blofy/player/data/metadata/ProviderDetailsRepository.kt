@@ -41,6 +41,9 @@ internal object ProviderDetailsRepository {
             try {
                 val fetched = if (stream.kind == "series") XtreamMetadataFallback.fetchSeries(provider, stream)
                     else XtreamMetadataFallback.fetchMovie(provider, stream)
+                // An absent response is not a successful refresh. In particular,
+                // do not stamp an old partial cache as fresh for another 12 hours.
+                if(fetched==null) return@withLock Result(cached,failed=true)
                 // A partial provider response must not discard useful cached cast or story.
                 val merged = fetched?.let {
                     it.copy(overview = it.overview?.takeIf(String::isNotBlank) ?: cached?.overview,

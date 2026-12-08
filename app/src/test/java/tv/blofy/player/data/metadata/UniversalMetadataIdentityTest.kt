@@ -85,6 +85,12 @@ class UniversalMetadataIdentityTest {
         assertNull(UniversalMetadataIdentity.forContent("series","Breaking Bad [S03] (2010)",null,null,"2008-01-20"))
         assertEquals("The Last Season",UniversalMetadataIdentity.forContent("series","The Last Season (2023)",null,null,null)?.title)
     }
+    @Test fun bracketedYearsAndLowercaseEditionTagsPreserveExactIdentity() {
+        val expected=UniversalMetadataIdentity.Identity("The Godfather: Part II",1974)
+        assertEquals(expected,UniversalMetadataIdentity.build("[ar] 4K-SC - The Godfather: Part II [1974] [fhd]",null,null,null))
+        assertNull(UniversalMetadataIdentity.build("The Godfather: Part II [1974]","1972",null,null))
+        assertEquals("AR Story",UniversalMetadataIdentity.build("AR Story [2023]",null,null,null)?.title)
+    }
     @Test fun osnSeriesIdentityMatchesWithoutSourcePrefix() {
         assertEquals(UniversalMetadataIdentity.Identity("And Just Like That...",2021),
             UniversalMetadataIdentity.forContent("series","4K-OSN+ - And Just Like That... (2021)",null,null,null))

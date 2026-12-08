@@ -3,12 +3,12 @@ package tv.blofy.player.data.metadata
 /** Normalize only known catalog quality and source prefixes, never part numbers or actual title text. */
 internal object UniversalMetadataIdentity {
     data class Identity(val title: String, val year: Int)
-    private val suffix = Regex("""\s*\((\d{4})\)\s*$""")
+    private val suffix = Regex("""\s*(?:\((\d{4})\)|\[(\d{4})\])\s*$""")
     private val catalogPrefix = Regex("""^(?:(?:4K|8K|UHD|FHD|HD|SD)(?:-(?:SC|NF|OSN[+]|OSN|AMZ|APTV|HBO|DSNP|DISNEY[+]))?|SC|NF|OSN[+]|OSN|AMZ|APTV|HBO|DSNP|DISNEY[+])\s*[-:|]\s*""", RegexOption.IGNORE_CASE)
     // External Xtream/M3U providers often use explicit language and quality tags.
     // Only strip bounded, known tokens separated from the actual title.
-    private val externalPrefix = Regex("""^(?:\[(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|4K|UHD|FHD|HD|SD|720P|1080P|2160P|4320P|8K)\]\s*|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s+[-–—]\s+|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s*[:|]\s+)""")
-    private val externalSuffix = Regex("""\s+[\[(](?:4K|UHD|FHD|HD|SD|1080P|2160P|AR|EN|FR|DE|ES|IT|MULTI|DUB)[\])]$""")
+    private val externalPrefix = Regex("""^(?:\[(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|4K|UHD|FHD|HD|SD|720P|1080P|2160P|4320P|8K)\]\s*|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s+[-–—]\s+|(?:AR|EN|FR|DE|ES|IT|TR|HI|RU|MULTI|DUB|1080P|2160P)\s*[:|]\s+)""",RegexOption.IGNORE_CASE)
+    private val externalSuffix = Regex("""\s+[\[(](?:4K|UHD|FHD|HD|SD|1080P|2160P|AR|EN|FR|DE|ES|IT|MULTI|DUB)[\])]$""",RegexOption.IGNORE_CASE)
     private val qualitySuffix = Regex("""\s+(?:[\[(](?:8K|4320P|2160P|1080P|720P|4K|UHD|FHD|HD|SD|HDR10[+]?|HDR|DOLBY VISION|DV|HEVC|H[.]?265|H[.]?264|AV1|WEB[- ]DL|BLURAY|REMASTERED|EXTENDED|DIRECTOR'S CUT)[\])]|[-|]\s*(?:8K|4320P|2160P|1080P|720P|4K|UHD|FHD|HD|SD|HDR10[+]?|HDR|HEVC|DOLBY VISION|DV|WEB[- ]DL|BLURAY))$""",RegexOption.IGNORE_CASE)
     // Strip merchandising tags ONLY when explicitly bracketed or separated.
     // Top Gun, Top Five and all numbered sequels remain literal titles.
@@ -29,7 +29,7 @@ internal object UniversalMetadataIdentity {
         val raw = cleanEdition(name).replace(Regex("""(?<=\(\d{4}\))\s*\(([A-Z]{2})\)$""")) { match ->
             if (match.groupValues[1] in java.util.Locale.getISOCountries()) "" else match.value
         }
-        val suffixYear = suffix.find(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1888..2100 }
+        val suffixYear = suffix.find(raw)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1888..2100 }
         val explicit = listOfNotNull(year(catalogYear), year(releaseDate), suffixYear).distinct()
         if (explicit.size > 1) return null
         val y = explicit.singleOrNull() ?: year(detailDate) ?: return null
