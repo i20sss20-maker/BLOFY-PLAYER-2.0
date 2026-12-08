@@ -42,6 +42,7 @@ import tv.blofy.player.ui.library.OfflineDownloadUi
 
 class MovieDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
+    private var detailsPreview: OfficialTrailerPreview? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var similarMoviesJob: Job? = null
@@ -295,7 +296,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@MovieDetailsActivity)
             val heroPreview=layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable)
+            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,heroPreview,layout::previewAvailable,
+                fallbackRoute=if(BuildConfig.CODE_ONLY_LOGIN && !stream.locked && !tv.blofy.player.core.profile.ProfileStore.isKids(this@MovieDetailsActivity)) {
+                    { AuthorizedContentPreview.resolve(this@MovieDetailsActivity,provider.id,stream.key) }
+                } else null).also { detailsPreview=it }
             val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -530,6 +534,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
     }
 
     private fun launchConnectedPlayer(provider: ProviderEntity, stream: StreamEntity, url: String, resume: Long) {
+        detailsPreview?.stopForPlayback()
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, url)
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, stream.key)
