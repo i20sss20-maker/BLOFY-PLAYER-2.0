@@ -203,7 +203,20 @@ class ArtworkThroughputTest {
                 sendResponse.countDown()
                 await("Decoded image must be displayed without waiting for storage") { view.drawable is BitmapDrawable }
             }
-            await("Image must still be saved durably") { ArtworkLoader.isPersisted(app, url) }
+            await("Image must still be saved to reusable local storage") { ArtworkLoader.hasReusableDiskCopy(app,url) }
+            if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) {
+                assertFalse("Normal STREAM scrolling must not pin an unlimited library", ArtworkLoader.isPersisted(app,url))
+            } else assertTrue(ArtworkLoader.isPersisted(app,url))
+            ArtworkLoader.clearMemory()
+            val reopened=ImageView(app)
+            try {
+                ArtworkLoader.load(reopened,url)
+                await("After memory eviction the poster must load from disk") { reopened.drawable is BitmapDrawable }
+                assertEquals("No duplicate download after clearing RAM",1,server.requestCount)
+                assertTrue("Explicit library persistence must still pin the poster",runBlocking { ArtworkLoader.persist(app,url) })
+                assertTrue(ArtworkLoader.isPersisted(app,url))
+                assertEquals("Pinning a cached poster must not redownload it",1,server.requestCount)
+            } finally { ArtworkLoader.cancel(reopened) }
         } finally { sendResponse.countDown(); ArtworkLoader.cancel(view); server.shutdown() }
     }
 
