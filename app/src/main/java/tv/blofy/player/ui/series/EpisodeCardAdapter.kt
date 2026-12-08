@@ -36,6 +36,12 @@ internal class EpisodeCardAdapter(
 ) : RecyclerView.Adapter<EpisodeCardAdapter.Holder>() {
     private val items = mutableListOf<EpisodeEntity>()
     private var progress = emptyMap<String, Int>()
+    private var providerArtwork:Map<String,List<String>> = emptyMap()
+    fun setProviderArtwork(value:Map<String,List<String>>) {
+        if(providerArtwork==value)return
+        providerArtwork=value
+        notifyDataSetChanged()
+    }
     private var seasonMetadata: tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo? = null
 
     fun setSeasonMetadata(value: tv.blofy.player.data.metadata.UniversalMetadataClient.SeasonInfo?) {
@@ -231,7 +237,7 @@ internal class EpisodeCardAdapter(
         }
         holder.progressBar.visibility = if (pct in 1..99) View.VISIBLE else View.GONE
         holder.progressBar.progress = pct.coerceIn(0, 100)
-        val artwork = listOfNotNull(extra?.stillUrl,seasonMetadata?.takeIf { it.number == episode.season }?.posterUrl,seriesArt)
+        val artwork = (listOfNotNull(extra?.stillUrl)+providerArtwork[episode.key].orEmpty()+listOfNotNull(seasonMetadata?.takeIf { it.number == episode.season }?.posterUrl,seriesArt)).distinct()
         if (artwork.isNotEmpty()) ArtworkLoader.load(holder.image, artwork) {
             if(holder.image.isAttachedToWindow)holder.image.setImageResource(R.drawable.blofy_logo)
         } else {
