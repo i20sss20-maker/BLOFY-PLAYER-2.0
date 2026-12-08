@@ -18,8 +18,23 @@ internal object DetailsConnection {
         val result = try {
             withTimeoutOrNull(12000L) {
                 withContext(Dispatchers.IO) {
-                    PortalPlaylistClient.ensureSubscriberConnection(activity.applicationContext,
-                        BuildConfig.ACTIVATION_BASE_URL,BlofyDatabase.get(activity.applicationContext).dao(),providerId)
+                    val app=activity.applicationContext
+                    val dao=BlofyDatabase.get(app).dao()
+                    val local=dao.provider(providerId)
+                    // Native STREAM routes authenticate on the actual media request.
+                    // Do not wait for legacy portal migration or unrelated catalog refresh.
+                    if(BuildConfig.CODE_ONLY_LOGIN && local!=null && dao.activeProviderId()==providerId) {
+                        when {
+                            providerId==tv.blofy.player.core.identity.StreamCodeSession.providerId &&
+                                local.baseUrl.trimEnd('/')==tv.blofy.player.core.identity.StreamCodeSession.HOST &&
+                                tv.blofy.player.core.identity.StreamCodeSession.isClaimed(app) &&
+                                tv.blofy.player.core.identity.StreamCodeSession.token(app)!=null -> local
+                            tv.blofy.player.core.identity.NativeExternalCatalogSession.activeId(app)==providerId -> local
+                            tv.blofy.player.core.identity.LocalM3uSession.matches(local) &&
+                                tv.blofy.player.core.identity.LocalM3uSession.canSelect(app) -> local
+                            else -> PortalPlaylistClient.ensureSubscriberConnection(app,BuildConfig.ACTIVATION_BASE_URL,dao,providerId)
+                        }
+                    } else PortalPlaylistClient.ensureSubscriberConnection(app,BuildConfig.ACTIVATION_BASE_URL,dao,providerId)
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
