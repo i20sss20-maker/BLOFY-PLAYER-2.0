@@ -83,10 +83,12 @@ internal object SavedStreamPlaylists {
                         Kind.PAID -> {
                             StreamCodeSession.restoreParked(context)
                             dao.activateExistingProvider(current.id)
+                            StreamCodeSession.forgetParked(context)
                         }
                         Kind.EXTERNAL -> {
                             ExternalStreamConnectStore.restoreParked(context,current.id)
                             dao.activateExistingProvider(current.id)
+                            ExternalStreamConnectStore.forgetParked(context,current.id)
                         }
                         Kind.M3U -> LocalM3uSession.restoreParked(context,current.id)
                     }
