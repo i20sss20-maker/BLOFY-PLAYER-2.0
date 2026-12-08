@@ -20,6 +20,7 @@ object ProviderMetadata {
         val budgetUsd: Long? = null,
         val revenueUsd: Long? = null,
         val collectionName: String? = null,
-        val tmdbId: Int? = null
+        val tmdbId: Int? = null,
+        val collectionId: Int? = null
     )
 }
