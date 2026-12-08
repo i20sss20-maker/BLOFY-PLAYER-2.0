@@ -76,6 +76,12 @@ object XtreamMetadataFallback {
                         val safe=if(external) parsed.episodes.map { it.copy(directSource=null) } else parsed.episodes
                         val merged=tv.blofy.player.data.SeriesEpisodeRetentionPolicy.preserveCached(
                             dao.episodeSnapshot(provider.id,stream.remoteId),safe)
+                        val art=tv.blofy.player.data.SeriesEpisodeParser.artwork(root)
+                        val mapped=parsed.episodes.mapNotNull { episode ->
+                            val urls=art[episode.remoteId].orEmpty().mapNotNull { imageUrl(it,provider,artworkCredentials) }.distinct().take(2)
+                            if(urls.isEmpty())null else episode.key to urls
+                        }.toMap()
+                        if(mapped.isNotEmpty())runCatching { ProviderMetadataCache.writeEpisodeArtwork(context,provider.id,mapped) }
                         dao.replaceEpisodes(provider.id,stream.remoteId,merged)
                     }
                 }
