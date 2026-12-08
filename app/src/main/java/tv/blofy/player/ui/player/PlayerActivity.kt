@@ -337,7 +337,7 @@ open class PlayerActivity : ContentAccessActivity() {
                 arabicAudioSession?.onPrimaryPlaybackChanged()
                 if (playbackState == Player.STATE_READY) reportStreamAudioHealth()
                 if (playbackState == Player.STATE_ENDED) saveResume()
-                if (playbackState == Player.STATE_ENDED && kind == KIND_EPISODE && !autoNextTriggered) {
+                if (playbackState == Player.STATE_ENDED && kind == KIND_EPISODE && !autoNextTriggered && session.hasCompletedVod()) {
                     autoNextTriggered = true
                     playAdjacentEpisode(1, automatic = true)
                 }
