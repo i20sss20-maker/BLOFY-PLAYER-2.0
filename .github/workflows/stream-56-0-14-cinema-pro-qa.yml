@@ -1,7 +1,7 @@
-name: STREAM 56.0.17 Cinema stability and catalog QA
+name: STREAM 56.0.18 Cinema runtime and metadata QA
 on:
   push:
-    branches: [dev/stream-56-0-17-cinema-final-20261208]
+    branches: [fix/stream-56-0-18-runtime-cinema-20261208]
   workflow_dispatch:
 concurrency:
   group: cinema-qa-${{ github.ref }}
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-56-0-17-cinema-final-20261208'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/fix/stream-56-0-18-runtime-cinema-20261208'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
