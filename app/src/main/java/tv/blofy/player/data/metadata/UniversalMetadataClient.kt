@@ -227,6 +227,10 @@ internal object UniversalMetadataClient {
     suspend fun posterRatings(stream: StreamEntity): PosterRatings? {
         if (!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series")) return null
         cachedPosterRatings(stream.key)?.let { return it }
+        val knownMiss = synchronized(posterCache) {
+            posterCache[stream.key]?.let { it.value == null && it.expires > android.os.SystemClock.elapsedRealtime() } == true
+        }
+        if (knownMiss) return null
         val firstIdentity=lookupIdentity(stream,null)
         if(firstIdentity!=null) {
             cachedMatchedPoster(stream,firstIdentity)?.let { return it }
