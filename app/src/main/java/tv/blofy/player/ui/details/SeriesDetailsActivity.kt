@@ -84,6 +84,9 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     "هذا العمل غير متاح في القائمة الحالية" else "This title is no longer available in the current catalog"
                 return@launch
             }
+            initialLoading.text=ContentPresentation.title(stream.name,stream.kind)
+            ArtworkLoader.loadPriority(backdrop,listOf(stream.backdrop,stream.icon))
+            ArtworkLoader.loadPriority(poster,listOf(stream.icon,stream.backdrop))
             val metadata = withContext(Dispatchers.IO) {
                 XtreamMetadataFallback.series(provider, stream)
             }
@@ -176,7 +179,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 }
             val statsView = DetailsMetadataChips.build(this@SeriesDetailsActivity, metadataStats(metadata))
             panel.addView(statsView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-            val ratingCards = SourceRatingCards.build(this@SeriesDetailsActivity,metadata)
+            val ratingCards = SourceRatingCards.build(this@SeriesDetailsActivity,metadata,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
             panel.addView(ratingCards, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
 
             panel.addView(TextView(this@SeriesDetailsActivity).apply {
@@ -193,6 +196,10 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 textSize = 13.5f
                 typeface = BlofyTvDesign.preferredTypeface(this)
                 maxLines = 6
+                ellipsize=android.text.TextUtils.TruncateAt.END
+                isFocusable=true
+                isClickable=true
+                setOnClickListener { maxLines=if(maxLines==6) Int.MAX_VALUE else 6 }
                 setTextColor(BlofyTvDesign.TextSecondary)
                 gravity = Gravity.START
                 setLineSpacing(0f, 1.10f)
@@ -338,7 +345,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     verifiedSeriesMetadata = updated?.takeIf { it.tmdbMatched }
                     inlineEpisodes?.updateIdentity(verifiedSeriesMetadata?.tmdbId)
-                    SourceRatingCards.update(ratingCards,updated)
+                    SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
                     officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
