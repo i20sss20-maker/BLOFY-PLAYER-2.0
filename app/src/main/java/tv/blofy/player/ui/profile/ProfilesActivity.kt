@@ -64,6 +64,7 @@ class ProfilesActivity : AppCompatActivity() {
                 setPadding(dp(20), dp(12), dp(20), dp(12))
                 isFocusable = true
                 isClickable = true
+                tag="profile_card:"+profile.id
                 background = cardBg(profile.id == active.id, false)
                 addView(TextView(this@ProfilesActivity).apply {
                     val lock = if (profile.pinHash != null) "  🔒" else ""

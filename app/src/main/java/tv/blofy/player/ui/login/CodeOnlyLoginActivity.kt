@@ -426,7 +426,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     private fun activate() {
         if (busy) return
         val raw = codeInput.text.toString()
-        if(raw.isBlank() && StreamCodeSession.isClaimed(this)) {
+        if(StreamCodeSession.isClaimed(this)) {
             restoreSession()
             return
         }

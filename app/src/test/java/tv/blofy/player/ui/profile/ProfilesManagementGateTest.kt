@@ -70,12 +70,10 @@ class ProfilesManagementGateTest {
         clickAndIdle(prompt.getButton(AlertDialog.BUTTON_POSITIVE))
     }
     private fun tapProfile(name: String) {
-        val title = views(activity.window.decorView).filterIsInstance<TextView>()
-            .single {
-                it.text.toString().contains(name) &&
-                    (it.parent as? View)?.isClickable == true
-            }
-        clickAndIdle(title.parent as View)
+        val profile=ProfileStore.all(context).single { it.name==name }
+        val card=activity.window.decorView.findViewWithTag<View>("profile_card:"+profile.id)
+        assertNotNull(card)
+        clickAndIdle(card)
     }
 
     @Test fun contentPinCannotBeClearedWithoutItsCurrentPin() {

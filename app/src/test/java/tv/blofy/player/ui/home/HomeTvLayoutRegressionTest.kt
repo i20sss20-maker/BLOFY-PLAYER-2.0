@@ -113,7 +113,11 @@ class HomeTvLayoutRegressionTest {
         val railBounds = bounds(root, rail)
         val heroBounds = bounds(root, hero)
         assertEquals(rtl, railBounds.centerX() > heroBounds.centerX())
-        listOf("side_live", "side_movies", "side_series", "side_collections", "side_favorites", "side_search", "side_settings").forEach { key ->
+        val stream=tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN
+        val required=listOf("side_live","side_movies","side_series","side_collections",
+            if(stream) "side_library" else "side_favorites","side_search","side_settings")+
+            if(stream)listOf("side_ai") else emptyList()
+        required.forEach { key ->
             val item = root.findViewWithTag<View>(key)
             assertNotNull(key, item)
             assertTrue("$key must be fully inside the visible rail", railBounds.contains(bounds(root, item)))

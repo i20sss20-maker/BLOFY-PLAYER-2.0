@@ -214,7 +214,11 @@ class HomeActivity : AppCompatActivity() {
                 returnToLogin()
             }
             try {
-                val provider = withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().providersStored().first().firstOrNull() }
+                val provider = withContext(Dispatchers.IO) {
+                    val dao=BlofyDatabase.get(applicationContext).dao()
+                    val id=dao.activeProviderId()
+                    dao.providersStored().first().firstOrNull { it.id==id }
+                }
                 if (provider == null || (BuildConfig.CODE_ONLY_LOGIN &&
                     !StreamCodeSession.isClaimed(this@HomeActivity) &&
                     NativeExternalCatalogSession.activeId(applicationContext) != provider.id &&
@@ -317,15 +321,28 @@ class HomeActivity : AppCompatActivity() {
                 codeSessionChecking=true
                 lifecycleScope.launch {
                     try {
-                        val token=StreamCodeSession.token(applicationContext)
-                        val allowed=token?.let { StreamCodeClient.verifySession(it) }
-                        if (token==null||allowed==false) {
-                            StreamCodeSession.clearClaim(applicationContext)
-                            startActivity(Intent(this@HomeActivity,CodeOnlyLoginActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-                            finish()
+                        val token=withContext(Dispatchers.IO) { StreamCodeSession.token(applicationContext) }
+                        if(token==null) {
+                            // An unreadable Keystore is not an authoritative subscription denial.
+                            // Return to verification without destroying the encrypted claim.
+                            returnToLogin()
+                            return@launch
                         }
-                    } finally { codeSessionChecking=false }
+                        val allowed=StreamCodeClient.verifySession(token)
+                        if(allowed==false) {
+                            val removed=withContext(Dispatchers.IO) {
+                                if(StreamCodeSession.token(applicationContext)!=token) false
+                                else { StreamCodeSession.clearClaim(applicationContext);true }
+                            }
+                            if(removed && !isFinishing && !isDestroyed) {
+                                startActivity(Intent(this@HomeActivity,CodeOnlyLoginActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                                finish()
+                            }
+                        }
+                    } catch(cancelled:CancellationException) { throw cancelled }
+                    catch(_:Exception) { returnToLogin() }
+                    finally { codeSessionChecking=false }
                 }
             }
         }
