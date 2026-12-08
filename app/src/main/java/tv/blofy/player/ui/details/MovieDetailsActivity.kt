@@ -285,8 +285,11 @@ class MovieDetailsActivity : ContentAccessActivity() {
 
             var officialTrailerUrl: String? = null
             val officialTrailer = actionButton(if(initialArabic) "الإعلان الرسمي" else "Official trailer",icon="▷") {
-                officialTrailerUrl?.let(::openExternal)
-            }.apply { visibility = View.GONE }
+                val link = officialTrailerUrl ?: Uri.Builder().scheme("https").authority("www.youtube.com")
+                    .appendPath("results").appendQueryParameter("search_query",
+                        ContentPresentation.title(stream.name,stream.kind)+" official trailer").build().toString()
+                openExternal(link)
+            }.apply { visibility = View.VISIBLE }
             actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             layout.attachActions(actions)
             val previewHost=LinearLayout(this@MovieDetailsActivity)
@@ -320,7 +323,10 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
                     officialTrailerUrl = updated?.takeIf { it.tmdbMatched }?.trailerUrl
                         ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
-                    officialTrailer.visibility = if(officialTrailerUrl != null) View.VISIBLE else View.GONE
+                    officialTrailer.contentDescription = if (officialTrailerUrl != null) {
+                        if (initialArabic) "الإعلان الرسمي" else "Official trailer"
+                    } else if (initialArabic) "البحث عن الإعلان في YouTube" else "Search for trailer on YouTube"
+                    officialTrailer.visibility = View.VISIBLE
                     trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     showCollection(dao,stream,updated?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
