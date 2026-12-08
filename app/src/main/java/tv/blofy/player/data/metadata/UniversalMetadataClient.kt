@@ -202,8 +202,8 @@ internal object UniversalMetadataClient {
                 for(i in batch.indices) {
                     val hit=hits.getJSONObject(i)
                     if(hit.optString("status")!="hit") continue
-                    val ttl=hit.optLong("ttlMs",0L).coerceIn(0L,300000L)
-                    if(ttl==0L) continue
+                    val serverTtl=hit.optLong("ttlMs",0L)
+                    if(serverTtl<=0L) continue
                     val result=PosterRatings(
                         hit.optDouble("imdb").takeIf { it.isFinite()&&it>0&&it<=10 },
                         hit.optDouble("tmdb").takeIf { it.isFinite()&&it>0&&it<=10 },
@@ -216,6 +216,9 @@ internal object UniversalMetadataClient {
                         }.orEmpty()
                     )
                     if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
+                    // Server authorizes the remaining rating lifetime; never extend it.
+                    // Artwork-bearing responses retain the existing short cache limit.
+                    val ttl=MetadataPosterLifetime.bound(serverTtl,result.artwork.isNotEmpty())
                     rememberEditionPoster(batch[i].kind,batch[i].identity,result,ttl)
                     rememberPosterRatings(batch[i].key,result,ttl)
                     batch[i].reply.complete(cachedPosterRatings(batch[i].key) ?: result)
@@ -628,4 +631,10 @@ internal object UniversalMetadataClient {
  * already valid, unexpired cache entries; never extend a provider's licensed TTL. */
 internal object MetadataConfigCachePolicy {
     fun shouldInvalidate(confirmed: Boolean, available: Boolean): Boolean = confirmed && !available
+}
+
+/** Only rating-only batch results may use the server-issued remaining 24h TTL. */
+internal object MetadataPosterLifetime {
+    fun bound(serverTtl:Long,hasArtwork:Boolean):Long =
+        serverTtl.coerceIn(0L,if(hasArtwork) 300_000L else 86_400_000L)
 }
