@@ -4,6 +4,7 @@ package tv.blofy.player.data.metadata
 object ProviderMetadata {
     data class Person(val id: Int, val name: String, val character: String?, val profileUrl: String?, val tmdbId: Int? = null)
     data class Credit(val name: String, val job: String, val profileUrl: String? = null, val tmdbId: Int? = null)
+    data class Award(val name: String, val category: String?, val year: Int?, val won: Boolean, val source: String)
     data class Studio(val name: String, val logoUrl: String?)
     data class Metadata(
         val kind: String, val title: String, val overview: String?, val rating: Double?, val releaseDate: String?,
@@ -21,6 +22,9 @@ object ProviderMetadata {
         val revenueUsd: Long? = null,
         val collectionName: String? = null,
         val tmdbId: Int? = null,
-        val collectionId: Int? = null
+        val collectionId: Int? = null,
+        val trailerSource: String? = null,
+        val awards: List<Award> = emptyList(),
+        val recommendedTmdbIds: List<Int> = emptyList()
     )
 }
