@@ -398,7 +398,8 @@ class PosterCatalogActivity : AppCompatActivity() {
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
         genreWarmJob = null
-        refreshExactCount()
+        countJob?.cancel()
+        exactCount=null
         pageJob?.cancel()
         hasMore = true
         lastRowId = 0L
@@ -420,6 +421,7 @@ class PosterCatalogActivity : AppCompatActivity() {
             cached.focusedKey?.let { focusedPosterKeys.putIfAbsent(memoryKey(id),it) }
             loadingPage=false
             updateCount()
+            refreshExactCount()
             requestInitialContentFocus()
             requestVisibleGenreWarmup()
             return
@@ -440,7 +442,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         loadingPage = true
         pageJob = lifecycleScope.launch {
             try {
-            val result = withContext(Dispatchers.IO) {
+            val result = kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 val page = when {
                     requestedSort != CatalogSortPolicy.Mode.SOURCE ->
@@ -452,7 +454,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                         dao.catalogPageAfterInCategory(providerId, kind, requestCategoryId, cursor, PAGE_SIZE)
                 }
                 page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
-            }
+            } } ?: throw java.io.IOException("catalog_read_timeout")
             if (requestGeneration != generation || requestCategoryId != selectedCategoryId) return@launch
             val currentEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
             if(currentEpoch!=requestedEpoch) {
@@ -480,6 +482,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                         it?.startsWith("https://", true) == true }
             })
             loadingPage = false
+            if(reset) refreshExactCount()
             saveMemorySnapshot()
             requestInitialContentFocus()
             requestVisibleGenreWarmup()
@@ -750,9 +753,9 @@ class PosterCatalogActivity : AppCompatActivity() {
             categoryList.post { if (!isFinishing && !isDestroyed) categoryList.requestLayout() }
         }
         if (providerId.isNotBlank()) {
-            refreshExactCount()
             val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
-            if(!loadingPage && (loadedItems.isEmpty() || displayedEpoch!=epoch)) loadStreams(selectedCategoryId,force=true)
+            if(!loadingPage && (loadedItems.isEmpty() || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId)) loadStreams(selectedCategoryId,force=true)
+            else if(!loadingPage && exactCount==null) refreshExactCount()
         }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
         requestVisibleGenreWarmup()
@@ -775,6 +778,9 @@ class PosterCatalogActivity : AppCompatActivity() {
     override fun onPause() {
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
+        genreRefreshJob?.cancel()
+        countJob?.cancel()
+        if(loadingPage) { generation++;pageJob?.cancel();loadingPage=false }
         saveMemorySnapshot()
         super.onPause()
     }
