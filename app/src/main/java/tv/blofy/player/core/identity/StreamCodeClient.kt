@@ -25,6 +25,7 @@ object StreamCodeClient {
     // Allow a slower TLS handshake on Android 7–9 without changing certificate checks.
     // Server-issued expiry remains authoritative even if the TV clock is wrong.
     private val client = OkHttpClient.Builder()
+        .dns(tv.blofy.player.core.network.BlofyActivationDns)
         .callTimeout(if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) 40 else 25, TimeUnit.SECONDS)
         .connectTimeout(if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) 15 else 8, TimeUnit.SECONDS)
         .readTimeout(if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) 30 else 20, TimeUnit.SECONDS)
@@ -79,7 +80,8 @@ object StreamCodeClient {
                         expiresAt=body.optLong("expiresAt",0)
                             .takeIf { it>0 })
                 }
-            } catch (_: Exception) { null }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
         }
 
     suspend fun verifySession(accessToken: String): Boolean? =
