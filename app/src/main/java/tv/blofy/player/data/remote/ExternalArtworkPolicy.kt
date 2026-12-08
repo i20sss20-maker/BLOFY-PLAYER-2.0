@@ -49,7 +49,12 @@ internal object ExternalArtworkPolicy {
         val url = safeUrl(raw)?.toHttpUrlOrNull() ?: return raw
         val size = url.pathSegments[2]
         val width = size.removePrefix("w").toIntOrNull()
-        val preferred = if (targetWidth <= 420) "w500" else "w780"
+        val preferred = when {
+            targetWidth<=280 -> "w342"
+            targetWidth<=420 -> "w500"
+            targetWidth<=780 -> "w780"
+            else -> "w1280"
+        }
         if (size != "original" && (width == null || width <= preferred.drop(1).toInt())) return raw
         return url.newBuilder().setPathSegment(2, preferred).build().toString()
     }
