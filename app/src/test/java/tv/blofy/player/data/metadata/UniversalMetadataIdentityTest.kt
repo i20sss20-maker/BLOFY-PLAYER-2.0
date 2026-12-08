@@ -115,3 +115,15 @@ class MetadataConfigCachePolicyTest {
         assertFalse(MetadataConfigCachePolicy.shouldInvalidate(true,true))
     }
 }
+
+class MetadataPosterLifetimeTest {
+    @Test fun ratingOnlyUsesRemainingServerLifetime() {
+        assertEquals(83_416_826L,MetadataPosterLifetime.bound(83_416_826L,false))
+        assertEquals(86_400_000L,MetadataPosterLifetime.bound(Long.MAX_VALUE,false))
+        assertEquals(0L,MetadataPosterLifetime.bound(-1L,false))
+    }
+    @Test fun artworkLifetimeIsNotExtended() {
+        assertEquals(300_000L,MetadataPosterLifetime.bound(83_416_826L,true))
+        assertEquals(12_000L,MetadataPosterLifetime.bound(12_000L,true))
+    }
+}
