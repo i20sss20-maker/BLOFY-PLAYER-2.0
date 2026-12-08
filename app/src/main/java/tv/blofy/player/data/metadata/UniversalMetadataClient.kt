@@ -42,7 +42,7 @@ internal object UniversalMetadataClient {
             ProviderMetadata.Studio(name,image(item,"logoUrl"))
         }.distinctBy { it.name }
     }
-    data class PosterRatings(val imdb: Double?,val tmdb: Double?)
+    data class PosterRatings(val imdb: Double?,val tmdb: Double?,val artwork: List<String> = emptyList())
     private data class RatingEntry(val value: PosterRatings?,val expires: Long)
     private val posterCache = object : LinkedHashMap<String,RatingEntry>(128,0.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 384
@@ -71,7 +71,7 @@ internal object UniversalMetadataClient {
             val detail = if(UniversalMetadataIdentity.forContent(stream.kind,stream.name,stream.year,stream.releaseDate,null)==null)
                 withContext(Dispatchers.IO) { tv.blofy.player.BlofyApp.contextOrNull()?.let { ProviderMetadataCache.read(it,stream.key) } }
                 else null
-            val result = fetch(stream,detail)?.let { PosterRatings(it.imdbRating,it.tmdbRating) }
+            val result = fetch(stream,detail)?.let { PosterRatings(it.imdbRating,it.tmdbRating,listOfNotNull(it.posterUrl,it.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct()) }
             rememberPosterRatings(stream.key,result,if(result==null) 30_000L else 300_000L)
             return result
         } finally { posterMutex.unlock() }
@@ -184,7 +184,7 @@ internal object UniversalMetadataClient {
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
-                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also { rememberPosterRatings(stream.key,PosterRatings(it.imdbRating,it.tmdbRating),300_000L) }
+                    tmdbId=tmdb?.optInt("id")?.takeIf { it>0 }).also { rememberPosterRatings(stream.key,PosterRatings(it.imdbRating,it.tmdbRating,listOfNotNull(it.posterUrl,it.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct()),300_000L) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
