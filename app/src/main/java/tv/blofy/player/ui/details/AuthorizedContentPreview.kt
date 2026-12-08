@@ -65,6 +65,8 @@ internal class AuthorizedContentPreview(
                     onTerminalError={ handler.post { if(token==generation) stop() } })
                 session=playback; output=playerView
                 CatalogPlaybackGate.playerStarted(); registered=true
+                playback.player.trackSelectionParameters=playback.player.trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(1280,720).build()
                 playerView.player=playback.player
                 still.visibility=View.GONE
                 box.addView(playerView,FrameLayout.LayoutParams(-1,-1))
