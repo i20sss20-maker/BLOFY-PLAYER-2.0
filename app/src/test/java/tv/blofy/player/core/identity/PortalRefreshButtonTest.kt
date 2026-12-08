@@ -47,6 +47,8 @@ class PortalRefreshButtonTest {
     private val reads = AtomicInteger()
 
     @Before fun setup() {
+        // This suite exercises the PLAYER portal UI, not the STREAM code entry.
+        org.junit.Assume.assumeFalse("Legacy PLAYER portal contract",tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN)
         app.getSharedPreferences("blofy_catalog_sync_state", 0).edit().clear().commit()
         app.getSharedPreferences("blofy_portal_reconciliation_v1", 0).edit().clear().commit()
         db = Room.inMemoryDatabaseBuilder(app, BlofyDatabase::class.java).build()
@@ -77,6 +79,7 @@ class PortalRefreshButtonTest {
         server.start()
     }
     @After fun cleanup() {
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) { return }
         controller?.pause()?.stop()?.destroy(); shadowOf(Looper.getMainLooper()).idle()
         server.shutdown(); singleton.set(null, previous); db.close()
     }

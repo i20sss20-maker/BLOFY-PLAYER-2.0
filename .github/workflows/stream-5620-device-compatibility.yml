@@ -4,7 +4,8 @@ on:
     branches: [fix/stream-56-0-20-stability-20261208]
     paths:
       - '.github/workflows/stream-5620-device-compatibility.yml'
-      - 'app/src/**'
+      - 'app/src/main/**'
+      - 'app/src/androidTest/**'
       - 'app/build.gradle.kts'
   workflow_dispatch:
 permissions:

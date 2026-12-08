@@ -51,6 +51,8 @@ class ProviderManagerSelectionRegressionTest {
     private val queryGate = AtomicReference<CountDownLatch?>()
 
     @Before fun setup() {
+        // This suite exercises the PLAYER portal UI, not the STREAM code entry.
+        org.junit.Assume.assumeFalse("Legacy PLAYER portal contract",tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN)
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
         app.getSharedPreferences("blofy_catalog_sync_state", 0).edit().clear().commit()
         app.getSharedPreferences("blofy_portal_reconciliation_v1", 0).edit().clear().commit()
@@ -75,6 +77,7 @@ class ProviderManagerSelectionRegressionTest {
     }
 
     @After fun cleanup() {
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) { queryExecutor.shutdownNow(); return }
         queryGate.getAndSet(null)?.countDown()
         controller?.pause()?.stop()?.destroy()
         shadowOf(Looper.getMainLooper()).idle()

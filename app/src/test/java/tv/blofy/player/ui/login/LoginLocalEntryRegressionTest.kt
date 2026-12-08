@@ -79,6 +79,8 @@ class LoginLocalEntryRegressionTest {
     private var previousDatabase: Any? = null
 
     @Before fun setup() {
+        // This suite exercises the PLAYER portal UI, not the STREAM code entry.
+        org.junit.Assume.assumeFalse("Legacy PLAYER portal contract",tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN)
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
         db = Room.inMemoryDatabaseBuilder(app, BlofyDatabase::class.java).build()
         previousDatabase = singletonField.get(null)
@@ -100,6 +102,7 @@ class LoginLocalEntryRegressionTest {
     }
 
     @After fun cleanup() {
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) { return }
         controller?.pause()?.stop()?.destroy()
         shadowOf(Looper.getMainLooper()).idle()
         singletonField.set(null, previousDatabase)

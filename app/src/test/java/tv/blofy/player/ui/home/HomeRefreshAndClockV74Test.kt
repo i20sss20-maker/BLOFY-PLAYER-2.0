@@ -22,9 +22,13 @@ class HomeRefreshAndClockV74Test {
         val activity = home(DeviceClass.Kind.TV)
         val root = build(activity, "buildTvHome")
         val button = root.findViewWithTag<View>("blofy_home_refresh_button")
-        assertNotNull(button)
-        assertTrue(button.isFocusable)
-        assertEquals(activity.getString(R.string.home_catalog_refresh_v74), button.contentDescription.toString())
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) {
+            assertNull("STREAM refresh must remain in Settings, not Home",button)
+        } else {
+            assertNotNull(button)
+            assertTrue(button.isFocusable)
+            assertEquals(activity.getString(R.string.home_catalog_refresh_v74),button.contentDescription.toString())
+        }
         assertTrue(allText(root).none { text ->
             text.contains("الرياض") || text.contains("لندن") ||
                 text.contains("دبي") || text.contains("نيويورك")
@@ -36,10 +40,17 @@ class HomeRefreshAndClockV74Test {
         build(activity, "buildTvHome")
         val spinner = HomeActivity::class.java.getDeclaredField("refreshSpinner").apply {
             isAccessible = true
-        }.get(activity) as ProgressBar
+        }.get(activity) as? ProgressBar
         val setter = HomeActivity::class.java.getDeclaredMethod(
             "renderManualRefreshStatus", WorkInfo.State::class.java
         ).apply { isAccessible = true }
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) {
+            assertNull(spinner)
+            setter.invoke(activity,WorkInfo.State.RUNNING)
+            assertNull(HomeActivity::class.java.getDeclaredField("refreshSpinner").apply { isAccessible=true }.get(activity))
+            return
+        }
+        checkNotNull(spinner)
         assertEquals(View.GONE, spinner.visibility)
         setter.invoke(activity, WorkInfo.State.ENQUEUED)
         assertEquals(View.VISIBLE, spinner.visibility)

@@ -40,6 +40,11 @@ class HomeStartupRecoveryTest {
         val previous = singleton.get(null)
         singleton.set(null, db)
         StartupEntryState.rememberReady(app, "saved", null)
+        // Exercise the authorized local M3U entry path in STREAM instead of
+        // supplying a PLAYER-only startup hint. No network or paid claim.
+        if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN)
+            app.getSharedPreferences("blofy_local_m3u_selection",0).edit()
+                .putString("provider_id","m3u-fixture").commit()
         val controller = Robolectric.buildActivity(HomeActivity::class.java)
         controller.get().savedEntryDeadlineMillis = 100
         try {
@@ -48,7 +53,9 @@ class HomeStartupRecoveryTest {
             assertTrue(queryEntered.await(2, TimeUnit.SECONDS))
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
             val next = shadowOf(controller.get()).nextStartedActivity
-            assertEquals(LoginActivity::class.java.name, next?.component?.className)
+            assertEquals(if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN)
+                tv.blofy.player.ui.login.CodeOnlyLoginActivity::class.java.name else LoginActivity::class.java.name,
+                next?.component?.className)
             assertTrue(controller.get().isFinishing)
             assertFalse(StartupEntryState.shouldOpenHome(app))
             assertEquals("Recovery must not wait for the blocked query", 1L, release.count)
@@ -58,6 +65,7 @@ class HomeStartupRecoveryTest {
             executor.awaitTermination(5, TimeUnit.SECONDS)
             controller.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idle()
+            app.getSharedPreferences("blofy_local_m3u_selection",0).edit().remove("provider_id").commit()
             singleton.set(null, previous)
             db.close()
         }
