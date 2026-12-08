@@ -337,7 +337,7 @@ internal object UniversalMetadataClient {
                     genres=strings(tmdb,"genres"),countries=strings(tmdb,"countries").map { code ->
                         if(code.length == 2 && code.all(Char::isLetter)) java.util.Locale("",code.uppercase(java.util.Locale.ROOT)).getDisplayCountry(java.util.Locale.getDefault()) else code
                     },originalLanguage=text(tmdb,"originalLanguage",12),status=text(tmdb,"status",80),posterUrl=image(tmdb,"posterUrl"),backdropUrl=image(tmdb,"backdropUrl"),
-                    logoUrl=image(tmdb,"logoUrl"),trailerUrl=text(tmdb,"officialTrailerKey",11)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { "https://www.youtube.com/watch?v=$it" },cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
+                    logoUrl=image(tmdb,"logoUrl"),trailerUrl=tmdb?.optString("officialTrailerKey")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { "https://www.youtube.com/watch?v=$it" },cast=cast,crew=crew,imdbRating=rating(imdb),tmdbRating=rating(tmdb),
                     imdbVotes=imdb?.optLong("votes")?.takeIf { it>0 },tmdbVotes=tmdb?.optLong("votes")?.takeIf { it>0 },tmdbMatched=tmdb!=null,
                     studios=studios(tmdb,"studios"),networkLogos=studios(tmdb,"networkLogos"),
                     certification=text(tmdb,"certification",32),budgetUsd=tmdb?.optLong("budgetUsd")?.takeIf { it>0 },
