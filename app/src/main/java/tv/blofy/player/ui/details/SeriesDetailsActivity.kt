@@ -336,6 +336,8 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                         } else launchEpisode(provider,episode,position)
                     }, onOpenAll={ openEpisodes(providerId,stream,verifiedSeriesMetadata,metadata?.backdropUrl) })
                 inlineEpisodes?.start(allEpisodes,statesByKey)
+                inlineEpisodes?.updateArtwork(metadata?.backdropUrl,metadata?.posterUrl)
+                inlineEpisodes?.updateIdentity(tv.blofy.player.data.metadata.UniversalMetadataClient.cachedDetails(stream,metadata)?.takeIf { it.tmdbMatched }?.tmdbId)
             }
             val relatedContainer = LinearLayout(this@SeriesDetailsActivity).apply {
                 orientation=LinearLayout.VERTICAL
@@ -358,6 +360,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                     showRelatedSeries(dao,provider.id,stream,updated?.genres.orEmpty(),relatedContainer,updated?.recommendedTmdbIds.orEmpty())
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     verifiedSeriesMetadata = updated?.takeIf { it.tmdbMatched }
+                    inlineEpisodes?.updateArtwork(updated?.backdropUrl,updated?.posterUrl)
                     inlineEpisodes?.updateIdentity(verifiedSeriesMetadata?.tmdbId)
                     SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
                     officialTrailerUrl = updated?.takeIf { it.trailerSource in setOf("TMDB","IMDb") }?.trailerUrl
