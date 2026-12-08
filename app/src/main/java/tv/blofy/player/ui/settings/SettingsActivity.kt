@@ -192,6 +192,10 @@ class SettingsActivity : AppCompatActivity() {
         addSection(page, copy("اشتراكي والمكتبة", "Subscription & library"))
         addCard(actionCard(copy("اشتراكي", "My subscription"),
             copy("حالة الكود وتاريخ انتهاء الاشتراك", "Status and subscription expiry")) { showStreamSubscription() })
+        addCard(actionCard(copy("تبديل الاشتراك","Change subscription"),
+            copy("الدخول بكود أو Xtream أو M3U آخر","Sign in with a different code, Xtream or M3U")) {
+            confirmStreamSignOut(switchSubscription=true)
+        }.apply { tag = "stream_switch_subscription" })
         refreshCard = actionCard(copy("تحديث المحتوى", "Refresh content"),
             copy("تحديث تلقائي في الخلفية • اضغط للفحص الآن",
                 "Automatically updated in background • tap to check now")) { refreshLibrary() }
@@ -279,16 +283,16 @@ class SettingsActivity : AppCompatActivity() {
             }.setNegativeButton(copy("إلغاء","Cancel"),null).show()
     }
 
-    private fun confirmStreamSignOut() {
+    private fun confirmStreamSignOut(switchSubscription: Boolean = false) {
         if (!BuildConfig.CODE_ONLY_LOGIN) return
         AlertDialog.Builder(this)
-            .setTitle(copy("تسجيل الخروج", "Sign out"))
+            .setTitle(if(switchSubscription) copy("تبديل الاشتراك","Change subscription") else copy("تسجيل الخروج", "Sign out"))
             .setMessage(copy(
                 "راح نزيل جلسة الدخول من هذا الجهاز فقط. اشتراكك في السيرفر ما ينلغي، وقد تحتاج كودًا صالحًا عند الدخول مرة ثانية.",
                 "Only this device's local session is cleared. Your server subscription stays active; a valid code may be needed to sign in again."
             ))
             .setNegativeButton(copy("إلغاء", "Cancel"), null)
-            .setPositiveButton(copy("تسجيل الخروج", "Sign out")) { _, _ ->
+            .setPositiveButton(if(switchSubscription) copy("متابعة إلى تسجيل الدخول","Continue to sign in") else copy("تسجيل الخروج", "Sign out")) { _, _ ->
                 if (tv.blofy.player.core.identity.LocalM3uSession.hint(applicationContext) != null) {
                     lifecycleScope.launch {
                         try {
@@ -688,7 +692,8 @@ class SettingsActivity : AppCompatActivity() {
                 current == null -> AlertDialog.Builder(this@SettingsActivity)
                     .setTitle(getString(R.string.stream_ui_subscription_status))
                     .setMessage(getString(R.string.stream_ui_subscription_connection_failed))
-                    .setPositiveButton(getString(R.string.stream_ui_ok), null).show()
+                    .setNegativeButton(getString(R.string.stream_ui_ok), null)
+                    .setPositiveButton(copy("إعادة المحاولة","Retry")) { _, _ -> showStreamSubscription() }.show()
                 !current.active -> AlertDialog.Builder(this@SettingsActivity)
                     .setTitle(getString(R.string.stream_ui_subscription_stopped))
                     .setMessage(getString(R.string.stream_ui_subscription_stopped_hint))
