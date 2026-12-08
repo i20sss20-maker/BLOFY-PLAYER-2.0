@@ -57,6 +57,7 @@ internal object NativeExternalCatalogSession {
             check(row.baseUrl == ExternalXtreamCatalogTransport.ORIGIN &&
                 CatalogSyncState.isReady(context,row.id) && dao.hasCatalog(row.id))
             dao.activateExistingProvider(row.id)
+            tv.blofy.player.data.InitialCatalogContinuation.enqueue(context,row.id)
         }
     }
 
@@ -159,6 +160,7 @@ internal object NativeExternalCatalogSession {
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val id = checkNotNull(activeId(app))
+            check(!tv.blofy.player.data.InitialCatalogContinuation.pending(app,id)) { "Initial library is still syncing" }
             val profile = checkNotNull(ExternalStreamConnectStore.loadStaged(app))
             check(profile.providerId == id)
             verify(profile.credentials)
@@ -228,9 +230,17 @@ internal object NativeExternalCatalogSession {
             PlaylistSyncPolicy.run {
                 PlaylistManager.forExternal(profile.credentials, dao).syncAll(
                     source, completedSections = checkpoint.completed,
-                    onSectionComplete = { FirstImportCheckpoint.markCompleted(app,source,it) },
+                    onSectionComplete = { kind ->
+                        FirstImportCheckpoint.markCompleted(app,source,kind)
+                        if(FirstImportCheckpoint.state(app,source).completed.size<3 &&
+                            dao.catalogCountAll(id,kind)>0) throw tv.blofy.player.data.FirstCatalogSectionReady()
+                    },
                     onProgress = onProgress)
             }
+        } catch (ready:tv.blofy.player.data.FirstCatalogSectionReady) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            tv.blofy.player.data.InitialCatalogContinuation.save(app,id,FirstImportCheckpoint.state(app,source).completed)
+            tv.blofy.player.data.PlaylistSyncResult(dao.streamCountForProvider(id))
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
             // Preserve cancellation by the parent lifecycle, but surface an
             // expired import deadline to the login's existing resume action.
