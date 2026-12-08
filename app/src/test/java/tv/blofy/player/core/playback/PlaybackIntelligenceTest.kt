@@ -27,9 +27,24 @@ class PlaybackIntelligenceTest {
         val profile = learnedProfile(ProviderKind.XTREAM, "m3u8")
         val original = "https://fixture.example.test/panel/live/u%2Fname/p%23%3F%25%20/100.ts" +
             "?token=a%2fb+c&token=%252F#part%2fone"
-        val expected = original.replace("/100.ts?", "/100.m3u8?")
+        val expected = if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) original else original.replace("/100.ts?", "/100.m3u8?")
         assertEquals(expected, PlaybackIntelligence.preferredUrl(app, profile, "live", original))
         assertEquals(expected, PlaybackIntelligence.preferredUrl(app, profile, "live_preview", original))
+    }
+
+    @Test fun nativeExternalLearnedFormatUsesOnlyTheCanonicalAuthorizedRoute() {
+        if (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) return
+        val id = "external-12345678-1234-1234-1234-123456789abc"
+        val profile = ProviderProfile(providerKey=id,providerKind=ProviderKind.XTREAM)
+        val route = tv.blofy.player.core.identity.NativeExternalMediaTransport
+        val ts = route.route(id,"live","100","ts")
+        val hls = route.route(id,"live","100","m3u8")
+        PlaybackIntelligence.clear(app,id)
+        PlaybackIntelligence.recordSuccess(app,id,"live",hls,800L)
+        assertEquals(hls,PlaybackIntelligence.preferredUrl(app,profile,"live",ts))
+        assertEquals(ts+"?token=x",PlaybackIntelligence.preferredUrl(app,profile,"live",ts+"?token=x"))
+        val paid = "https://blofyplayer.com/api/v1/stream/media/live/100.ts"
+        assertEquals(paid,PlaybackIntelligence.preferredUrl(app,profile,"live",paid))
     }
 
     @Test fun unknownProvidersAndNonXtreamResourcesNeverUseLearnedSuffixes() {

@@ -194,7 +194,20 @@ object ContentUrlResolver {
     }
 
     fun alternateLiveFormat(url: String, profile: ProviderProfile): String? {
-        if (BuildConfig.CODE_ONLY_LOGIN || profile.providerKind != ProviderKind.XTREAM) return null
+        if (profile.providerKind != ProviderKind.XTREAM) return null
+        if (BuildConfig.CODE_ONLY_LOGIN) {
+            // Only switch between canonical, credential-free native routes for this exact provider.
+            // First-party signed routes and arbitrary M3U URLs must never be rewritten.
+            if (!NativeExternalMediaTransport.isExternal(profile.providerKey)) return null
+            val uri = url.toHttpUrlOrNull() ?: return null
+            val parts = uri.pathSegments
+            if (parts.size != 4 || parts[0] != "native" || parts[1] != profile.providerKey || parts[2] != "live") return null
+            val item = Regex("([0-9]{1,15})\\.(ts|m3u8)").matchEntire(parts[3]) ?: return null
+            val id = item.groupValues[1]
+            val ext = item.groupValues[2]
+            if (url != NativeExternalMediaTransport.route(profile.providerKey,"live",id,ext)) return null
+            return NativeExternalMediaTransport.route(profile.providerKey,"live",id,if (ext == "ts") "m3u8" else "ts")
+        }
 
         val suffixStart = listOf(url.indexOf('?'), url.indexOf('#'))
             .filter { it >= 0 }

@@ -57,6 +57,7 @@ class BlofyPlaybackSession(
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
     private var liveQuickEnds = 0
     private var liveEndRecoveryPending = false
+    private var liveTerminalReported = false
     private var liveRecoveryGeneration = 0
     private var seekRecoveryGeneration = 0
     private var vodBufferGeneration = 0
@@ -243,7 +244,8 @@ class BlofyPlaybackSession(
                                 alternateLiveFormatAttempted = true
                                 playInternalFallback(alternateUrl)
                             } else {
-                                onTerminalError?.invoke(failedUrl)
+                                if (contentKind.isLiveContent()) reportLiveTerminal(failedUrl)
+                                else onTerminalError?.invoke(failedUrl)
                             }
                         }
                     }
@@ -264,6 +266,7 @@ class BlofyPlaybackSession(
         liveRecoveryGeneration++
         liveQuickEnds = 0
         liveEndRecoveryPending = false
+        liveTerminalReported = false
         compatibilityTrackParameters?.let {
             player.trackSelectionParameters = it
             compatibilityTrackParameters = null
@@ -301,6 +304,14 @@ class BlofyPlaybackSession(
         // retry has already restarted this item.
         liveRecoveryGeneration++
         liveEndRecoveryPending = false
+        if (liveTerminalReported) {
+            liveTerminalReported = false
+            liveQuickEnds = 0
+            liveStallRecoveries = 0
+            noFirstFrameRecoveries = 0
+            lastLiveStallRecoveryAtMs = 0L
+            automaticRetries = 0
+        }
         // A stalled seek may report zero or the old position until buffering recovers.
         val position = (resumePositionMs ?: player.currentPosition).coerceAtLeast(0L)
         seekRecoveryGeneration++
@@ -319,11 +330,14 @@ class BlofyPlaybackSession(
     }
 
     private fun scheduleLiveEndRecovery(p:ExoPlayer) {
-        if(closing || !p.playWhenReady || p.currentMediaItem==null || liveEndRecoveryPending) return
+        if(closing || !p.playWhenReady || p.currentMediaItem==null || liveEndRecoveryPending || liveTerminalReported) return
         val plan=LiveCleanEndRecoveryPolicy.next(liveActivePlayback.elapsed(SystemClock.elapsedRealtime()),liveQuickEnds)
         if(plan==null) {
             val failedUrl=p.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
-            if(failedUrl.isNotBlank())onTerminalError?.invoke(failedUrl)
+            val alternate = fallbackState.nextConfiguredUrl()
+                ?: ContentUrlResolver.alternateLiveFormat(failedUrl,profile)?.takeUnless(fallbackState::wasAttempted)
+            if (alternate != null) playInternalFallback(alternate)
+            else reportLiveTerminal(failedUrl)
             return
         }
         liveEndRecoveryPending=true
@@ -457,8 +471,14 @@ class BlofyPlaybackSession(
         }, SEEK_STALL_RECOVERY_MS)
     }
 
+    private fun reportLiveTerminal(url: String) {
+        if (closing || liveTerminalReported || url.isBlank()) return
+        liveTerminalReported = true
+        onTerminalError?.invoke(url)
+    }
+
     private fun checkLiveStall() {
-        if (closing) return
+        if (closing || liveTerminalReported) return
         if (!contentKind.isLiveContent() || player.currentMediaItem == null || !player.playWhenReady) {
             resetLiveStallTimer(keepPosition = false)
             return
@@ -498,7 +518,7 @@ class BlofyPlaybackSession(
             noFirstFrameRecoveries == MAX_NO_FIRST_FRAME_RECOVERIES
         ) {
             val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
-            if (failedUrl.isNotBlank()) onTerminalError?.invoke(failedUrl)
+            reportLiveTerminal(failedUrl)
             // Avoid showing the same error overlay every watchdog tick.
             noFirstFrameRecoveries++
             return
@@ -538,6 +558,8 @@ class BlofyPlaybackSession(
             } else {
                 retrySameUrl()
             }
+        } else if (stalledForMs >= LIVE_STALL_RECOVERY_THRESHOLD_MS && liveStallRecoveries >= MAX_LIVE_STALL_RECOVERIES_PER_ITEM) {
+            reportLiveTerminal(player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty())
         }
     }
 
@@ -550,7 +572,9 @@ class BlofyPlaybackSession(
         if (closing) return
         liveRecoveryGeneration++
         liveEndRecoveryPending = false
+        liveTerminalReported = false
         liveQuickEnds = 0
+        liveActivePlayback.reset()
         fallbackState.markUrlAttempted(url)
         automaticRetries = MAX_AUTOMATIC_RETRIES
         // A new route needs its own stall window, not the old host's one-minute cooldown.
@@ -563,8 +587,12 @@ class BlofyPlaybackSession(
         metric = PlaybackDiagnostics.recovered(
             PlaybackDiagnostics.begin(profile.providerKey, contentKind, url)
         )
+        val resume = if (contentKind.isLiveContent()) 0L else maxOf(lastGoodVodPosition,player.currentPosition.coerceAtLeast(0L))
         prepareFallbackItem(player, mediaItem(url), contentKind.isLiveContent())
-        if(!contentKind.isLiveContent()) armVodStartupWatchdog()
+        if(!contentKind.isLiveContent()) {
+            if (resume > player.currentPosition) player.seekTo(resume)
+            armVodStartupWatchdog()
+        }
     }
 
     private fun mediaItem(url: String): MediaItem = MediaItem.Builder()
