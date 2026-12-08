@@ -67,6 +67,9 @@ internal object UniversalMetadataClient {
     }
     // Public matched title metadata may be shared by the same movie/series in
     // multiple provider editions, but never across a different kind or year.
+    private val editionPosterCache=object:LinkedHashMap<UniversalMetadataIdentity.Lookup,RatingEntry>(128,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<UniversalMetadataIdentity.Lookup,RatingEntry>?)=size>4096
+    }
     private data class MatchedEntry(val metadata: ProviderMetadata.Metadata,val expires: Long)
     private val matchedCache = object : LinkedHashMap<UniversalMetadataIdentity.Lookup,MatchedEntry>(64,0.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UniversalMetadataIdentity.Lookup,MatchedEntry>?) = size > 256
@@ -103,6 +106,7 @@ internal object UniversalMetadataClient {
     }
     private suspend fun batchPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
         cachedPosterRatings(stream.key)?.let { return it }
+        cachedEditionPoster(stream,identity)?.let { return it }
         val reply = batchMutex.withLock {
             val old=inFlightPosters[stream.key]
             if(old!=null) return@withLock old
@@ -210,6 +214,7 @@ internal object UniversalMetadataClient {
                         }.orEmpty()
                     )
                     if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
+                    rememberEditionPoster(batch[i].kind,batch[i].identity,result,ttl)
                     rememberPosterRatings(batch[i].key,result,ttl)
                     batch[i].reply.complete(cachedPosterRatings(batch[i].key) ?: result)
                 }
@@ -242,7 +247,28 @@ internal object UniversalMetadataClient {
     }
     /** Only attached poster rows request metadata. A single paced lane shares the server
      * budget with details; no full catalog scans, no disk persistence of licensed scores. */
+    private fun rememberEditionPoster(kind:String,identity:UniversalMetadataIdentity.Lookup,value:PosterRatings,ttl:Long) {
+        if(ttl<=0)return
+        synchronized(editionPosterCache) {
+            val key=matchKey(kind,identity)
+            val now=android.os.SystemClock.elapsedRealtime()
+            val old=editionPosterCache[key]?.takeIf { it.expires>now }
+            val previous=old?.value
+            val merged=if(previous==null)value else PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,value.artwork.ifEmpty { previous.artwork })
+            val keepsOld=previous!=null && (value.imdb==null && previous.imdb!=null || value.tmdb==null && previous.tmdb!=null || value.artwork.isEmpty() && previous.artwork.isNotEmpty())
+            editionPosterCache[key]=RatingEntry(merged,if(keepsOld)minOf(old!!.expires,now+ttl) else now+ttl)
+        }
+    }
+    private fun cachedEditionPoster(stream:StreamEntity,identity:UniversalMetadataIdentity.Lookup):PosterRatings? {
+        val entry=synchronized(editionPosterCache) { editionPosterCache[matchKey(stream.kind,identity)] } ?: return null
+        val ttl=entry.expires-android.os.SystemClock.elapsedRealtime()
+        val value=entry.value ?: return null
+        if(ttl<=0)return null
+        rememberPosterRatings(stream.key,value,ttl)
+        return cachedPosterRatings(stream.key)
+    }
     private fun cachedMatchedPoster(stream: StreamEntity, identity: UniversalMetadataIdentity.Lookup): PosterRatings? {
+        cachedEditionPoster(stream,identity)?.let { return it }
         val entry = synchronized(matchedCache) { matchedCache[matchKey(stream.kind,identity)] } ?: return null
         val remaining = entry.expires - android.os.SystemClock.elapsedRealtime()
         if (remaining <= 0L) return null
@@ -440,6 +466,7 @@ internal object UniversalMetadataClient {
                     awards=awards(imdb,"IMDb"),recommendedTmdbIds=recommendedIds(tmdb)).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
+                        rememberEditionPoster(stream.kind,identity,posterSummary(it),ttl)
                         rememberPosterRatings(stream.key,posterSummary(it),ttl)
                     }
             }
