@@ -37,7 +37,8 @@ internal class OfficialTrailerPreview(
     private val activity:AppCompatActivity, private val host:LinearLayout,
     private val contentKey:String,
     private val inlineHero:Boolean=false,
-    private val onAvailability:(Boolean)->Unit={}
+    private val onAvailability:(Boolean)->Unit={},
+    private val fallbackRoute:(suspend ()->AuthorizedContentPreview.Route?)?=null
 ):DefaultLifecycleObserver {
     private val ar=androidx.core.os.ConfigurationCompat.getLocales(activity.resources.configuration).get(0)?.language=="ar"
     private val prefs=activity.applicationContext.getSharedPreferences("blofy_trailer_preferences",Context.MODE_PRIVATE)
@@ -55,6 +56,10 @@ internal class OfficialTrailerPreview(
     private var art:String?=null
     private var stopped=false
     private var playedVideo: String? = null
+    private var firstRenderedAt=0L
+    private var officialFailed=false
+    private var nativeAttempted=false
+    private val nativePreview=fallbackRoute?.let { AuthorizedContentPreview(activity,box,still,handler,it) {} }
     private val opt=Button(activity).apply {
         ContentScreenStyle.styleAction(this,false)
         setOnClickListener { toggle() }
@@ -63,10 +68,20 @@ internal class OfficialTrailerPreview(
         override fun run() {
             if(stopped || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             val visible=eligible()
-            if(!visible && web!=null) releasePlayer()
-            if(visible && enabled() && web==null) {
+            if(!visible) {
+                if(web!=null) releasePlayer()
+                if(nativePreview?.active==true) nativePreview.stop()
+            }
+            if(visible && enabled() && web==null && nativePreview?.active!=true && !nativeAttempted) {
                 val video=key
-                if(video!=null && playedVideo!=video) { playedVideo=video; startPlayer(video) }
+                if(video!=null && playedVideo!=video && !officialFailed) {
+                    playedVideo=video; startPlayer(video)
+                } else if(nativePreview!=null && (video==null || officialFailed) &&
+                    firstRenderedAt>0 && android.os.SystemClock.elapsedRealtime()-firstRenderedAt>=4500L &&
+                    !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
+                    nativeAttempted=true
+                    nativePreview.start(if(lowRam) 8 else 15)
+                }
             }
             handler.postDelayed(this,500L)
         }
@@ -77,7 +92,7 @@ internal class OfficialTrailerPreview(
         val width=activity.resources.configuration.screenWidthDp
         val height=if(inlineHero) ((width*.45f-36)*9/16).toInt().coerceIn(200,240) else if(width>=600) 240 else 210
         host.addView(TextView(activity).apply {
-            text=if(ar) "معاينة الإعلان الرسمي • YouTube" else "Official trailer preview · YouTube"
+            text=if(ar) "المعاينة السينمائية" else "Cinema preview"
             textSize=14f;setTextColor(Color.WHITE);typeface=BlofyTvDesign.HeadingTypeface
         },LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4);bottomMargin=dp(4) })
         box.setBackgroundColor(Color.BLACK)
@@ -99,28 +114,29 @@ internal class OfficialTrailerPreview(
     private fun toggle() {
         if(enabled()) {
             prefs.edit().putBoolean("automatic_official_preview",false).apply()
-            releasePlayer();updateLabel();return
+            releasePlayer();nativePreview?.stop();updateLabel();return
         }
         AlertDialog.Builder(activity)
             .setTitle(if(ar) "المعاينة التلقائية" else "Automatic preview")
             .setMessage(if(ar) "تشغيل الإعلان الرسمي بالصوت عند دخوله في الشاشة. يستخدم مشغل YouTube الرسمي وقد يشارك بيانات تشغيل وجهاز مع YouTube. لا يرسل بيانات اشتراكك."
             else "Play a short official preview with sound when visible. YouTube's official player may share device and playback data with YouTube. Subscription credentials are not sent.")
             .setPositiveButton(if(ar) "تفعيل" else "Enable") { _,_ ->
-                prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;updateLabel()
+                prefs.edit().putBoolean("automatic_official_preview",true).apply();playedVideo=null;officialFailed=false;nativeAttempted=false;updateLabel()
             }.setNegativeButton(android.R.string.cancel,null).show()
     }
     fun render(officialUrl:String?,artwork:String?) {
-        val id=keyFromUrl(officialUrl)
-        if(id==key && art==artwork)return
-        if(id!=key) { releasePlayer(); playedVideo=null }
+        val id=keyFromUrl(officialUrl) ?: key
+        if(firstRenderedAt!=0L && id==key && art==artwork)return
+        if(firstRenderedAt==0L)firstRenderedAt=android.os.SystemClock.elapsedRealtime()
+        if(id!=key) { releasePlayer(); playedVideo=null; officialFailed=false }
         key=id;art=artwork
-        host.visibility=if(id!=null && StreamAppearance.cinema) View.VISIBLE else View.GONE
+        host.visibility=if((id!=null || nativePreview!=null) && StreamAppearance.cinema) View.VISIBLE else View.GONE
         onAvailability(host.visibility==View.VISIBLE)
         if(host.visibility==View.VISIBLE) ArtworkLoader.load(still,artwork)
         else ArtworkLoader.cancel(still)
     }
     private fun eligible():Boolean {
-        if(key==null || !StreamAppearance.cinema || !host.isShown ||
+        if((key==null && nativePreview==null) || !StreamAppearance.cinema || !host.isShown ||
             !activity.hasWindowFocus() || !enabled() || box.width<dp(160) || box.height<dp(90)) return false
         val visible=Rect()
         if(!box.getGlobalVisibleRect(visible))return false
@@ -131,7 +147,7 @@ internal class OfficialTrailerPreview(
             @Suppress("DEPRECATION")
             val focus = audioManager?.requestAudioFocus(audioListener, android.media.AudioManager.STREAM_MUSIC,
                 android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            if(focus != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+            if(focus != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { officialFailed=true; return }
             audioHeld=true
             val origin="https://"+activity.packageName.lowercase(java.util.Locale.ROOT)
             val player=WebView(activity)
@@ -158,23 +174,23 @@ internal class OfficialTrailerPreview(
                     return true
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError) {
-                    if(request.isForMainFrame) handler.post { if(web===view)releasePlayer() }
+                    if(request.isForMainFrame) handler.post { if(web===view) { officialFailed=true; releasePlayer() } }
                 }
                 override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean {
-                    if(web===view) releasePlayer()
+                    if(web===view) { officialFailed=true; releasePlayer() }
                     return true
                 }
             }
             player.webChromeClient=object:WebChromeClient() {
                 override fun onReceivedTitle(view:WebView,title:String?) {
-                    if(title=="blofy-preview-unavailable" || title=="blofy-preview-finished") handler.post { if(web===view)releasePlayer() }
+                    if(title=="blofy-preview-unavailable" || title=="blofy-preview-finished") handler.post { if(web===view) { officialFailed=title=="blofy-preview-unavailable"; releasePlayer() } }
                 }
             }
             still.visibility=View.GONE
             box.addView(player,FrameLayout.LayoutParams(-1,-1))
             player.loadDataWithBaseURL(origin+"/",html(id,origin,if(lowRam) 8 else 20),"text/html","UTF-8",null)
             handler.postDelayed({ if(web===player) releasePlayer() }, if(lowRam) 24_000L else 40_000L)
-        } catch(_:Exception) { releasePlayer() }
+        } catch(_:Exception) { officialFailed=true; releasePlayer() }
     }
     private fun releasePlayer() {
         val player=web;web=null
@@ -192,11 +208,12 @@ internal class OfficialTrailerPreview(
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;handler.removeCallbacks(poll);handler.post(poll)
     }
+    fun stopForPlayback() { playedVideo=key; nativeAttempted=true; releasePlayer(); nativePreview?.stop() }
     override fun onPause(owner:LifecycleOwner) {
-        stopped=true;handler.removeCallbacks(poll);releasePlayer()
+        stopped=true;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop()
     }
     override fun onDestroy(owner:LifecycleOwner) {
-        stopped=true;handler.removeCallbacks(poll);releasePlayer();ArtworkLoader.cancel(still)
+        stopped=true;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop();ArtworkLoader.cancel(still)
         owner.lifecycle.removeObserver(this)
     }
     companion object {
