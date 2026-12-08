@@ -173,7 +173,9 @@ internal object ExternalM3uCatalog {
                 rating = if (kind == "movie") tv.blofy.player.data.metadata.RatingDisplay.catalog(
                     attrs["rating"], attrs["rating_5based"]) else null,
                 ratingOrigin = if (kind == "movie") tv.blofy.player.data.metadata.RatingDisplay.catalogOrigin(
-                    attrs["rating-origin"] ?: attrs["rating_origin"], attrs["rating"], attrs["rating_5based"]) else null)
+                    attrs["rating-origin"] ?: attrs["rating_origin"], attrs["rating"], attrs["rating_5based"]) else null,
+                catalogTmdbId = if(kind=="movie") tv.blofy.player.data.metadata.CatalogMetadataIds.tmdb(attrs["tmdb-id"],attrs["tmdb_id"],attrs["tmdb"]) else null,
+                catalogImdbId = if(kind=="movie") tv.blofy.player.data.metadata.CatalogMetadataIds.imdb(attrs["imdb-id"],attrs["imdb_id"],attrs["imdb"]) else null)
             if (streams.size >= BATCH_SIZE) flush()
         }
         check(name == null) { "Incomplete playlist entry" }
