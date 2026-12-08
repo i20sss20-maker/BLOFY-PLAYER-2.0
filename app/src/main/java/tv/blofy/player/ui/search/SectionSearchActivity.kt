@@ -58,7 +58,7 @@ class SectionSearchActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(if (compact) 14 else 30), dp(if (compact) 14 else 24), dp(if (compact) 14 else 30), dp(if (compact) 14 else 24))
-            background = AppCompatResources.getDrawable(this@SectionSearchActivity, R.drawable.blofy_home_background)
+            background = if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SectionSearchActivity, R.drawable.blofy_home_background)
             clipChildren = false
             clipToPadding = false
         }
@@ -187,12 +187,18 @@ class SectionSearchActivity : AppCompatActivity() {
             pendingQuery = q
             return
         }
-        val results = withContext(Dispatchers.IO) {
-            ContentRepository(BlofyDatabase.get(applicationContext).dao())
+        val (results,artwork) = withContext(Dispatchers.IO) {
+            val found = ContentRepository(BlofyDatabase.get(applicationContext).dao())
                 .searchKind(provider.id, kind, q, RESULT_LIMIT)
+            val saved = if(kind == KIND_LIVE) emptyMap() else
+                tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(applicationContext,found.map { it.key })
+            found to saved
         }
         if (input.text?.toString()?.trim() != q) return
-        if (kind == KIND_LIVE) liveAdapter.replace(results) else posterAdapter.replace(results)
+        if (kind == KIND_LIVE) liveAdapter.replace(results) else {
+            posterAdapter.rememberArtworkUrls(artwork,reset=true,notifyExisting=true)
+            posterAdapter.replace(results)
+        }
         status.text = if (results.isEmpty()) {
             getString(R.string.search_section_empty, sectionTitle())
         } else {
