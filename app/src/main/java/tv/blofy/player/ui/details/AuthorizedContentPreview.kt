@@ -64,7 +64,7 @@ internal class AuthorizedContentPreview(
                     descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 }
                 val playback=BlofyPlaybackSession(activity,profile,target.kind,
-                    onTerminalError={ handler.post { if(token==generation) stop() } })
+                    onTerminalError={ handler.post { if(token==generation) stop() } },previewOnly=true)
                 session=playback; output=playerView
                 CatalogPlaybackGate.playerStarted(); registered=true
                 playback.player.trackSelectionParameters=playback.player.trackSelectionParameters.buildUpon()
@@ -80,7 +80,7 @@ internal class AuthorizedContentPreview(
                     }
                 })
                 playback.play(target.url)
-                val deadline=android.os.SystemClock.elapsedRealtime()+24_000L
+                val deadline=android.os.SystemClock.elapsedRealtime()+if(seconds<=8) 15_000L else 22_000L
                 while(token==generation && android.os.SystemClock.elapsedRealtime()<deadline) {
                     if(!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
                         !activity.hasWindowFocus() || playback.player.currentPosition>=seconds*1000L) break
