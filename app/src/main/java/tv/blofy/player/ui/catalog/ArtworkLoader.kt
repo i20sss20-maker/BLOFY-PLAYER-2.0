@@ -116,11 +116,13 @@ object ArtworkLoader {
             if(displayed[view]==requestKey) { onReady?.invoke();return }
             if(viewRequests.containsKey(view))return
         }
+        val previous=displayed[view]
+        val keepPrevious=previous!=null && view.tag==previous && urls.any { old -> previous.substringBeforeLast('@').split('|').contains(old) }
         cancel(view)
         view.tag = requestKey
         view.alpha = 1f
         displayed.remove(view)
-        view.setImageDrawable(if(placeholder) skeleton() else null)
+        if(!keepPrevious) view.setImageDrawable(if(placeholder) skeleton() else null)
         if (urls.isEmpty()) { onExhausted?.invoke(); return }
 
         urls.firstNotNullOfOrNull { url -> cache.get(cacheKey(url, target))?.takeIf { bmp -> !bmp.isRecycled } }?.let {
@@ -257,7 +259,7 @@ object ArtworkLoader {
         if (isPersisted(context, url)) return
         synchronized(pendingWrites) {
             // A fast scroll through legacy cache must not retain an unbounded bitmap queue.
-            if (pendingWrites.size >= 12 || !pendingWrites.add(url)) return
+            if (pendingWrites.size >= 24 || !pendingWrites.add(url)) return
         }
         storagePool.execute {
             try { saveDownloaded(context, url, target, bitmap) }
@@ -370,7 +372,7 @@ object ArtworkLoader {
                             download.future.cancel(true)
                         }
                     }
-                }, 150, TimeUnit.MILLISECONDS)
+                }, 900, TimeUnit.MILLISECONDS)
             }
             Unit
         }
@@ -445,7 +447,7 @@ object ArtworkLoader {
             // Disk encoding/fsync must not hold the visible network lane.
             val original=encoded
             synchronized(pendingWrites) {
-                if(pendingWrites.size<12 && pendingWrites.add(url)) storagePool.execute {
+                if(pendingWrites.size<24 && pendingWrites.add(url)) storagePool.execute {
                     try { saveDownloaded(context,url,target,bitmap,original) }
                     finally { pendingWrites.remove(url) }
                 }
