@@ -149,6 +149,19 @@ class SmartCollectionsActivity : AppCompatActivity() {
                 subtitleView.text=if(ar) "لا يوجد اشتراك نشط" else "No active subscription"
                 return@launch
             }
+            // Local library picks must paint before any TMDB/network request.
+            if(mode==MODE_TOP_RATED && requestedDiscovery==null) {
+                val immediate=kotlinx.coroutines.withTimeoutOrNull(4_000L) { withContext(Dispatchers.IO) {
+                    val hidden=dao.categorySnapshot(owner,requestedKind).filter { it.hidden }.map { it.remoteId }.toSet()
+                    dao.catalogPageAfterAll(owner,requestedKind,0L,160).filter { !it.locked && it.categoryId !in hidden }.take(100)
+                } }.orEmpty()
+                if(immediate.isNotEmpty() && requestedKind==ratedKind && requestedDiscovery==discoveryMode &&
+                    withContext(Dispatchers.IO) { dao.activeProviderId() }==owner) {
+                    adapter.replace(immediate)
+                    countView.text=getString(R.string.smart_collection_count,immediate.size)
+                    subtitleView.text=if(ar) "مختارات المكتبة · جارٍ التحقق من التقييمات" else "Library picks · checking ratings"
+                }
+            }
             var sourceLabel=requestedDiscovery
             var recentFallback=false
             val items = try {
