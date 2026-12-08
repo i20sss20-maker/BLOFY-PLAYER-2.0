@@ -94,15 +94,19 @@ internal class InlineEpisodeShelf(
         (tabs.getChildAt(0) ?: reload.takeIf { it.visibility==View.VISIBLE } ?: row.getChildAt(0))?.requestFocus()
     }
     fun updateIdentity(id:Int?) {
-        if(id==tmdbId)return
+        if(id==tmdbId || (id==null && tmdbId!=null))return
         tmdbId=id; request?.cancel(); metadata.clear()
         applyMetadata(null); enrich()
     }
     private fun setEpisodes(items:List<EpisodeEntity>) {
-        episodes=items.distinctBy { it.key }.sortedWith(compareBy<EpisodeEntity>{it.season}.thenBy{it.episode})
+        val sorted=items.distinctBy { it.key }.sortedWith(compareBy<EpisodeEntity>{it.season}.thenBy{it.episode})
+        if (sorted == episodes && tabs.childCount > 0) return
+        val previousSeasons=episodes.map { it.season }.distinct()
+        episodes=sorted
         val seasons=episodes.map { it.season }.distinct()
         if(season !in seasons){season=seasons.firstOrNull();page=0}
-        rebuildTabs(); render(); enrich()
+        if (previousSeasons != seasons || tabs.childCount == 0) rebuildTabs()
+        render(); enrich()
     }
     private fun refresh() {
         if(loadJob?.isActive==true)return
@@ -150,6 +154,7 @@ internal class InlineEpisodeShelf(
         ellipsize=android.text.TextUtils.TruncateAt.END
     }
     private fun render() {
+        val focusedKey = row.findFocus()?.tag as? String
         cards.forEach { ArtworkLoader.cancel(it.image) };cards.clear();row.removeAllViews()
         val visible=selected()
         page=page.coerceIn(0,((visible.size-1).coerceAtLeast(0))/12)
@@ -161,7 +166,7 @@ internal class InlineEpisodeShelf(
             val state=states[episode.key]
             val tile=LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL;setPadding(dp(5),dp(5),dp(5),dp(8))
-                id=View.generateViewId();isFocusable=true;isClickable=true
+                id=View.generateViewId();tag=episode.key;isFocusable=true;isClickable=true
                 background=CinemaStyle.surface(activity,false,radiusDp=12)
                 setOnFocusChangeListener { v,focused -> v.background=CinemaStyle.surface(activity,focused,radiusDp=12) }
                 setOnClickListener { onPlay(episode,states[episode.key]?.takeUnless { it.completed }?.positionMs?:0L) }
@@ -211,7 +216,11 @@ internal class InlineEpisodeShelf(
             }
         }
         applyMetadata(season?.let { metadata[it] })
-        scroll.post { if (!row.hasFocus()) scroll.scrollTo(if (rtl) (row.width - scroll.width).coerceAtLeast(0) else 0, 0) }
+        scroll.post {
+            val restore = focusedKey?.let { row.findViewWithTag<View>(it) }
+            if (restore != null) restore.requestFocus()
+            else if (!row.hasFocus()) scroll.scrollTo(if (rtl) (row.width - scroll.width).coerceAtLeast(0) else 0, 0)
+        }
     }
     private fun applyMetadata(info:UniversalMetadataClient.SeasonInfo?) {
         cards.forEach { c ->
@@ -222,7 +231,7 @@ internal class InlineEpisodeShelf(
             c.rating.visibility=if(rating==null) View.GONE else View.VISIBLE
             c.rating.text=rating?.let { String.format(java.util.Locale.US,"%.1f",it) }.orEmpty()
             if(rating!=null && !OfficialRatingLogo.attach(c.rating,"tmdb",compact=true)) c.rating.text="TMDB "+c.rating.text
-            ArtworkLoader.load(c.image,listOf(e?.stillUrl,series.backdrop,series.icon))
+            ArtworkLoader.load(c.image,e?.stillUrl)
         }
     }
     override fun onResume(owner:LifecycleOwner) {
