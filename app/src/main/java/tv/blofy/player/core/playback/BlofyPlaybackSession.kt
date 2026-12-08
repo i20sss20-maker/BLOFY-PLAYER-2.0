@@ -30,7 +30,8 @@ class BlofyPlaybackSession(
     private val profile: ProviderProfile,
     private val contentKind: String = "unknown",
     private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = ::createPlaybackPlayer,
-    private val onTerminalError: ((String) -> Unit)? = null
+    private val onTerminalError: ((String) -> Unit)? = null,
+    private val previewOnly:Boolean=false
 ) {
     private var closing = false
     private var resumeFallbackUrls: List<String> = emptyList()
@@ -78,7 +79,7 @@ class BlofyPlaybackSession(
 
     private val vodStartupWatchdog=object:Runnable {
         override fun run() {
-            if(closing || contentKind !in setOf("movie","episode","vod","series"))return
+            if(closing || previewOnly || contentKind !in setOf("movie","episode","vod","series"))return
             checkVodStartup()
             if(!closing && !vodStartupTerminal && !currentAttemptRenderedFrame) {
                 retryHandler.removeCallbacks(this)
@@ -98,7 +99,7 @@ class BlofyPlaybackSession(
                     if (closing) return
                     if (playbackState == Player.STATE_BUFFERING) {
                         metric?.let { metric = PlaybackDiagnostics.buffering(it) }
-                        if (!contentKind.isLiveContent() && firstFrameRecorded && playerError==null) {
+                        if (!previewOnly && !contentKind.isLiveContent() && firstFrameRecorded && playerError==null) {
                             lastGoodVodPosition=currentPosition.coerceAtLeast(0L)
                             scheduleVodBufferRecovery(this@apply)
                         }
@@ -109,7 +110,7 @@ class BlofyPlaybackSession(
                         if (!contentKind.isLiveContent()) seekRecoveryGeneration++
                     }
                     if(playbackState==Player.STATE_ENDED && contentKind.isLiveContent()) scheduleLiveEndRecovery(this@apply)
-                    else if(playbackState==Player.STATE_ENDED && contentKind in setOf("movie","episode","vod","series") && !hasCompletedVod()) scheduleUnexpectedVodEnd(this@apply)
+                    else if(!previewOnly && playbackState==Player.STATE_ENDED && contentKind in setOf("movie","episode","vod","series") && !hasCompletedVod()) scheduleUnexpectedVodEnd(this@apply)
                 }
 
                 override fun onIsPlayingChanged(isPlaying:Boolean) {
@@ -169,6 +170,11 @@ class BlofyPlaybackSession(
                         val updated = PlaybackDiagnostics.error(it, error.errorCodeName, details)
                         metric = updated
                         PlaybackDiagnosticsUploader.enqueue(appContext, updated)
+                    }
+                    if(previewOnly) {
+                        val failed=currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                        if(failed.isNotBlank())retryHandler.post { if(!closing)onTerminalError?.invoke(failed) }
+                        return
                     }
                     if (!contentKind.isLiveContent() &&
                         !ultraHdCompatibilityFallbackAttempted &&
