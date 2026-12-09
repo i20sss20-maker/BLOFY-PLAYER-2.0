@@ -1,0 +1,22 @@
+# BLOFY STREAM 57.0 — independent screens and completion gates
+
+Baseline: signed 56.0.22 source 5a76dec0e0e40f17b0c556e93422f31ca4e68d87 (private owner-signed artifact, not a public release).
+This branch is a development workspace; this document is a design and acceptance contract, not evidence of implementation or runtime certification.
+
+## Design
+Preserve the approved cinematic identity: full-bleed hero art, dark surfaces, compact icon rail on the right in Arabic, visible D-pad focus, clear typography, accessible contrast, no unnecessary full-page loading overlay. Use Arabic RTL and English LTR layouts. TV and mobile use responsive layouts rather than scaling the TV screen.
+
+## Independence contract
+Home, Live, Movies, Series, Details, Season/Episodes, Player, Search, Downloads, Favorites/History, Subscriptions and Settings own separate lifecycle-scoped state. Each screen can load, retry, and recover independently; keep the last successful snapshot scoped to the active account and content type. Never represent a transient error as an empty catalog. Account changes must invalidate stale results and cancel account-scoped requests. Metadata, artwork, trailer and AI requests must not gate catalog render or navigation. Bound concurrent requests; coalesce duplicate work. Avoid broad activity recreation and preserve focus/scroll state on return. Downloads use durable independent state and work without network when a verified local file exists. Player and trailer lifecycles must be separate; stop preview on navigation, playback or focus loss as appropriate. Use existing licensed APIs and existing playback engines, not a new streaming backend.
+
+## Release gates (all require evidence)
+- Catalog: internal code, external Xtream, M3U; offline/slow/error/recovery; no cross-account leakage or blank catalog on transient failure.
+- Cinematic preview: official available trailer, no repeated start for unchanged selection, stop on navigation/playback, safe unavailable state.
+- Downloads: pause/resume/restart, interrupted transfers, corrupt file handling, disk full, deletion, airplane-mode playback of authorized local media.
+- Metadata: exact identity/year matching, real verified ratings/vote counts, episode stills, fallback artwork, verified franchise relationships; never invent awards, ratings or vote counts.
+- Licensed refresh: rating-only 24h policy; catalog audit 72,517 works; do not authorize bulk requests until provider quota/feed is confirmed. Maintain interactive request capacity. Missing ratings display honestly.
+- AI/translation: opt-in, failure isolated from details, no duplicated synopsis.
+- Runtime: Android 9 and 14 plus physical TV/mobile; D-pad focus/back navigation, 4K/8K on supported hardware and real source, audio/subtitle switching, network recovery, memory and frame responsiveness.
+- Sign exact tested build with original certificate and preserve app ID and update continuity. Private QA first; no automatic public promotion.
+
+No changes to production endpoints, subscriptions, activation codes, streaming servers, or existing updater. No TimeShift or Railway dependency.
