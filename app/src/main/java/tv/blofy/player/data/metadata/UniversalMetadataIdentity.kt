@@ -39,8 +39,24 @@ internal object UniversalMetadataIdentity {
     private val observedEditionPrefix=Regex(
         "^(?:" + observedEditionTags.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) } +
         """)(?:\s+[-–—]\s*|\s*[:|]\s+)""",RegexOption.IGNORE_CASE)
+    private val isoCountries=java.util.Locale.getISOCountries().toSet()
+    private val countryTail=Regex("""\s+\(([A-Z]{2})\)$""")
+    private val translatedTail=Regex("""^(.*\(\d{4}\)(?:\s+\([A-Z]{2}\))?)\s+([\p{IsArabic}].*)$""")
     private fun cleanEdition(value: String): String {
         var current=value.trim()
+        // Actual inventory includes "GR - Breaking Bad", "EN - Breaking Bad (US)"
+        // and bilingual IR/AR editions. Strip only observed labels; central matching
+        // still verifies title, kind, ID and year against the official source.
+        val edition=observedEditionPrefix.find(current)?.value?.trim()?.substringBefore(' ')?.uppercase(java.util.Locale.ROOT)
+        val tagged=edition!=null
+        if(edition=="IR" || edition?.startsWith("AR-")==true || edition=="AR") {
+            translatedTail.matchEntire(current)?.let { current=it.groupValues[1] }
+        }
+        val tail=countryTail.find(current)
+        if(tail!=null && tail.groupValues[1] in isoCountries &&
+            (tagged || Regex("""\(\d{4}\)$""").containsMatchIn(current.substring(0,tail.range.first)))) {
+            current=current.substring(0,tail.range.first).trim()
+        }
         repeat(8) {
             val next=qualitySuffix.replace(externalSuffix.replace(externalPrefix.replace(catalogPrefix.replace(shelfPrefix.replace(observedEditionPrefix.replace(current,""),""),""),""),""),"").trim()
             if(next==current || next.isBlank()) return current
