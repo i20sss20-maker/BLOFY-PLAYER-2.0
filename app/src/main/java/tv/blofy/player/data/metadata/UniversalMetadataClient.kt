@@ -550,6 +550,35 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { null }
     }
 
+    data class TvmazeSeries(val title: String?, val status: String?, val premiered: String?,
+        val ended: String?, val runtimeMinutes: Int?, val sourceUrl: String)
+    private val tvmazeCache = object : LinkedHashMap<String, Pair<Long, TvmazeSeries>>(16,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, TvmazeSeries>>?) = size > 64
+    }
+    private val tvmazeLock = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun fetchTvmazeSeries(imdbId: String): TvmazeSeries? {
+        if (!BuildConfig.INFINITY_REBUILD || !imdbId.matches(Regex("tt[0-9]{7,12}"))) return null
+        return tvmazeLock.withLock {
+            val now = android.os.SystemClock.elapsedRealtime()
+            synchronized(tvmazeCache) { tvmazeCache[imdbId] }?.takeIf { it.first > now }?.let { return@withLock it.second }
+            val data = enrichment(JSONObject().put("action","tvmazeSeries").put("imdbId",imdbId), "tvmaze")
+                ?.takeIf { it.optString("imdbId") == imdbId } ?: return@withLock null
+            val id = data.optInt("tvmazeId").takeIf { it > 0 } ?: return@withLock null
+            val attribution = data.optJSONObject("attribution") ?: return@withLock null
+            if (attribution.optString("name") != "TVmaze" || attribution.optString("license") != "CC BY-SA 4.0") return@withLock null
+            val source = text(attribution,"url",500) ?: return@withLock null
+            val uri = runCatching { java.net.URI(source) }.getOrNull() ?: return@withLock null
+            if (uri.scheme != "https" || uri.host != "www.tvmaze.com" || uri.userInfo != null ||
+                uri.port != -1 || !uri.path.startsWith("/shows/$id/")) return@withLock null
+            val result = TvmazeSeries(text(data,"title",160),text(data,"status",80),
+                text(data,"premiered",10),text(data,"ended",10),
+                data.optInt("runtimeMinutes").takeIf { it in 1..600 },source)
+            synchronized(tvmazeCache) { tvmazeCache[imdbId] = (android.os.SystemClock.elapsedRealtime()+3_600_000L) to result }
+            result
+        }
+    }
+
     data class CinemaPreview(val clipUrl: String?, val youtubeId: String?)
     private data class CinemaPreviewEntry(val value: CinemaPreview, val expires: Long, val checkedYouTube: Boolean)
     private val cinemaPreviewCache = object : LinkedHashMap<Pair<String, Int>, CinemaPreviewEntry>(32, .75f, true) {
