@@ -32,6 +32,9 @@ class SmartCollectionsActivity : AppCompatActivity() {
     private var collectionJob: Job? = null
     private var ratedKind = "movie"
     private var discoveryMode:String?=null
+    private var committedSelection: CollectionSelection? = null
+    private var requestedSelection: CollectionSelection? = null
+    private var loadGeneration = 0L
     private val mode by lazy { intent.getStringExtra(EXTRA_MODE).orEmpty().ifBlank { MODE_TOP_RATED } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,13 +100,14 @@ class SmartCollectionsActivity : AppCompatActivity() {
                 val sources=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
                 listOf(null to (if(ar) "تقييمات المكتبة" else "Library ratings"),
                     "top_rated" to (if(ar) "الأعلى تقييمًا · TMDB" else "Top rated · TMDB"),
+                    "daily" to (if(ar) "الرائج اليوم · TMDB" else "Trending today · TMDB"),
                     "weekly" to (if(ar) "الرائج أسبوعيًا · TMDB" else "Trending this week · TMDB")).forEach { (source,label) ->
                     sources.addView(android.widget.Button(this).apply {
                         text=label;isAllCaps=false
                         setOnClickListener { discoveryMode=source;loadItems() }
-                    },LinearLayout.LayoutParams(0,dp(48),1f))
+                    }.also { tv.blofy.player.ui.common.CinemaStyle.styleButton(it) },LinearLayout.LayoutParams(dp(172),dp(42)).apply { marginEnd=dp(6) })
                 }
-                root.addView(sources)
+                root.addView(tv.blofy.player.ui.common.CinemaStyle.actionStrip(this, sources))
             }
         }
 
@@ -137,6 +141,8 @@ class SmartCollectionsActivity : AppCompatActivity() {
 
     private fun loadItems() {
         collectionJob?.cancel()
+        val generation=++loadGeneration
+        requestedSelection=null
         val requestedKind = ratedKind
         val requestedDiscovery=discoveryMode
         val ar=resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL
@@ -144,13 +150,21 @@ class SmartCollectionsActivity : AppCompatActivity() {
             else if(ar) "جاري مطابقة قائمة TMDB مع مكتبتك..." else "Matching TMDB titles to your library..."
         collectionJob = lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val owner = withContext(Dispatchers.IO) { dao.activeProviderId() }
+            val owner = try { withContext(Dispatchers.IO) { dao.activeProviderId() } }
+            catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_:Exception) { null }
+            if(generation!=loadGeneration) return@launch
             if (owner.isNullOrBlank()) {
-                subtitleView.text=if(ar) "لا يوجد اشتراك نشط" else "No active subscription"
+                adapter.replace(emptyList());committedSelection=null
+                countView.text="—"
+                subtitleView.text=if(ar) "تعذر التحقق من الاشتراك" else "Could not verify subscription"
                 return@launch
             }
+            val selection=CollectionSelection(owner,requestedKind,requestedDiscovery,mode)
+            requestedSelection=selection
+            if(committedSelection?.owner!=owner) { adapter.replace(emptyList());committedSelection=null;countView.text="—" }
             // Local library picks must paint before any TMDB/network request.
-            if(mode==MODE_TOP_RATED && requestedDiscovery==null) {
+            if(mode==MODE_TOP_RATED && requestedDiscovery==null && committedSelection!=selection) {
                 val immediate=kotlinx.coroutines.withTimeoutOrNull(4_000L) { withContext(Dispatchers.IO) {
                     val hidden=dao.categorySnapshot(owner,requestedKind).filter { it.hidden }.map { it.remoteId }.toSet()
                     dao.catalogPageAfterAll(owner,requestedKind,0L,160).filter { !it.locked && it.categoryId !in hidden }.take(100)
@@ -158,6 +172,7 @@ class SmartCollectionsActivity : AppCompatActivity() {
                 if(immediate.isNotEmpty() && requestedKind==ratedKind && requestedDiscovery==discoveryMode &&
                     withContext(Dispatchers.IO) { dao.activeProviderId() }==owner) {
                     adapter.replace(immediate)
+                    committedSelection=selection
                     countView.text=getString(R.string.smart_collection_count,immediate.size)
                     subtitleView.text=if(ar) "مختارات المكتبة · جارٍ التحقق من التقييمات" else "Library picks · checking ratings"
                 }
@@ -174,20 +189,27 @@ class SmartCollectionsActivity : AppCompatActivity() {
                         val ids=titles.mapNotNull { it.tmdbId }.distinct()
                         val byId=if(ids.isEmpty()) emptyMap() else dao.catalogByTmdbIds(owner,requestedKind,ids,180)
                             .filter(::visible).groupBy { it.catalogTmdbId }
+                        if(titles.isEmpty()) throw java.io.IOException("discovery_unavailable_or_empty")
                         return titles.mapNotNull { title ->
                             val names=listOfNotNull(title.title,title.originalTitle).distinct()
                             val direct=title.tmdbId?.let { byId[it] }.orEmpty()
-                            direct.firstOrNull { item ->
+                            val candidates=direct.filter { item ->
                                 val identity=metadata.lookupIdentity(item,null)
                                 identity != null && identity.tmdbId==title.tmdbId && (identity.year==null || identity.year==title.year)
-                            } ?: names.flatMap { name -> dao.searchCatalog(owner,requestedKind,name,40) }
-                                .distinctBy { it.key }.firstOrNull { item ->
-                                    visible(item) && metadata.lookupIdentity(item,null)?.let { identity ->
-                                        identity.year==title.year &&
-                                            (identity.tmdbId==null || title.tmdbId==null || identity.tmdbId==title.tmdbId) &&
-                                            names.any { it.trim().equals(identity.title.trim(),ignoreCase=true) }
-                                    }==true
-                                }
+                            }
+                            if(candidates.isNotEmpty()) candidates.minByOrNull { it.key }
+                            else {
+                                val exact=names.flatMap { name -> dao.searchCatalog(owner,requestedKind,name,40) }
+                                    .distinctBy { it.key }.filter { item ->
+                                        visible(item) && metadata.lookupIdentity(item,null)?.let { identity ->
+                                            identity.year==title.year &&
+                                                (identity.tmdbId==null || title.tmdbId==null || identity.tmdbId==title.tmdbId) &&
+                                                names.any { it.trim().equals(identity.title.trim(),ignoreCase=true) }
+                                        }==true
+                                    }
+                                // Multiple unverified editions are ambiguous; don't guess a title.
+                                exact.singleOrNull()
+                            }
                         }.distinctBy { it.key }
                     }
                     if(mode==MODE_TOP_RATED) {
@@ -195,27 +217,39 @@ class SmartCollectionsActivity : AppCompatActivity() {
                         else matchedDiscovery(requestedDiscovery)
                         if(ranked.isNotEmpty()) ranked
                         else if(requestedDiscovery==null) {
-                            val verified=if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) matchedDiscovery("top_rated") else emptyList()
+                            val verified=if(tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) try { matchedDiscovery("top_rated") }
+                                catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch(_:Exception) { emptyList() } else emptyList()
                             if(verified.isNotEmpty()) { sourceLabel="top_rated"; verified }
                             else {
                                 recentFallback=true
                                 dao.catalogPageAfterAll(owner,requestedKind,0L,100).filter(::visible)
                             }
                         } else emptyList()
-                    } else select(mode,dao.latestHomeStreams(owner,1600))
+                    } else {
+                        val hiddenByKind=listOf("movie","series").associateWith { k -> dao.categorySnapshot(owner,k).filter { it.hidden }.map { it.remoteId }.toSet() }
+                        select(mode,dao.latestHomeStreams(owner,1600).filter { it.providerId==owner && !it.locked && it.kind in hiddenByKind && it.categoryId !in hiddenByKind[it.kind].orEmpty() })
+                    }
                 } } ?: throw java.io.IOException("collection_timeout")
             } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(_:Exception) {
+                if(generation!=loadGeneration)return@launch
+                if(committedSelection!=selection) { adapter.replace(emptyList());committedSelection=null;countView.text="—" }
                 subtitleView.text=if(ar) "تعذر التحميل؛ اختر المصدر لإعادة المحاولة" else "Could not load; select the source to retry"
                 return@launch
             }
-            if(requestedKind!=ratedKind || requestedDiscovery!=discoveryMode || withContext(Dispatchers.IO) { dao.activeProviderId() }!=owner)return@launch
+            val confirmedOwner=try { withContext(Dispatchers.IO) { dao.activeProviderId() } }
+                catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch(_:Exception) { null }
+            if(generation!=loadGeneration || requestedKind!=ratedKind || requestedDiscovery!=discoveryMode)return@launch
+            if(confirmedOwner!=owner) { adapter.replace(emptyList());committedSelection=null;countView.text="—";return@launch }
             if(recentFallback) subtitleView.text=if(ar) "مختارات من المكتبة · التقييمات غير متاحة بعد" else "Library picks · ratings not available yet"
             else if(sourceLabel!=null) subtitleView.text=if(items.isEmpty()) {
                 if(ar) "لا توجد مطابقات مؤكدة من TMDB في مكتبتك" else "No verified TMDB matches in your library"
             } else if(ar) "المصدر TMDB · المحتوى المتاح في اشتراكك" else "Source: TMDB · available in your subscription"
             if(items.isEmpty() && sourceLabel==null && !recentFallback) subtitleView.text=if(ar) "لا توجد نتائج في هذا القسم" else "No items in this section"
             adapter.replace(items)
+            committedSelection=selection
             countView.text = getString(R.string.smart_collection_count, items.size)
             ArtworkLoader.prefetch(this@SmartCollectionsActivity, items.take(24).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
         }
@@ -246,11 +280,19 @@ class SmartCollectionsActivity : AppCompatActivity() {
         ?.takeIf { it in 0.0..10.0 }
 
     private fun openItem(stream: StreamEntity) {
-        val target = if (stream.kind == "series") SeriesDetailsActivity::class.java else MovieDetailsActivity::class.java
-        startActivity(Intent(this, target).apply {
-            putExtra("provider_id", stream.providerId)
-            putExtra("content_key", stream.key)
-        })
+        val selection=committedSelection ?: return
+        if(selection!=requestedSelection || selection.owner!=stream.providerId || stream.locked)return
+        lifecycleScope.launch {
+            val current=try { withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().activeProviderId() } }
+                catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch(_:Exception) { null }
+            if(current!=selection.owner || requestedSelection!=selection || isFinishing || isDestroyed)return@launch
+            val target = if (stream.kind == "series") SeriesDetailsActivity::class.java else MovieDetailsActivity::class.java
+            startActivity(Intent(this@SmartCollectionsActivity, target).apply {
+                putExtra("provider_id", stream.providerId)
+                putExtra("content_key", stream.key)
+            })
+        }
     }
 
     private fun labelsFor(mode: String) = when (mode) {
@@ -262,6 +304,8 @@ class SmartCollectionsActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private data class CollectionSelection(val owner:String,val kind:String,val discovery:String?,val mode:String)
 
     companion object {
         const val EXTRA_MODE = "mode"
