@@ -41,6 +41,11 @@ These are candidates, not blanket permission to ship their data in a revenue-gen
 
 CI note: the private regression workflow now runs for pull requests and prefetches the exact Robolectric API 28 artifact that previously hit Maven Central HTTP 429.
 
+- OwnTV: useful as a reference for its split libmpv/Media3 engine architecture, but the project is GPL-3.0; do not copy or embed its app code into BLOFY's closed commercial build without an explicit licensing decision. citeturn957230search0
+- mpv-android: its repository describes the Android app as MIT-licensed and supports hardware/software decode, but it explicitly says it is not an importable AAR/library module. Its native dependencies and build options still need a separate license audit before any reuse. citeturn957230search5turn957230search11
+- OMDb: its terms prohibit commercial use of its Contributions and using them to build a business without written permission, so it is not a free commercial fallback for BLOFY ratings/posters. citeturn957230search8
+- Wikimedia Commons: media can be reusable, but every image has its own license and attribution obligations; it is appropriate only for selected verified people/awards images after per-file license checks, not bulk movie-poster replacement. citeturn957230search3
+
 ## Release gates
 
 - Full 57.0.3 regression suite, lint and debug assembly must pass.
