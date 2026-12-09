@@ -105,6 +105,18 @@ class LivePreviewLayoutTest {
         val channels = root.findViewWithTag<View>("blofy_live_channels")
         val preview = root.findViewWithTag<ViewGroup>("blofy_live_preview")
         assertNotNull("Live preview must not disappear on a 1080p TV", preview)
+        if (tv.blofy.player.BuildConfig.INFINITY_REBUILD) {
+            // Infinity intentionally starts with a collapsed category rail. Verify
+            // both layouts rather than applying the old always-visible invariant.
+            assertEquals(View.GONE, categories.visibility)
+            val collapsedPreviewWidth = preview.width
+            assertTrue("Collapsed live channels remain visible", channels.width > 0)
+            assertTrue("Collapsed preview remains visible", collapsedPreviewWidth >= 260 * root.resources.displayMetrics.density)
+            categories.visibility = View.VISIBLE
+            layout(root, widthDp, heightDp)
+            assertTrue("Opening the rail must not enlarge the preview", preview.width <= collapsedPreviewWidth)
+            assertTrue("Expanded category rail has usable width", categories.width > 0)
+        }
         val frame = Rect(0, 0, root.width, root.height)
         listOf(categories, channels, preview).forEach { assertTrue(frame.contains(bounds(root, it))) }
         val mirrored = tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN &&
