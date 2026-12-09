@@ -107,8 +107,17 @@ class LivePreviewLayoutTest {
         assertNotNull("Live preview must not disappear on a 1080p TV", preview)
         val frame = Rect(0, 0, root.width, root.height)
         listOf(categories, channels, preview).forEach { assertTrue(frame.contains(bounds(root, it))) }
-        assertTrue(bounds(root, categories).right <= bounds(root, channels).left)
-        assertTrue(bounds(root, channels).right <= bounds(root, preview).left)
+        val mirrored = tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN &&
+            tv.blofy.player.ui.common.StreamAppearance.cinema &&
+            root.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL &&
+            widthDp == 1280 && heightDp == 720
+        if (mirrored) {
+            assertTrue("Arabic cinema categories must be on the right", bounds(root, channels).right <= bounds(root, categories).left)
+            assertTrue("Arabic cinema preview must be on the left", bounds(root, preview).right <= bounds(root, channels).left)
+        } else {
+            assertTrue(bounds(root, categories).right <= bounds(root, channels).left)
+            assertTrue(bounds(root, channels).right <= bounds(root, preview).left)
+        }
         assertTrue("Preview remains useful", preview.width >= 260 * root.resources.displayMetrics.density)
         val player = (0 until preview.childCount).map(preview::getChildAt).filterIsInstance<PlayerView>().single()
         assertTrue(player.width > 0 && player.height > 0)

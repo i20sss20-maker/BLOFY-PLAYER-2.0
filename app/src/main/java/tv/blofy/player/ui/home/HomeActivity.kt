@@ -403,6 +403,9 @@ class HomeActivity : AppCompatActivity() {
                 else CatalogRefreshWorker.enqueueIfStale(applicationContext, activeId)
                 RecentEpisodesRefreshWorker.enqueueIfDue(applicationContext, activeId)
                 if (displayedHomeData?.providerId != activeId) {
+                    // Only a positively confirmed account change may invalidate the previous
+                    // snapshot. A failed background read keeps same-account content visible.
+                    if (displayedHomeData != null) resetHomeForConfirmedAccountChange()
                     lastHomeInputAtMs = SystemClock.elapsedRealtime()
                     loadHomeExperience()
                 }
@@ -491,6 +494,32 @@ class HomeActivity : AppCompatActivity() {
         val sourceSeries: List<StreamEntity> = emptyList(),
         val artwork: Map<String, List<String>> = emptyMap()
     )
+
+    private fun resetHomeForConfirmedAccountChange() {
+        homeLoadJob?.cancel()
+        homeLoadJob = null
+        displayedHomeData = null
+        displayedCatalogEpoch = 0L
+        requestedCatalogEpoch = 0L
+        streamHomeCacheRetries = 0
+        heroItem = null
+        heroProviderId = null
+        heroCandidates = emptyList()
+        heroIndex = 0
+        heroArtwork?.let { ArtworkLoader.cancel(it); it.setImageDrawable(null) }
+        heroRatingRow?.removeAllViews()
+        heroDots?.removeAllViews()
+        heroTitle?.text = getString(R.string.home_all_content)
+        heroMeta?.text = getString(R.string.home_all_content_meta)
+        heroSubtitle?.text = ""
+        heroPrimary?.text = getString(R.string.home_watch_now)
+        serverLabel?.text = "BLOFY"
+        homePosterReaders.clear()
+        actionViews.keys.filter { it.startsWith("poster_") || it.startsWith("top10_") ||
+            it.endsWith("_story") || it.startsWith("stats_") || it == "featured" }
+            .toList().forEach { actionViews.remove(it) }
+        renderSkeleton()
+    }
 
     private fun loadHomeExperience() {
         if (isFinishing || isDestroyed || homeLoadJob?.isActive == true) return
