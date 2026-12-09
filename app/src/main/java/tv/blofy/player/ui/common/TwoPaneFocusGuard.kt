@@ -39,6 +39,15 @@ object TwoPaneFocusGuard {
         focusContent: () -> Boolean,
     ): Boolean = handleInternal(event, categories, content, focusCategories, focusContent)
 
+    /** Mirrored physical zones, used only by the new Arabic cinematic catalog. */
+    fun handleRightRail(
+        event: KeyEvent,
+        categories: RecyclerView,
+        content: RecyclerView,
+        focusCategories: () -> Boolean,
+        focusContent: () -> Boolean,
+    ): Boolean = handleInternal(event, categories, content, focusCategories, focusContent, categoriesOnRight = true)
+
     /** Use the same offscreen/repeated-key handling for a standalone poster grid. */
     fun handleGrid(event: KeyEvent, content: RecyclerView): Boolean =
         handleInternal(event, null, content, { false }, { false })
@@ -49,6 +58,7 @@ object TwoPaneFocusGuard {
         content: RecyclerView,
         focusCategories: () -> Boolean,
         focusContent: () -> Boolean,
+        categoriesOnRight: Boolean = false,
     ): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER ||
             event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
@@ -129,18 +139,21 @@ object TwoPaneFocusGuard {
             return true
         }
 
-        // Browser zones are physical: categories are on the left, content is on the right.
-        // Never let Android's generic focusSearch guess a different zone.
+        // Physical pane direction is explicit; grid direction remains independent.
+        val towardContent = if (categoriesOnRight) View.FOCUS_LEFT else View.FOCUS_RIGHT
+        val towardCategories = if (categoriesOnRight) View.FOCUS_RIGHT else View.FOCUS_LEFT
         if (owner === categories) {
-            if (direction == View.FOCUS_RIGHT && focusContent()) cancelPending(owner)
+            if (direction == towardContent && focusContent()) cancelPending(owner)
             return true
         }
         if (owner === content && grid == null) {
-            if (direction == View.FOCUS_LEFT && focusCategories()) cancelPending(owner)
+            if (direction == towardCategories && focusCategories()) cancelPending(owner)
             return true
         }
-        if (owner === content && direction == View.FOCUS_LEFT &&
-            isLeftEdge(position, count, columns, rtl)) {
+        val atCategoryEdge = if (categoriesOnRight)
+            horizontalNeighbor(position, count, columns, left = false, rtl = rtl) == null
+        else isLeftEdge(position, count, columns, rtl)
+        if (owner === content && direction == towardCategories && atCategoryEdge) {
             if (focusCategories()) cancelPending(owner)
             return true
         }

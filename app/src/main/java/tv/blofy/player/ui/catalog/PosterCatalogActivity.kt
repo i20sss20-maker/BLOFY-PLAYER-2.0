@@ -82,6 +82,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private var pageReadRetries = 0
     private var pageNeedsRetry = false
     private var gridColumns = 6
+    private var rightCategoryRail = false
     private val focusedPosterKeys = mutableMapOf<String, String>()
     private val kind by lazy { intent.getStringExtra(EXTRA_KIND).orEmpty().ifBlank { KIND_MOVIE } }
 
@@ -94,6 +95,8 @@ class PosterCatalogActivity : AppCompatActivity() {
             )
         }.getOrDefault(CatalogSortPolicy.Mode.SOURCE)
         val deviceKind = DeviceClass.detect(this)
+        val cinematicTv = deviceKind == DeviceClass.Kind.TV && tv.blofy.player.ui.common.StreamAppearance.cinema
+        rightCategoryRail = cinematicTv && resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val widthDp = resources.configuration.screenWidthDp.takeIf { it > 0 } ?: resources.configuration.smallestScreenWidthDp
         val compactCatalog = RuntimeSettings.catalogDensity(this) == RuntimeSettings.CatalogDensity.COMPACT
         gridColumns = when (deviceKind) {
@@ -113,7 +116,7 @@ class PosterCatalogActivity : AppCompatActivity() {
             DeviceClass.Kind.PHONE -> 8
         }
         val railWidth = when (deviceKind) {
-            DeviceClass.Kind.TV -> 190
+            DeviceClass.Kind.TV -> if (cinematicTv) 146 else 190
             DeviceClass.Kind.TABLET -> 180
             DeviceClass.Kind.PHONE -> 112
         }
@@ -196,7 +199,7 @@ class PosterCatalogActivity : AppCompatActivity() {
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutDirection = if (rightCategoryRail) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
         }
@@ -293,6 +296,7 @@ class PosterCatalogActivity : AppCompatActivity() {
 
         val manager = GridLayoutManager(this, gridColumns)
         posterGrid = RecyclerView(this).apply {
+            layoutDirection = if (rightCategoryRail) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             layoutManager = manager
             setPadding(
                 dp(4),
@@ -380,9 +384,14 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::categoryList.isInitialized && ::posterGrid.isInitialized &&
-            TwoPaneFocusGuard.handle(event, categoryList, posterGrid,
-                ::requestSelectedCategoryFocus, ::requestPosterFocus)) return true
+        if (::categoryList.isInitialized && ::posterGrid.isInitialized) {
+            val handled = if (rightCategoryRail)
+                TwoPaneFocusGuard.handleRightRail(event, categoryList, posterGrid,
+                    ::requestSelectedCategoryFocus, ::requestPosterFocus)
+            else TwoPaneFocusGuard.handle(event, categoryList, posterGrid,
+                ::requestSelectedCategoryFocus, ::requestPosterFocus)
+            if (handled) return true
+        }
         return super.dispatchKeyEvent(event)
     }
 

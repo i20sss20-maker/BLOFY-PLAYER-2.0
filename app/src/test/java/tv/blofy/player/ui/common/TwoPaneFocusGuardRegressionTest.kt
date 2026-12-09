@@ -171,6 +171,27 @@ class TwoPaneFocusGuardRegressionTest {
         assertTrue(categories.hasFocus())
     }
 
+    @Test fun mirroredArabicGridMovesWithinRowAndReturnsToRightRail() {
+        root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        content.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        content.layoutManager = GridLayoutManager(activity, 3)
+        content.adapter = Rows(5)
+        layout()
+        fun mirrored(code: Int) = TwoPaneFocusGuard.handleRightRail(
+            KeyEvent(KeyEvent.ACTION_DOWN, code), categories, content,
+            { categoryEntries++; TwoPaneFocusGuard.focusItem(categories, 1) },
+            { contentEntries++; TwoPaneFocusGuard.focusItem(content, 1) })
+        row(categories, 1).requestFocus()
+        assertTrue(mirrored(KeyEvent.KEYCODE_DPAD_LEFT))
+        assertTrue(row(content, 1).hasFocus())
+        assertTrue(mirrored(KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertTrue(row(content, 0).hasFocus())
+        assertEquals(0, categoryEntries)
+        assertTrue(mirrored(KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertTrue(row(categories, 1).hasFocus())
+        assertEquals(1, categoryEntries)
+    }
+
     @Test fun partialRowsAndVariableColumnCountsHavePhysicalEdges() {
         for (columns in listOf(2, 3, 4, 5, 6, 7)) {
             val count = columns + 1
