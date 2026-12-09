@@ -1,0 +1,81 @@
+name: Infinity 58 native FFmpeg QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/stream-58-infinity-rebuild]
+    paths:
+      - '.github/workflows/infinity-58-native-qa.yml'
+permissions:
+  contents: read
+concurrency:
+  group: infinity-58-native-qa
+  cancel-in-progress: true
+jobs:
+  native:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-58-infinity-rebuild'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ANDROID_NDK_VERSION: '28.0.13004108'
+      ANDROID_BUILD_TOOLS_VERSION: '35.0.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare native SDK
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "ndk;$ANDROID_NDK_VERSION" "cmake;3.22.1"
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build librsvg2-bin
+          bash scripts/prepare-cinema-rating-logos.sh
+          git rev-parse --verify refs/tags/v2.0.0-rc07.46
+      - name: Build pinned FFmpeg audio extension
+        run: |
+          set -euo pipefail
+          export NDK_PATH="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          chmod +x scripts/gradle-retry-maven-429.sh
+          export GRADLE_CMD="$GITHUB_WORKSPACE/scripts/gradle-retry-maven-429.sh"
+          bash tools/build_media3_ffmpeg.sh
+          test -s build/ffmpeg-native/media3-decoder-ffmpeg-1.6.1.aar
+          for flag in config_gpl=0 config_nonfree=0 config_version3=0 page_size_compatible=16384; do
+            grep -Fxq "$flag" build/ffmpeg-native/build-info.txt
+          done
+          (cd build/ffmpeg-native/compliance && sha256sum --check SHA256SUMS)
+      - name: Build isolated TV test APK with native audio extension
+        run: |
+          set -euo pipefail
+          bash scripts/gradle-retry-maven-429.sh --no-daemon --max-workers=2 -PBLOFY_FFMPEG_AAR="$GITHUB_WORKSPACE/build/ffmpeg-native/media3-decoder-ffmpeg-1.6.1.aar" :app:assembleStreamCodeDemo :app:testStreamCodeDemoUnitTest :app:lintStreamCodeDemo
+          apk="$(find app/build/outputs/apk/streamCodeDemo -name '*.apk' -type f -print -quit)"
+          test -n "$apk"
+          mkdir -p native-qa
+          out=native-qa/BLOFY-INFINITY-58-NATIVE-QA.apk
+          cp "$apk" "$out"
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          "$tools/aapt" dump badging "$out" > native-qa/BADGING.txt
+          grep -Fq "name='tv.blofy.player.v2.stream.qa'" native-qa/BADGING.txt
+          "$tools/apksigner" verify --print-certs "$out" > native-qa/QA-CERTIFICATE.txt
+          unzip -tq "$out"
+          unzip -Z1 "$out" > native-qa/ENTRIES.txt
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            grep -Fxq "lib/$abi/libffmpegJNI.so" native-qa/ENTRIES.txt
+          done
+          cp build/ffmpeg-native/build-info.txt native-qa/
+          printf 'source_commit=%s\nproduction_release=false\noriginal_certificate_verified=false\nphysical_tv_test=false\nffmpeg_audio_extension=true\n' "$GITHUB_SHA" > native-qa/BUILD-IDENTITY.txt
+          (cd native-qa && sha256sum BLOFY-INFINITY-58-NATIVE-QA.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-INFINITY-58-NATIVE-QA
+          path: native-qa/
+          retention-days: 14
