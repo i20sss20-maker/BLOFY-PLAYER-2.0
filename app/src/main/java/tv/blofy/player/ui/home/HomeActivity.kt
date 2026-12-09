@@ -492,7 +492,8 @@ class HomeActivity : AppCompatActivity() {
         val continueStates: Map<String, WatchStateEntity> = emptyMap(),
         val sourceMovies: List<StreamEntity> = emptyList(),
         val sourceSeries: List<StreamEntity> = emptyList(),
-        val artwork: Map<String, List<String>> = emptyMap()
+        val artwork: Map<String, List<String>> = emptyMap(),
+        val recentlyAdded: List<StreamEntity> = emptyList()
     )
 
     private fun resetHomeForConfirmedAccountChange() {
@@ -523,6 +524,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun loadHomeExperience() {
         if (isFinishing || isDestroyed || homeLoadJob?.isActive == true) return
+        val previousSnapshot = displayedHomeData
         homeLoadJob = lifecycleScope.launch {
             val data = try {
                 kotlinx.coroutines.withTimeoutOrNull(12_000L) { withContext(Dispatchers.IO) {
@@ -574,9 +576,13 @@ class HomeActivity : AppCompatActivity() {
                         ?: dao.latestHomeStreams(provider.id, 320)
                 }
                 val history = kotlinx.coroutines.withTimeoutOrNull(1_800L) { HomeWatchHistory.load(dao, provider.id) }
-                    ?: HomeWatchHistory.Snapshot(emptyList(),emptyList(),emptyMap())
+                    ?: previousSnapshot?.takeIf { it.providerId == provider.id }?.let {
+                        HomeWatchHistory.Snapshot(it.continueWatching,it.recentlyWatched,it.watchStates)
+                    } ?: HomeWatchHistory.Snapshot(emptyList(),emptyList(),emptyMap())
                 val smartCandidates = if (BuildConfig.CODE_ONLY_LOGIN)
                     kotlinx.coroutines.withTimeoutOrNull(1_800L) { dao.latestHomeStreams(provider.id, 240) } ?: (sourceMovies+sourceSeries) else emptyList()
+                val recentlyAdded = if (BuildConfig.CODE_ONLY_LOGIN)
+                    HomeEditorialPolicy.recentlyAdded(provider.id, smartCandidates) else emptyList()
                 val smartGenres = if (BuildConfig.CODE_ONLY_LOGIN) {
                     kotlinx.coroutines.withTimeoutOrNull(1_000L) { dao.categories(provider.id, "movie").first().associate { it.remoteId to it.name } }.orEmpty()
                 } else emptyMap()
@@ -610,7 +616,7 @@ class HomeActivity : AppCompatActivity() {
                 // list omitted stream_icon but the detail cache has a poster.
                 val homeArtwork = if (BuildConfig.CODE_ONLY_LOGIN) {
                     val visible = (heroes + latest.take(22) + rated + recommended +
-                        actionMovies + comedyMovies + dramaMovies +
+                        actionMovies + comedyMovies + dramaMovies + recentlyAdded +
                         sourceMovies + sourceSeries + history.continueItems +
                         history.recentItems).map { it.key }.distinct().take(240)
                     // Optional disk metadata must not prevent the local catalog from rendering.
@@ -640,7 +646,8 @@ class HomeActivity : AppCompatActivity() {
                     genreDrama = dramaMovies,
                     sourceMovies = sourceMovies,
                     sourceSeries = sourceSeries,
-                    artwork = homeArtwork
+                    artwork = homeArtwork,
+                    recentlyAdded = recentlyAdded
                 )
                 } }
             } catch (cancelled: CancellationException) {
@@ -887,7 +894,7 @@ class HomeActivity : AppCompatActivity() {
             }
             // Keep the original movie/series shelves unchanged in source order.
             // Personal sections use local playback history and source genre only.
-            if (data.continueWatching.size >= 3) {
+            if (data.continueWatching.isNotEmpty()) {
                 addShelf(feed, getString(R.string.stream_home_continue),
                     getString(R.string.stream_home_continue_hint), "continue", data.providerId,
                     data.continueWatching, data.watchStates)
@@ -904,8 +911,8 @@ class HomeActivity : AppCompatActivity() {
                 addShelf(feed, getString(R.string.home_series), getString(R.string.home_series_subtitle),
                     "series", data.providerId, data.sourceSeries)
             }
-            if (data.continueWatching.size in 1..2) addShelf(feed, getString(R.string.stream_home_continue),
-                getString(R.string.stream_home_continue_hint), "continue", data.providerId, data.continueWatching, data.watchStates)
+            if (data.recentlyAdded.isNotEmpty()) addShelf(feed, getString(R.string.home_recently_added),
+                getString(R.string.home_recently_added_subtitle), "latest", data.providerId, data.recentlyAdded)
             if (data.genreAction.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_action),
                 getString(R.string.stream_home_genre_hint), "action", data.providerId, data.genreAction)
             if (data.genreComedy.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_comedy),

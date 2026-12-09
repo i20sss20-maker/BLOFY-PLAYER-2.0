@@ -27,16 +27,6 @@ internal object UniversalMetadataClient {
     private val yearSuffix = Regex("""\s*\((\d{4})\)\s*$""")
     private fun trailerKey(o: JSONObject?): String? =
         text(o,"officialTrailerKey",32)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
-    private fun awards(o: JSONObject?, source: String): List<ProviderMetadata.Award> {
-        val rows=o?.optJSONArray("awards") ?: return emptyList()
-        return (0 until minOf(rows.length(),40)).mapNotNull { index ->
-            val row=rows.optJSONObject(index) ?: return@mapNotNull null
-            val name=text(row,"name",160) ?: return@mapNotNull null
-            if (!row.has("won") || row.opt("won") !is Boolean) return@mapNotNull null
-            ProviderMetadata.Award(name,text(row,"category",160),
-                row.optInt("year").takeIf { it in 1888..2100 },row.optBoolean("won"),source)
-        }.distinct()
-    }
     private fun recommendedIds(o:JSONObject?): List<Int> {
         val rows=o?.optJSONArray("recommendedTmdbIds") ?: return emptyList()
         return (0 until minOf(rows.length(),40)).mapNotNull { rows.optInt(it).takeIf { id -> id>0 } }.distinct()
@@ -401,7 +391,6 @@ internal object UniversalMetadataClient {
                 synchronized(editionPosterCache) { editionPosterCache.clear() }
                 synchronized(seasonCache) { seasonCache.clear() }
             }
-            if (configConfirmed && !tmdbAvailable) synchronized(awardCache) { awardCache.clear() }
             configUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
             return providerAvailable
         } finally { configMutex.unlock() }
@@ -519,7 +508,7 @@ internal object UniversalMetadataClient {
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
                     tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 },
                     trailerSource=if(tmdbTrailer!=null) "TMDB" else if(imdbTrailer!=null) "IMDb" else null,
-                    awards=awards(imdb,"IMDb"),recommendedTmdbIds=recommendedIds(tmdb)).also {
+                    awards=null,recommendedTmdbIds=recommendedIds(tmdb)).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
                         rememberEditionPoster(stream.kind,identity,posterSummary(it),ttl)
@@ -551,33 +540,11 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { null }
     }
 
-    private data class AwardCacheEntry(val rows: List<ProviderMetadata.Award>, val expires: Long)
-    private val awardCache = object : LinkedHashMap<Pair<String,Int>,AwardCacheEntry>(16,.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String,Int>,AwardCacheEntry>?) = size > 64
-    }
-    private val awardMutex = kotlinx.coroutines.sync.Mutex()
+    // Compatibility for existing callers: the installed providers do not expose licensed awards.
+    // No request, cache mutation, or synthetic award is permitted in STREAM.
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun fetchAwards(kind:String,tmdbId:Int): List<ProviderMetadata.Award> = emptyList()
 
-    suspend fun fetchAwards(kind:String,tmdbId:Int): List<ProviderMetadata.Award> {
-        if(kind !in setOf("movie","series") || tmdbId<=0 || !BuildConfig.CODE_ONLY_LOGIN ||
-            !enabled() || !tmdbAvailable) return emptyList()
-        val key = kind to tmdbId
-        awardMutex.lock()
-        try {
-            val now=android.os.SystemClock.elapsedRealtime()
-            synchronized(awardCache) { awardCache[key]?.takeIf { it.expires>now }?.rows }?.let { return it }
-            val data=enrichment(JSONObject().put("action","awards").put("tmdbId",tmdbId).put("kind",kind),"wikidata")
-                ?: return emptyList()
-            if(data.optInt("tmdbId")!=tmdbId || data.optString("kind")!=kind ||
-                data.optJSONArray("awards")==null || !tmdbAvailable) return emptyList()
-            val records=awards(data,"Wikidata")
-            // Retain only a verified positive response, in memory, for a short interval.
-            // A timeout, empty result, or disabled source must not become a durable fact.
-            if(records.isNotEmpty()) synchronized(awardCache) {
-                awardCache[key]=AwardCacheEntry(records,android.os.SystemClock.elapsedRealtime()+300_000L)
-            }
-            return records
-        } finally { awardMutex.unlock() }
-    }
     private data class SeasonCacheEntry(val info:SeasonInfo,val expires:Long)
     private val seasonCache=object:LinkedHashMap<Pair<Int,Int>,SeasonCacheEntry>(16,.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,Int>,SeasonCacheEntry>?)=size>32

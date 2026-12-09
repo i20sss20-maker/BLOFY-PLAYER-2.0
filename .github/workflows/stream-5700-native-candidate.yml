@@ -1,4 +1,4 @@
-name: STREAM 57.0.1 private native candidate
+name: STREAM 57.0.2 private native candidate
 # Rebuild from exact Home, category, downloads, collections and 8K diagnostic source.
 on:
   push:
@@ -69,12 +69,12 @@ jobs:
           test "${#apks[@]}" = 1
           mkdir -p native-candidate
           tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
-          out=native-candidate/BLOFY-STREAM-57.0.1-UNSIGNED-QA.apk
+          out=native-candidate/BLOFY-STREAM-57.0.2-UNSIGNED-QA.apk
           "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$out"
           "$tools/zipalign" -c -P 16 -v 4 "$out"
           "$tools/aapt" dump badging "$out" > native-candidate/BADGING.txt
-          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000139'" native-candidate/BADGING.txt
-          grep -Fq "versionName='2.0.0-rc07.57.0.1-STREAM'" native-candidate/BADGING.txt
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000140'" native-candidate/BADGING.txt
+          grep -Fq "versionName='2.0.0-rc07.57.0.2-STREAM'" native-candidate/BADGING.txt
           ! grep -Fq application-debuggable native-candidate/BADGING.txt
           unzip -tq "$out"
           unzip -Z1 "$out" > native-candidate/ENTRIES.txt
@@ -87,14 +87,14 @@ jobs:
             grep -Fxq "$asset" native-candidate/ENTRIES.txt
           done
           cp build/ffmpeg-native/build-info.txt native-candidate/FFMPEG-BUILD-INFO.txt
-          printf 'source_commit=%s\npackage=tv.blofy.player.v2.stream\nversion_code=2000139\nsigned=false\nproduction_release=false\nruntime_certified=false\n' "$GITHUB_SHA" > native-candidate/BUILD-IDENTITY.txt
-          (cd native-candidate && sha256sum BLOFY-STREAM-57.0.1-UNSIGNED-QA.apk > SHA256SUMS)
+          printf 'source_commit=%s\npackage=tv.blofy.player.v2.stream\nversion_code=2000140\nsigned=false\nproduction_release=false\nruntime_certified=false\n' "$GITHUB_SHA" > native-candidate/BUILD-IDENTITY.txt
+          (cd native-candidate && sha256sum BLOFY-STREAM-57.0.2-UNSIGNED-QA.apk > SHA256SUMS)
       - name: Verify native ELF load alignment for 64-bit devices
         shell: bash
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/native-check"
-          unzip -q native-candidate/BLOFY-STREAM-57.0.1-UNSIGNED-QA.apk 'lib/arm64-v8a/*.so' 'lib/x86_64/*.so' -d "$dir"
+          unzip -q native-candidate/BLOFY-STREAM-57.0.2-UNSIGNED-QA.apk 'lib/arm64-v8a/*.so' 'lib/x86_64/*.so' -d "$dir"
           objdump="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
           for abi in arm64-v8a x86_64; do
             for lib in "$dir/lib/$abi/"*.so; do
@@ -109,13 +109,13 @@ jobs:
           done | tee native-candidate/ELF-ALIGNMENT.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOFY-STREAM-57.0.1-PRIVATE-UNSIGNED-NATIVE-QA
+          name: BLOFY-STREAM-57.0.2-PRIVATE-UNSIGNED-NATIVE-QA
           path: native-candidate/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: BLOFY-STREAM-57.0.1-FFMPEG-COMPLIANCE
+          name: BLOFY-STREAM-57.0.2-FFMPEG-COMPLIANCE
           path: build/ffmpeg-native/compliance/
           if-no-files-found: error
           retention-days: 7
