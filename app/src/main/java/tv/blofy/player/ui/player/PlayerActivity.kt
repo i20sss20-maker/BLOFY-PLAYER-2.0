@@ -333,7 +333,7 @@ open class PlayerActivity : ContentAccessActivity() {
                 // STREAM cannot hand secured first-party URLs to an unrelated decoder.
                 // Offer only a same-provider, exact-TMDB-ID edition whose title explicitly
                 // identifies a lower resolution; otherwise keep the actionable 8K notice.
-                if (decoder8k && BuildConfig.CODE_ONLY_LOGIN && kind == KIND_MOVIE) {
+                if (decoder8k && BuildConfig.CODE_ONLY_LOGIN && kind == "movie") {
                     offerCompatibleMovieEdition(detail)
                 } else {
                     showConnectionNotice(detail)
@@ -2221,17 +2221,17 @@ open class PlayerActivity : ContentAccessActivity() {
             val match = withContext(Dispatchers.IO) {
                 if (dao.activeProviderId() != providerId) return@withContext null
                 val current = dao.stream(failedContentKey)
-                    ?.takeIf { it.providerId == providerId && it.kind == KIND_MOVIE }
+                    ?.takeIf { it.providerId == providerId && it.kind == "movie" }
                     ?: return@withContext null
                 val tmdbId = current.catalogTmdbId?.takeIf { it > 0 }
                     ?: return@withContext null
-                val hiddenCategories = dao.categorySnapshot(providerId, KIND_MOVIE)
+                val hiddenCategories = dao.categorySnapshot(providerId, "movie")
                     .filter { it.hidden }.mapTo(HashSet()) { it.remoteId }
-                val candidate = dao.catalogByTmdbIds(providerId, KIND_MOVIE, listOf(tmdbId), 180)
+                val candidate = dao.catalogByTmdbIds(providerId, "movie", listOf(tmdbId), 180)
                     .asSequence()
                     .filter {
                         it.key != current.key && it.providerId == providerId &&
-                            it.kind == KIND_MOVIE && it.catalogTmdbId == tmdbId &&
+                            it.kind == "movie" && it.catalogTmdbId == tmdbId &&
                             !it.locked && it.categoryId !in hiddenCategories
                     }
                     .map { it to tv.blofy.player.core.playback.UltraHdEditionFallbackPolicy
@@ -2286,7 +2286,7 @@ open class PlayerActivity : ContentAccessActivity() {
 
     private fun playCompatibleMovieEdition(provider: ProviderEntity, stream: StreamEntity) {
         if (isFinishing || sessionReleased || stream.providerId != providerId ||
-            stream.kind != KIND_MOVIE || stream.locked) return
+            stream.kind != "movie" || stream.locked) return
         val resume = maxOf(
             checkpoint.positionMs,
             runCatching { session.player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
