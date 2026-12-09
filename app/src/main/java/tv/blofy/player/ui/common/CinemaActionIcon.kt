@@ -37,6 +37,7 @@ internal object CinemaActionIcon {
             fun box(l:Float,t:Float,r:Float,b:Float) {p.style=Paint.Style.STROKE;c.drawRoundRect(l,t,r,b,2.4f,2.4f,p)}
             when(kind) {
                 "play" -> path(8f,4f,21f,12f,8f,20f,fill=true,closed=true)
+                "stop" -> box(6f, 6f, 18f, 18f)
                 "trailer" -> {box(2.5f,5f,21.5f,19f);path(10f,8.5f,16f,12f,10f,15.5f,fill=true,closed=true)}
                 "download" -> {line(12f,3f,12f,15f);path(7f,10f,12f,15f,17f,10f);path(4f,16f,4f,21f,20f,21f,20f,16f)}
                 "restart" -> {p.style=Paint.Style.STROKE;c.drawArc(4f,4f,20f,20f,-135f,300f,false,p);path(3f,3f,3f,10f,10f,10f)}

@@ -1,7 +1,7 @@
 name: BLOFY STREAM 57.0.3 private UI regression QA
 on:
   push:
-    branches: [dev/stream-57-0-independent-ui-20261209]
+    branches: [dev/stream-57-0-independent-ui-20261209, feat/blofy-infinity-purple-on-5703-20261209]
   pull_request:
     branches: [dev/stream-57-0-independent-ui-20261209]
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   full:
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/blofy-infinity-purple-on-5703-20261209'))
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209' || github.ref == 'refs/heads/feat/blofy-infinity-purple-on-5703-20261209')
     runs-on: ubuntu-latest
     timeout-minutes: 85
     strategy:
@@ -71,6 +71,9 @@ jobs:
               mv "$dir/$file.part" "$dir/$file"
             done
           done
+      - name: Metadata preview adapter contract
+        if: matrix.name == 'stream-all-unit'
+        run: node --test tools/metadata/universal-metadata-cinema-preview.test.mjs
       - name: Entire unfiltered suite or lint
         env:
           TASK: ${{ matrix.task }}

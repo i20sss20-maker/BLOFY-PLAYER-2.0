@@ -184,6 +184,16 @@ class SettingsActivity : AppCompatActivity() {
         addCard(actionCard(copy("وضع التصميم","Appearance"), appearanceName(tv.blofy.player.ui.common.StreamAppearance.mode())) {
             chooseAppearance()
         }.apply { tag = "stream_appearance_picker" })
+        val previewTitle = copy("معاينة الخلفية تلقائيًا", "Automatic background preview")
+        addCard(SettingCard(this).apply {
+            tag = "stream_cinema_preview"
+            bind(previewTitle, previewPreferenceLabel())
+            setOnClickListener {
+                val settings = tv.blofy.player.ui.details.CinemaPreviewSettings
+                settings.setEnabled(this@SettingsActivity, !settings.enabled(this@SettingsActivity))
+                bind(previewTitle, previewPreferenceLabel())
+            }
+        })
         addCard(actionCard(getString(R.string.stream_ui_language),
             currentLanguageLabel() + " • " + getString(R.string.stream_ui_language_hint)) {
             chooseLanguage()
@@ -262,6 +272,10 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(screen)
         screen.post { sections.firstOrNull()?.getChildAt(0)?.requestFocus() }
     }
+
+    private fun previewPreferenceLabel(): String =
+        if (tv.blofy.player.ui.details.CinemaPreviewSettings.enabled(this)) copy("مفعّلة مع الصوت", "On with sound")
+        else copy("متوقفة", "Off")
 
     private fun appearanceName(mode: tv.blofy.player.ui.common.StreamAppearance.Mode): String = when(mode) {
         tv.blofy.player.ui.common.StreamAppearance.Mode.CINEMA -> "CINEMA MODE • "+copy("السينمائي","Cinematic")

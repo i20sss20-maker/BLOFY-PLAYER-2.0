@@ -71,7 +71,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private var selectedCategoryId: String? = null
     private var displayedCategoryId: String? = null
     private var displayedSort = CatalogSortPolicy.Mode.SOURCE
-    private var displayedEpoch=0L
+    private var displayedEpoch = -1L
     private var categoryRows: List<CategoryEntity> = emptyList()
     private var initialFocusRequested = false
     private val loadedItems = ArrayList<StreamEntity>(128)
@@ -367,7 +367,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 categoryRows = listOf(allCategory()) + categories
                 categoryAdapter.submit(categoryRows)
                 posterAdapter.updateCategoryNames(categoryRows)
-                if(loadedItems.isEmpty() && !loadingPage) loadStreams(selectedCategoryId)
+                loadStreams(selectedCategoryId)
                 requestVisibleGenreWarmup()
                 // Some Android TV firmwares defer the category RecyclerView's
                 // first measure until returning from MovieDetailsActivity.
@@ -397,10 +397,10 @@ class PosterCatalogActivity : AppCompatActivity() {
 
     private fun loadStreams(id: String?, force: Boolean = false) {
         if (providerId.isBlank()) return
-        if (!force && selectedCategoryId == id) {
-            if (displayedCategoryId == id && loadedItems.isNotEmpty()) return
-            if (loadingPage) return
-        }
+        val epoch = tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext, providerId)
+        if (!force && selectedCategoryId == id &&
+            (loadingPage || (!pageNeedsRetry && displayedCategoryId == id && displayedSort == sortMode && displayedEpoch == epoch))
+        ) return
 
         if (selectedCategoryId != id || !force) pageReadRetries = 0
         selectedCategoryId = id
@@ -417,9 +417,8 @@ class PosterCatalogActivity : AppCompatActivity() {
         // Pagination state belongs to the last committed snapshot until the next read succeeds.
         loadingPage = false
 
-        val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
         val cached = if(force) null else CatalogPageMemory.get(memoryKey(id)+"@"+epoch)
-        if (cached != null && cached.items.isNotEmpty()) {
+        if (cached != null) {
             // Restore visible rows immediately. The existing visible-window cache
             // warmer decorates them independently; never blank a cached category.
             loadedItems.clear()
@@ -450,7 +449,8 @@ class PosterCatalogActivity : AppCompatActivity() {
         val cursor = if (reset) 0L else lastRowId
         val offset = if (reset) 0 else loadedItems.size
         val requestedSort = sortMode
-        val hadSamePage = reset && displayedCategoryId == requestCategoryId && displayedSort == requestedSort && loadedItems.isNotEmpty()
+        val hadSamePage = reset && displayedCategoryId == requestCategoryId &&
+            displayedSort == requestedSort && loadedItems.isNotEmpty()
         val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
         val priorEpoch=displayedEpoch
         loadingPage = true
@@ -469,7 +469,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 }
                 var page = readPage()
                 // Confirm an unexpected empty replacement before discarding visible rows.
-                if (hadSamePage && page.isEmpty()) {
+                if (hadSamePage && page.isEmpty() && priorEpoch < requestedEpoch) {
                     kotlinx.coroutines.delay(350L)
                     page = readPage()
                 }
@@ -658,7 +658,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 // Missing or rate-limited provider metadata must never prevent
                 // browsing, cause an activation failure, or reset the catalog.
             } finally {
-                if (fetchedBatch && generation == currentGeneration && providerId == owner &&
+                if (!tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN && fetchedBatch && generation == currentGeneration && providerId == owner &&
                     selectedCategoryId == category && !isFinishing && !isDestroyed &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     // Revisit the current viewport after the bounded cooldown
@@ -718,7 +718,8 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun saveMemorySnapshot() {
-        if (providerId.isBlank() || loadedItems.isEmpty() || pageNeedsRetry || loadingPage) return
+        if (providerId.isBlank() || displayedEpoch < 0L || pageNeedsRetry || loadingPage) return
+        if (loadedItems.isEmpty() && displayedEpoch == 0L) return
         if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
         CatalogPageMemory.put(memoryKey(displayedCategoryId)+"@"+displayedEpoch, loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
@@ -790,7 +791,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         }
         if (providerId.isNotBlank()) {
             val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
-            if(!loadingPage && (pageNeedsRetry || loadedItems.isEmpty() || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode)) loadStreams(selectedCategoryId,force=true)
+            if(!loadingPage && (pageNeedsRetry || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode)) loadStreams(selectedCategoryId,force=true)
             else if(!loadingPage && exactCount==null) refreshExactCount()
         }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
@@ -819,7 +820,6 @@ class PosterCatalogActivity : AppCompatActivity() {
         genreWarmJob?.cancel()
         genreRefreshJob?.cancel()
         countJob?.cancel()
-        if(loadingPage) { generation++;pageJob?.cancel();loadingPage=false;pageNeedsRetry=true }
         saveMemorySnapshot()
         super.onPause()
     }

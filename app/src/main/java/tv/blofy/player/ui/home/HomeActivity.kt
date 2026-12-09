@@ -69,6 +69,8 @@ import tv.blofy.player.ui.catalog.ArtworkLoader
 import tv.blofy.player.ui.catalog.PosterCatalogActivity
 import tv.blofy.player.ui.catalog.SmartCollectionsActivity
 import tv.blofy.player.ui.common.DeviceLocalTime
+import tv.blofy.player.ui.details.CinemaBackgroundPreview
+import tv.blofy.player.ui.details.CinemaPreviewSettings
 import tv.blofy.player.ui.details.MovieDetailsActivity
 import tv.blofy.player.ui.details.SeriesDetailsActivity
 import tv.blofy.player.ui.library.LibraryActivity
@@ -104,6 +106,8 @@ class HomeActivity : AppCompatActivity() {
     private var heroItem: StreamEntity? = null
     private var heroProviderId: String? = null
     private var heroArtwork: ImageView? = null
+    private var homePreview: CinemaBackgroundPreview? = null
+    private var previewAnchor: View? = null
     private var heroKicker: TextView? = null
     private var heroRatingRow: LinearLayout? = null
     private var heroTitle: TextView? = null
@@ -154,7 +158,7 @@ class HomeActivity : AppCompatActivity() {
             if (SystemClock.elapsedRealtime() - lastHomeInputAtMs >= 20_000L) refreshQuietHomeIfChanged()
         },
         rotateHero = {
-            if (remote && heroCandidates.size > 1 && !isFinishing && heroContent?.hasFocus() != true) {
+            if (remote && heroCandidates.size > 1 && !isFinishing && previewAnchor == null && heroContent?.hasFocus() != true) {
                 heroIndex = (heroIndex + 1) % heroCandidates.size
                 heroItem = heroCandidates[heroIndex]
                 renderHero(heroCandidates[heroIndex])
@@ -503,6 +507,8 @@ class HomeActivity : AppCompatActivity() {
         displayedCatalogEpoch = 0L
         requestedCatalogEpoch = 0L
         streamHomeCacheRetries = 0
+        previewAnchor = null
+        homePreview?.focusOn("", null)
         heroItem = null
         heroProviderId = null
         heroCandidates = emptyList()
@@ -820,6 +826,22 @@ class HomeActivity : AppCompatActivity() {
             translationY = dp(10).toFloat()
             animate().alpha(1f).translationY(0f).setDuration(220).start()
         }
+    }
+
+    private fun focusHomePreview(anchor: View, item: StreamEntity?, focused: Boolean) {
+        val preview = homePreview ?: return
+        if (!focused) {
+            if (previewAnchor === anchor) {
+                previewAnchor = null
+                preview.focusOn("", null)
+            }
+            return
+        }
+        if (item == null || item.locked || !CinemaPreviewSettings.enabled(this)) return
+        previewAnchor = anchor
+        val matchedId = tv.blofy.player.data.metadata.UniversalMetadataClient.cachedDetails(item)
+            ?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
+        preview.focusOn(item.kind, matchedId)
     }
 
     private fun renderHeroRatings(item: StreamEntity) {
@@ -1244,6 +1266,7 @@ class HomeActivity : AppCompatActivity() {
                 renderHeroDots()
             }
             if(!focused) {ratingJob?.cancel();ratingJob=null}
+            focusHomePreview(view, item, focused)
             animateFocus(view, focused, 1.015f, 0f, dp(15).toFloat())
         }
         setOnClickListener { openDetails(providerId, item) }
@@ -1359,6 +1382,27 @@ class HomeActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply {
             background = if(BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@HomeActivity, R.drawable.blofy_home_background)
             layoutDirection = uiDirection
+        }
+        if (tv.blofy.player.ui.common.StreamAppearance.cinema) {
+            val liveBackdrop = FrameLayout(this).apply {
+                isClickable = false
+                isFocusable = false
+                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
+            root.addView(liveBackdrop, FrameLayout.LayoutParams(-1, -1))
+            val shade = View(this).apply {
+                visibility = View.INVISIBLE
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(0x3A08080D, 0x9508080D.toInt(), 0xEA08080D.toInt()))
+            }
+            root.addView(shade, FrameLayout.LayoutParams(-1, -1))
+            homePreview = CinemaBackgroundPreview(this, liveBackdrop, lookupOfficialLink = false) { preview ->
+                shade.visibility = if (preview.hasVideoFrame) View.VISIBLE else View.INVISIBLE
+                heroArtwork?.visibility = if (preview.hasVideoFrame) View.INVISIBLE else View.VISIBLE
+                (heroArtwork?.parent as? FrameLayout)?.let { hero ->
+                    hero.background = if (preview.hasVideoFrame) null else heroSurface()
+                }
+            }
         }
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1816,6 +1860,7 @@ class HomeActivity : AppCompatActivity() {
         id = View.generateViewId(); text = label
         CinemaStyle.styleButton(this, primary) { focused ->
             if (focused) FocusMemory.save(this@HomeActivity, SCREEN_KEY, key)
+            if (key == "hero_watch") focusHomePreview(this, heroItem, focused)
         }
         setOnClickListener { action() }; registerAction(key, this)
     }

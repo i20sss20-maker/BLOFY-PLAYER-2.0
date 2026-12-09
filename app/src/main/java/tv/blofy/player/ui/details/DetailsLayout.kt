@@ -17,6 +17,7 @@ import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.ui.common.CinemaStyle
 import tv.blofy.player.ui.common.ContentScreenStyle
+import tv.blofy.player.ui.common.StreamAppearance
 
 /** Touch screens keep the primary action outside the scrolling synopsis. */
 internal class DetailsLayout(private val activity: AppCompatActivity) {
@@ -24,10 +25,8 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
     private val compactCinemaTv = activity.resources.configuration.screenWidthDp < 800
     private val cinemaTv = isTv && BuildConfig.CODE_ONLY_LOGIN && activity.resources.configuration.screenWidthDp >= 600
     private val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-    private var previewColumn:LinearLayout?=null
     private var heroArtworkReady=false
-    private var foregroundPreviewVisible=false
-    val backgroundPreview:FrameLayout? = if(cinemaTv) FrameLayout(activity).apply {
+    val backgroundPreview:FrameLayout? = if(StreamAppearance.cinema) FrameLayout(activity).apply {
         isFocusable=false;isClickable=false
         descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
     } else null
@@ -81,7 +80,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         if (cinemaTv) {
             buildCinemaTv()
         } else {
-        root.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        addBackdrop()
         // BLOFY tint: keep the artwork visible while tying every provider backdrop to the app identity.
         root.addView(View(activity).apply {
             background = GradientDrawable(
@@ -182,8 +181,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         lowerSections.setBackgroundColor((base and 0x00FFFFFF) or 0xDC000000.toInt())
         backdrop.scaleType=ImageView.ScaleType.CENTER_CROP
         backdrop.alpha=1f
-        backgroundPreview?.let { root.addView(it,FrameLayout.LayoutParams(-1,-1)) }
-        root.addView(backdrop,FrameLayout.LayoutParams(-1,-1))
+        addBackdrop()
         root.addView(View(activity).apply {
             background=GradientDrawable(
                 if(rtl) GradientDrawable.Orientation.RIGHT_LEFT else GradientDrawable.Orientation.LEFT_RIGHT,
@@ -212,14 +210,7 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         info.setPaddingRelative(dp(if (compactCinemaTv) 18 else 24),dp(12),dp(16),dp(6))
         val infoWeight = if (compactCinemaTv) 68f else 55f
         foreground.addView(info,LinearLayout.LayoutParams(0,-2,infoWeight))
-        if(tv.blofy.player.ui.common.StreamAppearance.cinema) {
-            previewColumn=LinearLayout(activity).apply {
-                orientation=LinearLayout.VERTICAL
-                setPadding(dp(12),dp(24),dp(24),dp(8))
-                visibility=View.VISIBLE
-            }
-            foreground.addView(previewColumn,LinearLayout.LayoutParams(0,-2,100f-infoWeight))
-        } else foreground.addView(View(activity),LinearLayout.LayoutParams(0,1,100f-infoWeight))
+        foreground.addView(View(activity), LinearLayout.LayoutParams(0, 1, 100f - infoWeight))
         hero.addView(foreground,FrameLayout.LayoutParams(-1,-2))
         page.addView(hero,LinearLayout.LayoutParams(-1,-2))
         page.addView(lowerSections,LinearLayout.LayoutParams(-1,-2))
@@ -230,11 +221,9 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         (if(cinemaTv) lowerSections else info).addView(view,params)
     }
 
-    fun addPreviewSection(host:LinearLayout):Boolean {
-        val column=previewColumn
-        if(column==null) {addLowerSection(host,LinearLayout.LayoutParams(-1,-2));return false}
-        column.addView(host,LinearLayout.LayoutParams(-1,-2))
-        return true
+    private fun addBackdrop() {
+        root.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        backgroundPreview?.let { root.addView(it, FrameLayout.LayoutParams(-1, -1)) }
     }
 
     fun loadHeroArtwork(official:String?,backdrops:List<String?>,posters:List<String?>) {
@@ -248,19 +237,13 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         tv.blofy.player.ui.catalog.ArtworkLoader.load(poster,posters) {
             if (!heroArtworkReady) poster.visibility=View.INVISIBLE
         }
-        if (!heroArtworkReady) poster.visibility=if(foregroundPreviewVisible) View.INVISIBLE else View.VISIBLE
+        if (!heroArtworkReady) poster.visibility=View.VISIBLE
         tv.blofy.player.ui.catalog.ArtworkLoader.loadVerifiedBackdrop(backdrop,official,backdrops,
             onReady={heroArtworkReady=true;poster.visibility=View.INVISIBLE},
             onExhausted={
                 heroArtworkReady=backdrop.drawable is android.graphics.drawable.BitmapDrawable
-                poster.visibility=if(heroArtworkReady || foregroundPreviewVisible) View.INVISIBLE else View.VISIBLE
+                poster.visibility=if(heroArtworkReady) View.INVISIBLE else View.VISIBLE
             })
-    }
-
-    fun previewAvailable(visible:Boolean) {
-        foregroundPreviewVisible=visible
-        if(cinemaTv) poster.visibility=if(visible || heroArtworkReady) View.INVISIBLE else View.VISIBLE
-        else if(previewColumn!=null)poster.visibility=if(visible) View.INVISIBLE else View.VISIBLE
     }
 
     fun attachActions(row: LinearLayout) {

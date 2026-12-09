@@ -547,10 +547,46 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { null }
     }
 
-    // Compatibility for existing callers: the installed providers do not expose licensed awards.
-    // No request, cache mutation, or synthetic award is permitted in STREAM.
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun fetchAwards(kind:String,tmdbId:Int): List<ProviderMetadata.Award> = emptyList()
+    data class CinemaPreview(val clipUrl: String?, val youtubeId: String?)
+    private data class CinemaPreviewEntry(val value: CinemaPreview, val expires: Long, val checkedYouTube: Boolean)
+    private val cinemaPreviewCache = object : LinkedHashMap<Pair<String, Int>, CinemaPreviewEntry>(32, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Int>, CinemaPreviewEntry>?) = size > 64
+    }
+    private val cinemaPreviewLocks = Array(8) { kotlinx.coroutines.sync.Mutex() }
+
+    suspend fun fetchCinemaPreview(kind: String, tmdbId: Int, wantYouTube: Boolean): CinemaPreview? {
+        if (kind !in setOf("movie", "series") || tmdbId <= 0 || !tmdbAvailable) return null
+        val identity = kind to tmdbId
+        val lock = cinemaPreviewLocks[(identity.hashCode() and Int.MAX_VALUE) % cinemaPreviewLocks.size]
+        return lock.withLock {
+            val cached = synchronized(cinemaPreviewCache) { cinemaPreviewCache[identity] }
+            if (cached != null && cached.expires > android.os.SystemClock.elapsedRealtime() &&
+                (!wantYouTube || cached.value.youtubeId != null || cached.checkedYouTube)) return@withLock cached.value
+            val data = enrichment(JSONObject().put("action", "cinemaPreview").put("kind", kind).put("tmdbId", tmdbId).put("wantYouTube", wantYouTube), "blofy")
+                ?.takeIf { it.optString("kind") == kind && it.optInt("tmdbId") == tmdbId } ?: return@withLock null
+            val clipUrl = CinemaPreviewSource.approvedClip(BuildConfig.ACTIVATION_BASE_URL, text(data, "clipPath", 200))
+            val youtubeId = text(data, "youtubeId", 32)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+            CinemaPreview(clipUrl, youtubeId).also {
+                synchronized(cinemaPreviewCache) {
+                    cinemaPreviewCache[identity] = CinemaPreviewEntry(it, android.os.SystemClock.elapsedRealtime() + 300_000L, wantYouTube)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchAwards(kind: String, tmdbId: Int): List<ProviderMetadata.Award> {
+        if (kind !in setOf("movie", "series") || tmdbId <= 0) return emptyList()
+        val data = enrichment(JSONObject().put("action", "awards").put("kind", kind).put("tmdbId", tmdbId), "wikidata")
+            ?.takeIf { it.optString("kind") == kind && it.optInt("tmdbId") == tmdbId } ?: return emptyList()
+        val awards = data.optJSONArray("awards") ?: return emptyList()
+        return (0 until minOf(awards.length(), 40)).mapNotNull { index ->
+            val item = awards.optJSONObject(index) ?: return@mapNotNull null
+            val name = text(item, "name", 160) ?: return@mapNotNull null
+            val won = item.opt("won") as? Boolean ?: return@mapNotNull null
+            ProviderMetadata.Award(name, text(item, "category", 120),
+                item.optInt("year").takeIf { it in 1888..2100 }, won, "Wikidata")
+        }.distinct()
+    }
 
     private data class SeasonCacheEntry(val info:SeasonInfo,val expires:Long)
     private val seasonCache=object:LinkedHashMap<Pair<Int,Int>,SeasonCacheEntry>(16,.75f,true) {

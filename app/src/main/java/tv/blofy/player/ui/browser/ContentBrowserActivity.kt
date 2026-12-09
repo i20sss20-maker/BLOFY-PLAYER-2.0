@@ -76,6 +76,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var exactCountBadge: TextView? = null
     private var exactCountJob: Job? = null
     private var countRequest = 0
+    private var countKey: Triple<String, String?, Long>? = null
     private var categoryNames: Map<String, String> = emptyMap()
     private var catalogRetry: Button? = null
     private var lastPreviewKey: String? = null
@@ -384,9 +385,12 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun refreshExactCount(categoryId: String?) {
         if (!::provider.isInitialized) return
+        val owner = provider.id
+        val key = Triple(owner, categoryId, tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext, owner))
+        if (countKey == key) return
+        countKey = key
         exactCountJob?.cancel()
         val request = ++countRequest
-        val owner = provider.id
         val kindSnapshot = kind
         exactCountBadge?.text = getString(R.string.catalog_count_loading)
         exactCountJob = lifecycleScope.launch {
@@ -412,7 +416,10 @@ class ContentBrowserActivity : AppCompatActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (request == countRequest) exactCountBadge?.text = getString(R.string.catalog_count_loading)
+                if (request == countRequest) {
+                    countKey = null
+                    exactCountBadge?.text = ""
+                }
             }
         }
     }
@@ -457,12 +464,27 @@ class ContentBrowserActivity : AppCompatActivity() {
         val categoryId = currentCategoryId
         catalogLoading = true
         streamsJob = lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            val result = withContext(Dispatchers.IO) {
-                val page = if (categoryId == null) dao.catalogPageAfterAll(provider.id, kind, cursor, CATALOG_PAGE_SIZE)
-                else dao.catalogPageAfterInCategory(provider.id, kind, categoryId, cursor, CATALOG_PAGE_SIZE)
-                val rowId = page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
-                page to rowId
+            val result = try {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
+                    val dao = BlofyDatabase.get(applicationContext).dao()
+                    val page = if (categoryId == null) dao.catalogPageAfterAll(provider.id, kind, cursor, CATALOG_PAGE_SIZE)
+                    else dao.catalogPageAfterInCategory(provider.id, kind, categoryId, cursor, CATALOG_PAGE_SIZE)
+                    val rowId = page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
+                    page to rowId
+                } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("BlofyBrowserPage", failure.javaClass.simpleName)
+                null
+            }
+            if (result == null) {
+                if (generation == catalogGeneration) {
+                    catalogLoading = false
+                    showCatalogStatus(getString(R.string.browser_catalog_read_failed), retry = true,
+                        onRetry = { loadNextCatalogPage(reset) })
+                }
+                return@launch
             }
             if (generation != catalogGeneration) return@launch
             catalogLastRowId = result.second
@@ -479,8 +501,6 @@ class ContentBrowserActivity : AppCompatActivity() {
             saveCatalogMemorySnapshot()
             updateCatalogState(catalogItems, categoryId)
             if (result.first.isNotEmpty()) ArtworkLoader.prefetch(this@ContentBrowserActivity, result.first.take(6).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
-        }.also { job ->
-            job.invokeOnCompletion { if (generation == catalogGeneration) runOnUiThread { catalogLoading = false } }
         }
     }
 
@@ -537,12 +557,27 @@ class ContentBrowserActivity : AppCompatActivity() {
         val categoryId = currentCategoryId
         liveLoading = true
         livePageJob = lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            val result = withContext(Dispatchers.IO) {
-                val page = if (categoryId == null) dao.catalogPageAfterAll(provider.id, KIND_LIVE, cursor, LIVE_PAGE_SIZE)
-                else dao.catalogPageAfterInCategory(provider.id, KIND_LIVE, categoryId, cursor, LIVE_PAGE_SIZE)
-                val rowId = page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
-                page to rowId
+            val result = try {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
+                    val dao = BlofyDatabase.get(applicationContext).dao()
+                    val page = if (categoryId == null) dao.catalogPageAfterAll(provider.id, KIND_LIVE, cursor, LIVE_PAGE_SIZE)
+                    else dao.catalogPageAfterInCategory(provider.id, KIND_LIVE, categoryId, cursor, LIVE_PAGE_SIZE)
+                    val rowId = page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
+                    page to rowId
+                } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("BlofyBrowserPage", failure.javaClass.simpleName)
+                null
+            }
+            if (result == null) {
+                if (generation == liveGeneration) {
+                    liveLoading = false
+                    showCatalogStatus(getString(R.string.browser_catalog_read_failed), retry = true,
+                        onRetry = { loadNextLivePage(reset) })
+                }
+                return@launch
             }
             if (generation != liveGeneration) return@launch
             liveLastRowId = result.second
@@ -567,8 +602,6 @@ class ContentBrowserActivity : AppCompatActivity() {
                 ArtworkLoader.prefetch(this@ContentBrowserActivity, result.first.take(6).map { it.icon?.takeIf(String::isNotBlank) ?: it.backdrop })
             }
             if (reset && previewEnabled) startInitialPreview(result.first)
-        }.also { job ->
-            job.invokeOnCompletion { if (generation == liveGeneration) runOnUiThread { liveLoading = false } }
         }
     }
 
@@ -617,9 +650,12 @@ class ContentBrowserActivity : AppCompatActivity() {
         })
     }
 
-    private fun showCatalogStatus(message: String, retry: Boolean) {
+    private fun showCatalogStatus(message: String, retry: Boolean, onRetry: () -> Unit = ::refreshMissingCatalog) {
         catalogStatus?.apply { text = message; visibility = View.VISIBLE }
-        catalogRetry?.visibility = if (retry) View.VISIBLE else View.GONE
+        catalogRetry?.apply {
+            visibility = if (retry) View.VISIBLE else View.GONE
+            if (retry) setOnClickListener { onRetry() }
+        }
     }
 
     private fun hideCatalogStatus() {
@@ -820,16 +856,11 @@ class ContentBrowserActivity : AppCompatActivity() {
         if (!previewEnabled) return
         lifecycleScope.launch {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            val saved = savedStreamKey()?.let { dao.stream(it) }
-                ?.takeIf(::canRestorePreview)
-            val fallback = if (saved == null) {
-                withContext(Dispatchers.IO) {
-                    if (currentCategoryId == null) dao.catalogPageAfterAll(provider.id, KIND_LIVE, 0L, 1).firstOrNull()
-                    else dao.catalogPageAfterInCategory(provider.id, KIND_LIVE, currentCategoryId.orEmpty(), 0L, 1).firstOrNull()
-                }
-            } else null
-            val target = saved ?: fallback
-            if (target != null && !target.locked) schedulePreview(target, true)
+            val saved = savedStreamKey()?.let { key ->
+                liveItems.firstOrNull { it.key == key } ?: dao.stream(key)
+            }?.takeIf(::canRestorePreview)
+            val target = saved ?: liveItems.firstOrNull(::canRestorePreview)
+            if (target != null) schedulePreview(target, immediate = true)
         }
     }
 

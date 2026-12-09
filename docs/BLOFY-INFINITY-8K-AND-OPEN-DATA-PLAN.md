@@ -53,3 +53,12 @@ CI note: the private regression workflow now runs for pull requests and prefetch
 - At least one 8K sample that the device supports and one that it does not support must be tested.
 - Preserve the original application identity, signing certificate, subscriptions, activation codes, provider URLs, and secure media transport.
 - No customer release or updater promotion from this development branch.
+
+## Cinema preview integration
+
+- The native Android TV Home screen waits for settled focus on an identified film or series. Home and the details screens use the same preview player. The still remains visible until the first frame. The player releases on focus or lifecycle loss, activation of playback controls, end of clip, or startup timeout.
+- The metadata service accepts a `cinemaPreview` action with `kind`, an exact `tmdbId`, and a Boolean `wantYouTube`. The response uses `status=ready`, `source=blofy`, and a `data` object with the identity, an optional `clipPath`, and an optional `youtubeId`. The Android client requests the link only when the details page lacks an existing official link.
+- Stage the sidecar entrypoint with `node tools/metadata/prepare-cinema-preview-http.mjs CURRENT_HTTP NEW_HTTP_CANDIDATE` and place `universal-metadata-cinema-preview.mjs` alongside the candidate. Verify that its existing routes still work before any production rollout.
+- Provide `BLOFY_CINEMA_PREVIEW_MANIFEST` as a path to JSON with separate `movie` and `series` objects. Each maps an exact TMDB ID to an approved file under `/media/cinema-previews/<name>.mp4`. Serve these files on the activation API HTTPS origin with byte-range support. Use rights-cleared, stand-alone clips encoded for TV playback, with video dimensions up to 1280×720. An unlisted title uses its artwork.
+- `BLOFY_KINOCHECK_ENABLED=1` enables exact-match official links. `BLOFY_KINOCHECK_API_KEY` is an optional server-only key. The public KinoCheck response exposes YouTube IDs. Those links use YouTube's own player. The manifest supplies licensed native background videos.
+- The app reads awards only from a successful, exact-identity response from the existing opt-in Wikidata adapter. Production availability depends on the deployed metadata service and licensed media manifest.
