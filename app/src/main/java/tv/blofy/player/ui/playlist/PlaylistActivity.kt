@@ -25,6 +25,8 @@ import tv.blofy.player.BuildConfig
 import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.core.identity.LocalM3uSession
+import tv.blofy.player.core.identity.NativeExternalCatalogSession
+import tv.blofy.player.core.identity.StreamCodeSession
 import tv.blofy.player.data.ExternalM3uCatalog
 import tv.blofy.player.core.identity.PortalPlaylistClient
 import tv.blofy.player.core.identity.BlofySubscriberClient
@@ -82,7 +84,6 @@ class PlaylistActivity : AppCompatActivity() {
         }
         root.addView(panel, LinearLayout.LayoutParams(if (phone) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(if (infinity) 560 else 760, (resources.configuration.screenWidthDp - 108).coerceAtLeast(260))), LinearLayout.LayoutParams.WRAP_CONTENT).apply { if (infinity) topMargin = dp(20) })
         var busy = false
-        val navigation = mutableListOf<Button>()
         if (infinity) {
             val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutDirection = resources.configuration.layoutDirection }
             fun tab(label: String, selected: Boolean, enabled: Boolean = true, action: () -> Unit) {
@@ -100,12 +101,11 @@ class PlaylistActivity : AppCompatActivity() {
                     setOnClickListener { if (!busy && enabled) action() }
                     contentDescription = if (selected) label + if (ar) "، محدد" else ", selected" else label
                 }
-                if (enabled) navigation.add(button)
                 tabs.addView(button,LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd = dp(3) })
             }
             tab(if (ar) "الكود" else "Code",false) { finish() }
-            tab("Xtream",false,tv.blofy.player.core.identity.NativeExternalCatalogSession.qaEnabled(this) &&
-                !tv.blofy.player.core.identity.StreamCodeSession.isClaimed(this)) { setResult(RESULT_FIRST_USER); finish() }
+            tab("Xtream",false,NativeExternalCatalogSession.qaEnabled(this) &&
+                !StreamCodeSession.isClaimed(this)) { setResult(RESULT_FIRST_USER); finish() }
             tab("M3U",true) { }
             panel.addView(tabs,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(16) })
             panel.addView(TextView(this).apply {
