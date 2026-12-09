@@ -8,6 +8,9 @@ on:
 
 jobs:
   verify:
+    # Private STREAM 57.0.x branches have their own exact-build, code-only and
+    # Android TV regression workflow; do not run this older Play 2000088 baseline gate.
+    if: github.head_ref != 'feat/blofy-infinity-purple-on-5703-20261209'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
