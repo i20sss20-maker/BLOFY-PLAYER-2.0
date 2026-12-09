@@ -47,6 +47,8 @@ class BlofyPlaybackSession(
     private var playerErrorWindowStartMs = 0L
     private var alternateLiveFormatAttempted = false
     private var ultraHdCompatibilityFallbackAttempted = false
+    private var failedVideoRank = 0
+    private var lastKnownVideoRank = 0
     private var compatibilityTrackParameters: androidx.media3.common.TrackSelectionParameters? = null
     private var lastObservedLivePositionMs = Long.MIN_VALUE
     private var liveStallStartedAtMs = 0L
@@ -161,6 +163,13 @@ class BlofyPlaybackSession(
                     }
                 }
 
+                override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                    val formats = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    val selected = formats.flatMap { group -> (0 until group.length).filter { group.isTrackSelected(it) }.map { group.getTrackFormat(it) } }
+                    val rank = selected.maxOfOrNull { UltraHdEditionFallbackPolicy.resolutionRank(it.width, it.height) } ?: 0
+                    if (rank > 0) lastKnownVideoRank = rank
+                }
+
                 override fun onRenderedFirstFrame() {
                     if (closing) return
                     automaticRetries = 0
@@ -205,23 +214,20 @@ class BlofyPlaybackSession(
                         return
                     }
                     if (!contentKind.isLiveContent() &&
-                        !ultraHdCompatibilityFallbackAttempted &&
-                        PlaybackFailureDetails.isUltraHdDecoderFailure(error, videoFormat)
-                    ) {
-                        ultraHdCompatibilityFallbackAttempted = true
-                        compatibilityTrackParameters = player.trackSelectionParameters
-                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                            .setMaxVideoSize(1920, 1080)
-                            .build()
-                        automaticRetries = MAX_AUTOMATIC_RETRIES
-                        val generation = liveRecoveryGeneration
-                        val failedItem = currentMediaItem
-                        retryHandler.post {
-                            if (!closing && generation == liveRecoveryGeneration &&
-                                player.currentMediaItem == failedItem && player.playerError != null)
-                                retrySameUrl()
+                        PlaybackFailureDetails.isUltraHdDecoderFailure(error, videoFormat)) {
+                        val format = (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat ?: videoFormat
+                        val rank = format?.let { UltraHdEditionFallbackPolicy.resolutionRank(it.width, it.height) } ?: lastKnownVideoRank
+                        if (rank >= 3) {
+                            val generation = liveRecoveryGeneration
+                            val failedItem = currentMediaItem
+                            retryHandler.post {
+                                if (!closing && generation == liveRecoveryGeneration &&
+                                    player.currentMediaItem == failedItem && player.playerError != null) {
+                                    if (!tryLowerVideoRendition(rank)) reportVideoFailure(rank)
+                                }
+                            }
+                            return
                         }
-                        return
                     }
                     val failedUrl = currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
                     if (failedUrl.isNotBlank()) {
@@ -308,6 +314,8 @@ class BlofyPlaybackSession(
         playerErrorWindowStartMs = 0L
         alternateLiveFormatAttempted = false
         ultraHdCompatibilityFallbackAttempted = false
+        failedVideoRank = 0
+        lastKnownVideoRank = 0
         liveStallRecoveries = 0
         noFirstFrameRecoveries = 0
         lastLiveStallRecoveryAtMs = 0L
@@ -456,9 +464,10 @@ class BlofyPlaybackSession(
             vodStartupSince=0L
             return
         }
-        // READY with audio only is not a stalled video. Require a selected video track.
-        if(p.playbackState==Player.STATE_READY && !p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
-            vodStartupSince=0L
+        // Distinguish real audio-only content from a video whose decoder/track selection failed.
+        val videoGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        if (p.playbackState == Player.STATE_READY && videoGroups.isEmpty() && lastKnownVideoRank == 0) {
+            vodStartupSince = 0L
             return
         }
         val now=SystemClock.elapsedRealtime()
@@ -466,6 +475,19 @@ class BlofyPlaybackSession(
         val timeout=if(p.playbackState==Player.STATE_READY) 12_000L else 25_000L
         if(now-vodStartupSince<timeout)return
         val url=p.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+        if (p.playbackState == Player.STATE_READY) {
+            val rank = p.videoFormat?.let { UltraHdEditionFallbackPolicy.resolutionRank(it.width, it.height) }
+                ?.takeIf { it > 0 } ?: lastKnownVideoRank.takeIf { it > 0 } ?: videoGroups.maxOfOrNull { group ->
+                    (0 until group.length).maxOf { index ->
+                        val format = group.getTrackFormat(index)
+                        UltraHdEditionFallbackPolicy.resolutionRank(format.width, format.height)
+                    }
+                } ?: 0
+            if (rank >= 3) {
+                if (!tryLowerVideoRendition(rank)) reportVideoFailure(rank)
+                return
+            }
+        }
         if(vodStartupRecoveries>=2) {
             vodStartupTerminal=true
             android.util.Log.w("BlofyVodRecovery","startup_recovery_exhausted")
@@ -489,6 +511,49 @@ class BlofyPlaybackSession(
             retrySameUrl(p.currentPosition.coerceAtLeast(lastGoodVodPosition))
         }
     }
+
+    private fun tryLowerVideoRendition(rank: Int): Boolean {
+        if (ultraHdCompatibilityFallbackAttempted) return false
+        val supported = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
+            (0 until group.length).filter { group.isTrackSupported(it) }.map { index ->
+                val format = group.getTrackFormat(index)
+                UltraHdEditionFallbackPolicy.resolutionRank(format.width, format.height)
+            }
+        }
+        val lower = UltraHdEditionFallbackPolicy.lowerRendition(rank, supported) ?: return false
+        val (width, height) = when (lower) {
+            4 -> 3840 to 2160
+            3 -> 2560 to 1440
+            2 -> 1920 to 1080
+            else -> 1280 to 720
+        }
+        ultraHdCompatibilityFallbackAttempted = true
+        failedVideoRank = rank
+        compatibilityTrackParameters = player.trackSelectionParameters
+        val builder = player.trackSelectionParameters.buildUpon().setMaxVideoSize(width, height)
+        if (builder is androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder) {
+            builder.setExceedVideoConstraintsIfNecessary(false)
+            builder.setExceedRendererCapabilitiesIfNecessary(false)
+        }
+        player.trackSelectionParameters = builder.build()
+        retrySameUrl(lastGoodVodPosition)
+        return true
+    }
+
+    private fun reportVideoFailure(rank: Int) {
+        failedVideoRank = rank
+        vodStartupTerminal = true
+        metric?.let {
+            val updated = PlaybackDiagnostics.error(it, "UHD_VIDEO_UNAVAILABLE",
+                "phase=startup;reason=decoder_or_missing_frame;resolution_rank=$rank")
+            metric = updated
+            PlaybackDiagnosticsUploader.enqueue(appContext, updated)
+        }
+        player.pause()
+        reportVodTerminal(player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty())
+    }
+
+    fun failedUltraHdRank(): Int = failedVideoRank
 
     private fun scheduleVodBufferRecovery(p:ExoPlayer) {
         if(closing || vodTerminalReported || !VodBufferRecoveryAdmission.allowed(
