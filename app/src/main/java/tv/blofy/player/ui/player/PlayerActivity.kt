@@ -54,6 +54,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tv.blofy.player.R
 import tv.blofy.player.BlofyApp
 import tv.blofy.player.BuildConfig
@@ -328,7 +329,15 @@ open class PlayerActivity : ContentAccessActivity() {
                 else if(BuildConfig.CODE_ONLY_LOGIN && !pendingNetworkRecovery)
                     StreamConnectionDiagnostics.guidance(this@PlayerActivity,StreamConnectionDiagnostics.Cause.OTHER)
                 else getString(if (pendingNetworkRecovery) R.string.player_offline else R.string.player_retry_error)
-                showConnectionNotice(detail)
+
+                // STREAM cannot hand secured first-party URLs to an unrelated decoder.
+                // Offer only a same-provider, exact-TMDB-ID edition whose title explicitly
+                // identifies a lower resolution; otherwise keep the actionable 8K notice.
+                if (decoder8k && BuildConfig.CODE_ONLY_LOGIN && kind == "movie") {
+                    offerCompatibleMovieEdition(detail)
+                } else {
+                    showConnectionNotice(detail)
+                }
             }
         }
     )
@@ -2197,6 +2206,111 @@ open class PlayerActivity : ContentAccessActivity() {
         connectionNotice.text = message
         connectionNotice.visibility = View.VISIBLE
         if (isTv && session.player.playerError != null) connectionNotice.requestFocus()
+    }
+
+    private var ultraHdEditionFallbackOffered = false
+
+    private fun offerCompatibleMovieEdition(errorMessage: String) {
+        if (ultraHdEditionFallbackOffered || isFinishing || sessionReleased) {
+            showConnectionNotice(errorMessage)
+            return
+        }
+        ultraHdEditionFallbackOffered = true
+        val failedContentKey = currentContentKey
+        lifecycleScope.launch {
+            val match = withContext(Dispatchers.IO) {
+                if (dao.activeProviderId() != providerId) return@withContext null
+                val current = dao.stream(failedContentKey)
+                    ?.takeIf { it.providerId == providerId && it.kind == "movie" }
+                    ?: return@withContext null
+                val tmdbId = current.catalogTmdbId?.takeIf { it > 0 }
+                    ?: return@withContext null
+                val hiddenCategories = dao.categorySnapshot(providerId, "movie")
+                    .filter { it.hidden }.mapTo(HashSet()) { it.remoteId }
+                val candidate = dao.catalogByTmdbIds(providerId, "movie", listOf(tmdbId), 180)
+                    .asSequence()
+                    .filter {
+                        it.key != current.key && it.providerId == providerId &&
+                            it.kind == "movie" && it.catalogTmdbId == tmdbId &&
+                            !it.locked && it.categoryId !in hiddenCategories
+                    }
+                    .map { it to tv.blofy.player.core.playback.UltraHdEditionFallbackPolicy
+                        .compatibleLowerResolutionRank(it.name) }
+                    .filter { it.second > 0 }
+                    .sortedByDescending { it.second }
+                    .firstOrNull()?.first
+                    ?: return@withContext null
+                val provider = dao.provider(providerId) ?: return@withContext null
+                provider to candidate
+            }
+
+            if (isFinishing || sessionReleased) return@launch
+            if (match == null) {
+                showConnectionNotice(errorMessage)
+                return@launch
+            }
+
+            val (provider, candidate) = match
+            val rank = tv.blofy.player.core.playback.UltraHdEditionFallbackPolicy
+                .compatibleLowerResolutionRank(candidate.name)
+            val arabic = streamUiLanguage().startsWith("ar")
+            val dialogTitle = if (arabic) "تعذر تشغيل نسخة 8K" else "8K version could not play"
+            val message = if (arabic) {
+                "هذا الجهاز لم يتمكن من فك ترميز فيديو 8K. عثرنا على إصدار آخر من الفيلم نفسه:\n" +
+                    candidate.name + "\nهل تريد تشغيل النسخة المتوافقة؟"
+            } else {
+                "This device could not decode the 8K video. We found another edition of the same movie:\n" +
+                    candidate.name + "\nPlay the compatible edition?"
+            }
+            val positive = when {
+                arabic && rank >= 4 -> "تشغيل نسخة 4K"
+                arabic -> "تشغيل النسخة المتوافقة"
+                rank >= 4 -> "Play 4K edition"
+                else -> "Play compatible edition"
+            }
+            AlertDialog.Builder(this@PlayerActivity)
+                .setTitle(dialogTitle)
+                .setMessage(message)
+                .setPositiveButton(positive) { _, _ ->
+                    contentAccess.requireAccess(provider.id, candidate.key) {
+                        playCompatibleMovieEdition(provider, candidate)
+                    }
+                }
+                .setNegativeButton(if (arabic) "إلغاء" else "Cancel") { _, _ ->
+                    showConnectionNotice(errorMessage)
+                }
+                .setOnCancelListener { showConnectionNotice(errorMessage) }
+                .show()
+        }
+    }
+
+    private fun playCompatibleMovieEdition(provider: ProviderEntity, stream: StreamEntity) {
+        if (isFinishing || sessionReleased || stream.providerId != providerId ||
+            stream.kind != "movie" || stream.locked) return
+        val resume = maxOf(
+            checkpoint.positionMs,
+            runCatching { session.player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+        )
+        saveResume()
+        val profile = profileFromIntent()
+        val url = ContentUrlResolver.movie(provider, stream)
+        val fallback = ContentUrlResolver.directFallback(provider, stream)
+        val fallbacks = ContentUrlResolver.recoveryUrls(provider, profile, stream)
+
+        currentContentKey = stream.key
+        currentStreamId = stream.remoteId
+        currentTitle = stream.name
+        intent.putExtra(EXTRA_URL, url)
+        intent.putExtra(EXTRA_CONTENT_KEY, stream.key)
+        intent.putExtra(EXTRA_STREAM_ID, stream.remoteId)
+        intent.putExtra(EXTRA_TITLE, stream.name)
+        intent.putExtra(EXTRA_FALLBACK_URL, fallback)
+        intent.putStringArrayListExtra(EXTRA_FALLBACK_URLS, ArrayList(fallbacks))
+        checkpoint.reset(resume)
+        updateTitle(stream.name)
+        connectionNotice.visibility = View.GONE
+        session.play(url, resumeMs = resume, fallbackUrl = fallback, fallbackUrls = fallbacks)
+        showHudBriefly()
     }
 
     private fun launchVlcCompatibilityFallback(failedUrl: String) {

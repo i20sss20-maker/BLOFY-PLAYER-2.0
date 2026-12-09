@@ -24,7 +24,7 @@ internal object CatalogPageMemory {
 
     @Synchronized
     fun put(key: String, items: List<StreamEntity>, total: Int, lastRowId: Long, focusedKey: String?) {
-        if (items.isEmpty() || items.size > maxItemsPerSnapshot) return
+        if (items.size > maxItemsPerSnapshot) return
         entries[key] = Snapshot(items.toList(), total, lastRowId, focusedKey)
         trimToLimit()
     }

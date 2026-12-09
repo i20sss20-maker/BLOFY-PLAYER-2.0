@@ -1,7 +1,7 @@
 name: BLOFY STREAM 57.0.3 private UI regression QA
 on:
   push:
-    branches: [dev/stream-57-0-independent-ui-20261209]
+    branches: [dev/stream-57-0-independent-ui-20261209, feat/blofy-infinity-purple-on-5703-20261209]
   pull_request:
     branches: [dev/stream-57-0-independent-ui-20261209]
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   full:
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209')
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209' || github.ref == 'refs/heads/feat/blofy-infinity-purple-on-5703-20261209')
     runs-on: ubuntu-latest
     timeout-minutes: 85
     strategy:
@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           artifact=android-all-instrumented
-          # API 24 failed with Maven 429 in run 48278419730; API 28 failed with Maven 429 in run 48293279284.
+          # API 24 artifact failed with Maven 429 in run 48278419730; API 28 artifact failed with Maven 429 in run 48293279284.
           for version in 15-robolectric-12650502-i7 9-robolectric-4913185-2-i7 7.0.0_r1-robolectric-r1-i7; do
             base="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version"
             dir="$HOME/.m2/repository/org/robolectric/$artifact/$version"
@@ -71,6 +71,9 @@ jobs:
               mv "$dir/$file.part" "$dir/$file"
             done
           done
+      - name: Metadata preview adapter contract
+        if: matrix.name == 'stream-all-unit'
+        run: node --test tools/metadata/universal-metadata-cinema-preview.test.mjs
       - name: Entire unfiltered suite or lint
         env:
           TASK: ${{ matrix.task }}

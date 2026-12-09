@@ -43,7 +43,7 @@ import tv.blofy.player.ui.library.OfflineDownloadUi
 class MovieDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
     private var downloadConnectionJob: Job? = null
-    private var detailsPreview: OfficialTrailerPreview? = null
+    private var detailsPreview: CinemaBackgroundPreview? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
     private var similarMoviesJob: Job? = null
@@ -317,23 +317,29 @@ class MovieDetailsActivity : ContentAccessActivity() {
                 actions.addView(download,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
             }
 
-            var officialTrailerUrl: String? = null
-            val officialTrailer = actionButton(if(initialArabic) "الإعلان الرسمي" else "Official trailer",icon="▷") {
-                val link = officialTrailerUrl ?: Uri.Builder().scheme("https").authority("www.youtube.com")
-                    .appendPath("results").appendQueryParameter("search_query",
-                        ContentPresentation.title(stream.name,stream.kind)+" official trailer").build().toString()
-                val handled=officialTrailerUrl?.let { detailsPreview?.playOfficialManually(it) }==true
-                if(!handled) { detailsPreview?.stopForPlayback();openExternal(link) }
-            }.apply { visibility = View.VISIBLE }
-            actions.addView(officialTrailer,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
-            actions.addView(presenter.button,LinearLayout.LayoutParams(-2,dp(CinemaStyle.ActionHeight)).apply { marginStart=dp(6) })
+            val officialTrailer = actionButton(if (initialArabic) "الإعلان الرسمي" else "Official trailer", icon = "▷") {
+                val preview = detailsPreview
+                if (preview?.toggle() != true) {
+                    val link = preview?.officialUrl ?: Uri.Builder().scheme("https").authority("www.youtube.com")
+                        .appendPath("results").appendQueryParameter("search_query",
+                            ContentPresentation.title(stream.name, stream.kind) + " official trailer").build().toString()
+                    preview?.stopForPlayback()
+                    openExternal(link)
+                    preview?.restoreAfterFailedNavigation()
+                }
+            }
+            actions.addView(officialTrailer, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(6) })
+            actions.addView(presenter.button, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(6) })
             layout.attachActions(actions)
-            val previewHost=LinearLayout(this@MovieDetailsActivity)
-            val inlinePreview = layout.addPreviewSection(previewHost)
-            val trailerPreview=OfficialTrailerPreview(this@MovieDetailsActivity,previewHost,stream.key,
-                inlineHero=inlinePreview, manualOnly=!inlinePreview,
-                onAvailability={ visible -> if(inlinePreview) layout.previewAvailable(visible) }
-            ).also { detailsPreview=it }
+            val trailerPreview = CinemaBackgroundPreview(this@MovieDetailsActivity, layout.backgroundPreview) { preview ->
+                val label = when {
+                    preview.isPlaying -> if (initialArabic) "إيقاف المعاينة" else "Stop preview"
+                    preview.hasClip -> if (initialArabic) "تشغيل المعاينة" else "Play preview"
+                    preview.officialUrl != null -> if (initialArabic) "الإعلان الرسمي في YouTube" else "Official trailer on YouTube"
+                    else -> if (initialArabic) "البحث عن الإعلان في YouTube" else "Search for trailer on YouTube"
+                }
+                compactAction(officialTrailer, if (preview.isPlaying) "stop" else "▷", label)
+            }.also { detailsPreview = it }
             val collectionContainer = LinearLayout(this@MovieDetailsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -361,13 +367,7 @@ class MovieDetailsActivity : ContentAccessActivity() {
                     showSimilarMovies(dao, provider.id, stream, updated?.genres.orEmpty(), similarContainer,updated?.recommendedTmdbIds.orEmpty())
                     DetailsMetadataChips.update(statsView, metadataStats(updated))
                     SourceRatingCards.update(ratingCards,updated,tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(stream.key))
-                    officialTrailerUrl = updated?.takeIf { it.trailerSource in setOf("TMDB","IMDb") }?.trailerUrl
-                        ?.takeIf { it.matches(Regex("https://www[.]youtube[.]com/watch[?]v=[A-Za-z0-9_-]{11}")) }
-                    officialTrailer.contentDescription = if (officialTrailerUrl != null) {
-                        if (initialArabic) "الإعلان الرسمي • ${updated?.trailerSource}" else "Official trailer · ${updated?.trailerSource}"
-                    } else if (initialArabic) "البحث عن الإعلان في YouTube" else "Search for trailer on YouTube"
-                    officialTrailer.visibility = View.VISIBLE
-                    trailerPreview.render(officialTrailerUrl,updated?.backdropUrl ?: stream.backdrop ?: stream.icon)
+                    trailerPreview.render(updated)
                     CinemaExtraMetadata.render(productionContainer,updated)
                     showCollection(dao,stream,updated?.takeIf { it.tmdbMatched }?.collectionId,collectionContainer)
                     presenter.render(updated)
