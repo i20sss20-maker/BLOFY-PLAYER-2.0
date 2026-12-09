@@ -382,16 +382,23 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun updateInfinityHome(data: HomeData) {
-        val shelves = listOf(
-            InfinityHomeShelf("continue", getString(R.string.home_continue_watching), data.continueWatching),
+        fun visible(item: StreamEntity) = item.providerId == data.providerId &&
+            "${item.kind}:${item.categoryId}" !in data.hiddenCategoryKeys
+        val managed = listOf(
+            InfinityHomeShelf("continue_watching", getString(R.string.home_continue_watching), data.continueWatching),
+            InfinityHomeShelf("top_rated", getString(R.string.home_collections), data.topRated),
+            InfinityHomeShelf("recent_channels", getString(R.string.home_recently_watched), data.recentlyWatched),
+            InfinityHomeShelf("latest", if (uiDirection == View.LAYOUT_DIRECTION_RTL) "أضيف حديثًا" else "Recently added", data.recentlyAdded),
+            InfinityHomeShelf("uhd", "4K / HDR", data.ultraHd)
+        ).associateBy { it.key }
+        val ordered = ProfileLibraryStore.homeRows(this).mapNotNull(managed::get)
+        val shelves = (ordered + listOf(
             InfinityHomeShelf("movies", getString(R.string.home_movies), data.sourceMovies),
-            InfinityHomeShelf("series", getString(R.string.home_series), data.sourceSeries),
-            InfinityHomeShelf("rated", getString(R.string.home_collections), data.topRated),
-            InfinityHomeShelf("recent", getString(R.string.home_recently_watched), data.recentlyWatched)
-        ).map { it.copy(items = it.items.distinctBy { item -> item.key }.take(22)) }
+            InfinityHomeShelf("series", getString(R.string.home_series), data.sourceSeries)
+        )).map { it.copy(items = it.items.filter(::visible).distinctBy { item -> item.key }.take(22)) }
             .filter { it.items.isNotEmpty() }
         infinitySnapshot.value = InfinityHomeSnapshot(data.providerId,
-            data.heroItems.firstOrNull { !it.locked && it.kind != "live" }, shelves)
+            data.heroItems.firstOrNull { !it.locked && it.kind != "live" && visible(it) }, shelves, data.artwork)
         infinityLoading.value = false
     }
 
@@ -454,6 +461,7 @@ class HomeActivity : AppCompatActivity() {
         homeResumed = true
         infinityNavigationPending = false
         if (infinityHomeActive && ProfileStore.isKids(this)) { recreate(); return }
+        if (infinityHomeActive) displayedHomeData?.let(::updateInfinityHome)
         startVisiblePosterReaders()
         if (homeFeed != null || infinityHomeActive) {
             // Returning from playback must NOT rebuild every hero/poster shelf.
@@ -580,7 +588,8 @@ class HomeActivity : AppCompatActivity() {
         val sourceMovies: List<StreamEntity> = emptyList(),
         val sourceSeries: List<StreamEntity> = emptyList(),
         val artwork: Map<String, List<String>> = emptyMap(),
-        val recentlyAdded: List<StreamEntity> = emptyList()
+        val recentlyAdded: List<StreamEntity> = emptyList(),
+        val hiddenCategoryKeys: Set<String> = emptySet()
     )
 
     private fun resetHomeForConfirmedAccountChange() {
@@ -628,12 +637,13 @@ class HomeActivity : AppCompatActivity() {
                     previousEpoch == CatalogSyncState.lastSyncedAt(applicationContext, provider.id) }
                 // Preserve the original Xtream order for primary movie/series rows.
                 // Smart shelves below are additional, optional recommendations.
-                val sourceMovies = if (BuildConfig.CODE_ONLY_LOGIN)
-                    dao.catalogPageAfterAll(provider.id, "movie", 0L, 22) else emptyList()
-                val sourceSeries = if (BuildConfig.CODE_ONLY_LOGIN)
-                    dao.catalogPageAfterAll(provider.id, "series", 0L, 22) else emptyList()
+                val hiddenCategoryKeys = if (BuildConfig.INFINITY_REBUILD) dao.infinityHiddenCategoryKeys(provider.id).toSet() else emptySet()
+                suspend fun sourcePage(kind: String, limit: Int) = if (BuildConfig.INFINITY_REBUILD)
+                    dao.infinityVisibleAfter(provider.id,kind,0L,limit) else dao.catalogPageAfterAll(provider.id,kind,0L,limit)
+                val sourceMovies = if (BuildConfig.CODE_ONLY_LOGIN) sourcePage("movie",22) else emptyList()
+                val sourceSeries = if (BuildConfig.CODE_ONLY_LOGIN) sourcePage("series",22) else emptyList()
                 val sourceLive = if (BuildConfig.CODE_ONLY_LOGIN && sourceMovies.isEmpty() && sourceSeries.isEmpty())
-                    dao.catalogPageAfterAll(provider.id, "live", 0L, 6) else emptyList()
+                    sourcePage("live",6) else emptyList()
                 val latest = if (BuildConfig.CODE_ONLY_LOGIN)
                     sourceMovies.ifEmpty { sourceSeries.ifEmpty { sourceLive } }
                 else dao.latestHomeStreams(provider.id, 100)
@@ -647,7 +657,7 @@ class HomeActivity : AppCompatActivity() {
                         continueWatching=emptyList(), recentlyWatched=emptyList(), watchStates=emptyMap(),
                         latest=latest.take(22), topRated=emptyList(), topTen=emptyList(),
                         arabic=emptyList(), ultraHd=emptyList(), featured=null,
-                        sourceMovies=sourceMovies, sourceSeries=sourceSeries
+                        sourceMovies=sourceMovies, sourceSeries=sourceSeries, hiddenCategoryKeys=hiddenCategoryKeys
                     )
                     withContext(Dispatchers.Main.immediate) {
                         if (!isFinishing && !isDestroyed && displayedHomeData==null) {
@@ -744,7 +754,8 @@ class HomeActivity : AppCompatActivity() {
                     sourceMovies = sourceMovies,
                     sourceSeries = sourceSeries,
                     artwork = homeArtwork,
-                    recentlyAdded = recentlyAdded
+                    recentlyAdded = recentlyAdded,
+                    hiddenCategoryKeys = hiddenCategoryKeys
                 )
                 } }
             } catch (cancelled: CancellationException) {
