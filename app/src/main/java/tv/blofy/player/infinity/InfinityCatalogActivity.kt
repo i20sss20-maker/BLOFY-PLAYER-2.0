@@ -122,6 +122,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
         var backgroundItem by remember { mutableStateOf<StreamEntity?>(null) }
         var focusedDetails by remember { mutableStateOf<tv.blofy.player.data.metadata.ProviderMetadata.Metadata?>(null) }
         val foreground = rememberInfinityForeground(this@InfinityCatalogActivity)
+        val compact = remember(foreground) { tv.blofy.player.ui.settings.RuntimeSettings.catalogDensity(this@InfinityCatalogActivity) == tv.blofy.player.ui.settings.RuntimeSettings.CatalogDensity.COMPACT }
         DisposableEffect(preview) {
             val owned = preview
             onDispose { owned?.dispose() }
@@ -330,7 +331,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
                         Text(t("جاري التحميل…", "Loading…"), color = Secondary)
                     }
                     else if (page.items.isEmpty()) Text(t("لا يوجد محتوى في هذه القائمة", "No items in this catalog"), color = Secondary)
-                    LazyVerticalGrid(columns = GridCells.Adaptive(126.dp), state = gridState, modifier = Modifier.weight(1f),
+                    LazyVerticalGrid(columns = GridCells.Adaptive(if (compact) 104.dp else 126.dp), state = gridState, modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(page.items, key = { it.key }) { item ->
                             Poster(item, onFocus = { hasFocus ->
