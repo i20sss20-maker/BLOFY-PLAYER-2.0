@@ -14,20 +14,20 @@ import androidx.core.os.ConfigurationCompat
  */
 object BlofyTvDesign {
     val Background get() = CinemaStyle.Background
-    val BackgroundRaised get() = if (StreamAppearance.ocean) 0xFF0B232D.toInt() else Color.rgb(22, 13, 34)
+    val BackgroundRaised get() = if (StreamAppearance.cinema) 0xFF10171B.toInt() else if (StreamAppearance.ocean) 0xFF0B232D.toInt() else Color.rgb(22, 13, 34)
     val Surface get() = CinemaStyle.Surface
-    val SurfaceRaised get() = if (StreamAppearance.ocean) 0xFF154250.toInt() else Color.rgb(50, 30, 72)
-    val SurfaceFocused get() = if (StreamAppearance.ocean) 0xFF126C73.toInt() else Color.rgb(112, 69, 161)
-    val FocusStroke get() = if (StreamAppearance.ocean) 0xFFE8FFF9.toInt() else Color.rgb(242, 230, 255)
-    val FocusGlow get() = if (StreamAppearance.ocean) 0xFF5DFFE4.toInt() else Color.rgb(188, 140, 244)
+    val SurfaceRaised get() = if (StreamAppearance.cinema) 0xFF1D292E.toInt() else if (StreamAppearance.ocean) 0xFF154250.toInt() else Color.rgb(50, 30, 72)
+    val SurfaceFocused get() = if (StreamAppearance.cinema) 0xFF16464A.toInt() else if (StreamAppearance.ocean) 0xFF126C73.toInt() else Color.rgb(112, 69, 161)
+    val FocusStroke get() = if (StreamAppearance.cinema) CinemaStyle.Accent else if (StreamAppearance.ocean) 0xFFE8FFF9.toInt() else Color.rgb(242, 230, 255)
+    val FocusGlow get() = if (StreamAppearance.cinema) CinemaStyle.Accent else if (StreamAppearance.ocean) 0xFF5DFFE4.toInt() else Color.rgb(188, 140, 244)
 
     // Legacy public token names remain API-compatible with all existing screens,
     // but render ocean/cyan ONLY inside CODE_ONLY_LOGIN app builds.
-    val Purple get() = if (StreamAppearance.ocean) 0xFF1BAEAE.toInt() else Color.rgb(127, 73, 209)
+    val Purple get() = if (StreamAppearance.cinema) 0xFF0AB8C0.toInt() else if (StreamAppearance.ocean) 0xFF1BAEAE.toInt() else Color.rgb(127, 73, 209)
     val PurpleBright get() = CinemaStyle.Accent
-    val PurpleDeep get() = if (StreamAppearance.ocean) 0xFF0A3340.toInt() else Color.rgb(53, 28, 80)
-    val PurpleSoft get() = if (StreamAppearance.ocean) 0xFFB2F2E7.toInt() else Color.rgb(210, 187, 238)
-    val Lavender get() = if (StreamAppearance.ocean) 0xFFE7FFFA.toInt() else Color.rgb(232, 220, 246)
+    val PurpleDeep get() = if (StreamAppearance.cinema) 0xFF0D3539.toInt() else if (StreamAppearance.ocean) 0xFF0A3340.toInt() else Color.rgb(53, 28, 80)
+    val PurpleSoft get() = if (StreamAppearance.cinema) 0xFFB2F2E7.toInt() else if (StreamAppearance.ocean) 0xFFB2F2E7.toInt() else Color.rgb(210, 187, 238)
+    val Lavender get() = if (StreamAppearance.cinema) 0xFFE7FFFA.toInt() else if (StreamAppearance.ocean) 0xFFE7FFFA.toInt() else Color.rgb(232, 220, 246)
     val Mint get() = if (StreamAppearance.ocean) 0xFF44F1C2.toInt() else Color.rgb(91, 220, 187)
     val Error = Color.rgb(255, 118, 140)
 
@@ -124,18 +124,23 @@ object BlofyTvDesign {
     fun primaryButton(radius: Float = ButtonRadius.toFloat(), focused: Boolean = false) = GradientDrawable(
         GradientDrawable.Orientation.LEFT_RIGHT,
         if (focused) {
-            if (StreamAppearance.ocean)
+            if (StreamAppearance.cinema)
+                intArrayOf(0xFF9FFFF5.toInt(), CinemaStyle.Accent, 0xFF08B8C3.toInt())
+            else if (StreamAppearance.ocean)
                 intArrayOf(0xFFDAFFF6.toInt(), 0xFF60EBD6.toInt(), 0xFF139EAB.toInt())
             else intArrayOf(0xFFB979F4.toInt(), 0xFF8750D7.toInt(), 0xFF6232AA.toInt())
         } else {
-            if (StreamAppearance.ocean)
+            if (StreamAppearance.cinema)
+                intArrayOf(CinemaStyle.Accent, 0xFF0AB8C0.toInt(), 0xFF0A929C.toInt())
+            else if (StreamAppearance.ocean)
                 intArrayOf(0xFF36D9CD.toInt(), 0xFF1CAAAA.toInt(), 0xFF12788A.toInt())
             else intArrayOf(0xFF874CD5.toInt(), 0xFF6B36B5.toInt(), 0xFF51288F.toInt())
         }
     ).apply {
         cornerRadius = radius
         setStroke(if (focused) 2 else 1,
-            if (StreamAppearance.ocean) (if (focused) 0xFFF0FFFA.toInt() else 0xFF317C83.toInt())
+            if (StreamAppearance.cinema) (if (focused) CinemaStyle.Accent else 0xFF317C83.toInt())
+            else if (StreamAppearance.ocean) (if (focused) 0xFFF0FFFA.toInt() else 0xFF317C83.toInt())
             else (if (focused) 0xFFF0E1FC.toInt() else 0xFF8964AE.toInt()))
     }
 
