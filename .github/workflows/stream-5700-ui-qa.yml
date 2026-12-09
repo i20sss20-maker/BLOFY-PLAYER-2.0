@@ -2,6 +2,8 @@ name: BLOFY STREAM 57.0.3 private UI regression QA
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]
+  pull_request:
+    branches: [dev/stream-57-0-independent-ui-20261209]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   full:
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209')
     runs-on: ubuntu-latest
     timeout-minutes: 85
     strategy:
