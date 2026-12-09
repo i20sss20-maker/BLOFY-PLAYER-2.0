@@ -6,6 +6,16 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.rememberLottieComposition
+import com.airbnb.lottie.compose.animateLottieCompositionAsState
+import tv.blofy.player.R
+import tv.blofy.player.ui.search.SectionSearchActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -113,6 +123,8 @@ class InfinityCatalogActivity : AppCompatActivity() {
         }
         val page = pages[selected] ?: CatalogPage()
         val owner = provider
+        val gridState = rememberLazyGridState()
+        val reducedMotion = remember { TvUiTuning.reducedMotion(this@InfinityCatalogActivity) }
 
         suspend fun load(category: String?, append: Boolean = false) {
             val id = provider ?: return
@@ -170,6 +182,12 @@ class InfinityCatalogActivity : AppCompatActivity() {
             if (owner != null && selected !in pages && !busy && !error) load(selected)
         }
 
+        LaunchedEffect(selected, owner, page.cursor, busy, error) {
+            if (owner != null && page.more && !busy && !error && page.items.isNotEmpty()) {
+                snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                    .collect { last -> if (last >= page.items.size - 8) load(selected, true) }
+            }
+        }
         Box(Modifier.fillMaxSize().background(Canvas)) {
             // One focused backdrop, no eager preload of the full catalog.
             val art = backgroundItem?.takeUnless { it.locked }?.let { it.backdrop ?: it.icon }
@@ -200,8 +218,22 @@ class InfinityCatalogActivity : AppCompatActivity() {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (kind == "movie") t("الأفلام", "Movies") else t("المسلسلات", "Series"),
                             fontSize = 28.sp, color = Color.White)
-                        Button(onClick = { categoryOpen = !categoryOpen }) { Text(t("التصنيفات", "Categories")) }
-                        Button(onClick = { finish() }) { Text(t("رجوع", "Back")) }
+                        Button(onClick = { categoryOpen = !categoryOpen }) {
+                            Image(painterResource(R.drawable.infinity_lucide_menu), null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(t("التصنيفات", "Categories"))
+                        }
+                        Button(onClick = {
+                            if (!navigationPending) {
+                                navigationPending = true
+                                preview?.stopForPlayback()
+                                startActivity(Intent(this@InfinityCatalogActivity, SectionSearchActivity::class.java).putExtra("kind", kind))
+                            }
+                        }) { Text(t("بحث", "Search")) }
+                        Button(onClick = { finish() }) {
+                            Image(painterResource(if (arabic) R.drawable.infinity_lucide_chevron_right else R.drawable.infinity_lucide_chevron_left),
+                                t("رجوع", "Back"), Modifier.size(22.dp))
+                        }
                     }
                     focused?.let { Text(it.name, color = Color.White, fontSize = 19.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis) }
@@ -212,9 +244,12 @@ class InfinityCatalogActivity : AppCompatActivity() {
                                 Text(t("إعادة المحاولة", "Retry"))
                             }
                         }
-                    } else if (busy) Text(t("جاري التحميل…", "Loading…"), color = Secondary)
+                    } else if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!reducedMotion) InfinityLoader()
+                        Text(t("جاري التحميل…", "Loading…"), color = Secondary)
+                    }
                     else if (page.items.isEmpty()) Text(t("لا يوجد محتوى في هذه القائمة", "No items in this catalog"), color = Secondary)
-                    LazyVerticalGrid(columns = GridCells.Adaptive(126.dp), modifier = Modifier.weight(1f),
+                    LazyVerticalGrid(columns = GridCells.Adaptive(126.dp), state = gridState, modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(page.items, key = { it.key }) { item ->
                             Poster(item, onFocus = { hasFocus ->
@@ -236,6 +271,13 @@ class InfinityCatalogActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun InfinityLoader() {
+        val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.infinity_loading))
+        val progress by animateLottieCompositionAsState(composition, iterations = LottieConstants.IterateForever)
+        LottieAnimation(composition, progress = { progress }, modifier = Modifier.size(52.dp, 32.dp))
     }
 
     @Composable
