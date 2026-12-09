@@ -174,6 +174,7 @@ class BlofyPlaybackSession(
                     if (closing) return
                     automaticRetries = 0
                     currentAttemptRenderedFrame = true
+                    failedVideoRank = 0
                     vodStartupSince=0L
                     retryHandler.removeCallbacks(vodStartupWatchdog)
                     if (!firstFrameRecorded) {
