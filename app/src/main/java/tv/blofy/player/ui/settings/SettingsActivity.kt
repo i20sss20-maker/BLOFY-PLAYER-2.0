@@ -78,8 +78,15 @@ class SettingsActivity : AppCompatActivity() {
     private val isRtl: Boolean get() = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private val uiDirection: Int get() = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
 
+    private val infinitySection get() = if (BuildConfig.INFINITY_REBUILD) intent.getStringExtra("infinity_section") else null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val section = infinitySection
+        if (section in setOf("audio","playback","appearance","storage")) {
+            buildInfinitySection(checkNotNull(section))
+            return
+        }
         if (BuildConfig.CODE_ONLY_LOGIN) buildStreamPage() else buildPage()
         lifecycleScope.launch {
             provider = withContext(Dispatchers.IO) {
@@ -96,6 +103,10 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (infinitySection in setOf("audio","playback","appearance","storage")) {
+            if (infinitySection == "storage") updateStorageCard()
+            return
+        }
         if (::status.isInitialized) updateSyncStatus()
         // Provider manager can change the active playlist while Settings is stopped.
         // Reload only the local active record; never contact the stream provider on UI resume.
@@ -219,6 +230,13 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         addSection(page, copy("المشاهدة", "Playback"))
+        if (BuildConfig.INFINITY_REBUILD) {
+            fun openSection(key: String) = startActivity(Intent(this,SettingsActivity::class.java).putExtra("infinity_section",key))
+            addCard(actionCard(copy("الصوت والترجمة","Audio & subtitles"),copy("مسارات الصوت ولغة وحجم الترجمة","Audio tracks, subtitle language and size")) { openSection("audio") })
+            addCard(actionCard(copy("التشغيل والمحرك","Playback & engine"),copy("عرض الصورة والاستئناف والتشغيل التلقائي والتوافق","Picture fit, resume, autoplay and compatibility")) { openSection("playback") })
+            addCard(actionCard(copy("المظهر والتخصيص","Appearance & personalization"),copy("السمات والحركة والملصقات","Themes, motion and posters")) { openSection("appearance") })
+            addCard(actionCard(copy("التخزين والتشخيص","Storage & diagnostics"),copy("المساحة والذاكرة المؤقتة","Storage space and cache")) { openSection("storage") })
+        } else {
         addCard(cycleSetting(copy("حجم الصورة", "Picture fit"), RuntimeSettings.KEY_ASPECT,
             arrayOf("fit", "zoom", "fill"),
             arrayOf(copy("ملاءمة", "Fit"), copy("تكبير", "Zoom"), copy("ملء", "Fill"))))
@@ -228,6 +246,7 @@ class SettingsActivity : AppCompatActivity() {
         addCard(cycleSetting(copy("الحلقة التالية", "Next episode"), RuntimeSettings.KEY_AUTO_NEXT,
             arrayOf("ask", "on", "off"),
             arrayOf(copy("اسألني", "Ask me"), copy("تلقائي", "Auto"), copy("إيقاف", "Off"))))
+        }
         addCard(actionCard(copy("حماية الأطفال", "Parental controls"),
             copy("إدارة رمز PIN والمحتوى المقفل", "PIN and locked content")) {
             startActivity(Intent(this, ParentalSettingsActivity::class.java))
@@ -624,6 +643,94 @@ class SettingsActivity : AppCompatActivity() {
         }
         sections.add(grid)
         page.addView(grid, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun buildInfinitySection(section: String) {
+        cardRows.clear()
+        sections.clear()
+        val title = when (section) {
+            "audio" -> copy("إعدادات الصوت والترجمة","Audio & subtitles")
+            "playback" -> copy("إعدادات التشغيل والمحرك","Playback & engine")
+            "appearance" -> copy("المظهر والتخصيص","Appearance & personalization")
+            else -> copy("التخزين والتشخيص","Storage & diagnostics")
+        }
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = uiDirection
+            clipChildren = false
+            setPadding(dp(28),dp(22),dp(28),dp(28))
+            background = tv.blofy.player.ui.common.StreamAppearance.background()
+        }
+        val back = settingButton(copy("رجوع","Back"),true) { finish() }.apply { id=View.generateViewId() }
+        page.addView(back,LinearLayout.LayoutParams(dp(110),dp(48)))
+        page.addView(TextView(this).apply {
+            text=title; textSize=28f; typeface=BlofyTvDesign.preferredTypeface(this,true); setTextColor(BlofyTvDesign.TextPrimary)
+            setPadding(0,dp(16),0,dp(14))
+        })
+        status = TextView(this).apply {
+            text=copy("تُحفظ التغييرات تلقائيًا","Changes are saved automatically")
+            textSize=14f; setTextColor(BlofyTvDesign.TextSecondary); setPadding(dp(10),dp(8),dp(10),dp(8))
+        }
+        page.addView(status)
+        when(section) {
+            "audio" -> {
+                addSection(page,copy("الصوت","Audio"))
+                addCard(cycleSetting(getString(R.string.setting_audio_output),RuntimeSettings.KEY_AUDIO_OUTPUT,
+                    arrayOf("auto","stereo"),arrayOf(getString(R.string.setting_audio_auto),getString(R.string.setting_audio_stereo))))
+                addSection(page,copy("الترجمة","Subtitles"))
+                addCard(cycleSetting(getString(R.string.setting_subtitle_language),RuntimeSettings.KEY_SUBTITLE_LANGUAGE,
+                    arrayOf("ar","auto","off"),arrayOf(getString(R.string.setting_subtitle_ar_first),getString(R.string.setting_auto),getString(R.string.setting_off))))
+                addCard(cycleSetting(getString(R.string.setting_subtitle_size),RuntimeSettings.KEY_SUBTITLE_SIZE,
+                    arrayOf("small","medium","large"),arrayOf(getString(R.string.setting_small),getString(R.string.setting_medium),getString(R.string.setting_large))))
+            }
+            "playback" -> {
+                addSection(page,copy("التشغيل","Playback"))
+                addCard(cycleSetting(getString(R.string.setting_aspect),RuntimeSettings.KEY_ASPECT,
+                    arrayOf("fit","zoom","fill"),arrayOf(getString(R.string.setting_aspect_fit),getString(R.string.setting_aspect_zoom),getString(R.string.setting_aspect_fill))))
+                addCard(cycleSetting(getString(R.string.setting_resume),RuntimeSettings.KEY_RESUME_PROMPT,
+                    arrayOf("on","off"),arrayOf(getString(R.string.setting_ask_me),getString(R.string.setting_play_directly))))
+                addCard(cycleSetting(getString(R.string.setting_next_episode),RuntimeSettings.KEY_AUTO_NEXT,
+                    arrayOf("ask","on","off"),arrayOf(getString(R.string.setting_ask_me),getString(R.string.setting_auto),getString(R.string.setting_off))))
+                addCard(cycleSetting(getString(R.string.setting_live_preview),RuntimeSettings.KEY_AUTOPLAY_LIVE,
+                    arrayOf("on","off"),arrayOf(getString(R.string.setting_auto),getString(R.string.setting_manual))))
+                addSection(page,copy("توافق الجهاز","Device compatibility"))
+                addCard(actionCard(copy("فحص الجهاز والاتصال","Device and connection check"),
+                    copy("معلومات الجهاز وفحص اتصال BLOFY","Device information and BLOFY connectivity check")) { showStreamCompatibility() })
+            }
+            "appearance" -> {
+                addSection(page,copy("السمة والحركة","Theme & motion"))
+                addCard(actionCard(copy("وضع التصميم","Appearance"),appearanceName(tv.blofy.player.ui.common.StreamAppearance.mode())) { chooseAppearance() })
+                addCard(cycleSetting(getString(R.string.setting_motion),RuntimeSettings.KEY_MOTION,
+                    arrayOf("smooth","reduced"),arrayOf(getString(R.string.setting_smooth),getString(R.string.setting_reduced))))
+                addCard(cycleSetting(copy("حجم عرض البوسترات","Poster layout"),RuntimeSettings.KEY_CATALOG_DENSITY,
+                    arrayOf("comfortable","compact"),arrayOf(copy("مريح","Comfortable"),copy("مضغوط","Compact"))))
+                addCard(actionCard(copy("ترتيب وإخفاء أقسام الرئيسية","Home sections"),copy("اختيار الأقسام وترتيبها","Choose and reorder sections")) {
+                    startActivity(Intent(this,HomePersonalizationActivity::class.java))
+                })
+                val previewTitle=copy("معاينة الخلفية تلقائيًا","Automatic background preview")
+                addCard(SettingCard(this).apply {
+                    bind(previewTitle,previewPreferenceLabel())
+                    setOnClickListener {
+                        val settings=tv.blofy.player.ui.details.CinemaPreviewSettings
+                        settings.setEnabled(this@SettingsActivity,!settings.enabled(this@SettingsActivity))
+                        bind(previewTitle,previewPreferenceLabel())
+                    }
+                })
+            }
+            "storage" -> {
+                addSection(page,copy("مساحة التخزين","Storage"))
+                storageCard=actionCard(getString(R.string.setting_storage_local),copy("قراءة الاستخدام…","Reading usage…")) { showStorageManager() }
+                addCard(storageCard)
+                addCard(actionCard(copy("التنزيلات","Downloads"),copy("إدارة المحتوى المحفوظ","Manage saved content")) {
+                    startActivity(Intent(this,tv.blofy.player.ui.downloads.DownloadsActivity::class.java))
+                })
+                addCard(actionCard(copy("فحص الاتصال","Connection check"),copy("فحص آمن دون عرض بيانات الدخول","Safe check without displaying credentials")) { showStreamCompatibility() })
+            }
+        }
+        linkFocus(back)
+        setContentView(ScrollView(this).apply { isFillViewport=true; addView(page) })
+        if (section=="storage") updateStorageCard()
+        back.requestFocus()
     }
 
     private fun preferenceHint(key: String): String = when (key) {
