@@ -25,11 +25,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,7 +43,6 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -151,7 +150,13 @@ class InfinityCatalogActivity : AppCompatActivity() {
                 if (result == null) error = true
                 else {
                     // Retain the active category and up to three other visited categories.
-                    pages = (pages - category).entries.toList().takeLast(3).associate { it.key to it.value } + (category to result)
+                    val inactiveBudget = if (Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L) 384 else 768
+                    var retained = 0
+                    val previousPages = (pages - category).entries.toList().asReversed().take(3).filter { entry ->
+                        val size = entry.value.items.size
+                        if (retained + size > inactiveBudget) false else { retained += size; true }
+                    }.asReversed().associate { it.key to it.value }
+                    pages = previousPages + (category to result)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { error = true }
@@ -191,8 +196,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
         Box(Modifier.fillMaxSize().background(Canvas)) {
             // One focused backdrop, no eager preload of the full catalog.
             val art = backgroundItem?.takeUnless { it.locked }?.let { it.backdrop ?: it.icon }
-            AsyncImage(model = art, contentDescription = null, modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop, alpha = 0.28f)
+            InfinityArtwork(listOf(art), modifier = Modifier.fillMaxSize().alpha(.28f), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also { frame ->
                 preview = CinemaBackgroundPreview(this@InfinityCatalogActivity, frame, lookupOfficialLink = false) { }
             } }, modifier = Modifier.fillMaxSize())
@@ -289,8 +293,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
             .graphicsLayer { scaleX = scale; scaleY = scale },
             contentPadding = PaddingValues(4.dp)) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                AsyncImage(model = item.icon, contentDescription = null, modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentScale = ContentScale.Crop)
+                InfinityArtwork(listOf(item.icon.takeUnless { item.locked }), modifier = Modifier.fillMaxWidth().weight(1f))
                 Text(item.name, color = if (hasFocus) Focus else Color.White, fontSize = 13.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
