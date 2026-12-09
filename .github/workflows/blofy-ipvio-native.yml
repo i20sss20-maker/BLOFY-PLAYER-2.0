@@ -1,13 +1,13 @@
-name: BLOFY IPVIO native integration and branding
+name: BLOFY IPVIO premium TV features
 on:
   push:
-    branches: [qa/blofy-ipvio-integration]
+    branches: [qa/blofy-ipvio-premium]
     paths: ['.github/workflows/blofy-ipvio-native.yml', 'tools/blofy-ipvio/**']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: blofy-ipvio-integration
+  group: blofy-ipvio-premium
   cancel-in-progress: true
 jobs:
   build:
@@ -109,7 +109,11 @@ jobs:
           git -C ipvio diff --stat
           git -C ipvio rev-parse HEAD
           git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/HomeScreen.kt app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/PlayerScreen.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt
-          echo UPSTREAM_CORE_LAYOUTS_UNCHANGED=YES
+          echo UPSTREAM_CORE_LAYOUTS_UNCHANGED_BEFORE_PREMIUM=YES
+          python blofy/tools/blofy-ipvio/premium_features.py ipvio
+          git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt app/src/main/java/com/ipvio/stream/Epg.kt
+          git -C ipvio diff --stat
+          printf '\nPremium additions: navigation sounds, labelled provider studios, X-Ray.\n' >> ipvio/BLOFY-NOTICE.md
       - name: Preserve corresponding source
         run: |
           mkdir -p delivery
@@ -126,5 +130,5 @@ jobs:
         run: ./gradlew --no-daemon assembleFasttest
       - uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-IPVIO-native-integration-preview
+          name: BLOFY-IPVIO-premium-preview
           path: ipvio/app/build/outputs/apk/fasttest/*.apk
