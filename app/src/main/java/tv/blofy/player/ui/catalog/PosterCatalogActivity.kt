@@ -414,8 +414,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         countJob?.cancel()
         exactCount=null
         pageJob?.cancel()
-        hasMore = true
-        lastRowId = 0L
+        // Pagination state belongs to the last committed snapshot until the next read succeeds.
         loadingPage = false
 
         val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
@@ -445,7 +444,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun loadNextPage(reset: Boolean = false) {
-        if (providerId.isBlank() || loadingPage || (!reset && (!hasMore || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode))) return
+        if (providerId.isBlank() || loadingPage || (!reset && (pageNeedsRetry || !hasMore || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode))) return
         val requestGeneration = generation
         val requestCategoryId = selectedCategoryId
         val cursor = if (reset) 0L else lastRowId
@@ -453,6 +452,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         val requestedSort = sortMode
         val hadSamePage = reset && displayedCategoryId == requestCategoryId && displayedSort == requestedSort && loadedItems.isNotEmpty()
         val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
+        val priorEpoch=displayedEpoch
         loadingPage = true
         pageJob = lifecycleScope.launch {
             try {
@@ -473,6 +473,8 @@ class PosterCatalogActivity : AppCompatActivity() {
                     kotlinx.coroutines.delay(350L)
                     page = readPage()
                 }
+                if (CatalogPageCommitPolicy.keepPrevious(hadSamePage, page.isEmpty(), priorEpoch, requestedEpoch))
+                    throw java.io.IOException("catalog_empty_without_new_commit")
                 if (dao.activeProviderId() != providerId) throw java.io.IOException("catalog_owner_changed")
                 page to (page.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor)
             } } ?: throw java.io.IOException("catalog_read_timeout")
@@ -517,7 +519,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                     pageNeedsRetry = true
                     countView.text = "↻"
                     countView.contentDescription = "Retry catalog"
-                    hasMore=false
+                    // Keep the committed cursor/hasMore; retry explicitly rather than caching a failed page as complete.
                     countView.setOnClickListener { pageReadRetries=0; loadStreams(selectedCategoryId,force=true) }
                     countView.isFocusable=true
                     if (reset && pageReadRetries < 2) {
@@ -716,7 +718,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun saveMemorySnapshot() {
-        if (providerId.isBlank() || loadedItems.isEmpty()) return
+        if (providerId.isBlank() || loadedItems.isEmpty() || pageNeedsRetry || loadingPage) return
         if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
         CatalogPageMemory.put(memoryKey(displayedCategoryId)+"@"+displayedEpoch, loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
@@ -801,9 +803,12 @@ class PosterCatalogActivity : AppCompatActivity() {
         val last = manager?.findLastVisibleItemPosition()?.coerceAtLeast(first) ?: minOf(first + 12, loadedItems.lastIndex)
         val keys = loadedItems.drop(first).take((last - first + gridColumns + 1).coerceAtMost(32)).map { it.key }
         genreRefreshJob = lifecycleScope.launch {
-            val (snapshot, artwork) = withContext(Dispatchers.IO) {
-                ProviderMetadataCache.readPageDecorations(applicationContext, keys)
-            }
+            val (snapshot, artwork) = try {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) { withContext(Dispatchers.IO) {
+                    ProviderMetadataCache.readPageDecorations(applicationContext, keys)
+                } } ?: return@launch
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { return@launch }
             if (generation != expectedGeneration || providerId != owner) return@launch
             posterAdapter.rememberMovieGenres(snapshot, reset = false, notifyExisting = true)
             posterAdapter.rememberArtworkUrls(artwork, reset = false, notifyExisting = true)

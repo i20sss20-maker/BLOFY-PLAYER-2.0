@@ -525,6 +525,7 @@ class HomeActivity : AppCompatActivity() {
     private fun loadHomeExperience() {
         if (isFinishing || isDestroyed || homeLoadJob?.isActive == true) return
         val previousSnapshot = displayedHomeData
+        val previousEpoch = displayedCatalogEpoch
         homeLoadJob = lifecycleScope.launch {
             val data = try {
                 kotlinx.coroutines.withTimeoutOrNull(12_000L) { withContext(Dispatchers.IO) {
@@ -532,6 +533,8 @@ class HomeActivity : AppCompatActivity() {
                 // Home uses identity/name only; displaying local rows must not wait for Keystore.
                 val activeId = dao.activeProviderId() ?: return@withContext null
                 val provider = dao.providerStored(activeId) ?: return@withContext null
+                val sameEpochSnapshot = previousSnapshot?.takeIf { it.providerId == provider.id &&
+                    previousEpoch == CatalogSyncState.lastSyncedAt(applicationContext, provider.id) }
                 // Preserve the original Xtream order for primary movie/series rows.
                 // Smart shelves below are additional, optional recommendations.
                 val sourceMovies = if (BuildConfig.CODE_ONLY_LOGIN)
@@ -595,8 +598,10 @@ class HomeActivity : AppCompatActivity() {
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "comedy") else emptyList()
                 val dramaMovies = if (BuildConfig.CODE_ONLY_LOGIN)
                     SmartHomeEngine.byGenre(smartCandidates, smartGenres, "drama") else emptyList()
-                val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "movie", 12) }.orEmpty() else emptyList()
-                val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "series", 12) }.orEmpty() else emptyList()
+                val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "movie", 12) }
+                    ?: sameEpochSnapshot?.topMovies.orEmpty() else emptyList()
+                val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "series", 12) }
+                    ?: sameEpochSnapshot?.topSeries.orEmpty() else emptyList()
                 val rated = (if (BuildConfig.CODE_ONLY_LOGIN) topMovies + topSeries else all)
                     .asSequence().filter { ratingValue(it.rating) > 0.0 }
                     .sortedByDescending { ratingValue(it.rating) }.take(24).toList()
@@ -620,9 +625,10 @@ class HomeActivity : AppCompatActivity() {
                         sourceMovies + sourceSeries + history.continueItems +
                         history.recentItems).map { it.key }.distinct().take(240)
                     // Optional disk metadata must not prevent the local catalog from rendering.
-                    try { kotlinx.coroutines.withTimeoutOrNull(1_000L) { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }.orEmpty() }
+                    try { kotlinx.coroutines.withTimeoutOrNull(1_000L) { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }
+                        ?: sameEpochSnapshot?.artwork.orEmpty().filterKeys { it in visible } }
                     catch (cancelled:CancellationException) { throw cancelled }
-                    catch (_: Exception) { emptyMap() }
+                    catch (_: Exception) { sameEpochSnapshot?.artwork.orEmpty().filterKeys { it in visible } }
                 } else emptyMap()
                 HomeData(
                     providerId = provider.id,

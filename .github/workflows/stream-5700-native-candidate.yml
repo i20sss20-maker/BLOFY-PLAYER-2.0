@@ -1,5 +1,5 @@
 name: STREAM 57.0.2 private native candidate
-# Rebuild from exact Home, category, downloads, collections and 8K diagnostic source.
+# Rebuild exact private 57.0.2 source including catalog recovery and optional metadata isolation.
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]
