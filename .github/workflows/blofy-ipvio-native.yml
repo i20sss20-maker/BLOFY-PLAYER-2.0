@@ -102,9 +102,10 @@ jobs:
           replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (active) Accent1 else SidebarInk','else if (active) Accent2 else SidebarInk')
           replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (RemoteHub.active) Accent1 else SidebarInk','else if (RemoteHub.active) Accent2 else SidebarInk')
           # No changes to the upstream composable layout, player or playlist logic.
-          (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default, isolated package, RTL remote navigation and downloads visibility. No BLOFY server connection or production signing.\n')
+          (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default, isolated package, RTL remote navigation, downloads visibility, and native code/AI dialog staging. No BLOFY server connection or production signing.\n')
           PY
           python blofy/tools/blofy-ipvio/brand_assets.py ipvio blofy/app/src/main/res/drawable/stream_logo.xml
+          python blofy/tools/blofy-ipvio/native_features.py ipvio
           git -C ipvio diff --stat
           git -C ipvio rev-parse HEAD
           git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/HomeScreen.kt app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/PlayerScreen.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt
