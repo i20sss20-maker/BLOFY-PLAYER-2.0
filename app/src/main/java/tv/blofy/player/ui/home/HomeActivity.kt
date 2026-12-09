@@ -27,6 +27,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import tv.blofy.player.infinity.InfinityHome
+import tv.blofy.player.infinity.InfinityHomeAction
+import tv.blofy.player.infinity.InfinityHomeShelf
+import tv.blofy.player.infinity.InfinityHomeSnapshot
+import tv.blofy.player.core.profile.ProfileStore
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.os.ConfigurationCompat
 import androidx.core.view.doOnLayout
@@ -138,6 +146,11 @@ class HomeActivity : AppCompatActivity() {
     private var heroIndex = 0
 
     private var homeResumed = false
+    private var infinityHomeActive = false
+    private val infinitySnapshot = mutableStateOf<InfinityHomeSnapshot?>(null)
+    private val infinityLoading = mutableStateOf(true)
+    private val infinityRefresh = mutableStateOf("")
+    private var infinityNavigationPending = false
     private var displayedHomeData: HomeData? = null
     // Locale change and Settings return previously queued overlapping DB renders.
     // Keep one in-flight home snapshot so old views cannot flash over new ones.
@@ -276,6 +289,31 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun showReadyHome() {
+        if (BuildConfig.INFINITY_REBUILD && deviceKind == DeviceClass.Kind.TV && !ProfileStore.isKids(this)) {
+            infinityHomeActive = true
+            val actions = listOf(
+                InfinityHomeAction("live", R.drawable.cinema_live, getString(R.string.home_live)),
+                InfinityHomeAction("movies", R.drawable.cinema_movies, getString(R.string.home_movies)),
+                InfinityHomeAction("series", R.drawable.cinema_series, getString(R.string.home_series)),
+                InfinityHomeAction("collections", R.drawable.cinema_collections, getString(R.string.home_collections)),
+                InfinityHomeAction("downloads", R.drawable.cinema_download_arrow, getString(R.string.stream_library_title)),
+                InfinityHomeAction("search", R.drawable.cinema_search, getString(R.string.home_search)),
+                InfinityHomeAction("ai", R.drawable.stream_ai_chat, getString(R.string.stream_chat_heading)),
+                InfinityHomeAction("settings", R.drawable.cinema_settings, getString(R.string.home_settings))
+            )
+            infinityRefresh.value = getString(R.string.home_catalog_refresh_v74)
+            setContentView(ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    InfinityHome(this@HomeActivity, infinitySnapshot.value, infinityLoading.value,
+                        infinityRefresh.value, actions, ::infinityAction, ::infinityOpen)
+                }
+            })
+            scheduledProviderId?.let(::observeManualRefresh)
+            loadHomeExperience()
+            if (homeResumed) refreshScheduler.start()
+            return
+        }
         val root = if (layoutSpec.compact) buildCompactHome() else buildTvHome()
         setContentView(root)
         scheduledProviderId?.let(::observeManualRefresh)
@@ -312,6 +350,45 @@ class HomeActivity : AppCompatActivity() {
             refreshScheduler.start()
             if (!BuildConfig.CODE_ONLY_LOGIN) historyObserver.start()
         }
+    }
+
+    private fun infinityAction(key: String) {
+        if (key == "refresh") { requestManualCatalogRefresh(); return }
+        if (infinityNavigationPending || isFinishing || isDestroyed) return
+        val destination = when (key) {
+            "live" -> contentIntent("live")
+            "movies" -> contentIntent("movie")
+            "series" -> contentIntent("series")
+            "collections" -> collectionIntent(SmartCollectionsActivity.MODE_TOP_RATED)
+            "downloads" -> Intent(this, DownloadsActivity::class.java)
+            "search" -> Intent(this, SearchActivity::class.java)
+            "ai" -> Intent(this, AiChatActivity::class.java)
+            "settings" -> Intent(this, SettingsActivity::class.java)
+            else -> return
+        }
+        infinityNavigationPending = true
+        startActivity(destination)
+    }
+
+    private fun infinityOpen(item: StreamEntity) {
+        if (infinityNavigationPending || isFinishing || isDestroyed || item.providerId != displayedHomeData?.providerId) return
+        if (item.kind == "live") { infinityAction("live"); return }
+        infinityNavigationPending = true
+        openDetails(item.providerId, item)
+    }
+
+    private fun updateInfinityHome(data: HomeData) {
+        val shelves = listOf(
+            InfinityHomeShelf("continue", getString(R.string.home_continue_watching), data.continueWatching),
+            InfinityHomeShelf("movies", getString(R.string.home_movies), data.sourceMovies),
+            InfinityHomeShelf("series", getString(R.string.home_series), data.sourceSeries),
+            InfinityHomeShelf("rated", getString(R.string.home_collections), data.topRated),
+            InfinityHomeShelf("recent", getString(R.string.home_recently_watched), data.recentlyWatched)
+        ).map { it.copy(items = it.items.distinctBy { item -> item.key }.take(22)) }
+            .filter { it.items.isNotEmpty() }
+        infinitySnapshot.value = InfinityHomeSnapshot(data.providerId,
+            data.heroItems.firstOrNull { !it.locked && it.kind != "live" }, shelves)
+        infinityLoading.value = false
     }
 
     private var codeSessionCheckMs = 0L
@@ -371,8 +448,10 @@ class HomeActivity : AppCompatActivity() {
             }
         }
         homeResumed = true
+        infinityNavigationPending = false
+        if (infinityHomeActive && ProfileStore.isKids(this)) { recreate(); return }
         startVisiblePosterReaders()
-        if (homeFeed != null) {
+        if (homeFeed != null || infinityHomeActive) {
             // Returning from playback must NOT rebuild every hero/poster shelf.
             // That destroyed the focused View and caused a TV focus jump/flicker.
             // Refresh only recently watched / Continue Watching; a committed
@@ -453,7 +532,7 @@ class HomeActivity : AppCompatActivity() {
     private fun refreshQuietHomeIfChanged() {
         val shown = displayedHomeData
         if (shown == null) {
-            if (homeResumed && homeFeed != null && homeLoadJob?.isActive != true) loadHomeExperience()
+            if (homeResumed && (homeFeed != null || infinityHomeActive) && homeLoadJob?.isActive != true) loadHomeExperience()
             return
         }
         val epoch = CatalogSyncState.lastSyncedAt(applicationContext, shown.providerId)
@@ -504,6 +583,8 @@ class HomeActivity : AppCompatActivity() {
         homeLoadJob?.cancel()
         homeLoadJob = null
         displayedHomeData = null
+        infinitySnapshot.value = null
+        infinityLoading.value = true
         displayedCatalogEpoch = 0L
         requestedCatalogEpoch = 0L
         streamHomeCacheRetries = 0
@@ -751,6 +832,7 @@ class HomeActivity : AppCompatActivity() {
 
     /** Refresh only history rows; the hero, latest titles, artwork and other focused rows stay put. */
     private fun renderHistoryShelves(data: HomeData) {
+        if (infinityHomeActive) { updateInfinityHome(data); return }
         val feed = homeFeed ?: return
         val focused = feed.findFocus()
         val focusedContent = focused?.tag as? String
@@ -906,12 +988,14 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun renderNoCatalogState() {
+        if (infinityHomeActive) { infinityLoading.value = false; return }
         val feed = homeFeed ?: return
         while (feed.childCount > 1) feed.removeViewAt(1)
         feed.addView(emptyState(getString(R.string.home_library_ready), getString(R.string.home_library_ready_hint)))
     }
 
     private fun renderHomeFeed(data: HomeData) {
+        if (infinityHomeActive) { updateInfinityHome(data); return }
         val feed = homeFeed ?: return
         actionViews.keys.filter { it.startsWith("poster_") || it.startsWith("top10_") || it.endsWith("_story") || it.startsWith("stats_") || it == "featured" }.toList().forEach { actionViews.remove(it) }
         while (feed.childCount > 1) feed.removeViewAt(1)
@@ -1635,6 +1719,7 @@ class HomeActivity : AppCompatActivity() {
         // RUNNING work is not restartable. A queued legacy/blocked job can be
         // replaced explicitly by the user without deleting completed sections.
         refreshBusy = working
+        if (infinityHomeActive) infinityRefresh.value = if (active) "${getString(R.string.home_catalog_refresh_v74)} ${refreshPercent}%" else getString(R.string.home_catalog_refresh_v74)
         refreshSpinner?.apply {
             visibility = if (active) View.VISIBLE else View.GONE
             isIndeterminate = false
