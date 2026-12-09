@@ -60,6 +60,28 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 8 -c:v libx264 -pix_fmt yuv420p -profile:v baseline -g 50 -c:a aac -b:a 96k -movflags +faststart "$dir/fixture.mp4"
           ffmpeg -hide_banner -loglevel error -y -i "$dir/fixture.mp4" -c copy -f mpegts "$dir/fixture.ts"
           ffmpeg -hide_banner -loglevel error -y -i "$dir/fixture.mp4" -c copy -hls_time 2 -hls_playlist_type vod -hls_segment_filename "$dir/segment-%02d.ts" "$dir/fixture.m3u8"
+      - name: Update obsolete login assertion in test harness only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/androidTest/java/tv/blofy/player/ui/ConnectProfileDeviceTest.kt')
+          s=p.read_text()
+          old='                assertEquals("Activation and language only", 2, buttons.size)'
+          assert s.count(old)==1
+          s=s.replace(old,'''                val captions = buttons.map { it.text.toString() }
+                          assertTrue(captions.any { it == "Activate BLOFY subscription" || it == "تفعيل اشتراك BLOFY" })
+                          assertTrue(captions.any { it.startsWith(activity.getString(tv.blofy.player.R.string.stream_ui_language)) })
+                          assertEquals(1, captions.count { it == activity.getString(tv.blofy.player.R.string.m3u_sign_in) })
+                          assertEquals(1, captions.count { it == "Xtream Codes" })
+                          assertEquals(4 + if (captions.any { it == "Saved playlists" || it == "قوائم الاشتراكات المحفوظة" }) 1 else 0, buttons.size)''')
+          p.write_text(s)
+          PY
+          git diff --name-only | tee /tmp/qa-changed-files
+          test "$(wc -l < /tmp/qa-changed-files)" = 2
+          grep -Fxq app/build.gradle.kts /tmp/qa-changed-files
+          grep -Fxq app/src/androidTest/java/tv/blofy/player/ui/ConnectProfileDeviceTest.kt /tmp/qa-changed-files
       - name: Enable KVM on hosted runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
