@@ -68,6 +68,17 @@ private const val PAGE_SIZE = 48
  * established Home/details routes. No new database, network catalog fetch or playback engine. */
 class InfinityCatalogActivity : AppCompatActivity() {
     private var navigationPending = false
+    private val memoryPressure = mutableIntStateOf(0)
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) memoryPressure.intValue++
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        memoryPressure.intValue++
+    }
     override fun onResume() {
         super.onResume()
         navigationPending = false
@@ -124,13 +135,21 @@ class InfinityCatalogActivity : AppCompatActivity() {
         val owner = provider
         val gridState = rememberLazyGridState()
         val reducedMotion = remember { TvUiTuning.reducedMotion(this@InfinityCatalogActivity) }
+        val lowHeap = remember { Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L }
+        val maxActiveItems = if (lowHeap) 384 else 768
+        LaunchedEffect(memoryPressure.intValue) {
+            pages = pages.filterKeys { it == selected }
+        }
+        LaunchedEffect(selected) { gridState.scrollToItem(0) }
 
-        suspend fun load(category: String?, append: Boolean = false) {
+        suspend fun load(category: String?, append: Boolean = false, backwards: Boolean = false) {
             val id = provider ?: return
             if (busy) return
             val previous = pages[category]
-            if (!append && previous != null) return
+            if (!append && !backwards && previous != null) return
             if (append && previous?.more != true) return
+            if (backwards && previous?.hasPrevious != true) return
+            val newWindow = append && (previous?.items?.size ?: 0) >= maxActiveItems
             busy = true
             error = false
             try {
@@ -139,24 +158,46 @@ class InfinityCatalogActivity : AppCompatActivity() {
                         val dao = BlofyDatabase.get(applicationContext).dao()
                         check(dao.activeProviderId() == id)
                         val cursor = if (append) previous?.cursor ?: 0L else 0L
-                        val rows = if (category == null) dao.catalogPageAfterAll(id, kind, cursor, PAGE_SIZE)
+                        val before = previous?.firstRowId ?: 0L
+                        val rows = if (backwards) {
+                            if (category == null) dao.catalogPageBeforeAll(id, kind, before, maxActiveItems + 1)
+                            else dao.catalogPageBeforeInCategory(id, kind, category, before, maxActiveItems + 1)
+                        } else {
+                            if (category == null) dao.catalogPageAfterAll(id, kind, cursor, PAGE_SIZE)
                             else dao.catalogPageAfterInCategory(id, kind, category, cursor, PAGE_SIZE)
-                        val next = rows.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
+                        }
                         check(dao.activeProviderId() == id)
-                        CatalogPage((if (append) previous?.items.orEmpty() + rows else rows).distinctBy { it.key },
-                            next, rows.size == PAGE_SIZE && next > cursor)
+                        if (backwards) {
+                            val window = rows.take(maxActiveItems).asReversed()
+                            if (window.isEmpty()) return@withContext previous!!.copy(hasPrevious = false)
+                            val first = checkNotNull(dao.streamRowId(window.first().key))
+                            val last = checkNotNull(dao.streamRowId(window.last().key))
+                            CatalogPage(window, last, true, first, rows.size > maxActiveItems)
+                        } else {
+                            if (rows.isEmpty() && append) return@withContext previous!!.copy(more = false)
+                            val next = rows.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
+                            val combined = if (append && !newWindow) previous?.items.orEmpty() + rows else rows
+                            val first = if (append && !newWindow) previous?.firstRowId ?: 0L
+                                else rows.firstOrNull()?.let { dao.streamRowId(it.key) } ?: 0L
+                            CatalogPage(combined.distinctBy { it.key }, next, rows.size == PAGE_SIZE && next > cursor,
+                                first, newWindow || (append && previous?.hasPrevious == true))
+                        }
                     }
                 }
                 if (result == null) error = true
                 else {
                     // Retain the active category and up to three other visited categories.
-                    val inactiveBudget = if (Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L) 384 else 768
+                    val inactiveBudget = maxActiveItems
                     var retained = 0
                     val previousPages = (pages - category).entries.toList().asReversed().take(3).filter { entry ->
                         val size = entry.value.items.size
                         if (retained + size > inactiveBudget) false else { retained += size; true }
                     }.asReversed().associate { it.key to it.value }
                     pages = previousPages + (category to result)
+                    if ((newWindow || backwards) && result.firstRowId != previous?.firstRowId) {
+                        focused = null
+                        gridState.scrollToItem(0)
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { error = true }
@@ -188,7 +229,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
         }
 
         LaunchedEffect(selected, owner, page.cursor, busy, error) {
-            if (owner != null && page.more && !busy && !error && page.items.isNotEmpty()) {
+            if (owner != null && page.more && !busy && !error && page.items.isNotEmpty() && page.items.size < maxActiveItems) {
                 snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
                     .collect { last -> if (last >= page.items.size - 8) scope.launch { load(selected, true) } }
             }
@@ -234,6 +275,9 @@ class InfinityCatalogActivity : AppCompatActivity() {
                                 startActivity(Intent(this@InfinityCatalogActivity, SectionSearchActivity::class.java).putExtra("kind", kind))
                             }
                         }) { Text(t("بحث", "Search")) }
+                        if (page.hasPrevious) Button(onClick = { scope.launch { load(selected, backwards = true) } }) {
+                            Text(t("الدفعة السابقة", "Previous batch"))
+                        }
                         Button(onClick = { finish() }) {
                             Image(painterResource(if (arabic) R.drawable.infinity_lucide_chevron_right else R.drawable.infinity_lucide_chevron_left),
                                 t("رجوع", "Back"), Modifier.size(22.dp))
@@ -269,7 +313,9 @@ class InfinityCatalogActivity : AppCompatActivity() {
                             })
                         }
                         if (page.more) item {
-                            Button(onClick = { scope.launch { load(selected, true) } }) { Text(t("المزيد", "More")) }
+                            Button(onClick = { scope.launch { load(selected, true) } }) {
+                                Text(if (page.items.size >= maxActiveItems) t("الدفعة التالية", "Next batch") else t("المزيد", "More"))
+                            }
                         }
                     }
                 }
@@ -300,5 +346,6 @@ class InfinityCatalogActivity : AppCompatActivity() {
         }
     }
 
-    private data class CatalogPage(val items: List<StreamEntity> = emptyList(), val cursor: Long = 0, val more: Boolean = false)
+    private data class CatalogPage(val items: List<StreamEntity> = emptyList(), val cursor: Long = 0, val more: Boolean = false,
+        val firstRowId: Long = 0, val hasPrevious: Boolean = false)
 }
