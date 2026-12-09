@@ -1,0 +1,112 @@
+name: BLOFY STREAM 57.0 private UI regression QA
+on:
+  push:
+    branches: [dev/stream-57-0-independent-ui-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  full:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: stream-all-unit
+            task: testStreamCodeDemoUnitTest
+          - name: player-all-unit
+            task: testDebugUnitTest
+          - name: stream-static-lint
+            task: lintStreamCodeDemo
+          - name: stream-debug-build
+            task: assembleStreamCodeDemo
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: SDK and approved artwork
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          sudo apt-get update -qq
+          sudo apt-get install -y librsvg2-bin
+          bash scripts/prepare-cinema-rating-logos.sh
+      - name: Preflight Robolectric SDK dependency
+        if: contains(matrix.task, 'UnitTest')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=15-robolectric-12650502-i7
+          artifact=android-all-instrumented
+          base="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version"
+          dir="$HOME/.m2/repository/org/robolectric/$artifact/$version"
+          mkdir -p "$dir"
+          for ext in pom jar; do
+            file="$artifact-$version.$ext"
+            curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 "$base/$file" -o "$dir/$file.part"
+            curl --fail --location --retry 5 --retry-all-errors "$base/$file.sha512" -o "$dir/$file.sha512"
+            expected="$(tr -d '[:space:]' < "$dir/$file.sha512")"
+            printf '%s  %s\n' "$expected" "$dir/$file.part" | sha512sum --check
+            mv "$dir/$file.part" "$dir/$file"
+          done
+      - name: Entire unfiltered suite or lint
+        env:
+          TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+          for n in 1 2 3; do
+            set +e
+            gradle --no-daemon --max-workers=2 -PBLOFY_ACTIVATION_BASE_URL=http://127.0.0.1:9 -PBLOFY_UPDATE_BASE_URL=http://127.0.0.1:9 "$TASK" 2>&1 | tee audit/gradle.log
+            rc=${PIPESTATUS[0]}
+            set -e
+            if [ "$rc" = 0 ]; then break; fi
+            if [ "$n" = 3 ] || ! grep -Eiq '429.*Too Many Requests' audit/gradle.log || grep -Eiq 'There were failing tests|Compilation error|AssertionError' audit/gradle.log; then exit "$rc"; fi
+            sleep "$((90*n))"
+          done
+      - name: Count actual results even on failure
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E,json
+          counts=dict(suites=0,tests=0,failures=0,errors=0,skipped=0)
+          for p in pathlib.Path('app/build/test-results').glob('**/TEST-*.xml'):
+              r=E.parse(p).getroot()
+              counts['suites']+=1
+              for k in ('tests','failures','errors','skipped'):counts[k]+=int(r.get(k,0))
+              for t in r.findall('testcase'):
+                  if t.find('failure') is not None or t.find('error') is not None:print('FAILED_TEST='+t.get('classname','')+'.'+t.get('name',''))
+          print('TEST_COUNTS='+json.dumps(counts,sort_keys=True))
+          for p in pathlib.Path('app/build/reports').glob('lint-results*.xml'):
+              issues=E.parse(p).getroot().findall('issue')
+              from collections import Counter
+              print('LINT_COUNTS='+json.dumps(Counter(i.get('severity') for i in issues)))
+              for i in issues:
+                  if i.get('severity') in ('Error','Fatal'):print('LINT_ISSUE='+i.get('id','')+': '+i.get('message','')[:300])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-5700-UI-validation-${{ matrix.name }}
+          path: |
+            audit/
+            app/build/test-results/
+            app/build/reports/lint-results*
+            app/build/reports/tests/
+          retention-days: 7

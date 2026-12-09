@@ -20,3 +20,6 @@ Home, Live, Movies, Series, Details, Season/Episodes, Player, Search, Downloads,
 - Sign exact tested build with original certificate and preserve app ID and update continuity. Private QA first; no automatic public promotion.
 
 No changes to production endpoints, subscriptions, activation codes, streaming servers, or existing updater. No TimeShift or Railway dependency.
+
+## Approval and first implementation
+Design concepts approved by the owner on 2026-12-09. The initial implementation selects the charcoal/cyan cinematic variant (gold remains a metadata accent), preserving existing alternate modes, navigation and playback. This is the shared theme foundation only; screen-specific layout parity and independent lifecycle gates remain open. Build identity 57.0.0 / 2000138 is for private QA.
