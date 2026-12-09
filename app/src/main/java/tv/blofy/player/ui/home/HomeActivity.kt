@@ -1976,6 +1976,7 @@ class HomeActivity : AppCompatActivity() {
         // entire 100k-item section in memory. Both viewers below implement
         // cursor-based Room paging and already adapt to phone/tablet layouts.
         if (kind == "live") Intent(this, ContentBrowserActivity::class.java).putExtra(ContentBrowserActivity.EXTRA_KIND, kind)
+        else if (BuildConfig.INFINITY_REBUILD && kind in setOf("movie", "series")) Intent(this, tv.blofy.player.infinity.InfinityCatalogActivity::class.java).putExtra("kind", kind)
         else Intent(this, PosterCatalogActivity::class.java).putExtra(PosterCatalogActivity.EXTRA_KIND, kind)
     } else Intent(this, MobileContentActivity::class.java).putExtra(MobileContentActivity.EXTRA_KIND, kind)
 
