@@ -17,6 +17,8 @@
         <activity android:name=".ui.subscription.ConnectionStatusActivity" android:exported="false" />
         <activity android:name=".ui.subscription.SubscriptionActivity" android:exported="false" />
         <activity android:name=".ui.guide.LiveGuideActivity" android:exported="false" />
+        <activity android:name=".ui.guide.InfinitySportsActivity" android:exported="false" />
+        <activity android:name=".ui.guide.InfinityNotificationsActivity" android:exported="false" />
         <activity android:name=".ui.guide.EpgReminderOpenActivity" android:exported="false" />
         <activity android:name=".ui.quick.QuickMenuActivity" android:exported="false" />
         <activity android:name=".ui.profile.CloudSyncActivity" android:exported="false" />
