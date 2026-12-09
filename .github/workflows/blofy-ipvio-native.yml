@@ -1,13 +1,13 @@
-name: BLOFY IPVIO isolated native baseline
+name: BLOFY IPVIO TV focus and native design
 on:
   push:
-    branches: [qa/blofy-ipvio-native-base]
+    branches: [qa/blofy-ipvio-tv-focus]
     paths: ['.github/workflows/blofy-ipvio-native.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: blofy-ipvio-native
+  group: blofy-ipvio-tv-focus
   cancel-in-progress: true
 jobs:
   build:
@@ -54,7 +54,48 @@ jobs:
           replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','const val DEFAULT_URL = "https://api.github.com/repos/Emrodev/IPVIO-Stream/releases/latest"','const val DEFAULT_URL = ""')
           replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','const val PRIMARY_URL = "https://github.com/Emrodev/IPVIO-Stream/releases/latest/download/update.json"','const val PRIMARY_URL = ""')
           replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','getBoolean("auto", true)','getBoolean("auto", false)')
-          # No changes to composable structure, focus navigation, player or playlist logic.
+          # Preserve the upstream TV layouts: correct physical remote direction after RTL mirroring.
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','var pos by mutableIntStateOf(LEFT)','var pos by mutableIntStateOf(LEFT)')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','pos = p.getInt("pos", LEFT).coerceIn(LEFT, TOP)','pos = p.getInt("pos", BlofyTvFocus.defaultSidebar(Lang.code())).coerceIn(LEFT, TOP)')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','val outKey = when (pos) { SidebarPrefs.RIGHT -> Key.DirectionLeft; SidebarPrefs.TOP -> Key.DirectionDown; else -> Key.DirectionRight }','val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl\n    val physicalRight = BlofyTvFocus.physicalRight(pos, rtl)\n    val outKey = if (pos == SidebarPrefs.TOP) Key.DirectionDown else if (physicalRight) Key.DirectionLeft else Key.DirectionRight')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','fm.moveFocus(when (pos) { SidebarPrefs.RIGHT -> FocusDirection.Left; SidebarPrefs.TOP -> FocusDirection.Down; else -> FocusDirection.Right })','fm.moveFocus(if (pos == SidebarPrefs.TOP) FocusDirection.Down else if (physicalRight) FocusDirection.Left else FocusDirection.Right)')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','if (right) Brush.horizontalGradient','if (physicalRight) Brush.horizontalGradient')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','val x = if (right) 0f else size.width - 1f','val x = if (physicalRight) 0f else size.width - 1f')
+          replace('app/src/main/java/com/ipvio/stream/Header.kt','e.key == Key.DirectionLeft && SidebarPrefs.pos == SidebarPrefs.LEFT && onLeft()','SidebarPrefs.pos != SidebarPrefs.TOP && e.key == (if (BlofyTvFocus.physicalRight(SidebarPrefs.pos, Lang.code() in listOf("ar", "he"))) Key.DirectionRight else Key.DirectionLeft) && onLeft()')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','&& (it != MenuLogic.DOWNLOADS || DownloadStore.hasAny(ctx))','')
+          replace('app/src/main/AndroidManifest.xml','android:allowBackup="false"','android:allowBackup="false"\n        android:supportsRtl="true"')
+          (src/'BlofyTvFocus.kt').write_text('''package com.ipvio.stream
+
+          /** Sidebar positions in the upstream Compose layout are logical start/end. */
+          internal object BlofyTvFocus {
+              fun defaultSidebar(language: String): Int = if (language == "ar" || language == "he") 0 else 1
+              fun physicalRight(pos: Int, rtl: Boolean): Boolean = when (pos) {
+                  0 -> rtl
+                  1 -> !rtl
+                  else -> false
+              }
+          }
+          ''')
+          (root/'app/src/test/java/com/ipvio/stream/BlofyTvFocusTest.kt').write_text('''package com.ipvio.stream
+
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class BlofyTvFocusTest {
+              @Test fun defaultRailIsPhysicallyRightInArabicAndEnglish() {
+                  assertTrue(BlofyTvFocus.physicalRight(BlofyTvFocus.defaultSidebar("ar"), true))
+                  assertTrue(BlofyTvFocus.physicalRight(BlofyTvFocus.defaultSidebar("en"), false))
+              }
+              @Test fun selectedLogicalEdgeMirrorsExactlyOnce() {
+                  assertFalse(BlofyTvFocus.physicalRight(0, false))
+                  assertTrue(BlofyTvFocus.physicalRight(0, true))
+                  assertTrue(BlofyTvFocus.physicalRight(1, false))
+                  assertFalse(BlofyTvFocus.physicalRight(1, true))
+                  assertFalse(BlofyTvFocus.physicalRight(2, true))
+              }
+          }
+          ''')
+          # No changes to the upstream composable layout, player or playlist logic.
           p=src/'Brand.kt'
           s=p.read_text()
           s=s.replace('import androidx.compose.foundation.Image','import androidx.compose.foundation.Image\nimport androidx.compose.foundation.layout.Row\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport androidx.compose.foundation.layout.aspectRatio\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.unit.sp\nimport androidx.compose.ui.text.font.FontWeight')
@@ -80,7 +121,7 @@ jobs:
           replace('app/src/main/AndroidManifest.xml','android:icon="@mipmap/ic_launcher"','android:icon="@drawable/blofy_brand_mark"')
           replace('app/src/main/AndroidManifest.xml','android:roundIcon="@mipmap/ic_launcher_round"','android:roundIcon="@drawable/blofy_brand_mark"')
           replace('app/src/main/AndroidManifest.xml','android:banner="@drawable/banner"','android:banner="@drawable/blofy_brand_mark"')
-          (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default and isolated package. No BLOFY server connection or production signing.\n')
+          (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default, isolated package, RTL remote navigation and downloads visibility. No BLOFY server connection or production signing.\n')
           PY
           git -C ipvio diff --stat
       - name: Preserve corresponding source
@@ -99,5 +140,5 @@ jobs:
         run: ./gradlew --no-daemon assembleFasttest
       - uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-IPVIO-native-preview
+          name: BLOFY-IPVIO-TV-focus-preview
           path: ipvio/app/build/outputs/apk/fasttest/*.apk
