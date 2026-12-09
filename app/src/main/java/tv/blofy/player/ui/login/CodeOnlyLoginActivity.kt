@@ -195,6 +195,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 val button = Button(this).apply {
                     id = View.generateViewId()
                     text = label
+                    if (label == "M3U") tag = "infinity_login_m3u"
                     isAllCaps = false
                     isEnabled = enabled
                     isFocusable = enabled
