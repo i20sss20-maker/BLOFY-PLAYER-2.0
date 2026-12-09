@@ -55,8 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           artifact=android-all-instrumented
-          # API 24 artifact failed with Maven 429 in run 48278419730.
-          for version in 15-robolectric-12650502-i7 7.0.0_r1-robolectric-r1-i7; do
+          # API 24 artifact failed with Maven 429 in run 48278419730; API 28 artifact failed with Maven 429 in run 48293279284.
+          for version in 15-robolectric-12650502-i7 9-robolectric-4913185-2-i7 7.0.0_r1-robolectric-r1-i7; do
             base="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version"
             dir="$HOME/.m2/repository/org/robolectric/$artifact/$version"
             mkdir -p "$dir"
