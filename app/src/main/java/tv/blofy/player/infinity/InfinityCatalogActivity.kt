@@ -38,6 +38,8 @@ import android.widget.FrameLayout
 import tv.blofy.player.ui.details.CinemaBackgroundPreview
 import tv.blofy.player.ui.details.CinemaPreviewSettings
 import tv.blofy.player.data.metadata.UniversalMetadataClient
+import tv.blofy.player.data.metadata.RatingDisplay
+import tv.blofy.player.ui.common.ContentPresentation
 import tv.blofy.player.ui.common.TvUiTuning
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
@@ -161,10 +163,10 @@ class InfinityCatalogActivity : AppCompatActivity() {
                         val cursor = if (append) previous?.cursor ?: 0L else 0L
                         val before = previous?.firstRowId ?: 0L
                         val rows = if (backwards) {
-                            if (category == null) dao.catalogPageBeforeAll(id, kind, before, maxActiveItems + 1)
+                            if (category == null) dao.infinityVisibleBefore(id, kind, before, maxActiveItems + 1)
                             else dao.catalogPageBeforeInCategory(id, kind, category, before, maxActiveItems + 1)
                         } else {
-                            if (category == null) dao.catalogPageAfterAll(id, kind, cursor, batchLimit)
+                            if (category == null) dao.infinityVisibleAfter(id, kind, cursor, batchLimit)
                             else dao.catalogPageAfterInCategory(id, kind, category, cursor, batchLimit)
                         }
                         check(dao.activeProviderId() == id)
@@ -341,8 +343,11 @@ class InfinityCatalogActivity : AppCompatActivity() {
             contentPadding = PaddingValues(4.dp)) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 InfinityArtwork(listOf(item.icon.takeUnless { item.locked }), modifier = Modifier.fillMaxWidth().weight(1f))
-                Text(item.name, color = if (hasFocus) Focus else Color.White, fontSize = 13.sp,
+                Text(ContentPresentation.title(item.name, item.kind), color = if (hasFocus) Focus else Color.White, fontSize = 13.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
+                RatingDisplay.badge(item.rating, item.ratingOrigin)?.takeUnless { item.locked }?.let {
+                    Text(it, color = Color(0xFFFFD36B), fontSize = 11.sp, maxLines = 1)
+                }
             }
         }
     }
