@@ -532,7 +532,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         if(mediaConnectionJob?.isActive == true) return
         detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
-            DetailsConnection.resolve(this@SeriesDetailsActivity,providerId,true) ?: return@launch
+            DetailsConnection.resolve(this@SeriesDetailsActivity,providerId,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
             startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
                 putExtra(EpisodesActivity.EXTRA_PROVIDER_ID,providerId)
                 putExtra(EpisodesActivity.EXTRA_SERIES_ID,stream.remoteId)
@@ -548,7 +548,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         if(mediaConnectionJob?.isActive == true) return
         detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
-            val connected = DetailsConnection.resolve(this@SeriesDetailsActivity,provider.id,true) ?: return@launch
+            val connected = DetailsConnection.resolve(this@SeriesDetailsActivity,provider.id,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
             launchConnectedEpisode(connected,episode,resume)
         }
     }

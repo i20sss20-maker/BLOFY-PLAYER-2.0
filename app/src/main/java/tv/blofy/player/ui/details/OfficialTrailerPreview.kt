@@ -51,8 +51,9 @@ internal class OfficialTrailerPreview(
     private var audioHeld=false
     private val audioListener=android.media.AudioManager.OnAudioFocusChangeListener { change ->
         if(change<0) handler.post {
-            playedVideo=null
-            retryAt=android.os.SystemClock.elapsedRealtime()+15_000L
+            // A lost audio focus must not restart a trailer over other media.
+            playedVideo=key
+            manualRequested=false
             releasePlayer()
         }
     }
@@ -68,6 +69,7 @@ internal class OfficialTrailerPreview(
     private var nativeAttempted=false
     private var manualRequested=false
     private var officialStarted=false
+    private var automaticStartedAt=0L
     private var retryAt=0L
     private var retries=0
     private var autoplayBlocked=false
@@ -91,6 +93,11 @@ internal class OfficialTrailerPreview(
                     manualRequested=false;releasePlayer()
                 }
                 if(nativePreview?.active==true) nativePreview.stop()
+            }
+            if(web!=null && PreviewLifetimePolicy.autoFinished(manualRequested,automaticStartedAt,android.os.SystemClock.elapsedRealtime())) {
+                manualRequested=false
+                releasePlayer()
+                heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
             }
             if(visible && (enabled() || manualRequested) && web==null && nativePreview?.active!=true) {
                 val video=key
@@ -193,6 +200,7 @@ internal class OfficialTrailerPreview(
     }
     private fun startPlayer(id:String) {
         officialStarted=false
+        automaticStartedAt=0L
         autoplayBlocked=false
         heading.text=if(ar) "جاري تحميل الإعلان الرسمي…" else "Loading official trailer…"
         try {
@@ -239,10 +247,13 @@ internal class OfficialTrailerPreview(
                     if(web!==view) return
                     if(title=="blofy-preview-playing") {
                         officialStarted=true
+                        if(automaticStartedAt==0L) automaticStartedAt=android.os.SystemClock.elapsedRealtime()
                         autoplayBlocked=false
                         retries=0
                         still.visibility=View.GONE
                         heading.text=if(ar) "الإعلان الرسمي • YouTube" else "Official trailer · YouTube"
+                    } else if(title=="blofy-preview-ended") {
+                        handler.post { if(web===view) { manualRequested=false;releasePlayer() } }
                     } else if(title=="blofy-preview-autoplay-blocked") {
                         // Keep the official controls available when the device blocks sound autoplay.
                         autoplayBlocked=true
@@ -284,6 +295,7 @@ internal class OfficialTrailerPreview(
     }
     private fun releasePlayer() {
         val player=web;web=null
+        automaticStartedAt=0L
         if(player!=null) {
             box.removeView(player)
             runCatching { player.onPause();player.stopLoading();player.destroy() }
@@ -299,12 +311,18 @@ internal class OfficialTrailerPreview(
     override fun onResume(owner:LifecycleOwner) {
         stopped=false;suspendedForPlayback=false
         // Returning to the same details screen does not replay an already-started automatic trailer.
-        if(!inlineHero || !officialStarted || playedVideo!=key) {
-            playedVideo=null;officialFailed=false;retries=0;retryAt=0L
-        }
+        // Keep completed or failed automatic attempts for this exact content.
+        // The explicit trailer action can still request playback again.
+        if(playedVideo!=key && !officialFailed) { retries=0;retryAt=0L }
         handler.removeCallbacks(poll);handler.post(poll)
     }
     fun stopForPlayback() { suspendedForPlayback=true;handler.removeCallbacks(poll);manualRequested=false;playedVideo=key;nativeAttempted=true;releasePlayer();nativePreview?.stop() }
+    fun restoreAfterFailedNavigation() {
+        if(stopped || activity.isFinishing || activity.isDestroyed) return
+        suspendedForPlayback=false
+        // Do not launch automatically again merely because playback failed.
+        wakePoll()
+    }
     override fun onPause(owner:LifecycleOwner) {
         stopped=true;manualRequested=false;handler.removeCallbacks(poll);releasePlayer();nativePreview?.stop()
     }
@@ -326,11 +344,13 @@ internal class OfficialTrailerPreview(
             function fail(e){document.title='blofy-preview-unavailable-'+((e&&e.data)||'blocked-or-timeout')}
             function onYouTubeIframeAPIReady(){
               player=new YT.Player('player',{width:'100%',height:'100%',videoId:'$id',
-                playerVars:{playsinline:1,controls:1,loop:1,playlist:'$id',origin:'$origin'},
+                playerVars:{playsinline:1,controls:1,loop:0,origin:'$origin'},
                 events:{onReady:function(e){e.target.unMute();e.target.playVideo()},
                   onStateChange:function(e){
                     if(e.data===YT.PlayerState.PLAYING){
                       started=true;document.title='blofy-preview-playing';
+                    } else if(e.data===YT.PlayerState.ENDED){
+                      document.title='blofy-preview-ended';
                     }
                   },onError:fail,onAutoplayBlocked:function(){document.title='blofy-preview-autoplay-blocked'}}
               })

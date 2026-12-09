@@ -600,8 +600,8 @@ class MovieDetailsActivity : ContentAccessActivity() {
         if (mediaConnectionJob?.isActive == true) return
         detailsPreview?.stopForPlayback()
         mediaConnectionJob = lifecycleScope.launch {
-            val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: return@launch
-            val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: return@launch
+            val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
+            val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
             val position = resume ?: BlofyDatabase.get(applicationContext).dao().watchState(stream.key)?.positionMs ?: 0L
             launchConnectedPlayer(connected,current,ContentUrlResolver.movie(connected,current),position)
         }
