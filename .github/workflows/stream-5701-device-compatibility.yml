@@ -1,0 +1,89 @@
+name: STREAM 57.0.1 Android compatibility matrix
+on:
+  push:
+    branches: [release/stream-56-0-14-cinema-owner-signed-20261207]
+    paths:
+      - '.github/workflows/stream-5701-device-compatibility.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stream-5701-device-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  emulator:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/release/stream-56-0-14-cinema-owner-signed-20261207'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 28
+            ram: 2048M
+            target: default
+          - api: 34
+            ram: 3072M
+            target: default
+          - api: 36
+            ram: 3072M
+            target: google_apis
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      ANDROID_I_WANT_MY_TCG: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fc4141cb7dac948429a09f5d1e12625cf2c7c496
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare SDK and isolated synthetic media
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fc4141cb7dac948429a09f5d1e12625cf2c7c496"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg librsvg2-bin
+          bash scripts/prepare-cinema-rating-logos.sh
+          sed -i 's/testBuildType = if (securityR8Enabled) "release" else "debug"/testBuildType = "streamCodeDemo"/' app/build.gradle.kts
+          grep -Fq 'testBuildType = "streamCodeDemo"' app/build.gradle.kts
+          dir=app/src/androidTest/assets/playback_qa
+          mkdir -p "$dir"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 8 -c:v libx264 -pix_fmt yuv420p -profile:v baseline -g 50 -c:a aac -b:a 96k -movflags +faststart "$dir/fixture.mp4"
+          ffmpeg -hide_banner -loglevel error -y -i "$dir/fixture.mp4" -c copy -f mpegts "$dir/fixture.ts"
+          ffmpeg -hide_banner -loglevel error -y -i "$dir/fixture.mp4" -c copy -hls_time 2 -hls_playlist_type vod -hls_segment_filename "$dir/segment-%02d.ts" "$dir/fixture.m3u8"
+      - name: Enable KVM on hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run real Android runtime tests (isolated package)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_2
+          ram-size: ${{ matrix.ram }}
+          disk-size: 8192M
+          emulator-boot-timeout: 720
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: gradle --no-daemon --max-workers=2 -PBLOFY_ACTIVATION_BASE_URL=http://127.0.0.1:9 -PBLOFY_UPDATE_BASE_URL=http://127.0.0.1:9 -Pandroid.testInstrumentationRunnerArguments.class=tv.blofy.player.ui.StreamOfflinePlaybackDeviceTest,tv.blofy.player.ui.StreamRatingsM3uDeviceTest,tv.blofy.player.ui.LocalM3uEntryDeviceTest,tv.blofy.player.ui.LibraryDownloadDeviceTest,tv.blofy.player.ui.ConnectProfileDeviceTest connectedStreamCodeDemoAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stream-5701-device-api-${{ matrix.api }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          retention-days: 14
+          if-no-files-found: error
