@@ -1,0 +1,20 @@
+name: Infinity 58 TVmaze isolated contract
+on:
+  push:
+    branches: [dev/infinity-58-tvmaze-stage]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check tools/metadata/prepare-tvmaze-http.mjs
+          node --test tools/metadata/universal-metadata-tvmaze.test.mjs
