@@ -21,16 +21,37 @@ class EpgReminderWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return Result.success()
-
         val providerId = inputData.getString(KEY_PROVIDER_ID).orEmpty()
         val programTitle = inputData.getString(KEY_PROGRAM_TITLE)?.takeIf(String::isNotBlank) ?: return Result.failure()
         val channelName = inputData.getString(KEY_CHANNEL_NAME).orEmpty()
         val streamId = inputData.getString(KEY_STREAM_ID).orEmpty()
         val categoryId = inputData.getString(KEY_CATEGORY_ID)
         val notificationId = inputData.getInt(KEY_NOTIFICATION_ID, programTitle.hashCode())
+        val profileId = inputData.getString(KEY_PROFILE_ID).orEmpty()
+        if (tv.blofy.player.BuildConfig.INFINITY_REBUILD && profileId.isNotBlank()) {
+            val allowed = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dao = tv.blofy.player.data.local.BlofyDatabase.get(applicationContext).dao()
+                    val stream = dao.streamByIdentity(providerId,"live",streamId)
+                    val profiles = tv.blofy.player.core.profile.ProfileStore.all(applicationContext)
+                    val ownerProfile = profiles.firstOrNull { it.id == profileId && !it.kids }
+                    if (stream == null || stream.locked || ownerProfile == null ||
+                        (stream.categoryId != null && dao.categorySnapshot(providerId,"live").any { it.remoteId == stream.categoryId && it.hidden })) false
+                    else {
+                        InfinityReminderInbox.record(applicationContext,InfinityReminderInbox.Entry(
+                            notificationId,providerId,profileId,streamId,channelName,programTitle,System.currentTimeMillis()))
+                        dao.activeProviderId() == providerId &&
+                            tv.blofy.player.core.profile.ProfileStore.storageNamespace(applicationContext) == profileId
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            // Do not expose a previous profile's programme on a new account's TV.
+            if (!allowed) return Result.success()
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return Result.success()
 
         ensureChannel()
         val target = Intent(applicationContext, EpgReminderOpenActivity::class.java).apply {
@@ -83,5 +104,6 @@ class EpgReminderWorker(
         const val KEY_STREAM_ID = "stream_id"
         const val KEY_CATEGORY_ID = "category_id"
         const val KEY_NOTIFICATION_ID = "notification_id"
+        const val KEY_PROFILE_ID = "profile_id"
     }
 }
