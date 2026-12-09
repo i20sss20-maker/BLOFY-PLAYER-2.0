@@ -317,12 +317,12 @@ open class PlayerActivity : ContentAccessActivity() {
                 launchVlcCompatibilityFallback(failedUrl)
             } else {
                 val cause = session.player.playerError?.let(StreamConnectionDiagnostics::classify)
-                val decoder8k = session.player.playerError?.let {
-                    tv.blofy.player.core.diagnostics.PlaybackFailureDetails.is8kDecoderFailure(it,session.player.videoFormat)
-                } == true
-                val detail = if (decoder8k && !pendingNetworkRecovery) {
-                    if (streamUiLanguage().startsWith("ar")) "تعذر فك ترميز فيديو 8K على هذا الجهاز. جرّب نسخة 4K أو FHD إن توفرت."
-                    else "This device could not decode the 8K video. Try a 4K or FHD edition if available."
+                val failedRank = session.failedUltraHdRank()
+                val ultraHdUnavailable = failedRank >= 3
+                val detail = if (ultraHdUnavailable && !pendingNetworkRecovery) {
+                    val resolution = when (failedRank) { 8 -> "8K"; 4 -> "4K"; else -> "1440p" }
+                    if (streamUiLanguage().startsWith("ar")) "لم تظهر صورة فيديو $resolution. جرّب نسخة متوافقة من نفس المحتوى إن توفرت."
+                    else "No video frame for $resolution. Try a compatible edition of the same content if available."
                 } else if (BuildConfig.CODE_ONLY_LOGIN &&
                     cause != null && cause != StreamConnectionDiagnostics.Cause.OTHER)
                     StreamConnectionDiagnostics.guidance(this@PlayerActivity, cause)
@@ -333,8 +333,8 @@ open class PlayerActivity : ContentAccessActivity() {
                 // STREAM cannot hand secured first-party URLs to an unrelated decoder.
                 // Offer only a same-provider, exact-TMDB-ID edition whose title explicitly
                 // identifies a lower resolution; otherwise keep the actionable 8K notice.
-                if (decoder8k && BuildConfig.CODE_ONLY_LOGIN && kind == "movie") {
-                    offerCompatibleMovieEdition(detail)
+                if (ultraHdUnavailable && !pendingNetworkRecovery && BuildConfig.CODE_ONLY_LOGIN && kind == "movie") {
+                    offerCompatibleMovieEdition(detail, failedRank)
                 } else {
                     showConnectionNotice(detail)
                 }
@@ -2205,12 +2205,12 @@ open class PlayerActivity : ContentAccessActivity() {
         if (!::connectionNotice.isInitialized || isFinishing || sessionReleased) return
         connectionNotice.text = message
         connectionNotice.visibility = View.VISIBLE
-        if (isTv && session.player.playerError != null) connectionNotice.requestFocus()
+        if (isTv && (session.player.playerError != null || session.failedUltraHdRank() >= 3)) connectionNotice.requestFocus()
     }
 
     private var ultraHdEditionFallbackOffered = false
 
-    private fun offerCompatibleMovieEdition(errorMessage: String) {
+    private fun offerCompatibleMovieEdition(errorMessage: String, failedRank: Int) {
         if (ultraHdEditionFallbackOffered || isFinishing || sessionReleased) {
             showConnectionNotice(errorMessage)
             return
@@ -2236,7 +2236,7 @@ open class PlayerActivity : ContentAccessActivity() {
                     }
                     .map { it to tv.blofy.player.core.playback.UltraHdEditionFallbackPolicy
                         .compatibleLowerResolutionRank(it.name) }
-                    .filter { it.second > 0 }
+                    .filter { it.second in 1 until failedRank }
                     .sortedByDescending { it.second }
                     .firstOrNull()?.first
                     ?: return@withContext null
@@ -2254,12 +2254,13 @@ open class PlayerActivity : ContentAccessActivity() {
             val rank = tv.blofy.player.core.playback.UltraHdEditionFallbackPolicy
                 .compatibleLowerResolutionRank(candidate.name)
             val arabic = streamUiLanguage().startsWith("ar")
-            val dialogTitle = if (arabic) "تعذر تشغيل نسخة 8K" else "8K version could not play"
+            val resolution = when (failedRank) { 8 -> "8K"; 4 -> "4K"; else -> "1440p" }
+            val dialogTitle = if (arabic) "تعذر تشغيل نسخة $resolution" else "$resolution version could not play"
             val message = if (arabic) {
-                "هذا الجهاز لم يتمكن من فك ترميز فيديو 8K. عثرنا على إصدار آخر من الفيلم نفسه:\n" +
+                "لم تظهر صورة فيديو $resolution. عثرنا على إصدار آخر من الفيلم نفسه:\n" +
                     candidate.name + "\nهل تريد تشغيل النسخة المتوافقة؟"
             } else {
-                "This device could not decode the 8K video. We found another edition of the same movie:\n" +
+                "No video frame for $resolution. We found another edition of the same movie:\n" +
                     candidate.name + "\nPlay the compatible edition?"
             }
             val positive = when {
@@ -2297,6 +2298,7 @@ open class PlayerActivity : ContentAccessActivity() {
         val fallback = ContentUrlResolver.directFallback(provider, stream)
         val fallbacks = ContentUrlResolver.recoveryUrls(provider, profile, stream)
 
+        ultraHdEditionFallbackOffered = false
         currentContentKey = stream.key
         currentStreamId = stream.remoteId
         currentTitle = stream.name
