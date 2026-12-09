@@ -73,8 +73,10 @@ class HomePersonalizationActivity : AppCompatActivity() {
 
     private fun renderRows() {
         list.removeAllViews()
-        val enabled = ProfileLibraryStore.homeRows(this)
-        val ordered = enabled + ProfileLibraryStore.ALL_HOME_ROWS.filterNot(enabled::contains)
+        val supported = if (tv.blofy.player.BuildConfig.INFINITY_REBUILD)
+            setOf("continue_watching","recent_channels","latest","top_rated","uhd") else ProfileLibraryStore.ALL_HOME_ROWS.toSet()
+        val enabled = ProfileLibraryStore.homeRows(this).filter { it in supported }
+        val ordered = enabled + ProfileLibraryStore.ALL_HOME_ROWS.filter { it in supported && it !in enabled }
         ordered.forEach { row ->
             val on = row in enabled
             val card = LinearLayout(this).apply {
