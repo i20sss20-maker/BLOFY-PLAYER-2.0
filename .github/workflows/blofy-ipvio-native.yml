@@ -1,13 +1,13 @@
-name: BLOFY IPVIO TV focus and native design
+name: BLOFY IPVIO native integration and branding
 on:
   push:
-    branches: [qa/blofy-ipvio-tv-focus]
-    paths: ['.github/workflows/blofy-ipvio-native.yml']
+    branches: [qa/blofy-ipvio-integration]
+    paths: ['.github/workflows/blofy-ipvio-native.yml', 'tools/blofy-ipvio/**']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: blofy-ipvio-tv-focus
+  group: blofy-ipvio-integration
   cancel-in-progress: true
 jobs:
   build:
@@ -102,34 +102,13 @@ jobs:
           replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (active) Accent1 else SidebarInk','else if (active) Accent2 else SidebarInk')
           replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (RemoteHub.active) Accent1 else SidebarInk','else if (RemoteHub.active) Accent2 else SidebarInk')
           # No changes to the upstream composable layout, player or playlist logic.
-          p=src/'Brand.kt'
-          s=p.read_text()
-          s=s.replace('import androidx.compose.foundation.Image','import androidx.compose.foundation.Image\nimport androidx.compose.foundation.layout.Row\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport androidx.compose.foundation.layout.aspectRatio\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.unit.sp\nimport androidx.compose.ui.text.font.FontWeight')
-          s=s.replace('R.drawable.ic_brand_mark','R.drawable.blofy_brand_mark')
-          a=s.index('@Composable\nfun BrandLockup(')
-          s=s[:a]+'''@Composable
-          fun BrandLockup(modifier: Modifier = Modifier) {
-              Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-                  BrandMark(Modifier.fillMaxHeight().aspectRatio(1f))
-                  BrandWordmark()
-              }
-          }
-
-          @Composable
-          fun BrandWordmark(modifier: Modifier = Modifier) {
-              Text("BLOFY", modifier = modifier, color = androidx.compose.ui.graphics.Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-          }
-          '''
-          p.write_text(s)
-          mark=Path('blofy/app/src/main/res/drawable/stream_logo.xml').read_text().replace('#0A2633','#08070D').replace('#123D49','#1E192B').replace('#43E9D6','#9333EA').replace('#66CFFF','#B985FF').replace('#FFC56D','#FFFFFF')
-          (root/'app/src/main/res/drawable/blofy_brand_mark.xml').write_text(mark)
-          # Explicit launcher icon and banner for the separate preview; do not reuse IPVIO brand.
-          replace('app/src/main/AndroidManifest.xml','android:icon="@mipmap/ic_launcher"','android:icon="@drawable/blofy_brand_mark"')
-          replace('app/src/main/AndroidManifest.xml','android:roundIcon="@mipmap/ic_launcher_round"','android:roundIcon="@drawable/blofy_brand_mark"')
-          replace('app/src/main/AndroidManifest.xml','android:banner="@drawable/banner"','android:banner="@drawable/blofy_brand_mark"')
           (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default, isolated package, RTL remote navigation and downloads visibility. No BLOFY server connection or production signing.\n')
           PY
+          python blofy/tools/blofy-ipvio/brand_assets.py ipvio blofy/app/src/main/res/drawable/stream_logo.xml
           git -C ipvio diff --stat
+          git -C ipvio rev-parse HEAD
+          git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/HomeScreen.kt app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/PlayerScreen.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt
+          echo UPSTREAM_CORE_LAYOUTS_UNCHANGED=YES
       - name: Preserve corresponding source
         run: |
           mkdir -p delivery
@@ -146,5 +125,5 @@ jobs:
         run: ./gradlew --no-daemon assembleFasttest
       - uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-IPVIO-TV-focus-preview
+          name: BLOFY-IPVIO-native-integration-preview
           path: ipvio/app/build/outputs/apk/fasttest/*.apk
