@@ -120,8 +120,33 @@ class BlofyPlaybackSession(
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int) {
-                    if(!closing && playWhenReady && contentKind.isLiveContent() && playbackState==Player.STATE_ENDED)
+                    if(closing || previewOnly)return
+                    if(!playWhenReady) {
+                        vodBufferGeneration++
+                        seekRecoveryGeneration++
+                        return
+                    }
+                    if(contentKind.isLiveContent()) {
+                        if(playbackState==Player.STATE_ENDED) scheduleLiveEndRecovery(this@apply)
+                    } else if(firstFrameRecorded && playbackState==Player.STATE_BUFFERING && playerError==null) {
+                        // A paused buffering session may resume without a new BUFFERING callback.
+                        scheduleVodBufferRecovery(this@apply)
+                    } else if(playbackState==Player.STATE_ENDED && !hasCompletedVod()) {
+                        scheduleUnexpectedVodEnd(this@apply)
+                    }
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason:Int) {
+                    if(closing || previewOnly)return
+                    if(playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        vodBufferGeneration++
+                        seekRecoveryGeneration++
+                    } else if(playWhenReady && !contentKind.isLiveContent() && firstFrameRecorded &&
+                        playbackState==Player.STATE_BUFFERING && playerError==null) {
+                        scheduleVodBufferRecovery(this@apply)
+                    } else if(playWhenReady && contentKind.isLiveContent() && playbackState==Player.STATE_ENDED) {
                         scheduleLiveEndRecovery(this@apply)
+                    }
                 }
 
                 override fun onPositionDiscontinuity(
@@ -350,7 +375,8 @@ class BlofyPlaybackSession(
     }
 
     private fun scheduleLiveEndRecovery(p:ExoPlayer) {
-        if(closing || !p.playWhenReady || p.currentMediaItem==null || liveEndRecoveryPending || liveTerminalReported) return
+        if(closing || !p.playWhenReady || p.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+            p.currentMediaItem==null || liveEndRecoveryPending || liveTerminalReported) return
         val plan=LiveCleanEndRecoveryPolicy.next(liveActivePlayback.elapsed(SystemClock.elapsedRealtime()),liveQuickEnds)
         if(plan==null) {
             val failedUrl=p.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
@@ -366,7 +392,8 @@ class BlofyPlaybackSession(
         retryHandler.postDelayed({
             if(!closing && generation==liveRecoveryGeneration && p.currentMediaItem==item) {
                 liveEndRecoveryPending=false
-                if(p.playWhenReady && p.playbackState==Player.STATE_ENDED) {
+                if(p.playWhenReady && p.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                    p.playbackState==Player.STATE_ENDED) {
                     liveQuickEnds=plan.quickEnds
                     retrySameUrl()
                 }
@@ -391,7 +418,8 @@ class BlofyPlaybackSession(
         val item=p.currentMediaItem ?: return
         retryHandler.post {
             if(closing || generation!=liveRecoveryGeneration || p.currentMediaItem!=item ||
-                p.playbackState!=Player.STATE_ENDED || !p.playWhenReady || hasCompletedVod())return@post
+                p.playbackState!=Player.STATE_ENDED || !p.playWhenReady ||
+                p.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE || hasCompletedVod())return@post
             if(vodStartupRecoveries<2) {
                 vodStartupRecoveries++
                 val alternate=fallbackState.nextConfiguredUrl()
@@ -463,13 +491,16 @@ class BlofyPlaybackSession(
     }
 
     private fun scheduleVodBufferRecovery(p:ExoPlayer) {
-        if(closing || vodTerminalReported || !p.playWhenReady) return
+        if(closing || vodTerminalReported || !VodBufferRecoveryAdmission.allowed(
+                p.playWhenReady,p.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                p.playbackState==Player.STATE_BUFFERING,p.playerError!=null)) return
         val generation=++vodBufferGeneration
         val item=p.currentMediaItem ?: return
         retryHandler.postDelayed({
             if(closing || generation!=vodBufferGeneration || contentKind.isLiveContent() ||
-                p.currentMediaItem!=item || !p.playWhenReady || p.playerError!=null ||
-                p.playbackState!=Player.STATE_BUFFERING || vodTerminalReported) return@postDelayed
+                p.currentMediaItem!=item || vodTerminalReported || !VodBufferRecoveryAdmission.allowed(
+                    p.playWhenReady,p.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                    p.playbackState==Player.STATE_BUFFERING,p.playerError!=null)) return@postDelayed
             if(vodBufferRecoveries>=2) {
                 reportVodTerminal(item.localConfiguration?.uri?.toString().orEmpty())
                 return@postDelayed
@@ -487,7 +518,8 @@ class BlofyPlaybackSession(
         val generation = ++seekRecoveryGeneration
         retryHandler.postDelayed({
             if (closing || generation != seekRecoveryGeneration || contentKind.isLiveContent()) return@postDelayed
-            if (player.currentMediaItem == null || !player.playWhenReady) return@postDelayed
+            if (player.currentMediaItem == null || !player.playWhenReady ||
+                player.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) return@postDelayed
             if (player.playbackState == Player.STATE_BUFFERING) {
                 automaticRetries = 0
                 retrySameUrl(targetMs)
