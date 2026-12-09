@@ -1,0 +1,225 @@
+package tv.blofy.player.infinity
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Button
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import androidx.tv.material3.darkColorScheme
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import tv.blofy.player.BuildConfig
+import tv.blofy.player.core.profile.ProfileStore
+import tv.blofy.player.data.local.BlofyDatabase
+import tv.blofy.player.data.local.StreamEntity
+import tv.blofy.player.ui.catalog.PosterCatalogActivity
+import tv.blofy.player.ui.details.MovieDetailsActivity
+import tv.blofy.player.ui.details.SeriesDetailsActivity
+
+private val Canvas = Color(0xFF08070D)
+private val Surface = Color(0xFF14111E)
+private val Accent = Color(0xFF9333EA)
+private val Focus = Color(0xFFB985FF)
+private val Secondary = Color(0xFFABA5B8)
+private const val PAGE_SIZE = 48
+
+/** Isolated QA-only Compose catalog. Existing account and parental checks remain in the
+ * established Home/details routes. No new database, network catalog fetch or playback engine. */
+class InfinityCatalogActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val kind = intent.getStringExtra("kind")
+        if (!BuildConfig.INFINITY_REBUILD || kind !in setOf("movie", "series")) {
+            finish()
+            return
+        }
+        val section = requireNotNull(kind)
+        if (ProfileStore.isKids(this)) {
+            startActivity(Intent(this, PosterCatalogActivity::class.java).putExtra("kind", section))
+            finish()
+            return
+        }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Canvas, surface = Surface)) {
+                Catalog(section)
+            }
+        }
+    }
+
+    @Composable
+    private fun Catalog(kind: String) {
+        val scope = rememberCoroutineScope()
+        val arabic = resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
+        fun t(ar: String, en: String) = if (arabic) ar else en
+        var provider by remember { mutableStateOf<String?>(null) }
+        var categories by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+        var selected by remember { mutableStateOf<String?>(null) }
+        var categoryOpen by remember { mutableStateOf(false) }
+        var pages by remember { mutableStateOf<Map<String?, CatalogPage>>(emptyMap()) }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf(false) }
+        var focused by remember { mutableStateOf<StreamEntity?>(null) }
+        val page = pages[selected] ?: CatalogPage()
+        val owner = provider
+
+        suspend fun load(category: String?, append: Boolean = false) {
+            val id = provider ?: return
+            if (busy) return
+            val previous = pages[category]
+            if (!append && previous != null) return
+            if (append && previous?.more != true) return
+            busy = true
+            error = false
+            try {
+                val result = withTimeoutOrNull(8_000) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        check(dao.activeProviderId() == id)
+                        val cursor = if (append) previous?.cursor ?: 0L else 0L
+                        val rows = if (category == null) dao.catalogPageAfterAll(id, kind, cursor, PAGE_SIZE)
+                            else dao.catalogPageAfterInCategory(id, kind, category, cursor, PAGE_SIZE)
+                        val next = rows.lastOrNull()?.let { dao.streamRowId(it.key) } ?: cursor
+                        check(dao.activeProviderId() == id)
+                        CatalogPage((if (append) previous?.items.orEmpty() + rows else rows).distinctBy { it.key },
+                            next, rows.size == PAGE_SIZE && next > cursor)
+                    }
+                }
+                if (result == null) error = true
+                else {
+                    // Retain the active category and up to three other visited categories.
+                    pages = (pages - category).entries.toList().takeLast(3).associate { it.key to it.value } + (category to result)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = true }
+            finally { busy = false }
+        }
+
+        suspend fun start() {
+            if (busy) return
+            busy = true
+            error = false
+            try {
+                val data = withTimeoutOrNull(8_000) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        val id = dao.activeProviderId() ?: return@withContext null
+                        id to dao.categorySnapshot(id, kind).map { it.remoteId to it.name }
+                    }
+                }
+                if (data == null) error = true
+                else { provider = data.first; categories = data.second }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = true }
+            finally { busy = false }
+            if (provider != null) load(selected)
+        }
+        LaunchedEffect(Unit) { start() }
+        LaunchedEffect(selected, owner) {
+            if (owner != null && selected !in pages && !busy) load(selected)
+        }
+
+        Box(Modifier.fillMaxSize().background(Canvas)) {
+            // One focused backdrop, no eager preload of the full catalog.
+            val art = focused?.backdrop ?: focused?.icon
+            AsyncImage(model = art, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop, alpha = 0.28f)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                listOf(Canvas.copy(alpha = 0.35f), Canvas.copy(alpha = 0.94f), Canvas))))
+            Row(Modifier.fillMaxSize().padding(32.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                if (categoryOpen) {
+                    LazyColumn(Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            Button(onClick = { if (!busy) { selected = null; focused = null; categoryOpen = false } }) {
+                                Text(t("الكل", "All"))
+                            }
+                        }
+                        items(categories, key = { it.first }) { category ->
+                            Button(onClick = { if (!busy) { selected = category.first; focused = null; categoryOpen = false } },
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(category.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (kind == "movie") t("الأفلام", "Movies") else t("المسلسلات", "Series"),
+                            fontSize = 28.sp, color = Color.White)
+                        Button(onClick = { categoryOpen = !categoryOpen }) { Text(t("التصنيفات", "Categories")) }
+                        Button(onClick = { finish() }) { Text(t("رجوع", "Back")) }
+                    }
+                    focused?.let { Text(it.name, color = Color.White, fontSize = 19.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis) }
+                    if (error) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(t("تعذر قراءة القائمة. حاول مجددًا.", "Could not load the catalog. Retry."), color = Secondary)
+                            Button(onClick = { scope.launch { if (provider == null) start() else load(selected, page.items.isNotEmpty()) } }) {
+                                Text(t("إعادة المحاولة", "Retry"))
+                            }
+                        }
+                    } else if (busy) Text(t("جاري التحميل…", "Loading…"), color = Secondary)
+                    else if (page.items.isEmpty()) Text(t("لا يوجد محتوى في هذه القائمة", "No items in this catalog"), color = Secondary)
+                    LazyVerticalGrid(columns = GridCells.Adaptive(126.dp), modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(page.items, key = { it.key }) { item ->
+                            Poster(item, onFocus = { focused = item }, onOpen = {
+                                if (item.providerId == provider) {
+                                    val target = if (kind == "movie") MovieDetailsActivity::class.java else SeriesDetailsActivity::class.java
+                                    startActivity(Intent(this@InfinityCatalogActivity, target)
+                                        .putExtra("provider_id", item.providerId).putExtra("content_key", item.key))
+                                }
+                            })
+                        }
+                        if (page.more) item {
+                            Button(onClick = { scope.launch { load(selected, true) } }) { Text(t("المزيد", "More")) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Poster(item: StreamEntity, onFocus: () -> Unit, onOpen: () -> Unit) {
+        var hasFocus by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (hasFocus) 1.035f else 1f, label = "posterFocus")
+        Button(onClick = onOpen, modifier = Modifier.fillMaxWidth().height(208.dp)
+            .onFocusChanged { hasFocus = it.hasFocus; if (it.hasFocus) onFocus() }
+            .graphicsLayer { scaleX = scale; scaleY = scale },
+            contentPadding = PaddingValues(4.dp)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AsyncImage(model = item.icon, contentDescription = null, modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentScale = ContentScale.Crop)
+                Text(item.name, color = if (hasFocus) Focus else Color.White, fontSize = 13.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    private data class CatalogPage(val items: List<StreamEntity> = emptyList(), val cursor: Long = 0, val more: Boolean = false)
+}
