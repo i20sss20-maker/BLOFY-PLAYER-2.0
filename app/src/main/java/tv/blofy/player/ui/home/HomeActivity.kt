@@ -295,6 +295,8 @@ class HomeActivity : AppCompatActivity() {
                 InfinityHomeAction("live", R.drawable.cinema_live, getString(R.string.home_live)),
                 InfinityHomeAction("movies", R.drawable.cinema_movies, getString(R.string.home_movies)),
                 InfinityHomeAction("series", R.drawable.cinema_series, getString(R.string.home_series)),
+                InfinityHomeAction("sports", R.drawable.infinity_sports, if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "الرياضة" else "Sports"),
+                InfinityHomeAction("notifications", R.drawable.infinity_notifications, if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "الإشعارات" else "Notifications"),
                 InfinityHomeAction("collections", R.drawable.cinema_collections, getString(R.string.home_collections)),
                 InfinityHomeAction("downloads", R.drawable.cinema_download_arrow, getString(R.string.stream_library_title)),
                 InfinityHomeAction("search", R.drawable.cinema_search, getString(R.string.home_search)),
@@ -363,6 +365,8 @@ class HomeActivity : AppCompatActivity() {
             "downloads" -> Intent(this, DownloadsActivity::class.java)
             "search" -> Intent(this, SearchActivity::class.java)
             "ai" -> Intent(this, AiChatActivity::class.java)
+            "sports" -> Intent(this, tv.blofy.player.ui.guide.InfinitySportsActivity::class.java)
+            "notifications" -> Intent(this, tv.blofy.player.ui.guide.InfinityNotificationsActivity::class.java)
             "settings" -> Intent(this, SettingsActivity::class.java)
             else -> return
         }
