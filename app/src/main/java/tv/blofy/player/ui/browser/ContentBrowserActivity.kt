@@ -66,6 +66,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var livePageJob: Job? = null
     private var catalogRefreshJob: Job? = null
     private var previewJob: Job? = null
+    private var restorePreviewJob: Job? = null
     private var previewSession: BlofyPlaybackSession? = null
     private var previewView: PlayerView? = null
     private var previewTitle: TextView? = null
@@ -752,9 +753,10 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun schedulePreview(stream: StreamEntity, immediate: Boolean = false) {
         if (browserNavigationPending || !previewForeground || !previewEnabled || !::provider.isInitialized) return
         previewJob?.cancel()
-        if (stream.locked || (stream.key == lastPreviewKey && previewSession != null)) return
+        if (stream.locked) { stopPreview(); return }
+        if (stream.key == lastPreviewKey && previewSession != null) return
         previewJob = lifecycleScope.launch {
-            if (!immediate) delay(220)
+            if (!immediate) delay(if (BuildConfig.INFINITY_REBUILD) 450L else 220L)
             startPreview(stream)
         }
     }
@@ -788,6 +790,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun stopPreview() {
         previewJob?.cancel()
         previewJob = null
+        restorePreviewJob?.cancel()
         lastPreviewKey = null
         val active = previewSession ?: return
         previewSession = null
@@ -909,6 +912,7 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     override fun onPause() {
         previewForeground = false
+        restorePreviewJob?.cancel()
         saveLiveMemorySnapshot()
         saveCatalogMemorySnapshot()
         // Search and other screens can launch playback too. Release the preview before they
@@ -919,11 +923,20 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun restartSavedPreview() {
         if (!previewEnabled) return
-        lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            val saved = savedStreamKey()?.let { key ->
-                liveItems.firstOrNull { it.key == key } ?: dao.stream(key)
+        restorePreviewJob?.cancel()
+        val owner = provider.id
+        val generation = liveGeneration
+        val key = savedStreamKey()
+        restorePreviewJob = lifecycleScope.launch {
+            val saved = key?.let { id ->
+                liveItems.firstOrNull { it.key == id } ?: kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                    withContext(Dispatchers.IO) {
+                        BlofyDatabase.get(applicationContext).dao().stream(id)
+                    }
+                }
             }?.takeIf(::canRestorePreview)
+            if (!previewForeground || browserNavigationPending || provider.id != owner || generation != liveGeneration ||
+                previewJob?.isActive == true || previewSession != null) return@launch
             val target = saved ?: liveItems.firstOrNull(::canRestorePreview)
             if (target != null) schedulePreview(target, immediate = true)
         }
