@@ -70,6 +70,7 @@ class EpisodesActivity : ContentAccessActivity() {
     private var loadState = EpisodeLoadState.LOADING
     private val watchProgress = mutableMapOf<String, Int>()
     private lateinit var deviceKind: DeviceClass.Kind
+    private var rightSeasonRail = false
     private lateinit var seasonArt: ImageView
     private var defaultSeriesArt: String? = null
     private var seasonMetadataJob: Job? = null
@@ -92,6 +93,8 @@ class EpisodesActivity : ContentAccessActivity() {
         val compact = deviceKind == DeviceClass.Kind.PHONE
         val tablet = deviceKind == DeviceClass.Kind.TABLET
         val uiDirection = resources.configuration.layoutDirection
+        rightSeasonRail = deviceKind == DeviceClass.Kind.TV &&
+            tv.blofy.player.ui.common.StreamAppearance.cinema && uiDirection == View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = uiDirection
@@ -192,7 +195,7 @@ class EpisodesActivity : ContentAccessActivity() {
 
         episodeBody = LinearLayout(this).apply {
             orientation = if (compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            layoutDirection = if (compact) uiDirection else View.LAYOUT_DIRECTION_LTR
+            layoutDirection = if (compact || rightSeasonRail) uiDirection else View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
         }
@@ -218,7 +221,7 @@ class EpisodesActivity : ContentAccessActivity() {
             episodeBody.addView(seasonList, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(116)).apply { bottomMargin = dp(10) })
             episodeBody.addView(episodeList, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         } else {
-            val seasonWidth = if (tablet) 160 else 158
+            val seasonWidth = if (tablet) 160 else if (tv.blofy.player.ui.common.StreamAppearance.cinema) 132 else 158
             episodeBody.addView(seasonList, LinearLayout.LayoutParams(dp(seasonWidth), LinearLayout.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(16) })
             episodeBody.addView(episodeList, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         }
@@ -317,12 +320,14 @@ class EpisodesActivity : ContentAccessActivity() {
 
     private fun installTvFocusBridge() {
         if (!DeviceClass.isTv(this)) return
+        val towardEpisodes = if (rightSeasonRail) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        val towardSeasons = if (rightSeasonRail) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         seasonList.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return@setOnKeyListener false
+            if (event.action != KeyEvent.ACTION_DOWN || keyCode != towardEpisodes) return@setOnKeyListener false
             focusEpisodeList()
         }
         episodeList.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_LEFT) return@setOnKeyListener false
+            if (event.action != KeyEvent.ACTION_DOWN || keyCode != towardSeasons) return@setOnKeyListener false
             focusSelectedSeason()
         }
     }

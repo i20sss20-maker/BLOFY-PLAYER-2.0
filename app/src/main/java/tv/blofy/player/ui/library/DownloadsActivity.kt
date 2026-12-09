@@ -23,6 +23,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import tv.blofy.player.R
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
@@ -41,6 +43,8 @@ class DownloadsActivity : AppCompatActivity() {
     private val buttons = LinkedHashMap<Long, Button>()
     private var rowKeys: List<Long> = emptyList()
     private var currentFilter = "all"
+    private val refreshMutex = Mutex()
+    private var renderedProvider: String? = null
     private val filterButtons = linkedMapOf<String, Button>()
     private val progressSamples = mutableMapOf<Long, Pair<Long, Long>>()
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,8 +112,8 @@ class DownloadsActivity : AppCompatActivity() {
                 minimumWidth = 0
                 textSize = 12f
                 setOnClickListener {
+                    if (currentFilter == key) return@setOnClickListener
                     currentFilter = key
-                    rowKeys = emptyList()
                     filterButtons.forEach { (name, button) ->
                         CinemaStyle.styleButton(button, name == currentFilter)
                     }
@@ -146,8 +150,10 @@ class DownloadsActivity : AppCompatActivity() {
             }
         }
     }
-    private suspend fun refresh() {
-        val states = try {
+    private suspend fun refresh() = refreshMutex.withLock { refreshLocked() }
+
+    private suspend fun refreshLocked() {
+        val snapshot = try {
             kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
             val app=applicationContext
             val activeProvider = BlofyDatabase.get(app).dao().activeProviderId()
@@ -158,22 +164,31 @@ class DownloadsActivity : AppCompatActivity() {
                     tv.blofy.player.core.identity.LocalM3uSession.activeId(app)==activeProvider
             }
             if (!authorized || activeProvider==null) return@withContext null
-            OfflineDownloadStore.records(app,activeProvider).mapNotNull { record ->
+            val states = OfflineDownloadStore.records(app,activeProvider).mapNotNull { record ->
                 OfflineDownloadStore.progress(applicationContext,record)
                     ?: OfflineDownloadStore.Progress(record,OfflineDownloadStore.STATUS_MISSING,0L,-1L,0,null)
             }
+            activeProvider to states
             } }
         } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
           catch(failure:Exception) {
               android.util.Log.w("BlofyDownload","list_read_failed:"+failure.javaClass.simpleName)
               null
           }
-        if(states==null) {
+        if(snapshot==null) {
             rows.visibility=View.GONE
+            space.text=""
+            renderedProvider=null
+            buttons.clear(); rowKeys=emptyList(); progressSamples.clear(); rows.removeAllViews()
             empty.visibility=View.VISIBLE
             empty.text=if(resources.configuration.layoutDirection==View.LAYOUT_DIRECTION_RTL)
                 "تعذر قراءة التنزيلات للاشتراك النشط • إعادة المحاولة تلقائيًا" else "Unable to read active-account downloads · retrying"
             return
+        }
+        val (provider, states) = snapshot
+        if(renderedProvider != provider) {
+            renderedProvider=provider
+            buttons.clear(); rowKeys=emptyList(); progressSamples.clear(); rows.removeAllViews()
         }
         rows.visibility=View.VISIBLE
         empty.text=getString(R.string.stream_downloads_empty)
@@ -206,6 +221,7 @@ class DownloadsActivity : AppCompatActivity() {
         empty.visibility = if(visible.isEmpty()) View.VISIBLE else View.GONE
         val ids=visible.map { it.record.id }
         if(ids!=rowKeys) {
+            val focusedId=buttons.entries.firstOrNull { it.value.hasFocus() }?.key
             rowKeys=ids
             buttons.clear()
             rows.removeAllViews()
@@ -231,6 +247,10 @@ class DownloadsActivity : AppCompatActivity() {
                     typeface=BlofyTvDesign.BodyTypeface
                     gravity=Gravity.START or Gravity.CENTER_VERTICAL
                     CinemaStyle.styleButton(this)
+                    isSingleLine=false; maxLines=3
+                    gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                    typeface=BlofyTvDesign.preferredTypeface(this)
+                    textSize=13.5f
                     setOnClickListener {
                         if (DownloadTransferPolicy.rowAction(p.status, p.readyUri != null) ==
                             DownloadTransferPolicy.RowAction.PLAY) {
@@ -265,7 +285,9 @@ class DownloadsActivity : AppCompatActivity() {
                 buttons[p.record.id]=button
                 rows.addView(button, LinearLayout.LayoutParams(-1,dp(80)).apply {bottomMargin=dp(8)})
             }
+            focusedId?.let { id -> buttons[id]?.requestFocus() }
         }
+        progressSamples.keys.retainAll(states.map { it.record.id }.toSet())
         val nowMs = android.os.SystemClock.elapsedRealtime()
         visible.forEach { p ->
             val sample = progressSamples[p.record.id]

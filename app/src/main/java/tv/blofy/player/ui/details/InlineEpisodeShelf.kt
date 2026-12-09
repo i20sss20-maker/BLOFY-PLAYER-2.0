@@ -194,7 +194,7 @@ internal class InlineEpisodeShelf(
                 setOnClickListener { onPlay(episode,states[episode.key]?.takeUnless { it.completed }?.positionMs?:0L) }
             }
             val frame=FrameLayout(activity).apply {
-                background=GradientDrawable().apply { cornerRadius=dp(8).toFloat();setColor(0xFF191523.toInt()) }
+                background=GradientDrawable().apply { cornerRadius=dp(8).toFloat();setColor(CinemaStyle.Surface) }
                 clipToOutline=true
             }
             val image=ImageView(activity).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
@@ -202,18 +202,18 @@ internal class InlineEpisodeShelf(
             frame.addView(text(26f,1).apply { text="▶";gravity=Gravity.CENTER },
                 FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER))
             val score=text(12f,1).apply {
-                setPadding(dp(6),dp(3),dp(6),dp(3));setBackgroundColor(0xD0181421.toInt());visibility=View.GONE
+                setPadding(dp(6),dp(3),dp(6),dp(3));setBackgroundColor((CinemaStyle.Surface and 0x00FFFFFF) or 0xE0000000.toInt());visibility=View.GONE
             }
             frame.addView(score,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.RIGHT))
             tile.addView(frame,LinearLayout.LayoutParams(-1,dp((cardWidth-10)*9/16)))
             val progress=ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply {
-                max=1000; progressTintList=ColorStateList.valueOf(0xFFAD7CFF.toInt())
+                max=1000; progressTintList=ColorStateList.valueOf(CinemaStyle.Accent)
                 this.progress=if(state!=null && state.durationMs>0)
                     (1000.0*state.positionMs/state.durationMs).toInt().coerceIn(0,1000) else 0
             }
             tile.addView(progress,LinearLayout.LayoutParams(-1,dp(4)))
             val title=text(13f,2)
-            val description=text(11f,2).apply { setTextColor(0xFFB7B1C4.toInt()) }
+            val description=text(11f,2).apply { setTextColor(CinemaStyle.Muted) }
             tile.addView(title,LinearLayout.LayoutParams(-1,dp(34)))
             tile.addView(description,LinearLayout.LayoutParams(-1,dp(38)))
             row.addView(tile,LinearLayout.LayoutParams(dp(cardWidth),-2).apply {marginEnd=dp(8)})
