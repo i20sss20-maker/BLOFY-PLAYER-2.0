@@ -34,6 +34,9 @@ internal class ProviderDetailsBinding(
     private val onMetadata: (ProviderMetadata.Metadata?) -> Unit = {}
 ) {
     private var job: Job? = null
+    private var awardsJob: Job? = null
+    private var awardsIdentity: Pair<String,Int>? = null
+    private var availableAwards: List<ProviderMetadata.Award> = emptyList()
     private var cachedMetadata: ProviderMetadata.Metadata? = null
     private var rendered=false
     private var lastRendered:ProviderMetadata.Metadata?=null
@@ -53,6 +56,7 @@ internal class ProviderDetailsBinding(
 
     private fun refresh(force: Boolean = false) {
         if (job?.isActive == true) return
+        if (force && availableAwards.isEmpty()) { awardsJob?.cancel(); awardsIdentity=null }
         feedback.text = "↻"
         feedback.contentDescription = activity.getString(R.string.details_metadata_retry)
         feedback.isEnabled = false
@@ -127,15 +131,6 @@ internal class ProviderDetailsBinding(
                     feedback.contentDescription = if (arabic) "عرض التفاصيل المتاحة • تحديث البيانات" else "Available details shown · Refresh"
                 } else feedback.contentDescription=activity.getString(R.string.details_metadata_retry)
                 feedback.isEnabled = retry || missingScores
-                if(resolved?.tmdbMatched==true && resolved.awards.isNullOrEmpty()) {
-                    val id=resolved.tmdbId
-                    if(id!=null) {
-                        val records=UniversalMetadataClient.fetchAwards(stream.kind,id)
-                        if(records.isNotEmpty() && !activity.isFinishing && !activity.isDestroyed) {
-                            render(UniversalMetadataClient.overlay(cachedMetadata,resolved.copy(awards=records)))
-                        }
-                    }
-                }
                     }
                 }
             } catch(cancelled:kotlinx.coroutines.CancellationException) {
@@ -157,7 +152,27 @@ internal class ProviderDetailsBinding(
         }
     }
 
-    private fun render(metadata: ProviderMetadata.Metadata?) {
+    private fun render(incoming: ProviderMetadata.Metadata?) {
+        if(activity.isFinishing || activity.isDestroyed) return
+        val identity = incoming?.takeIf { it.tmdbMatched }?.tmdbId?.let { stream.kind to it }
+        if(identity != null && identity != awardsIdentity) {
+            awardsJob?.cancel()
+            awardsIdentity = identity
+            availableAwards = emptyList()
+            if(incoming.awards.isNullOrEmpty() && BuildConfig.CODE_ONLY_LOGIN) {
+                awardsJob = activity.lifecycleScope.launch {
+                    val rows = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                        UniversalMetadataClient.fetchAwards(identity.first,identity.second)
+                    }.orEmpty()
+                    if(rows.isNotEmpty() && awardsIdentity==identity && !activity.isFinishing && !activity.isDestroyed) {
+                        availableAwards=rows
+                        lastRendered?.takeIf { it.tmdbMatched && it.tmdbId==identity.second }?.let { render(it) }
+                    }
+                }
+            }
+        }
+        val metadata = if(incoming!=null && identity!=null && identity==awardsIdentity &&
+            incoming.awards.isNullOrEmpty() && availableAwards.isNotEmpty()) incoming.copy(awards=availableAwards) else incoming
         if(rendered && lastRendered==metadata)return
         rendered=true;lastRendered=metadata
         overview.tag = "blofy_details_overview"

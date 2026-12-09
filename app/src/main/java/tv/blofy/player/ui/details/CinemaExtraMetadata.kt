@@ -12,6 +12,7 @@ import android.widget.TextView
 import tv.blofy.player.data.metadata.ProviderMetadata
 import tv.blofy.player.ui.catalog.ArtworkLoader
 import tv.blofy.player.ui.common.BlofyTvDesign
+import tv.blofy.player.ui.common.CinemaStyle
 import java.text.NumberFormat
 import java.util.Currency
 import java.util.Locale
@@ -38,7 +39,7 @@ internal object CinemaExtraMetadata {
                 setPadding(dp(4),dp(16),dp(4),dp(8))
             }, LinearLayout.LayoutParams(-1,-2))
         }
-        fun surface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFF202337.toInt(),0xFF111522.toInt())).apply {
+        fun surface() = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(BlofyTvDesign.SurfaceRaised,CinemaStyle.Surface)).apply {
             cornerRadius = dp(14).toFloat()
             setStroke(dp(1),0xFF3A4151.toInt())
         }
