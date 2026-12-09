@@ -550,6 +550,37 @@ internal object UniversalMetadataClient {
         catch (_: Exception) { null }
     }
 
+    data class FootballMatch(val home:String,val away:String,val competition:String?,val startUtc:String,val status:String,val homeScore:Int?,val awayScore:Int?)
+    data class FootballResults(val matches:List<FootballMatch>,val fetchedAt:String?,val stale:Boolean)
+    suspend fun fetchFootballResults(): FootballResults? = withContext(Dispatchers.IO) {
+        if (!BuildConfig.CODE_ONLY_LOGIN || !BuildConfig.INFINITY_REBUILD) return@withContext null
+        try {
+            val payload=JSONObject().put("action","footballResults")
+            val request=Request.Builder().url(ENDPOINT).post(payload.toString().toRequestBody(mediaType)).build()
+            client.newCall(request).awaitResponse().use { response ->
+                val source=response.body?.source() ?: return@withContext null
+                if(!response.isSuccessful || source.request(262145L)) return@withContext null
+                val body=JSONObject(source.readUtf8())
+                if(body.optString("status")!="ready" || body.optString("source")!="football-data.org")return@withContext null
+                val data=body.optJSONObject("data") ?: return@withContext null
+                val matches=data.optJSONArray("matches") ?: return@withContext null
+                val status=data.optString("status")
+                if(status !in listOf("ok","stale"))return@withContext null
+                val items=(0 until minOf(matches.length(),150)).mapNotNull { index ->
+                    val row=matches.optJSONObject(index) ?: return@mapNotNull null
+                    val home=text(row,"home",120) ?: return@mapNotNull null
+                    val away=text(row,"away",120) ?: return@mapNotNull null
+                    val start=text(row,"startUtc",40) ?: return@mapNotNull null
+                    val matchStatus=text(row,"status",30) ?: return@mapNotNull null
+                    if(matchStatus !in listOf("SCHEDULED","TIMED","IN_PLAY","PAUSED","FINISHED","POSTPONED","SUSPENDED","CANCELLED","AWARDED")) return@mapNotNull null
+                    fun score(key:String):Int? = if(row.isNull(key)) null else row.optInt(key,-1).takeIf{it>=0}
+                    FootballMatch(home,away,text(row,"competition",120),start,matchStatus,score("homeScore"),score("awayScore"))
+                }
+                FootballResults(items,text(data,"fetchedAt",40),status=="stale")
+            }
+        } catch(c:CancellationException){throw c} catch(_:Exception){null}
+    }
+
     data class TvmazeSeries(val title: String?, val status: String?, val premiered: String?,
         val ended: String?, val runtimeMinutes: Int?, val sourceUrl: String)
     private val tvmazeCache = object : LinkedHashMap<String, Pair<Long, TvmazeSeries>>(16,.75f,true) {
