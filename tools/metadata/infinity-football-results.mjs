@@ -7,7 +7,7 @@ const score = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
 function day(v) { return typeof v === 'string' && DAY.test(v) && Number.isFinite(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v; }
 export function normalizeMatches(payload) {
   if (!Array.isArray(payload?.matches)) throw Error('invalid_provider_response');
-  return payload.matches.slice(0,500).flatMap(m => {
+  return payload.matches.slice(0,150).flatMap(m => {
     if (!m || !Number.isSafeInteger(m.id) || !STATUS.has(m.status) || typeof m.utcDate!=='string' || !Number.isFinite(Date.parse(m.utcDate))) return [];
     const home=string(m.homeTeam?.name), away=string(m.awayTeam?.name);
     if (!home || !away) return [];
@@ -32,7 +32,9 @@ export function createFootballResults({token='',enabled=false,fetchImpl=globalTh
     lastAttempt=stamp;
     const work=(async()=>{
       try {
-        const url=new URL(BASE);url.searchParams.set('dateFrom',dateFrom);url.searchParams.set('dateTo',dateTo);
+        const url=new URL(BASE);
+        if(dateFrom===dateTo) url.searchParams.set('date',dateFrom);
+        else { url.searchParams.set('dateFrom',dateFrom); url.searchParams.set('dateTo',new Date(Date.parse(dateTo)+86400000).toISOString().slice(0,10)); }
         const r=await fetchImpl(url,{headers:{'X-Auth-Token':token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(5000)});
         if(!r.ok)throw Error('provider_unavailable');
         const matches=normalizeMatches(await r.json()), at=now();
@@ -43,4 +45,13 @@ export function createFootballResults({token='',enabled=false,fetchImpl=globalTh
       }
     })(); pending.set(key,work);try{return await work}finally{pending.delete(key)};
   };
+}
+
+// Only the server's current UTC date is exposed through the public metadata action.
+const currentResults=createFootballResults({enabled:process.env.BLOFY_FOOTBALL_RESULTS_ENABLED==='true',token:process.env.BLOFY_FOOTBALL_DATA_TOKEN||''});
+export async function todayFootballResults() {
+  const date=new Date().toISOString().slice(0,10);
+  const data=await currentResults(date);
+  if(data.status!=='ok'&&data.status!=='stale')return {status:data.status,source:'football-data.org'};
+  return {status:'ready',source:'football-data.org',data:{...data,date}};
 }
