@@ -33,8 +33,9 @@ object StreamAppearance {
     fun background(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.TL_BR,when {
         ocean -> intArrayOf(0xFF123745.toInt(),0xFF0A222D.toInt(),0xFF06161D.toInt())
         lite -> intArrayOf(0xFF101116.toInt(),0xFF101116.toInt())
+        cinema -> intArrayOf(0xFF10171B.toInt(),0xFF080B0E.toInt(),0xFF050709.toInt())
         else -> intArrayOf(0xFF171021.toInt(),0xFF0B0B13.toInt(),0xFF07080D.toInt())
     })
     val detailBase: Int get() = if(ocean) 0xFF06161D.toInt() else 0xFF080A10.toInt()
-    val focusStroke: Int get() = if(ocean) 0xFFE8FFFC.toInt() else 0xFFE6C8FF.toInt()
+    val focusStroke: Int get() = if(cinema) 0xFF24E5E1.toInt() else if(ocean) 0xFFE8FFFC.toInt() else 0xFFE6C8FF.toInt()
 }
