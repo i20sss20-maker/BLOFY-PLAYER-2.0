@@ -4,6 +4,8 @@ on:
     branches: [dev/stream-58-infinity-rebuild]
     paths:
       - '.github/workflows/infinity-58-official-candidate.yml'
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,6 +59,8 @@ jobs:
             grep -Fxq "$flag" build/ffmpeg-native/build-info.txt
           done
           (cd build/ffmpeg-native/compliance && sha256sum --check SHA256SUMS)
+      - name: Verify staged metadata contracts
+        run: node --test tools/metadata/universal-metadata-tvmaze.test.mjs tools/metadata/universal-metadata-cinema-preview.test.mjs
       - name: Run exact candidate unit tests and lint
         run: bash scripts/gradle-retry-maven-429.sh --no-daemon --max-workers=2 -PBLOFY_INFINITY_CANDIDATE=true -PBLOFY_FFMPEG_AAR="$GITHUB_WORKSPACE/build/ffmpeg-native/media3-decoder-ffmpeg-1.6.1.aar" :app:testStreamCodeDemoUnitTest :app:lintStreamCodeOnly
       - name: Assemble unsigned official-package candidate (never publish)
