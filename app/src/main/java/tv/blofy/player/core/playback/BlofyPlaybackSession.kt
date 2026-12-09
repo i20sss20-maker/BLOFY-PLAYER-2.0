@@ -168,6 +168,13 @@ class BlofyPlaybackSession(
                     val selected = formats.flatMap { group -> (0 until group.length).filter { group.isTrackSelected(it) }.map { group.getTrackFormat(it) } }
                     val rank = selected.maxOfOrNull { UltraHdEditionFallbackPolicy.resolutionRank(it.width, it.height) } ?: 0
                     if (rank > 0) lastKnownVideoRank = rank
+                    if (BuildConfig.INFINITY_REBUILD) {
+                        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { group.getTrackFormat(it) } }
+                        val video = selected.firstOrNull()
+                        // Local diagnostics: technical fields only, never titles, URLs or credentials.
+                        android.util.Log.d("BlofyCodec", "video=${video?.sampleMimeType} ${video?.width}x${video?.height} audio=${audio?.sampleMimeType} channels=${audio?.channelCount} sampleRate=${audio?.sampleRate}")
+                    }
                 }
 
                 override fun onRenderedFirstFrame() {
@@ -803,7 +810,13 @@ internal fun createPlaybackPlayerWithTransport(
         .setRenderersFactory(
             DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                .setExtensionRendererMode(
+                    // Prefer the platform's supported renderer in Infinity. Keep the
+                    // licensed FFmpeg extension available for unsupported audio formats
+                    // rather than forcing software decoding of every common audio track.
+                    if (BuildConfig.INFINITY_REBUILD) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                )
         )
         .setMediaSourceFactory(DefaultMediaSourceFactory(transport))
     if (BuildConfig.CODE_ONLY_LOGIN) {
