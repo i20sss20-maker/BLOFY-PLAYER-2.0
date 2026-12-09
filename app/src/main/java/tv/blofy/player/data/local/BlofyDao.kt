@@ -15,6 +15,16 @@ import kotlinx.coroutines.flow.map
 import tv.blofy.player.core.text.ArabicSearchNormalizer
 import tv.blofy.player.data.CatalogRefreshIntegrityPolicy
 
+data class InfinitySportsProgram(
+    val streamId: String,
+    val channel: String,
+    val categoryId: String?,
+    val title: String,
+    val description: String?,
+    val startMs: Long,
+    val endMs: Long
+)
+
 @Dao
 interface BlofyDao {
 
@@ -330,6 +340,17 @@ interface BlofyDao {
     @Query("SELECT * FROM episodes WHERE providerId = :providerId AND seriesId = :seriesId ORDER BY season, episode") fun episodes(providerId: String, seriesId: String): Flow<List<EpisodeEntity>>
     @Query("SELECT * FROM episodes WHERE `key` = :contentKey LIMIT 1") suspend fun episode(contentKey: String): EpisodeEntity?
     @Query("SELECT * FROM episodes WHERE providerId = :providerId AND remoteId = :remoteId LIMIT 1") suspend fun episodeByRemoteId(providerId: String, remoteId: String): EpisodeEntity?
+    @Query("""
+        SELECT DISTINCT e.streamId AS streamId, s.name AS channel, s.categoryId AS categoryId,
+            e.title AS title, e.description AS description, e.startMs AS startMs, e.endMs AS endMs
+        FROM epg e INNER JOIN streams s ON s.providerId=e.providerId AND s.remoteId=e.streamId AND s.kind='live'
+        INNER JOIN categories c ON c.providerId=s.providerId AND c.remoteId=s.categoryId AND c.kind='live'
+        WHERE e.providerId=:providerId AND c.hidden=0 AND s.locked=0 AND s.categoryId IN (:categories)
+            AND e.endMs>:nowMs AND e.startMs<:untilMs
+        ORDER BY e.startMs, s.name LIMIT :limit
+    """)
+    suspend fun infinitySportsPrograms(providerId:String,categories:List<String>,nowMs:Long,untilMs:Long,limit:Int=80): List<InfinitySportsProgram>
+
     @Query("SELECT * FROM epg WHERE providerId = :providerId AND streamId = :streamId AND endMs >= :nowMs ORDER BY startMs LIMIT :limit") fun epg(providerId: String, streamId: String, nowMs: Long, limit: Int = 20): Flow<List<EpgEntity>>
     @Query("SELECT * FROM epg WHERE providerId = :providerId AND streamId = :streamId AND startMs >= :sinceMs AND endMs <= :nowMs ORDER BY startMs DESC LIMIT :limit") suspend fun catchupEpg(providerId: String, streamId: String, sinceMs: Long, nowMs: Long, limit: Int = 300): List<EpgEntity>
 
