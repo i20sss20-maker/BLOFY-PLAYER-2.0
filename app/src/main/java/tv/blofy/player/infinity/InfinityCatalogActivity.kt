@@ -185,7 +185,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
         LaunchedEffect(selected, owner, page.cursor, busy, error) {
             if (owner != null && page.more && !busy && !error && page.items.isNotEmpty()) {
                 snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                    .collect { last -> if (last >= page.items.size - 8) load(selected, true) }
+                    .collect { last -> if (last >= page.items.size - 8) scope.launch { load(selected, true) } }
             }
         }
         Box(Modifier.fillMaxSize().background(Canvas)) {
