@@ -23,3 +23,6 @@ No changes to production endpoints, subscriptions, activation codes, streaming s
 
 ## Approval and first implementation
 Design concepts approved by the owner on 2026-12-09. The initial implementation selects the charcoal/cyan cinematic variant (gold remains a metadata accent), preserving existing alternate modes, navigation and playback. This is the shared theme foundation only; screen-specific layout parity and independent lifecycle gates remain open. Build identity 57.0.0 / 2000138 is for private QA.
+
+## Integrated private candidate 57.0.1
+Source d66ce6fdfbf506f1ee6d6536e79393decc3ffad7 passed all four regression jobs in run 48263506145. Candidate 57.0.1 (2000139) increments the earlier private theme build for install continuity and reruns both exact-source QA and native assembly. This is a private device-test candidate, NOT a final release. Changes include cinematic TV rails, movie/series details and official previews, seasons, downloads, live and player controls, self-hosted AI routes, Home account reset and optional awards enrichment. Full cross-screen independence, physical runtime testing, verified live AI/awards connectivity, licensed full-catalog quota and offline transfer recovery remain unverified. No deployment or updater promotion.
