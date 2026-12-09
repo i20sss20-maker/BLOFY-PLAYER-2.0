@@ -32,6 +32,7 @@ class PlaybackSessionReleaseTest {
         var releases = 0
         var prepares = 0
         var playReady = false
+        var suppression = Player.PLAYBACK_SUPPRESSION_REASON_NONE
         var state = Player.STATE_IDLE
         var lastError: PlaybackException? = null
         var releaseError = false
@@ -44,6 +45,7 @@ class PlaybackSessionReleaseTest {
                 "getPlaybackState" -> state
                 "getPlayerError" -> lastError
                 "getPlayWhenReady" -> playReady
+                "getPlaybackSuppressionReason" -> suppression
                 "getVideoFormat" -> null
                 "prepare" -> { prepares++; state = Player.STATE_BUFFERING; lastError = null; Unit }
                 "release" -> { releases++; if (releaseError) timeout(ExoTimeoutException.TIMEOUT_OPERATION_RELEASE); if (throwOnRelease) error("release failed"); Unit }
@@ -131,6 +133,39 @@ class PlaybackSessionReleaseTest {
             fake.end()
             shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
             assertEquals(1, fake.prepares)
+        } finally { session.release() }
+    }
+
+    @Test fun suppressedLiveEndWaitsForAudioFocusBeforeReopening() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.suppression = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+            fake.end()
+            shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+            fake.suppression = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            fake.listener.onPlaybackSuppressionReasonChanged(fake.suppression)
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(2, fake.prepares)
+        } finally { session.release() }
+    }
+
+    @Test fun suppressionDuringScheduledLiveRecoveryPreventsReopen() {
+        val fake = FakePlayer()
+        val session = session(fake)
+        try {
+            session.play("https://example.test/live/u/p/1.ts")
+            fake.end()
+            fake.suppression = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+            fake.listener.onPlaybackSuppressionReasonChanged(fake.suppression)
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(1, fake.prepares)
+            fake.suppression = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            fake.listener.onPlaybackSuppressionReasonChanged(fake.suppression)
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS)
+            assertEquals(2, fake.prepares)
         } finally { session.release() }
     }
 

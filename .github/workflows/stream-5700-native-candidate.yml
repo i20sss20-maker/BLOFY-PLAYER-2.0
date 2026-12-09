@@ -1,5 +1,5 @@
 name: STREAM 57.0.2 private native candidate
-# Build cumulative private candidate with batched download status and bounded Maven recovery.
+# Build cumulative private candidate with playback suppression regression coverage.
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]

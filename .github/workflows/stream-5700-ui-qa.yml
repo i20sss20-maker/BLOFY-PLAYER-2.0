@@ -54,18 +54,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=15-robolectric-12650502-i7
           artifact=android-all-instrumented
-          base="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version"
-          dir="$HOME/.m2/repository/org/robolectric/$artifact/$version"
-          mkdir -p "$dir"
-          for ext in pom jar; do
-            file="$artifact-$version.$ext"
-            curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 "$base/$file" -o "$dir/$file.part"
-            curl --fail --location --retry 5 --retry-all-errors "$base/$file.sha512" -o "$dir/$file.sha512"
-            expected="$(tr -d '[:space:]' < "$dir/$file.sha512")"
-            printf '%s  %s\n' "$expected" "$dir/$file.part" | sha512sum --check
-            mv "$dir/$file.part" "$dir/$file"
+          # API 24 artifact failed with Maven 429 in run 48278419730.
+          for version in 15-robolectric-12650502-i7 7.0.0_r1-robolectric-r1-i7; do
+            base="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version"
+            dir="$HOME/.m2/repository/org/robolectric/$artifact/$version"
+            mkdir -p "$dir"
+            for ext in pom jar; do
+              file="$artifact-$version.$ext"
+              curl --fail --location --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 "$base/$file" -o "$dir/$file.part"
+              curl --fail --location --retry 5 --retry-all-errors "$base/$file.sha512" -o "$dir/$file.sha512"
+              expected="$(tr -d '[:space:]' < "$dir/$file.sha512")"
+              printf '%s  %s\n' "$expected" "$dir/$file.part" | sha512sum --check
+              mv "$dir/$file.part" "$dir/$file"
+            done
           done
       - name: Entire unfiltered suite or lint
         env:
