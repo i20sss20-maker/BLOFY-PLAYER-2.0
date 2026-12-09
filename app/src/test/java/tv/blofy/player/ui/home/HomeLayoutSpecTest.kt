@@ -14,6 +14,18 @@ class HomeLayoutSpecTest {
         assertEquals(48, tallerTv.railRowHeight)
     }
 
+    @Test fun cinematicTvRailReclaimsSpaceWithoutChangingOtherModes() {
+        val normal = HomeLayoutSpec(width = 960, height = 540, remote = true)
+        val cinematic = HomeLayoutSpec(width = 960, height = 540, remote = true, cinematicIconRail = true)
+        assertTrue(cinematic.compactIconRail)
+        assertEquals(76, cinematic.railWidth)
+        assertTrue(cinematic.posterWidth > normal.posterWidth)
+        assertEquals(normal.railRowHeight, cinematic.railRowHeight)
+        val phone = HomeLayoutSpec(width = 390, height = 800, remote = false, cinematicIconRail = true)
+        assertTrue(!phone.compactIconRail)
+        assertEquals(136, phone.railWidth)
+    }
+
     @Test fun phoneRemainsCompactAndDoesNotInheritTvRail() {
         val phone = HomeLayoutSpec(width = 390, height = 800, remote = false)
         assertTrue(phone.compact)

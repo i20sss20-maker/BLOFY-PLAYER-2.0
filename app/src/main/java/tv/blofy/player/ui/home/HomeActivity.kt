@@ -88,7 +88,8 @@ class HomeActivity : AppCompatActivity() {
     private val remote get() = !::deviceKind.isInitialized || deviceKind == DeviceClass.Kind.TV
     private val layoutSpec get() = HomeLayoutSpec(
         resources.configuration.screenWidthDp.coerceAtLeast(320),
-        resources.configuration.screenHeightDp.coerceAtLeast(320), remote)
+        resources.configuration.screenHeightDp.coerceAtLeast(320), remote,
+        cinematicIconRail = tv.blofy.player.ui.common.StreamAppearance.cinema)
     private val compactTv get() = resources.configuration.screenHeightDp <= 600
     private val railRowHeight get() = layoutSpec.railRowHeight
     private val posterWidth get() = layoutSpec.posterWidth
@@ -1628,14 +1629,14 @@ class HomeActivity : AppCompatActivity() {
             setImageResource(if (BuildConfig.CODE_ONLY_LOGIN) R.drawable.stream_logo else R.drawable.blofy_logo)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = if(BuildConfig.CODE_ONLY_LOGIN) "BLOFY STREAM" else "BLOFY PLAYER"
-        }, LinearLayout.LayoutParams(dp(72), dp(44)).apply { bottomMargin = dp(18) })
+        }, LinearLayout.LayoutParams(dp(if (layoutSpec.compactIconRail) 52 else 72), dp(44)).apply { bottomMargin = dp(18) })
         addView(sideSelected(R.drawable.cinema_home, getString(R.string.home_home)))
         addView(sideAction("side_live", R.drawable.cinema_live, getString(R.string.home_live), contentIntent("live")))
         addView(sideAction("side_movies", R.drawable.cinema_movies, getString(R.string.home_movies), contentIntent("movie")))
         addView(sideAction("side_series", R.drawable.cinema_series, getString(R.string.home_series), contentIntent("series")))
         addView(sideAction("side_collections", R.drawable.cinema_collections, getString(R.string.home_collections), collectionIntent(SmartCollectionsActivity.MODE_TOP_RATED)))
         if (BuildConfig.CODE_ONLY_LOGIN) {
-            addView(sideAction("side_library", R.drawable.cinema_favorite,
+            addView(sideAction("side_library", R.drawable.cinema_download_arrow,
                 getString(R.string.stream_library_title), Intent(this@HomeActivity, DownloadsActivity::class.java)))
         } else addView(sideAction("side_favorites", R.drawable.cinema_favorite,
             getString(R.string.home_favorites), Intent(this@HomeActivity, LibraryActivity::class.java)
@@ -1651,14 +1652,16 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun sideBase(icon: Int, label: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        layoutDirection = uiDirection; setPadding(dp(10), 0, dp(10), 0)
+        orientation = LinearLayout.HORIZONTAL; gravity = if (layoutSpec.compactIconRail) Gravity.CENTER else Gravity.CENTER_VERTICAL
+        layoutDirection = uiDirection; setPadding(dp(if (layoutSpec.compactIconRail) 4 else 10), 0, dp(if (layoutSpec.compactIconRail) 4 else 10), 0)
+        contentDescription = label
         addView(ImageView(this@HomeActivity).apply {
             setImageResource(icon); imageTintList = ColorStateList.valueOf(TEXT_MUTED)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(9) })
+        }, LinearLayout.LayoutParams(dp(if (layoutSpec.compactIconRail) 24 else 20), dp(if (layoutSpec.compactIconRail) 24 else 20)).apply { marginEnd = dp(if (layoutSpec.compactIconRail) 0 else 9) })
         addView(TextView(this@HomeActivity).apply {
             text = label; textSize = 13f; typeface = BlofyTvDesign.preferredTypeface(this)
+            visibility = if (layoutSpec.compactIconRail) View.GONE else View.VISIBLE
             setTextColor(TEXT_PRIMARY); gravity = Gravity.START or Gravity.CENTER_VERTICAL
             isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -1, 1f))

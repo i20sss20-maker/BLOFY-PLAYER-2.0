@@ -1,10 +1,11 @@
 package tv.blofy.player.ui.home
 
 /** Uses the current window so a tablet in split screen receives the compact layout. */
-internal data class HomeLayoutSpec(val width: Int, val height: Int, val remote: Boolean) {
+internal data class HomeLayoutSpec(val width: Int, val height: Int, val remote: Boolean, val cinematicIconRail: Boolean = false) {
     val compact = !remote && width < 600
     val gutter = if (compact) 16 else if (remote) 20 else 18
-    val railWidth = if (remote) 150 else 136
+    val compactIconRail = remote && cinematicIconRail
+    val railWidth = if (compactIconRail) 76 else if (remote) 150 else 136
     val railRowHeight = if (remote) (if (height <= 600) 44 else 48) else 48
     val posterWidth = when {
         compact -> ((width - gutter * 2 - 28) / 2.5f).toInt().coerceIn(104, 148)
