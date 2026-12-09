@@ -39,6 +39,8 @@ These are candidates, not blanket permission to ship their data in a revenue-gen
 - AndroidX Media3 / Android TV documentation: use as the primary official reference for supported playback controls, codec capabilities and D-pad integration.
 - Open-source UI/player projects may be inspected for UX ideas, but code must not be copied without checking each repository's license. Some promising IPTV/media projects surfaced during research are GPL-3.0, which is not a drop-in code source for a closed commercial app.
 
+CI note: the private regression workflow now runs for pull requests and prefetches the exact Robolectric API 28 artifact that previously hit Maven Central HTTP 429.
+
 ## Release gates
 
 - Full 57.0.3 regression suite, lint and debug assembly must pass.
