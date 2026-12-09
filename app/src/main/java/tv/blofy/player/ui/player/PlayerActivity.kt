@@ -310,7 +310,7 @@ open class PlayerActivity : ContentAccessActivity() {
             if (!BuildConfig.CODE_ONLY_LOGIN &&
                 !pendingNetworkRecovery &&
                 kind != KIND_LIVE &&
-                session.usedUltraHdCompatibilityFallback()
+                (session.usedUltraHdCompatibilityFallback() || session.failedUltraHdRank() >= 3)
             ) {
                 // Only non-session media may enter VLC: the independent VLC client cannot
                 // attach our secured STREAM bearer without risking cross-origin leaks.
