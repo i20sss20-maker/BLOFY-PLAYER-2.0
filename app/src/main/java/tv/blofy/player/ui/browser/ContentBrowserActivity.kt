@@ -28,7 +28,7 @@ import kotlinx.coroutines.withContext
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
-import tv.blofy.player.core.identity.PortalPlaylistClient
+import tv.blofy.player.ui.details.DetailsConnection
 import tv.blofy.player.core.playback.BlofyPlaybackSession
 import tv.blofy.player.core.playback.ContentUrlResolver
 import tv.blofy.player.core.provider.LiveFormat
@@ -59,6 +59,7 @@ import tv.blofy.player.ui.settings.RuntimeSettings
 @OptIn(markerClass = [UnstableApi::class])
 class ContentBrowserActivity : AppCompatActivity() {
     private lateinit var provider: ProviderEntity
+    private var browserConnectionJob: Job? = null
     private lateinit var categoryAdapter: FocusTextAdapter<CategoryEntity>
     private lateinit var streamAdapter: LiveChannelAdapter
     private var streamsJob: Job? = null
@@ -135,23 +136,35 @@ class ContentBrowserActivity : AppCompatActivity() {
         categoryList.adapter = categoryAdapter
         streamList.adapter = streamAdapter
 
-        lifecycleScope.launch {
-            val dao = BlofyDatabase.get(applicationContext).dao()
-            val activeId = dao.activeProviderId() ?: run { finish(); return@launch }
-            provider = try {
-                PortalPlaylistClient.ensureSubscriberConnection(
-                    applicationContext,
-                    BuildConfig.ACTIVATION_BASE_URL,
-                    dao,
-                    activeId
-                )
+        connectBrowser()
+    }
+
+    private fun connectBrowser() {
+        if (browserConnectionJob?.isActive == true) return
+        browserConnectionJob = lifecycleScope.launch {
+            val activeId = try {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().activeProviderId() }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                Toast.makeText(this@ContentBrowserActivity, "تعذر تحديث اتصال مشترك BLOFY. أعد فتح القائمة.", Toast.LENGTH_LONG).show()
-                finish()
+            } catch (_: Exception) { null }
+            val connected = activeId?.let { DetailsConnection.resolve(this@ContentBrowserActivity, it) }
+            if (connected == null) {
+                exactCountBadge?.text = ""
+                showCatalogStatus(
+                    if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                        "تعذر تجهيز الاتصال. أعد المحاولة." else "Could not prepare connection. Retry.",
+                    retry = true, onRetry = ::connectBrowser
+                )
                 return@launch
-            } ?: run { finish(); return@launch }
+            }
+            provider = connected
+            val dao = BlofyDatabase.get(applicationContext).dao()
+            hideCatalogStatus()
+            categoryAdapter.submit(listOf(allCategory()))
+            if (kind == KIND_LIVE && liveItems.isEmpty() && !liveLoading) loadStreams(null)
+            else if (kind != KIND_LIVE && catalogItems.isEmpty() && !catalogLoading) loadStreams(null)
             dao.categories(provider.id, kind).collect { items ->
                 // All content kinds expose a stable synthetic All entry. For Live this prevents a
                 // stale/empty saved provider category from becoming the only entry path to channels.
