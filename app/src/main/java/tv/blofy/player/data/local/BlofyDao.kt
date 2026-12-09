@@ -212,6 +212,13 @@ interface BlofyDao {
     @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId AND rowid > :afterRowId ORDER BY rowid LIMIT :limit")
     suspend fun catalogPageAfterInCategory(providerId: String, kind: String, categoryId: String, afterRowId: Long, limit: Int): List<StreamEntity>
 
+    // Reverse keyset pagination returns only a bounded window; no OFFSET scan or schema migration.
+    @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind WHERE providerId = :providerId AND kind = :kind AND rowid < :beforeRowId ORDER BY rowid DESC LIMIT :limit")
+    suspend fun catalogPageBeforeAll(providerId: String, kind: String, beforeRowId: Long, limit: Int): List<StreamEntity>
+
+    @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId AND rowid < :beforeRowId ORDER BY rowid DESC LIMIT :limit")
+    suspend fun catalogPageBeforeInCategory(providerId: String, kind: String, categoryId: String, beforeRowId: Long, limit: Int): List<StreamEntity>
+
     /** Highest rated visible items across the selected provider, not just recent entries.
      * The result is bounded; no catalog list is materialized in the application.
      */
