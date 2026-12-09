@@ -112,7 +112,7 @@ internal fun BlofyStudioRow(movies: List<Item>, series: List<Item>, version: Int
                 Column(Modifier.width(182.dp).height(92.dp).graphicsLayer { scaleX=scale; scaleY=scale }
                     .clip(shape).background(Brush.verticalGradient(listOf(tint.copy(alpha=.32f), Surf)))
                     .border(if (focused) DS.PictureFocusBorder else DS.Line, if (focused) DS.FocusFill else DS.Hairline, shape)
-                    .onFocusChanged { focused = it.isFocused }.clickable { onBrowse(BrowseReq(studio.name, titles, SORT_NEW)) }
+                    .onFocusChanged { focused = it.isFocused }.clickable { onBrowse(BrowseReq(studio.name, titles)) }
                     .padding(14.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(studio.name, color=Color.White, fontSize=20.sp, fontWeight=FontWeight.ExtraBold, raw=true)
                     Text(titles.size.toString() + " " + premiumText("عنوان","titles"), color=Tok.TextMid, fontSize=DS.TextHint, raw=true)
