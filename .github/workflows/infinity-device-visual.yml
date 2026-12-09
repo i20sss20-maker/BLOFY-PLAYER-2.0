@@ -2,7 +2,7 @@ name: Infinity 58 isolated visual device evidence
 on:
   push:
     branches: [qa/infinity-58-device-visual-20261209]
-    paths: ['.github/workflows/infinity-device-visual.yml', 'app/src/androidTest/**']
+    paths: ['.github/workflows/infinity-device-visual.yml', 'app/src/androidTest/**', 'scripts/infinity-device-visual-evidence.sh']
   workflow_dispatch:
 permissions:
   contents: read
