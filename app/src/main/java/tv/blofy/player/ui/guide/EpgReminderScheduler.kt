@@ -23,7 +23,9 @@ object EpgReminderScheduler {
     ): Boolean {
         if (providerId.isBlank() || streamId.isBlank() || program.startMs <= nowMs) return false
         val delayMs = delayUntil(program.startMs, nowMs)
-        val identity = "$providerId|$streamId|${program.startMs}|${program.title}"
+        val profileId = if (tv.blofy.player.BuildConfig.INFINITY_REBUILD) tv.blofy.player.core.profile.ProfileStore.storageNamespace(context) else ""
+        val legacyIdentity = "$providerId|$streamId|${program.startMs}|${program.title}"
+        val identity = if (profileId.isNotBlank()) "$profileId|$legacyIdentity" else legacyIdentity
         val stableId = identity.hashCode()
         val request = OneTimeWorkRequestBuilder<EpgReminderWorker>()
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
@@ -35,7 +37,7 @@ object EpgReminderScheduler {
                     EpgReminderWorker.KEY_STREAM_ID to streamId,
                     EpgReminderWorker.KEY_CATEGORY_ID to categoryId.orEmpty(),
                     EpgReminderWorker.KEY_NOTIFICATION_ID to stableId,
-                    EpgReminderWorker.KEY_PROFILE_ID to (if (tv.blofy.player.BuildConfig.INFINITY_REBUILD) tv.blofy.player.core.profile.ProfileStore.storageNamespace(context) else "")
+                    EpgReminderWorker.KEY_PROFILE_ID to profileId
                 )
             )
             .addTag("blofy_epg_reminder")
