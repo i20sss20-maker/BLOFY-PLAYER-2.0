@@ -84,6 +84,8 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var resumedOnce = false
     private var previewForeground = false
     private var browserNavigationPending = false
+    private val collapsibleLiveCategories get() = BuildConfig.INFINITY_REBUILD && kind == KIND_LIVE && !phoneMode
+    private var categoryToggle: Button? = null
     private val rightLiveRail get() = kind == KIND_LIVE && deviceKind == DeviceClass.Kind.TV &&
         tv.blofy.player.ui.common.StreamAppearance.cinema && resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private var restoreLiveRowFocusAfterPlayer = false
@@ -130,7 +132,13 @@ class ContentBrowserActivity : AppCompatActivity() {
         )
         categoryAdapter = FocusTextAdapter(
             label = { it.name },
-            onClick = { loadStreams(categoryId(it)) },
+            onClick = {
+                loadStreams(categoryId(it))
+                if (collapsibleLiveCategories) {
+                    setCategoryRailVisible(false)
+                    streamList.post { focusFirstChannel() }
+                }
+            },
             onFocus = null,
             itemKey = { it.key }
         )
@@ -275,6 +283,18 @@ class ContentBrowserActivity : AppCompatActivity() {
             })
         }
 
+        if (collapsibleLiveCategories) {
+            categoryList.visibility = View.GONE
+            val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            categoryToggle = Button(this).apply {
+                text = if (ar) "التصنيفات" else "Categories"
+                isAllCaps = false
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.infinity_lucide_menu,0,0,0)
+                BlofyTvDesign.installTvFocus(this,16f,1.025f,false)
+                setOnClickListener { setCategoryRailVisible(categoryList.visibility != View.VISIBLE) }
+            }
+            root.addView(categoryToggle, LinearLayout.LayoutParams(dp(160),dp(48)))
+        }
         root.addView(createCatalogStatusRow())
 
         if (phoneMode) {
@@ -301,8 +321,26 @@ class ContentBrowserActivity : AppCompatActivity() {
         return root
     }
 
+    private fun setCategoryRailVisible(visible: Boolean) {
+        if (!collapsibleLiveCategories || !::categoryList.isInitialized) return
+        categoryList.visibility = if (visible) View.VISIBLE else View.GONE
+        val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        categoryToggle?.text = if (visible) {
+            if (ar) "إخفاء التصنيفات" else "Hide categories"
+        } else if (ar) "التصنيفات" else "Categories"
+        if (visible) categoryList.post { focusCurrentCategory() }
+        else categoryToggle?.requestFocus()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!phoneMode && ::categoryList.isInitialized && ::streamList.isInitialized) {
+        if (collapsibleLiveCategories && ::categoryList.isInitialized &&
+            categoryList.visibility == View.VISIBLE && event.action == KeyEvent.ACTION_UP &&
+            event.keyCode == KeyEvent.KEYCODE_BACK) {
+            setCategoryRailVisible(false)
+            return true
+        }
+        if (!phoneMode && ::categoryList.isInitialized && ::streamList.isInitialized &&
+            categoryList.visibility == View.VISIBLE) {
             val handled = if (rightLiveRail)
                 TwoPaneFocusGuard.handleRightRail(event, categoryList, streamList,
                     ::focusCurrentCategory, ::focusFirstChannel)
@@ -410,10 +448,19 @@ class ContentBrowserActivity : AppCompatActivity() {
         exactCountJob = lifecycleScope.launch {
             try {
                 if (kindSnapshot == KIND_LIVE) delay(350L)
-                val total = withContext(Dispatchers.IO) {
-                    val dao = BlofyDatabase.get(applicationContext).dao()
-                    if (categoryId == null) dao.catalogCountAll(owner, kindSnapshot)
-                    else dao.catalogCountInCategory(owner, kindSnapshot, categoryId)
+                val total = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        if (categoryId == null) dao.catalogCountAll(owner, kindSnapshot)
+                        else dao.catalogCountInCategory(owner, kindSnapshot, categoryId)
+                    }
+                }
+                if (total == null) {
+                    if (request == countRequest) {
+                        countKey = null
+                        exactCountBadge?.text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "العدد غير متاح مؤقتًا" else "Count temporarily unavailable"
+                    }
+                    return@launch
                 }
                 if (request != countRequest || !::provider.isInitialized ||
                     provider.id != owner || currentCategoryId != categoryId) return@launch
