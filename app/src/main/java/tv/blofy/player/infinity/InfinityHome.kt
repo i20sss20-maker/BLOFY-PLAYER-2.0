@@ -40,7 +40,7 @@ import tv.blofy.player.ui.details.CinemaBackgroundPreview
 import tv.blofy.player.ui.details.CinemaPreviewSettings
 
 internal data class InfinityHomeShelf(val key: String, val title: String, val items: List<StreamEntity>)
-internal data class InfinityHomeSnapshot(val providerId: String, val hero: StreamEntity?, val shelves: List<InfinityHomeShelf>)
+internal data class InfinityHomeSnapshot(val providerId: String, val hero: StreamEntity?, val shelves: List<InfinityHomeShelf>, val artwork: Map<String,List<String>> = emptyMap())
 internal data class InfinityHomeAction(val key: String, val icon: Int, val label: String)
 
 @Composable
@@ -94,6 +94,7 @@ internal fun InfinityHome(
     }
     var details by remember(hero?.key) { mutableStateOf<ProviderMetadata.Metadata?>(null) }
     val foreground = rememberInfinityForeground(activity)
+    val compact = remember(foreground) { tv.blofy.player.ui.settings.RuntimeSettings.catalogDensity(activity) == tv.blofy.player.ui.settings.RuntimeSettings.CatalogDensity.COMPACT }
     DisposableEffect(preview) {
         val owned = preview
         onDispose { owned?.dispose() }
@@ -188,13 +189,13 @@ internal fun InfinityHome(
                                     var hasFocus by remember { mutableStateOf(false) }
                                     val scale by animateFloatAsState(if (hasFocus && !reducedMotion) 1.035f else 1f, label = "homeFocus")
                                     Button(onClick = { preview?.stopForPlayback(); onOpen(item) },
-                                        modifier = Modifier.width(124.dp).height(198.dp).onFocusChanged {
+                                        modifier = Modifier.width(if (compact) 102.dp else 124.dp).height(if (compact) 166.dp else 198.dp).onFocusChanged {
                                             hasFocus = it.hasFocus
                                             if (it.hasFocus) focused = item else if (focused?.key == item.key) focused = null
                                         }.graphicsLayer { scaleX = scale; scaleY = scale },
                                         contentPadding = PaddingValues(4.dp)) {
                                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            InfinityArtwork(listOf(item.icon.takeUnless { item.locked }),
+                                            InfinityArtwork(if (item.locked) emptyList() else listOf(item.icon) + snapshot?.artwork?.get(item.key).orEmpty(),
                                                 modifier = Modifier.weight(1f).fillMaxWidth())
                                             Text(ContentPresentation.title(item.name, item.kind), color = Color.White,
                                                 fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
