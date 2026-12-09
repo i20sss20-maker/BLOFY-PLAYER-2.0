@@ -101,6 +101,8 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
 
     private fun buildPremiumScreen() {
         val isTv = DeviceClass.isTv(this)
+        val infinity = tv.blofy.player.BuildConfig.INFINITY_REBUILD
+        val arabic = ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar"
         val narrow = resources.configuration.screenWidthDp < 510
         val widthDp = resources.configuration.screenWidthDp
         val horizontalPad = if (narrow) 18 else if (isTv) 45 else 25
@@ -114,7 +116,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
-            this.background = baseDrawable
+            if (infinity) setBackgroundColor(0xFF08080D.toInt()) else this.background = baseDrawable
             addView(container)
         }
 
@@ -122,11 +124,12 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutDirection = resources.configuration.layoutDirection
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF143E4C.toInt(), 0xFF0B2A36.toInt(), 0xFF071C26.toInt())
-            ).apply {
-                cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), 0xFF327F89.toInt())
+            background = GradientDrawable().apply {
+                if (infinity) setColor(0xFF14111E.toInt()) else colors =
+                    intArrayOf(0xFF143E4C.toInt(), 0xFF0B2A36.toInt(), 0xFF071C26.toInt())
+                orientation = GradientDrawable.Orientation.TL_BR
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), if (infinity) 0xFF30293D.toInt() else 0xFF327F89.toInt())
             }
             setPadding(dp(if (narrow) 22 else 38), dp(26),
                 dp(if (narrow) 22 else 38), dp(30))
@@ -136,22 +139,25 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(620, maxWidth)),
             LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        panel.addView(ImageView(this).apply {
+        val branding = if (infinity) container else panel
+        // The Stitch entry design keeps the logo and wordmark outside the auth card.
+        if (infinity) container.removeView(panel)
+        branding.addView(ImageView(this).apply {
             setImageResource(R.drawable.stream_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = getString(R.string.stream_ui_brand_description)
         }, LinearLayout.LayoutParams(dp(172), dp(108)).apply { bottomMargin = dp(6) })
 
-        panel.addView(TextView(this).apply {
-            text = "BLOFY STREAM"
-            textSize = if (isTv) 34f else 28f
+        branding.addView(TextView(this).apply {
+            text = if (infinity) "BLOFY STREAM INFINITY" else "BLOFY STREAM"
+            textSize = if (infinity) { if (isTv) 25f else 20f } else if (isTv) 34f else 28f
             letterSpacing = 0.045f
             setTextColor(Color.WHITE)
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
             gravity = Gravity.CENTER
             includeFontPadding = false
         })
-        panel.addView(TextView(this).apply {
+        branding.addView(TextView(this).apply {
             text = getString(R.string.stream_ui_tagline)
             textSize = if (isTv) 17f else 15f
             setTextColor(BlofyTvDesign.PurpleSoft)
@@ -159,7 +165,61 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(10))
         })
-        panel.addView(View(this).apply {
+        if (infinity) {
+            container.addView(panel, LinearLayout.LayoutParams(
+                if (narrow) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(560, maxWidth)),
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            val tabs = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = resources.configuration.layoutDirection
+                gravity = Gravity.CENTER
+                setPadding(dp(4),dp(4),dp(4),dp(4))
+                background = GradientDrawable().apply {
+                    setColor(0xFF0D0B14.toInt())
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), 0xFF30293D.toInt())
+                }
+            }
+            fun tab(label: String, selected: Boolean, enabled: Boolean, action: () -> Unit) {
+                val button = Button(this).apply {
+                    id = View.generateViewId()
+                    text = label
+                    isAllCaps = false
+                    isEnabled = enabled
+                    isFocusable = enabled
+                    setTextColor(if (enabled) Color.WHITE else 0xFF77717E.toInt())
+                    textSize = 15f
+                    typeface = BlofyTvDesign.preferredTypeface(this, bold = selected)
+                    backgroundTintList = null
+                    stateListAnimator = null
+                    fun paint(focused: Boolean) = GradientDrawable().apply {
+                        setColor(if (selected) 0xFF2B1744.toInt() else 0xFF0D0B14.toInt())
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(if (focused) 3 else 1),
+                            if (focused) 0xFFB985FF.toInt() else if (selected) 0xFF8B5CF6.toInt() else 0xFF30293D.toInt())
+                    }
+                    background = paint(false)
+                    setOnFocusChangeListener { view, focused -> view.background = paint(focused) }
+                    setOnClickListener { if (!busy && enabled) action() }
+                    contentDescription = if (selected) label + if (arabic) "، محدد" else ", selected" else label
+                }
+                // The other modes retain their existing account and transport admission rules.
+                if (enabled) auxiliaryActions.add(button)
+                tabs.addView(button, LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd = dp(3) })
+            }
+            tab(if (arabic) "الكود" else "Code",true,true) { codeInput.requestFocus() }
+            tab("Xtream",false,NativeExternalCatalogSession.qaEnabled(this)) {
+                if (!StreamCodeSession.isClaimed(this)) openXtreamForm()
+            }
+            tab("M3U",false,tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)) {
+                if (tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)) {
+                    startActivity(Intent(this, tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                        .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
+                        .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
+                }
+            }
+            panel.addView(tabs,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(20) })
+        } else panel.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0x0046E4D0, 0xFF46E4D0.toInt(), 0x0046E4D0)
             )
@@ -207,11 +267,12 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
 
         submitButton = Button(this).apply {
             id = View.generateViewId()
-            text = if (ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar") "تفعيل اشتراك BLOFY" else "Activate BLOFY subscription"
+            text = if (infinity) { if (arabic) "تسجيل الدخول" else "Sign in" }
+                else if (arabic) "تفعيل اشتراك BLOFY" else "Activate BLOFY subscription"
             isAllCaps = false
             textSize = if (isTv) 20f else 18f
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
-            setTextColor(0xFF052933.toInt())
+            setTextColor(if (infinity) Color.WHITE else 0xFF052933.toInt())
             background = BlofyTvDesign.primaryButton(dp(16).toFloat(), false)
             stateListAnimator = null
             isFocusable = true
@@ -289,9 +350,11 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 }
             }
         }
-        auxiliaryActions.add(m3uButton)
-        panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-        if(NativeExternalCatalogSession.qaEnabled(this)) panel.addView(Button(this).apply {
+        if (!infinity) {
+            auxiliaryActions.add(m3uButton)
+            panel.addView(m3uButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        }
+        if(!infinity && NativeExternalCatalogSession.qaEnabled(this)) panel.addView(Button(this).apply {
             text="Xtream Codes"
             auxiliaryActions.add(this)
             tv.blofy.player.ui.common.ContentScreenStyle.styleAction(this,false)
@@ -305,8 +368,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
         submitButton.nextFocusDownId = languageButton.id
         languageButton.nextFocusUpId = submitButton.id
-        languageButton.nextFocusDownId = m3uButton.id
-        m3uButton.nextFocusUpId = languageButton.id
+        if (!infinity) {
+            languageButton.nextFocusDownId = m3uButton.id
+            m3uButton.nextFocusUpId = languageButton.id
+        }
 
         codeInput.nextFocusDownId = submitButton.id
         submitButton.nextFocusUpId = codeInput.id
@@ -351,10 +416,12 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     }
 
     private fun inputBackground(focused: Boolean) = GradientDrawable().apply {
-        setColor(0xFF0A2633.toInt())
+        val infinity = tv.blofy.player.BuildConfig.INFINITY_REBUILD
+        setColor(if (infinity) 0xFF0D0B14.toInt() else 0xFF0A2633.toInt())
         cornerRadius = dp(16).toFloat()
-        setStroke(dp(if (focused) 2 else 1),
-            if (focused) BlofyTvDesign.FocusStroke else 0xFF376671.toInt())
+        setStroke(dp(if (focused) { if (infinity) 3 else 2 } else 1),
+            if (focused) { if (infinity) 0xFFB985FF.toInt() else BlofyTvDesign.FocusStroke }
+            else if (infinity) 0xFF30293D.toInt() else 0xFF376671.toInt())
     }
 
     private fun focusFirst() {
