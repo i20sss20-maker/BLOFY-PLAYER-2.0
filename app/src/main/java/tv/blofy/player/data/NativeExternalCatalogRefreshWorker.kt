@@ -26,7 +26,7 @@ class NativeExternalCatalogRefreshWorker(context: Context, params: WorkerParamet
         val app = applicationContext
         if (!NativeExternalCatalogSession.qaEnabled(app) || !CatalogAutoRefreshPolicy.isEnabled(app))
             return Result.success()
-        if (CatalogPlaybackGate.isPlaying) return Result.retry()
+        if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground) return Result.retry()
         return try {
             val id = NativeExternalCatalogSession.activeId(app) ?: return Result.success()
             if(InitialCatalogContinuation.pending(app,id)) {

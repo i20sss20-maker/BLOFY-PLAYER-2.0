@@ -49,8 +49,8 @@ internal class StreamCatalogDeltaWorker(
             InitialCatalogContinuation.enqueue(app,providerId)
             return if(automatic) Result.success() else recoverableFailure("initial_import")
         }
-        if (CatalogPlaybackGate.isPlaying)
-            return recoverableFailure("playback_busy")
+        if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
+            return recoverableFailure("foreground_busy")
         return try {
             withTimeout(6 * 60_000L) { syncMutex.withLock { syncBounded() } }
         } catch (_: TimeoutCancellationException) {

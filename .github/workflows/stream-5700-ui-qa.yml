@@ -1,4 +1,4 @@
-name: BLOFY STREAM 57.0 private UI regression QA
+name: BLOFY STREAM 57.0.3 private UI regression QA
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]

@@ -82,7 +82,8 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
         val id=inputData.getString("provider_id") ?: return@withContext Result.failure()
         if(!InitialCatalogContinuation.pending(app,id))return@withContext Result.success()
         if(!InitialCatalogContinuation.matches(app,id))return@withContext Result.success()
-        if(CatalogPlaybackGate.isPlaying)return@withContext Result.retry()
+        if(CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
+            return@withContext Result.retry()
         try {
             CatalogLoadPersistence.withProviderLock(id) {
                 val started=SystemClock.elapsedRealtime()

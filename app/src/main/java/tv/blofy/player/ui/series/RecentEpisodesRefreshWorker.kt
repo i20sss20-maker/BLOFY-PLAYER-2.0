@@ -34,7 +34,7 @@ class RecentEpisodesRefreshWorker(appContext: Context, params: WorkerParameters)
         val providerId = inputData.getString(KEY_PROVIDER_ID).orEmpty()
         if (providerId.isBlank() || !CatalogSyncState.isReady(app, providerId))
             return Result.success()
-        if (CatalogPlaybackGate.isPlaying) return Result.retry()
+        if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground) return Result.retry()
 
         val dao = BlofyDatabase.get(app).dao()
         val activeId = dao.activeProviderId()
@@ -52,7 +52,7 @@ class RecentEpisodesRefreshWorker(appContext: Context, params: WorkerParameters)
         val manager = try { PlaylistManager.forProvider(app, provider, dao, episodeRequest = true) }
             catch (_: Exception) { return Result.retry() }
         for (seriesId in seriesIds) {
-            if (CatalogPlaybackGate.isPlaying) return Result.retry()
+            if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground) return Result.retry()
             if (!SeriesEpisodeRefreshPolicy.claim(app, providerId, seriesId)) continue
             try {
                 val result = manager.syncSeriesEpisodes(provider, seriesId, preserveCachedRows = true)

@@ -55,6 +55,15 @@ class BlofyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         current = this
+        registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) = AppForegroundState.onActivityStarted()
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) = AppForegroundState.onActivityStopped()
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        })
         tv.blofy.player.ui.common.StreamAppearance.initialize(this)
         XtreamClient.initialize(this)
 
