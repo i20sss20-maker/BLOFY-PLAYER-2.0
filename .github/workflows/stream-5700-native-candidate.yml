@@ -3,7 +3,11 @@ name: STREAM 57.0.3 private native candidate
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]
-    paths: ['.github/workflows/stream-5700-native-candidate.yml']
+    paths:
+      - '.github/workflows/stream-5700-native-candidate.yml'
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
+      - 'scripts/gradle-retry-maven-429.sh'
   workflow_dispatch:
 permissions:
   contents: read
