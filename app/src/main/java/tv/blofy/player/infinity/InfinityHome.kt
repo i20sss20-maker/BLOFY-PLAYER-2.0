@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.tv.material3.Button
@@ -121,7 +123,7 @@ internal fun InfinityHome(
     MaterialTheme(colorScheme = darkColorScheme(primary = purple, background = canvas)) {
         Box(Modifier.fillMaxSize().background(canvas)) {
             InfinityArtwork(listOf(details?.backdropUrl, hero?.backdrop, hero?.icon),
-                modifier = Modifier.fillMaxSize().alpha(.55f), landscape = true)
+                modifier = Modifier.fillMaxSize(), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also {
                 it.isFocusable = false
                 it.isClickable = false
@@ -129,9 +131,12 @@ internal fun InfinityHome(
                 preview = CinemaBackgroundPreview(activity, it, lookupOfficialLink = false) { }
             } }, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                listOf(canvas.copy(alpha = .25f), canvas.copy(alpha = .65f), canvas))))
-            Row(Modifier.fillMaxSize().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                LazyColumn(Modifier.width(68.dp).fillMaxHeight(),
+                colorStops = arrayOf(0f to canvas.copy(alpha = .12f), .38f to canvas.copy(alpha = .18f), .70f to canvas.copy(alpha = .86f), 1f to canvas))))
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                colors = if (arabic) listOf(Color.Transparent, canvas.copy(alpha = .76f)) else listOf(canvas.copy(alpha = .76f), Color.Transparent))))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                LazyColumn(Modifier.width(76.dp).fillMaxHeight().background(Color(0xEE14111E)).padding(vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { Image(painterResource(R.drawable.stream_logo), "BLOFY", Modifier.size(62.dp, 48.dp)) }
@@ -142,15 +147,15 @@ internal fun InfinityHome(
                         }
                     }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxHeight(),
+                CompositionLocalProvider(LocalLayoutDirection provides if (arabic) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                LazyColumn(Modifier.weight(1f).fillMaxHeight().padding(start = 22.dp, end = 22.dp, top = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)) {
                     item("hero") {
-                        Column(Modifier.fillMaxWidth().heightIn(min = 220.dp).padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("BLOFY INFINITY", color = Color(0xFFB985FF), fontSize = 15.sp)
+                        Column(Modifier.fillMaxWidth().heightIn(min = 300.dp).padding(horizontal = 10.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
                             Text(hero?.let { ContentPresentation.title(it.name, it.kind) } ?: t("عالم من المشاهدة", "Your world of streaming"),
-                                color = Color.White, fontSize = 32.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                color = Color.White, fontSize = 42.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             hero?.let { item ->
                                 Text(listOfNotNull(item.year, item.genre, item.duration).filter { it.isNotBlank() }.joinToString(" • "),
                                     color = secondary, maxLines = 1)
@@ -163,7 +168,7 @@ internal fun InfinityHome(
                                 }
                                 (details?.overview ?: item.plot)?.takeIf { it.isNotBlank() }?.let {
                                     Text(it, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth(.8f))
+                                        modifier = Modifier.fillMaxWidth(.62f))
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -209,6 +214,8 @@ internal fun InfinityHome(
                         }
                     }
                 }
+                }
+            }
             }
         }
     }
