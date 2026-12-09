@@ -120,17 +120,29 @@ class InfinityCatalogActivity : AppCompatActivity() {
         var focused by remember { mutableStateOf<StreamEntity?>(null) }
         var preview by remember { mutableStateOf<CinemaBackgroundPreview?>(null) }
         var backgroundItem by remember { mutableStateOf<StreamEntity?>(null) }
+        var focusedDetails by remember { mutableStateOf<tv.blofy.player.data.metadata.ProviderMetadata.Metadata?>(null) }
         LaunchedEffect(focused?.key, preview) {
-            val item = focused
+            val item = focused?.takeUnless { it.locked }
             preview?.focusOn("", null)
+            focusedDetails = null
             if (item == null) { backgroundItem = null; return@LaunchedEffect }
-            delay(250)
+            delay(350)
             backgroundItem = item
-            if (!item.locked && CinemaPreviewSettings.enabled(this@InfinityCatalogActivity) && !TvUiTuning.reducedMotion(this@InfinityCatalogActivity)) {
-                val matchedId = withContext(Dispatchers.IO) {
-                    UniversalMetadataClient.cachedDetails(item)?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
-                }
-                preview?.focusOn(item.kind, matchedId)
+            val cached = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
+            focusedDetails = cached
+            val foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                hasWindowFocus() && !isFinishing
+            if (!foreground) return@LaunchedEffect
+            if (cached == null && !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
+                delay(450)
+                val enriched = withTimeoutOrNull(10_000L) { UniversalMetadataClient.fetch(item) }
+                if (enriched != null) focusedDetails = enriched
+            }
+            if (CinemaPreviewSettings.enabled(this@InfinityCatalogActivity) &&
+                !TvUiTuning.reducedMotion(this@InfinityCatalogActivity) &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                hasWindowFocus()) {
+                preview?.focusOn(item.kind, focusedDetails?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId)
             }
         }
         val page = pages[selected] ?: CatalogPage()
@@ -240,8 +252,11 @@ class InfinityCatalogActivity : AppCompatActivity() {
         Box(Modifier.fillMaxSize().background(Canvas)) {
             // One focused backdrop, no eager preload of the full catalog.
             val art = backgroundItem?.takeUnless { it.locked }?.let { it.backdrop ?: it.icon }
-            InfinityArtwork(listOf(art), modifier = Modifier.fillMaxSize().alpha(.28f), landscape = true)
+            InfinityArtwork(listOf(focusedDetails?.backdropUrl, art), modifier = Modifier.fillMaxSize().alpha(.28f), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also { frame ->
+                frame.isFocusable = false
+                frame.isClickable = false
+                frame.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 preview = CinemaBackgroundPreview(this@InfinityCatalogActivity, frame, lookupOfficialLink = false) { }
             } }, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
@@ -286,8 +301,20 @@ class InfinityCatalogActivity : AppCompatActivity() {
                                 t("رجوع", "Back"), Modifier.size(22.dp))
                         }
                     }
-                    focused?.let { Text(it.name, color = Color.White, fontSize = 19.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis) }
+                    focused?.let { item ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(ContentPresentation.title(item.name, item.kind), color = Color.White, fontSize = 19.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (!item.locked && backgroundItem?.key == item.key) {
+                                RatingDisplay.badge(focusedDetails?.imdbRating, "imdb")?.let {
+                                    Text(it, color = Color(0xFFFFD36B), maxLines = 1)
+                                }
+                                RatingDisplay.badge(focusedDetails?.tmdbRating, "tmdb")?.let {
+                                    Text(it, color = Color(0xFF5EEAD4), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
                     if (error) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(t("تعذر قراءة القائمة. حاول مجددًا.", "Could not load the catalog. Retry."), color = Secondary)
