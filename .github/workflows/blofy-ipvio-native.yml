@@ -1,0 +1,103 @@
+name: BLOFY IPVIO isolated native baseline
+on:
+  push:
+    branches: [qa/blofy-ipvio-native-base]
+    paths: ['.github/workflows/blofy-ipvio-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blofy-ipvio-native
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: blofy
+      - uses: actions/checkout@v7
+        with:
+          repository: Emrodev/IPVIO-Stream
+          ref: 70ff690b26bbd95a46053cb278cafcf5eee2efc9
+          persist-credentials: false
+          path: ipvio
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Change brand and palette only, preserve upstream layouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          root=Path('ipvio')
+          src=root/'app/src/main/java/com/ipvio/stream'
+          def replace(path, old, new, count=1):
+              p=root/path
+              s=p.read_text()
+              if s.count(old)!=count: raise RuntimeError(f'Anchor drift {path}: {old}')
+              p.write_text(s.replace(old,new))
+          replace('app/build.gradle.kts','applicationId = "com.ipvio.stream"','applicationId = "tv.blofy.player.ipvio"')
+          replace('app/build.gradle.kts','manifestPlaceholders["appLabel"] = "IPVIO Stream"','manifestPlaceholders["appLabel"] = "BLOFY STREAM Preview"',3)
+          replace('app/src/main/res/values/strings.xml','>IPVIO Stream<','>BLOFY STREAM Preview<')
+          replace('app/src/main/java/com/ipvio/stream/Look.kt','const val BRAND_GREEN = 0x4ADE80','const val BRAND_GREEN = 0x9333EA')
+          replace('app/src/main/java/com/ipvio/stream/Look.kt','const val BRAND_GREEN_HI = 0x86EFAC','const val BRAND_GREEN_HI = 0xB985FF')
+          replace('app/src/main/java/com/ipvio/stream/Look.kt','AccentPreset("IPVIO", BRAND_GREEN, BRAND_GREEN_HI)','AccentPreset("BLOFY", BRAND_GREEN, BRAND_GREEN_HI)')
+          replace('app/src/main/java/com/ipvio/stream/Look.kt','BgPreset("Tiefblau", 0x070B14, 0x101828, 0x1A2540)','BgPreset("Tiefblau", 0x08070D, 0x14111E, 0x1E192B)')
+          replace('app/src/main/java/com/ipvio/stream/General.kt','lang = p.getString("lang", "") ?: ""','lang = p.getString("lang", "ar") ?: "ar"')
+          replace('app/src/main/java/com/ipvio/stream/General.kt','sportLive = p.getBoolean("sport_live", true)','sportLive = p.getBoolean("sport_live", false)')
+          replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','const val DEFAULT_URL = "https://api.github.com/repos/Emrodev/IPVIO-Stream/releases/latest"','const val DEFAULT_URL = ""')
+          replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','const val PRIMARY_URL = "https://github.com/Emrodev/IPVIO-Stream/releases/latest/download/update.json"','const val PRIMARY_URL = ""')
+          replace('app/src/main/java/com/ipvio/stream/AppUpdate.kt','getBoolean("auto", true)','getBoolean("auto", false)')
+          # No changes to composable structure, focus navigation, player or playlist logic.
+          p=src/'Brand.kt'
+          s=p.read_text()
+          s=s.replace('import androidx.compose.foundation.Image','import androidx.compose.foundation.Image\nimport androidx.compose.foundation.layout.Row\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport androidx.compose.foundation.layout.aspectRatio\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.unit.sp\nimport androidx.compose.ui.text.font.FontWeight')
+          s=s.replace('R.drawable.ic_brand_mark','R.drawable.blofy_brand_mark')
+          a=s.index('@Composable\nfun BrandLockup(')
+          s=s[:a]+'''@Composable
+          fun BrandLockup(modifier: Modifier = Modifier) {
+              Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                  BrandMark(Modifier.fillMaxHeight().aspectRatio(1f))
+                  BrandWordmark()
+              }
+          }
+
+          @Composable
+          fun BrandWordmark(modifier: Modifier = Modifier) {
+              Text("BLOFY", modifier = modifier, color = androidx.compose.ui.graphics.Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+          }
+          '''
+          p.write_text(s)
+          mark=Path('blofy/app/src/main/res/drawable/stream_logo.xml').read_text().replace('#0A2633','#08070D').replace('#123D49','#1E192B').replace('#43E9D6','#9333EA').replace('#66CFFF','#B985FF').replace('#FFC56D','#FFFFFF')
+          (root/'app/src/main/res/drawable/blofy_brand_mark.xml').write_text(mark)
+          # Explicit launcher icon and banner for the separate preview; do not reuse IPVIO brand.
+          replace('app/src/main/AndroidManifest.xml','android:icon="@mipmap/ic_launcher"','android:icon="@drawable/blofy_brand_mark"')
+          replace('app/src/main/AndroidManifest.xml','android:roundIcon="@mipmap/ic_launcher_round"','android:roundIcon="@drawable/blofy_brand_mark"')
+          replace('app/src/main/AndroidManifest.xml','android:banner="@drawable/banner"','android:banner="@drawable/blofy_brand_mark"')
+          (root/'BLOFY-NOTICE.md').write_text('BLOFY private visual preview. Derived from Emrodev/IPVIO-Stream commit 70ff690b26bbd95a46053cb278cafcf5eee2efc9 under GPL-3.0. Original LICENSE and notices retained. Modified palette, app label, Arabic default and isolated package. No BLOFY server connection or production signing.\n')
+          PY
+          git -C ipvio diff --stat
+      - name: Preserve corresponding source
+        run: |
+          mkdir -p delivery
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-IPVIO-preview-source.tar.gz -C ipvio .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-IPVIO-corresponding-source
+          path: delivery/BLOFY-IPVIO-preview-source.tar.gz
+      - name: Upstream unit tests
+        working-directory: ipvio
+        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+      - name: Build optimized standalone preview
+        working-directory: ipvio
+        run: ./gradlew --no-daemon assembleFasttest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-IPVIO-native-preview
+          path: ipvio/app/build/outputs/apk/fasttest/*.apk
