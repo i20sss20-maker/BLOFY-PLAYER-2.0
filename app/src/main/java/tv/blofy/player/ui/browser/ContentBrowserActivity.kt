@@ -83,6 +83,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var lastPreviewKey: String? = null
     private var resumedOnce = false
     private var previewForeground = false
+    private var browserNavigationPending = false
     private val rightLiveRail get() = kind == KIND_LIVE && deviceKind == DeviceClass.Kind.TV &&
         tv.blofy.player.ui.common.StreamAppearance.cinema && resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private var restoreLiveRowFocusAfterPlayer = false
@@ -702,7 +703,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun catalogLabel(): String = getString(if (kind == KIND_MOVIE) R.string.browser_movies_label else R.string.browser_series_label)
 
     private fun schedulePreview(stream: StreamEntity, immediate: Boolean = false) {
-        if (!previewForeground || !previewEnabled || !::provider.isInitialized) return
+        if (browserNavigationPending || !previewForeground || !previewEnabled || !::provider.isInitialized) return
         previewJob?.cancel()
         if (stream.locked || (stream.key == lastPreviewKey && previewSession != null)) return
         previewJob = lifecycleScope.launch {
@@ -712,7 +713,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     private fun startPreview(stream: StreamEntity) {
-        if (!previewForeground || !previewEnabled || !::provider.isInitialized || stream.locked || stream.providerId != provider.id) return
+        if (browserNavigationPending || !previewForeground || !previewEnabled || !::provider.isInitialized || stream.locked || stream.providerId != provider.id) return
         val profile = profile(provider)
         val route = ContentUrlResolver.liveRoute(provider, profile, stream)
         if (previewSession == null) {
@@ -768,6 +769,9 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     private fun openUnlockedStream(stream: StreamEntity) {
+        if (browserNavigationPending || !previewForeground || !::provider.isInitialized || stream.providerId != provider.id || isFinishing || isDestroyed) return
+        browserNavigationPending = true
+        previewJob?.cancel()
         when (kind) {
             KIND_SERIES -> startActivity(Intent(this, SeriesDetailsActivity::class.java).apply {
                 putExtra(SeriesDetailsActivity.EXTRA_PROVIDER_ID, provider.id)
@@ -813,6 +817,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         previewForeground = true
+        browserNavigationPending = false
         if (::provider.isInitialized) refreshExactCount(currentCategoryId)
         restoreFocusedLiveRowIfNeeded()
         if (resumedOnce && previewEnabled && ::provider.isInitialized) {
