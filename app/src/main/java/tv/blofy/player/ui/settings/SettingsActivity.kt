@@ -240,7 +240,8 @@ class SettingsActivity : AppCompatActivity() {
         addCard(actionCard(copy("المساعدة", "Help"),
             copy("نصائح سريعة إذا واجهت مشكلة أثناء المشاهدة",
                 "Simple tips if something is not working")) {
-            AlertDialog.Builder(this)
+            if (BuildConfig.INFINITY_REBUILD) startActivity(Intent(this, InfinityHelpActivity::class.java))
+            else AlertDialog.Builder(this)
                 .setTitle(copy("المساعدة", "Help"))
                 .setMessage(copy(
                     "إذا توقف الفيديو، تأكد من الإنترنت ثم جرّب تشغيله مرة أخرى. إذا كان المحتوى غير متاح، اختر غيره أو تواصل مع الدعم.",
