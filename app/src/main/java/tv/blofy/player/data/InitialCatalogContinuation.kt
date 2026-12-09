@@ -93,7 +93,8 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                     return@withProviderLock Result.success()
                 for(kind in FirstImportCheckpoint.sections.filter { it in InitialCatalogContinuation.remaining(app,id) }) {
                     if(!InitialCatalogContinuation.matches(app,id)||dao.activeProviderId()!=id)return@withProviderLock Result.success()
-                    if(CatalogPlaybackGate.isPlaying || SystemClock.elapsedRealtime()-started>6*60_000L)return@withProviderLock Result.retry()
+                    if(CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground ||
+                        SystemClock.elapsedRealtime()-started>6*60_000L)return@withProviderLock Result.retry()
                     // A crash after the atomic publication but before recording the checkpoint
                     // must not cause a completed section to be overwritten.
                     if(dao.catalogCountAll(id,kind)>0) {
@@ -109,7 +110,8 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                         val manager=if(external!=null) PlaylistManager.forExternal(external.credentials,dao)
                             else PlaylistManager.forProvider(app,provider,dao)
                         suspend fun progress(percent:Int) {
-                            if(CatalogPlaybackGate.isPlaying)throw PlaybackInProgressException()
+                            if(CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
+                                throw PlaybackInProgressException()
                         }
                         suspend fun fetch(segmented:Boolean):Int=when(kind) {
                             "live" -> manager.syncLive(staged,recoverByCategory=segmented,onProgress=::progress)
@@ -124,7 +126,8 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
                                 if(attempt%2==0 && CatalogSectionRetry.isRecoverableForSegmentation(e)) fetch(true) else throw e
                             }
                         } ?: continue
-                        if(CatalogPlaybackGate.isPlaying)return@withProviderLock Result.retry()
+                        if(CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
+                            return@withProviderLock Result.retry()
                         if(!InitialCatalogContinuation.matches(app,id))return@withProviderLock Result.success()
                         dao.publishInitialCatalogSection(stageId,provider,kind) {
                             InitialCatalogContinuation.matches(app,id) && !CatalogPlaybackGate.isPlaying
