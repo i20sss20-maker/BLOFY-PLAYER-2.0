@@ -32,6 +32,8 @@ import kotlinx.coroutines.withContext
 import tv.blofy.player.R
 import tv.blofy.player.data.local.StreamEntity
 import tv.blofy.player.data.metadata.UniversalMetadataClient
+import tv.blofy.player.data.metadata.ProviderMetadata
+import tv.blofy.player.data.metadata.RatingDisplay
 import tv.blofy.player.ui.common.ContentPresentation
 import tv.blofy.player.ui.common.TvUiTuning
 import tv.blofy.player.ui.details.CinemaBackgroundPreview
@@ -74,9 +76,14 @@ internal fun InfinityHome(
             preview?.focusOn(item.kind, matched)
         }
     }
+    var details by remember(hero?.key) { mutableStateOf<ProviderMetadata.Metadata?>(null) }
+    LaunchedEffect(hero?.key) {
+        val item = hero ?: return@LaunchedEffect
+        details = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
+    }
     MaterialTheme(colorScheme = darkColorScheme(primary = purple, background = canvas)) {
         Box(Modifier.fillMaxSize().background(canvas)) {
-            InfinityArtwork(listOf(hero?.backdrop, hero?.icon),
+            InfinityArtwork(listOf(details?.backdropUrl, hero?.backdrop, hero?.icon),
                 modifier = Modifier.fillMaxSize().alpha(.55f), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also {
                 preview = CinemaBackgroundPreview(activity, it, lookupOfficialLink = false) { }
@@ -107,7 +114,14 @@ internal fun InfinityHome(
                             hero?.let { item ->
                                 Text(listOfNotNull(item.year, item.genre, item.duration).filter { it.isNotBlank() }.joinToString(" • "),
                                     color = secondary, maxLines = 1)
-                                item.plot?.takeIf { it.isNotBlank() }?.let {
+                                val imdb = RatingDisplay.badge(details?.imdbRating, "imdb")
+                                val tmdb = RatingDisplay.badge(details?.tmdbRating, "tmdb")
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (imdb != null) Text(imdb + (details?.imdbVotes?.takeIf { it > 0 }?.let { " ($it)" } ?: ""), color = Color(0xFFFFD36B))
+                                    if (tmdb != null) Text(tmdb + (details?.tmdbVotes?.takeIf { it > 0 }?.let { " ($it)" } ?: ""), color = Color(0xFF5EEAD4))
+                                    if (imdb == null && tmdb == null) RatingDisplay.badge(item.rating, item.ratingOrigin)?.let { Text(it, color = secondary) }
+                                }
+                                (details?.overview ?: item.plot)?.takeIf { it.isNotBlank() }?.let {
                                     Text(it, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.fillMaxWidth(.8f))
                                 }
@@ -145,6 +159,9 @@ internal fun InfinityHome(
                                                 modifier = Modifier.weight(1f).fillMaxWidth())
                                             Text(ContentPresentation.title(item.name, item.kind), color = Color.White,
                                                 fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            RatingDisplay.badge(item.rating, item.ratingOrigin)?.takeUnless { item.locked }?.let {
+                                                Text(it, color = Color(0xFFFFD36B), fontSize = 11.sp, maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
