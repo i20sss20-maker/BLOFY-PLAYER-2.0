@@ -1,0 +1,63 @@
+name: STREAM 57.0.1 limited first-party service smoke
+on:
+  push:
+    branches: [release/stream-56-0-14-cinema-owner-signed-20261207]
+    paths: ['.github/workflows/stream-5701-service-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stream-5701-service-smoke
+  cancel-in-progress: false
+jobs:
+  public-contract:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/release/stream-56-0-14-cinema-owner-signed-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify current first-party routes using only public synthetic data
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p service-evidence
+          python3 - <<'PY' | tee service-evidence/report.txt
+          import json,urllib.request,urllib.error
+          BASE='https://api.blofyplayer.com'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def call(path,body=None):
+              req=urllib.request.Request(BASE+path,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','Cache-Control':'no-store','User-Agent':'BLOFY-private-QA/57.0.1'})
+              try:
+                  with opener.open(req,timeout=40) as r:
+                      raw=r.read(262145)
+                      if len(raw)>262144:return r.status,{}
+                      try:return r.status,json.loads(raw)
+                      except ValueError:return r.status,{}
+              except urllib.error.HTTPError as e:return e.code,{}
+              except Exception:return 0,{}
+          def check(label,path,body,predicate):
+              status,data=call(path,body)
+              ok=status==200 and isinstance(data,dict) and predicate(data)
+              print(label+'_HTTP='+str(status))
+              print(label+'='+('PASS' if ok else 'NOT_VERIFIED'))
+              return ok
+          results=[]
+          results.append(check('METADATA_CONFIG','/api/metadata/v1/config',None,lambda d:d.get('enabled') is True and isinstance(d.get('providers'),dict) and d['providers'].get('imdb') is True and d['providers'].get('tmdb') is True))
+          results.append(check('GUEST_AI_SEARCH','/api/ai/v1/guest/search/interpret',{'text':'Recommend a science fiction movie','locale':'en'},lambda d:d.get('ok') is True and isinstance(d.get('suggestedTitles'),list)))
+          results.append(check('GUEST_AI_TRANSLATION','/api/ai/v1/guest/translate',{'title':'A journey home','overview':'A traveler returns to his family.','locale':'ar'},lambda d:d.get('ok') is True and isinstance(d.get('translatedOverview'),str) and bool(d['translatedOverview'].strip())))
+          results.append(check('AWARDS_SAMPLE','/api/metadata/v1/resolve',{'action':'awards','kind':'movie','tmdbId':550},lambda d:d.get('status')=='ready' and d.get('source')=='wikidata' and isinstance(d.get('data'),dict) and d['data'].get('kind')=='movie' and d['data'].get('tmdbId')==550 and isinstance(d['data'].get('awards'),list) and any(isinstance(a,dict) and isinstance(a.get('name'),str) and a['name'].strip() and isinstance(a.get('won'),bool) for a in d['data']['awards'])))
+          print('REQUESTS=4_MAX_NO_RETRIES')
+          print('BULK_REFRESH=NO')
+          print('SUBSCRIBER_AUTH_TEST=NOT_PERFORMED')
+          print('DEPLOYMENT=NO')
+          print('FULL_CATALOG_COVERAGE=NOT_VERIFIED')
+          if not all(results):raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-5701-service-smoke-report
+          path: service-evidence/
+          retention-days: 7
+          if-no-files-found: error
