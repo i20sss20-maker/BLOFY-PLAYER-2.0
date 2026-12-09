@@ -52,7 +52,14 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
     private lateinit var submitButton: Button
     private lateinit var statusText: TextView
     private var busy = false
-    private val auxiliaryActions = mutableListOf<Button>()
+    private val auxiliaryActions = mutableListOf<View>()
+    private var infinityXtreamVisible = false
+    private val infinityM3uLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_FIRST_USER && !busy && !StreamCodeSession.isClaimed(this)) openXtreamForm()
+    }
+    private val infinityBack = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { buildPremiumScreen(); focusFirst() }
+    }
     private var importPercent = 0
     private var importStage: tv.blofy.player.data.PlaylistSyncStage? = null
     private var importItems = 0
@@ -83,6 +90,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, infinityBack)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         buildPremiumScreen()
         if (StreamCodeSession.isClaimed(this)) restoreSession()
@@ -99,7 +107,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildPremiumScreen() {
+    private fun buildPremiumScreen(xtream: Boolean = false) {
+        auxiliaryActions.clear()
+        infinityXtreamVisible = xtream && tv.blofy.player.BuildConfig.INFINITY_REBUILD
+        infinityBack.isEnabled = infinityXtreamVisible && !busy
         val isTv = DeviceClass.isTv(this)
         val infinity = tv.blofy.player.BuildConfig.INFINITY_REBUILD
         val arabic = ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar"
@@ -207,13 +218,16 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 if (enabled) auxiliaryActions.add(button)
                 tabs.addView(button, LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd = dp(3) })
             }
-            tab(if (arabic) "الكود" else "Code",true,true) { codeInput.requestFocus() }
-            tab("Xtream",false,NativeExternalCatalogSession.qaEnabled(this)) {
-                if (!StreamCodeSession.isClaimed(this)) openXtreamForm()
+            tab(if (arabic) "الكود" else "Code",!infinityXtreamVisible,true) {
+                if (infinityXtreamVisible) buildPremiumScreen()
+                focusFirst()
+            }
+            tab("Xtream",infinityXtreamVisible,NativeExternalCatalogSession.qaEnabled(this) && !StreamCodeSession.isClaimed(this)) {
+                if (!infinityXtreamVisible && !StreamCodeSession.isClaimed(this)) openXtreamForm()
             }
             tab("M3U",false,tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)) {
                 if (tv.blofy.player.core.identity.LocalM3uSession.canSelect(this)) {
-                    startActivity(Intent(this, tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
+                    infinityM3uLauncher.launch(Intent(this, tv.blofy.player.ui.playlist.PlaylistActivity::class.java)
                         .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_DIRECT_FORM, true)
                         .putExtra(tv.blofy.player.ui.playlist.PlaylistActivity.EXTRA_M3U, true))
                 }
@@ -226,7 +240,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(dp(215), dp(1)).apply { bottomMargin = dp(23) })
 
         panel.addView(TextView(this).apply {
-            text = getString(R.string.stream_ui_code_title)
+            text = if (infinityXtreamVisible) { if (arabic) "الدخول عبر Xtream" else "Sign in with Xtream" } else getString(R.string.stream_ui_code_title)
             textSize = if (isTv) 20f else 18f
             setTextColor(BlofyTvDesign.TextPrimary)
             typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
@@ -262,7 +276,35 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             isFocusableInTouchMode = true
             contentDescription = getString(R.string.stream_ui_code_description)
         }
-        panel.addView(codeInput, LinearLayout.LayoutParams(
+        var xtreamHost: EditText? = null
+        var xtreamUser: EditText? = null
+        var xtreamPassword: EditText? = null
+        if (infinityXtreamVisible) {
+            fun input(label: String, secret: Boolean = false, url: Boolean = false): EditText = EditText(this).apply {
+                id = View.generateViewId()
+                hint = label
+                contentDescription = label
+                isSingleLine = true
+                isSaveEnabled = false
+                inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else if (url) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    else InputType.TYPE_CLASS_TEXT
+                filters = arrayOf(InputFilter.LengthFilter(if (secret) 256 else 512))
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+                textSize = 17f
+                setTextColor(Color.WHITE)
+                setHintTextColor(0xFFABA5B8.toInt())
+                setPadding(dp(16),0,dp(16),0)
+                background = inputBackground(false)
+                setOnFocusChangeListener { view, focused -> view.background = inputBackground(focused) }
+                panel.addView(this,LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin = dp(8) })
+                auxiliaryActions.add(this)
+            }
+            xtreamHost = input(if (arabic) "عنوان السيرفر (HTTPS)" else "Server URL (HTTPS)",url = true)
+            xtreamUser = input(if (arabic) "اسم المستخدم" else "Username")
+            xtreamPassword = input(if (arabic) "كلمة المرور" else "Password",secret = true)
+        } else panel.addView(codeInput, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 75 else 68)))
 
         submitButton = Button(this).apply {
@@ -283,7 +325,14 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                     .scaleY(if (focused) 1.023f else 1f)
                     .setDuration(95L).start()
             }
-            setOnClickListener { activate() }
+            setOnClickListener {
+                if (infinityXtreamVisible) {
+                    val host = xtreamHost ?: return@setOnClickListener
+                    val user = xtreamUser ?: return@setOnClickListener
+                    val pass = xtreamPassword ?: return@setOnClickListener
+                    connectXtream(host,user,pass)
+                } else activate()
+            }
         }
         panel.addView(submitButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(17) })
@@ -374,13 +423,21 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         }
 
         codeInput.nextFocusDownId = submitButton.id
-        submitButton.nextFocusUpId = codeInput.id
+        submitButton.nextFocusUpId = xtreamPassword?.id ?: codeInput.id
+        xtreamPassword?.apply {
+            nextFocusDownId = submitButton.id
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { submitButton.performClick(); true } else false
+            }
+        }
         codeInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 submitButton.performClick(); true
             } else false
         }
         setContentView(scroll)
+        if (infinityXtreamVisible) xtreamHost?.requestFocus()
     }
 
     // Some TV boxes use a numpad Enter or gamepad A instead of DPAD_CENTER.
@@ -431,6 +488,7 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
 
     private fun setBusy(working: Boolean) {
         busy = working
+        infinityBack.isEnabled = infinityXtreamVisible && !working
         codeInput.isEnabled = !working
         submitButton.isEnabled = !working
         auxiliaryActions.forEach { it.isEnabled = !working }
@@ -438,6 +496,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
 
     private fun openXtreamForm() {
         if (busy || isFinishing || isDestroyed) return
+        if (tv.blofy.player.BuildConfig.INFINITY_REBUILD) {
+            if (NativeExternalCatalogSession.qaEnabled(this) && !StreamCodeSession.isClaimed(this)) buildPremiumScreen(true)
+            return
+        }
         val ar=ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar"
         val form=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))
@@ -459,7 +521,14 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
         dialog.show()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (busy || isFinishing || isDestroyed) return@setOnClickListener
+            connectXtream(host, username, password) { dialog.dismiss() }
+        }
+    }
+
+    private fun connectXtream(host: EditText, username: EditText, password: EditText, accepted: () -> Unit = {}) {
+            if (busy || isFinishing || isDestroyed || !NativeExternalCatalogSession.qaEnabled(this) ||
+                StreamCodeSession.isClaimed(this)) return
+            val ar=ConfigurationCompat.getLocales(resources.configuration)[0]?.language=="ar"
             val raw=host.text.toString().trim()
             val url=tv.blofy.player.core.identity.ExternalStreamConnectClient.parseHost(raw)
             val user=username.text.toString().trim()
@@ -467,9 +536,9 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
             if(url==null || url.scheme!="https" || user.length !in 1..256 || pass.length !in 1..256 ||
                 (user+pass).any { it.code<32 || it.code==127 }) {
                 host.error=if(ar) "تحقق من الرابط الآمن وبيانات الدخول" else "Check HTTPS URL and credentials"
-                return@setOnClickListener
+                return
             }
-            password.text?.clear();username.text?.clear();dialog.dismiss()
+            password.text?.clear();username.text?.clear();accepted()
             setBusy(true)
             statusText.text=if(ar) "جاري الاتصال بالقائمة…" else "Connecting playlist…"
             lifecycleScope.launch {
@@ -487,7 +556,6 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                     statusText.text=if(ar) "تعذر الاتصال. تحقق من البيانات أو اختر قائمة محفوظة." else "Could not connect. Check credentials or choose a saved playlist."
                 } finally { setBusy(false) }
             }
-        }
     }
 
     private fun activate() {
