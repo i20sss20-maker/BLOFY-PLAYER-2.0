@@ -45,6 +45,7 @@ internal class CinemaBackgroundPreview(
     private var identity: Pair<String, Int>? = null
     private val attempted = LinkedHashSet<Pair<String, Int>>()
     private var suspended = false
+    private var disposed = false
     private var metadataTrailer: String? = null
     private var trailer: UniversalMetadataClient.CinemaPreview? = null
     private var clipFailed = false
@@ -68,6 +69,7 @@ internal class CinemaBackgroundPreview(
     }
 
     fun focusOn(kind: String, tmdbId: Int?) {
+        if (disposed) return
         val next = tmdbId?.takeIf { it > 0 && kind in setOf("movie", "series") }?.let { kind to it }
         if (BuildConfig.CODE_ONLY_LOGIN && next != identity) {
             lookup?.cancel()
@@ -97,6 +99,7 @@ internal class CinemaBackgroundPreview(
     }
 
     private fun schedule() {
+        if (disposed) return
         handler.removeCallbacks(automatic)
         if (identity !in attempted && !suspended && hasClip && CinemaPreviewSettings.enabled(activity) &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && activity.hasWindowFocus()
@@ -113,6 +116,7 @@ internal class CinemaBackgroundPreview(
     }
 
     private fun play(): Boolean {
+        if (disposed) return false
         handler.removeCallbacks(automatic)
         val container = target ?: return false
         val url = trailer?.clipUrl?.takeUnless { clipFailed } ?: return false
@@ -225,11 +229,18 @@ internal class CinemaBackgroundPreview(
         stop()
     }
 
-    override fun onDestroy(owner: LifecycleOwner) {
+    override fun onDestroy(owner: LifecycleOwner) = dispose()
+
+    /** Compose content can leave the screen before its hosting Activity is destroyed. */
+    fun dispose() {
+        if (disposed) return
+        disposed = true
         lookup?.cancel()
+        lookup = null
         stop()
+        handler.removeCallbacksAndMessages(null)
         if (focusObserver.isAlive) focusObserver.removeOnWindowFocusChangeListener(focusListener)
-        owner.lifecycle.removeObserver(this)
+        activity.lifecycle.removeObserver(this)
     }
 
     private companion object {
