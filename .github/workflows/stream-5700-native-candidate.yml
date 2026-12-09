@@ -1,5 +1,5 @@
 name: STREAM 57.0.2 private native candidate
-# Build the cumulative private candidate; retry confirmed Maven 429 without rebuilding native archives.
+# Build cumulative private candidate with batched download status and bounded Maven recovery.
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]

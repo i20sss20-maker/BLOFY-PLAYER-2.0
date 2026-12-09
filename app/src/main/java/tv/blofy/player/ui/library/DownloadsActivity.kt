@@ -164,10 +164,9 @@ class DownloadsActivity : AppCompatActivity() {
                     tv.blofy.player.core.identity.LocalM3uSession.activeId(app)==activeProvider
             }
             if (!authorized || activeProvider==null) return@withContext null
-            val states = OfflineDownloadStore.records(app,activeProvider).mapNotNull { record ->
-                OfflineDownloadStore.progress(applicationContext,record)
-                    ?: OfflineDownloadStore.Progress(record,OfflineDownloadStore.STATUS_MISSING,0L,-1L,0,null)
-            }
+            val states = OfflineDownloadStore.progressBatch(app,OfflineDownloadStore.records(app,activeProvider))
+            // Never display a result from a provider changed during the batch.
+            if (BlofyDatabase.get(app).dao().activeProviderId()!=activeProvider) return@withContext null
             activeProvider to states
             } }
         } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -195,9 +194,10 @@ class DownloadsActivity : AppCompatActivity() {
         val downloadedBytes=states.asSequence()
             .filter { it.status==DownloadManager.STATUS_SUCCESSFUL }
             .sumOf { it.downloaded.coerceAtLeast(0L) }
-        val free=withContext(Dispatchers.IO) {
+        val free=try { withContext(Dispatchers.IO) {
             getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.usableSpace ?: -1L
-        }
+        } } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch(_:Exception) { -1L }
         space.text=getString(R.string.stream_downloads_space,
             OfflineDownloadStore.formatSize(downloadedBytes),
             if(free>=0) OfflineDownloadStore.formatSize(free) else "—")

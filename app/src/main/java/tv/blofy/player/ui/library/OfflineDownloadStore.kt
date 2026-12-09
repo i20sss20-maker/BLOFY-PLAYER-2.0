@@ -107,7 +107,8 @@ internal object OfflineDownloadStore {
         val dm = manager(context)
         val existing = find(context,contentKey)
         if(existing != null) {
-            val current = progress(context,existing)
+            // A temporarily unavailable status must not delete a running transfer.
+            val current = progress(context,existing,strictNative=true)
             if (current?.status !in setOf(null, STATUS_MISSING, DownloadManager.STATUS_FAILED)) return@runCatching existing
             remove(context,existing)
         }
@@ -181,24 +182,57 @@ internal object OfflineDownloadStore {
         }
     }
 
-    fun progress(context: Context, record: Record): Progress? {
+    /** One WorkManager query for the entire native list, rather than a blocking
+     * two-second lookup per record. Read failure is not evidence of a missing file. */
+    fun progressBatch(context: Context, records: List<Record>): List<Progress> {
+        val native = records.filter { it.workerId != null }
+        val ready = native.mapNotNull { record ->
+            nativeReady(context,record)?.let { record.workerId!! to it }
+        }.toMap()
+        val pending = native.filter { it.workerId !in ready.keys }
+        val ids = pending.map { UUID.fromString(it.workerId!!) }.distinct()
+        val info = if (ids.isEmpty()) emptyMap() else
+            WorkManager.getInstance(context.applicationContext)
+                .getWorkInfos(WorkQuery.Builder.fromIds(ids).build())
+                .get(4,TimeUnit.SECONDS).associateBy { it.id }
+        return records.map { record ->
+            val state = if(record.workerId == null) progress(context,record) else
+                ready[record.workerId] ?: nativeReady(context,record) ?:
+                    nativeProgress(record,info[UUID.fromString(record.workerId)])
+            state ?: Progress(record,STATUS_MISSING,0L,-1L,0,null)
+        }
+    }
+
+    private fun nativeReady(context: Context,record: Record): Progress? {
+        val id=UUID.fromString(record.workerId!!)
+        val file=NativeExternalDownloadQueue.file(context,id,record.extension)
+        return if(file.isFile && file.length()>0L)
+            Progress(record,DownloadManager.STATUS_SUCCESSFUL,file.length(),file.length(),0,Uri.fromFile(file))
+        else null
+    }
+
+    private fun nativeProgress(record:Record,info:WorkInfo?):Progress? {
+        if(info==null)return null
+        val status=when(info.state) {
+            WorkInfo.State.RUNNING -> DownloadManager.STATUS_RUNNING
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> DownloadManager.STATUS_PENDING
+            WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> DownloadManager.STATUS_FAILED
+            else -> STATUS_MISSING
+        }
+        return Progress(record,status,info.progress.getLong("done",0),info.progress.getLong("total",-1),
+            info.outputData.getInt("reason",DownloadManager.ERROR_UNKNOWN),null)
+    }
+
+    fun progress(context: Context, record: Record, strictNative:Boolean=false): Progress? {
         record.workerId?.let { raw ->
-            return runCatching {
-                val id = UUID.fromString(raw)
-                val file = NativeExternalDownloadQueue.file(context,id,record.extension)
-                if (file.isFile && file.length()>0L)
-                    return@runCatching Progress(record,DownloadManager.STATUS_SUCCESSFUL,file.length(),file.length(),0,Uri.fromFile(file))
-                val info = WorkManager.getInstance(context.applicationContext).getWorkInfoById(id).get(2,TimeUnit.SECONDS)
-                    ?: return@runCatching null
-                val status = when(info.state) {
-                    WorkInfo.State.RUNNING -> DownloadManager.STATUS_RUNNING
-                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> DownloadManager.STATUS_PENDING
-                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> DownloadManager.STATUS_FAILED
-                    else -> STATUS_MISSING
-                }
-                Progress(record,status,info.progress.getLong("done",0),info.progress.getLong("total",-1),
-                    info.outputData.getInt("reason",DownloadManager.ERROR_UNKNOWN),null)
-            }.getOrNull()
+            return try {
+                nativeReady(context,record) ?: nativeProgress(record,
+                    WorkManager.getInstance(context.applicationContext)
+                        .getWorkInfoById(UUID.fromString(raw)).get(2,TimeUnit.SECONDS))
+            } catch(error:Exception) {
+                if(strictNative)throw error
+                null
+            }
         }
         val dm = manager(context)
         dm.query(DownloadManager.Query().setFilterById(record.id))?.use { cursor ->
@@ -230,6 +264,8 @@ internal object OfflineDownloadStore {
 
     @Synchronized
     fun remove(context: Context, record: Record) {
+        // An old confirmation dialog cannot remove a newer retry of the same title.
+        if (find(context,record.contentKey)!=record) return
         if (record.workerId != null) {
             val id = UUID.fromString(record.workerId)
             WorkManager.getInstance(context.applicationContext).cancelWorkById(id)
