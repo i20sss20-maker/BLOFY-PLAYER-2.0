@@ -23,6 +23,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.FrameLayout
+import tv.blofy.player.ui.details.CinemaBackgroundPreview
+import tv.blofy.player.ui.details.CinemaPreviewSettings
+import tv.blofy.player.data.metadata.UniversalMetadataClient
+import tv.blofy.player.ui.common.TvUiTuning
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -31,6 +37,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.blofy.player.BuildConfig
@@ -51,6 +58,11 @@ private const val PAGE_SIZE = 48
 /** Isolated QA-only Compose catalog. Existing account and parental checks remain in the
  * established Home/details routes. No new database, network catalog fetch or playback engine. */
 class InfinityCatalogActivity : AppCompatActivity() {
+    private var navigationPending = false
+    override fun onResume() {
+        super.onResume()
+        navigationPending = false
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val kind = intent.getStringExtra("kind")
@@ -84,6 +96,19 @@ class InfinityCatalogActivity : AppCompatActivity() {
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf(false) }
         var focused by remember { mutableStateOf<StreamEntity?>(null) }
+        var preview by remember { mutableStateOf<CinemaBackgroundPreview?>(null) }
+        var backgroundItem by remember { mutableStateOf<StreamEntity?>(null) }
+        LaunchedEffect(focused?.key, preview) {
+            val item = focused
+            preview?.focusOn("", null)
+            if (item == null) { backgroundItem = null; return@LaunchedEffect }
+            delay(250)
+            backgroundItem = item
+            if (!item.locked && CinemaPreviewSettings.enabled(this@InfinityCatalogActivity) && !TvUiTuning.reducedMotion(this@InfinityCatalogActivity)) {
+                val matchedId = UniversalMetadataClient.cachedDetails(item)?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
+                preview?.focusOn(item.kind, matchedId)
+            }
+        }
         val page = pages[selected] ?: CatalogPage()
         val owner = provider
 
@@ -145,11 +170,14 @@ class InfinityCatalogActivity : AppCompatActivity() {
 
         Box(Modifier.fillMaxSize().background(Canvas)) {
             // One focused backdrop, no eager preload of the full catalog.
-            val art = focused?.backdrop ?: focused?.icon
+            val art = backgroundItem?.takeUnless { it.locked }?.let { it.backdrop ?: it.icon }
             AsyncImage(model = art, contentDescription = null, modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop, alpha = 0.28f)
+            AndroidView(factory = { context -> FrameLayout(context).also { frame ->
+                preview = CinemaBackgroundPreview(this@InfinityCatalogActivity, frame, lookupOfficialLink = false) { }
+            } }, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                listOf(Canvas.copy(alpha = 0.35f), Canvas.copy(alpha = 0.94f), Canvas))))
+                listOf(Canvas.copy(alpha = 0.30f), Canvas.copy(alpha = 0.68f), Canvas.copy(alpha = 0.90f)))))
             Row(Modifier.fillMaxSize().padding(32.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 if (categoryOpen) {
                     LazyColumn(Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -187,8 +215,12 @@ class InfinityCatalogActivity : AppCompatActivity() {
                     LazyVerticalGrid(columns = GridCells.Adaptive(126.dp), modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(page.items, key = { it.key }) { item ->
-                            Poster(item, onFocus = { focused = item }, onOpen = {
-                                if (item.providerId == provider) {
+                            Poster(item, onFocus = { hasFocus ->
+                                if (hasFocus) focused = item else if (focused?.key == item.key) focused = null
+                            }, onOpen = {
+                                if (item.providerId == provider && !navigationPending) {
+                                    navigationPending = true
+                                    preview?.stopForPlayback()
                                     val target = if (kind == "movie") MovieDetailsActivity::class.java else SeriesDetailsActivity::class.java
                                     startActivity(Intent(this@InfinityCatalogActivity, target)
                                         .putExtra("provider_id", item.providerId).putExtra("content_key", item.key))
@@ -205,11 +237,11 @@ class InfinityCatalogActivity : AppCompatActivity() {
     }
 
     @Composable
-    private fun Poster(item: StreamEntity, onFocus: () -> Unit, onOpen: () -> Unit) {
+    private fun Poster(item: StreamEntity, onFocus: (Boolean) -> Unit, onOpen: () -> Unit) {
         var hasFocus by remember { mutableStateOf(false) }
-        val scale by animateFloatAsState(if (hasFocus) 1.035f else 1f, label = "posterFocus")
+        val scale by animateFloatAsState(if (hasFocus && !TvUiTuning.reducedMotion(this)) 1.035f else 1f, label = "posterFocus")
         Button(onClick = onOpen, modifier = Modifier.fillMaxWidth().height(208.dp)
-            .onFocusChanged { hasFocus = it.hasFocus; if (it.hasFocus) onFocus() }
+            .onFocusChanged { hasFocus = it.hasFocus; onFocus(it.hasFocus) }
             .graphicsLayer { scaleX = scale; scaleY = scale },
             contentPadding = PaddingValues(4.dp)) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
