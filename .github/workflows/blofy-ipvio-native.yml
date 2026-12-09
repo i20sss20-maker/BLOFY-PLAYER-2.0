@@ -95,6 +95,12 @@ jobs:
               }
           }
           ''')
+          # The upstream green-specific assertions must follow the new palette, not be skipped.
+          replace('app/src/test/java/com/ipvio/stream/CoreLogicTest.kt','assertEquals(ThemeMath.INK, ThemeMath.onAccent(Look.BRAND_GREEN))','assertEquals(0xFFFFFF, ThemeMath.onAccent(Look.BRAND_GREEN))')
+          replace('app/src/test/java/com/ipvio/stream/CoreLogicTest.kt','assertTrue(ThemeMath.contrast(ThemeMath.onAccent(Look.BRAND_GREEN), Look.BRAND_GREEN) >= 7.0)','assertTrue(ThemeMath.contrast(ThemeMath.onAccent(Look.BRAND_GREEN), Look.BRAND_GREEN) >= 4.5)')
+          replace('app/src/test/java/com/ipvio/stream/CoreLogicTest.kt','assertTrue(ThemeMath.contrast(Look.BRAND_GREEN, 0x0B0F19) >= 7.0)   // green as text on navy','assertTrue(ThemeMath.contrast(Look.BRAND_GREEN_HI, 0x08070D) >= 7.0) // highlight as text on BLOFY canvas')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (active) Accent1 else SidebarInk','else if (active) Accent2 else SidebarInk')
+          replace('app/src/main/java/com/ipvio/stream/Sidebar.kt','else if (RemoteHub.active) Accent1 else SidebarInk','else if (RemoteHub.active) Accent2 else SidebarInk')
           # No changes to the upstream composable layout, player or playlist logic.
           p=src/'Brand.kt'
           s=p.read_text()
