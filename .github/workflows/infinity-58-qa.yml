@@ -26,7 +26,10 @@ jobs:
           gradle-version: '8.11.1'
       - name: Compile and test separate QA package
         run: |
-          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           bash scripts/gradle-retry-maven-429.sh --no-daemon --max-workers=2 :app:assembleStreamCodeDemo :app:testStreamCodeDemoUnitTest :app:lintStreamCodeDemo
       - name: Verify package cannot replace production
         shell: bash
