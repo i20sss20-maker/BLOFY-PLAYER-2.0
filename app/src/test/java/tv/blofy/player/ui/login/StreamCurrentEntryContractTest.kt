@@ -64,7 +64,10 @@ class StreamCurrentEntryContractTest {
             val field=views(a.window.decorView).filterIsInstance<EditText>().single()
             assertFalse(field.isSaveEnabled)
             assertTrue(field.isEnabled)
-            val m3u=views(a.window.decorView).filterIsInstance<Button>().single { it.text.toString()==a.getString(R.string.m3u_sign_in) }
+            val m3u=views(a.window.decorView).filterIsInstance<Button>().single {
+                if (BuildConfig.INFINITY_REBUILD) it.tag=="infinity_login_m3u"
+                else it.text.toString()==a.getString(R.string.m3u_sign_in)
+            }
             assertTrue(m3u.isFocusable)
             assertTrue(m3u.isEnabled)
             m3u.performClick()
