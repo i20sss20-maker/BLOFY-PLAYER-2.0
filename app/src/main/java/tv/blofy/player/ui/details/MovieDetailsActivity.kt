@@ -42,6 +42,7 @@ import tv.blofy.player.ui.library.OfflineDownloadUi
 
 class MovieDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
+    private var playNavigationPending = false
     private var downloadConnectionJob: Job? = null
     private var detailsPreview: CinemaBackgroundPreview? = null
     private lateinit var favoriteButton: Button
@@ -596,19 +597,56 @@ class MovieDetailsActivity : ContentAccessActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (mediaConnectionJob?.isActive != true) playNavigationPending = false
+    }
+
+    override fun onPause() {
+        mediaConnectionJob?.cancel()
+        super.onPause()
+    }
+
     private fun openPlayer(provider: ProviderEntity, stream: StreamEntity, resume: Long?) {
-        if (mediaConnectionJob?.isActive == true) return
-        detailsPreview?.stopForPlayback()
+        if (playNavigationPending || mediaConnectionJob?.isActive == true) return
+        playNavigationPending = true
         mediaConnectionJob = lifecycleScope.launch {
-            val connected = DetailsConnection.resolve(this@MovieDetailsActivity,provider.id,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
-            val current = BlofyDatabase.get(applicationContext).dao().stream(stream.key)?.takeIf { it.providerId == connected.id } ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
-            val position = resume ?: BlofyDatabase.get(applicationContext).dao().watchState(stream.key)?.positionMs ?: 0L
-            launchConnectedPlayer(connected,current,ContentUrlResolver.movie(connected,current),position)
+            var launched = false
+            try {
+                // Release preview exactly once before requesting the main decoder.
+                detailsPreview?.stopForPlayback()
+                val connected = DetailsConnection.resolve(this@MovieDetailsActivity, provider.id, true) ?: return@launch
+                val resolved = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        val current = dao.stream(stream.key)?.takeIf { it.providerId == connected.id }
+                            ?: return@withContext null
+                        if (dao.activeProviderId() != connected.id) return@withContext null
+                        val position = resume ?: dao.watchState(stream.key)?.positionMs ?: 0L
+                        Triple(current, ContentUrlResolver.movie(connected, current), position)
+                    }
+                } ?: throw java.io.IOException("playback_lookup_timeout")
+                if (isFinishing || isDestroyed ||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+                launchConnectedPlayer(connected, resolved.first, resolved.second, resolved.third)
+                launched = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this@MovieDetailsActivity,
+                    if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                        "تعذر تجهيز التشغيل. حاول مرة أخرى." else "Could not prepare playback. Retry.",
+                    Toast.LENGTH_SHORT).show()
+            } finally {
+                if (!launched) {
+                    playNavigationPending = false
+                    detailsPreview?.restoreAfterFailedNavigation()
+                }
+            }
         }
     }
 
     private fun launchConnectedPlayer(provider: ProviderEntity, stream: StreamEntity, url: String, resume: Long) {
-        detailsPreview?.stopForPlayback()
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, url)
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, stream.key)
