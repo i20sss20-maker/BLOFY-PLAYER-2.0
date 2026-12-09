@@ -722,7 +722,7 @@ class SettingsActivity : AppCompatActivity() {
                 storageCard=actionCard(getString(R.string.setting_storage_local),copy("قراءة الاستخدام…","Reading usage…")) { showStorageManager() }
                 addCard(storageCard)
                 addCard(actionCard(copy("التنزيلات","Downloads"),copy("إدارة المحتوى المحفوظ","Manage saved content")) {
-                    startActivity(Intent(this,tv.blofy.player.ui.downloads.DownloadsActivity::class.java))
+                    startActivity(Intent(this,tv.blofy.player.ui.library.DownloadsActivity::class.java))
                 })
                 addCard(actionCard(copy("فحص الاتصال","Connection check"),copy("فحص آمن دون عرض بيانات الدخول","Safe check without displaying credentials")) { showStreamCompatibility() })
             }
