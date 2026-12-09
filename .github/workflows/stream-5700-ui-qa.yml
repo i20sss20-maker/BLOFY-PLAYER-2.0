@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: stream-5702-ui-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   full:
     if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209'
