@@ -34,7 +34,8 @@ object EpgReminderScheduler {
                     EpgReminderWorker.KEY_CHANNEL_NAME to channelName,
                     EpgReminderWorker.KEY_STREAM_ID to streamId,
                     EpgReminderWorker.KEY_CATEGORY_ID to categoryId.orEmpty(),
-                    EpgReminderWorker.KEY_NOTIFICATION_ID to stableId
+                    EpgReminderWorker.KEY_NOTIFICATION_ID to stableId,
+                    EpgReminderWorker.KEY_PROFILE_ID to (if (tv.blofy.player.BuildConfig.INFINITY_REBUILD) tv.blofy.player.core.profile.ProfileStore.storageNamespace(context) else "")
                 )
             )
             .addTag("blofy_epg_reminder")
