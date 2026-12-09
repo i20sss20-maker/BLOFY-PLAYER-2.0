@@ -59,22 +59,64 @@ class PlaylistActivity : AppCompatActivity() {
 
         val phone = DeviceClass.detect(this) == DeviceClass.Kind.PHONE
         val tv = DeviceClass.isTv(this)
+        val infinity = m3u && BuildConfig.INFINITY_REBUILD
+        val ar = resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(if (phone) 22 else 54), dp(if (phone) 24 else 28), dp(if (phone) 22 else 54), dp(if (phone) 24 else 28))
-            background = AppCompatResources.getDrawable(this@PlaylistActivity, R.drawable.blofy_home_background)
+            if (infinity) setBackgroundColor(0xFF08080D.toInt()) else background = AppCompatResources.getDrawable(this@PlaylistActivity, R.drawable.blofy_home_background)
         }
         root.addView(ImageView(this).apply { setImageResource(if (m3u) R.drawable.stream_logo else R.drawable.blofy_logo); scaleType = ImageView.ScaleType.CENTER_INSIDE }, LinearLayout.LayoutParams(dp(if (phone) 150 else 170), dp(if (phone) 72 else 76)))
         root.addView(TextView(this).apply {
-            text = getString(if (editingProviderId == null) R.string.playlist_form_add_server else R.string.playlist_form_edit_server); textSize = if (phone) 25f else 30f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            text = if (infinity) "BLOFY STREAM INFINITY" else getString(if (editingProviderId == null) R.string.playlist_form_add_server else R.string.playlist_form_edit_server)
+            textSize = if (phone) 22f else 27f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
-        root.addView(TextView(this).apply { text = if (m3u) "M3U" else "Xtream Codes"; textSize = if (phone) 13f else 15f; setTextColor(0xFFB8ABC7.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(16)) })
+        if (!infinity) root.addView(TextView(this).apply { text = if (m3u) "M3U" else "Xtream Codes"; textSize = if (phone) 13f else 15f; setTextColor(0xFFB8ABC7.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(16)) })
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; layoutDirection = resources.configuration.layoutDirection
-            setPadding(dp(if (phone) 18 else 28), dp(if (phone) 18 else 22), dp(if (phone) 18 else 28), dp(if (phone) 18 else 22)); background = panelBackground()
+            setPadding(dp(if (phone) 18 else 28), dp(if (phone) 18 else 22), dp(if (phone) 18 else 28), dp(if (phone) 18 else 22))
+            background = if (infinity) GradientDrawable().apply {
+                setColor(0xFF14111E.toInt()); cornerRadius = dp(24).toFloat(); setStroke(dp(1),0xFF30293D.toInt())
+            } else panelBackground()
         }
-        root.addView(panel, LinearLayout.LayoutParams(if (phone) LinearLayout.LayoutParams.MATCH_PARENT else dp(760), LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(panel, LinearLayout.LayoutParams(if (phone) LinearLayout.LayoutParams.MATCH_PARENT else dp(minOf(if (infinity) 560 else 760, (resources.configuration.screenWidthDp - 108).coerceAtLeast(260))), LinearLayout.LayoutParams.WRAP_CONTENT).apply { if (infinity) topMargin = dp(20) })
+        var busy = false
+        val navigation = mutableListOf<Button>()
+        if (infinity) {
+            val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutDirection = resources.configuration.layoutDirection }
+            fun tab(label: String, selected: Boolean, enabled: Boolean = true, action: () -> Unit) {
+                val button = Button(this).apply {
+                    text = label; isAllCaps = false; isEnabled = enabled; isFocusable = enabled
+                    setTextColor(if (enabled) Color.WHITE else 0xFF77717E.toInt())
+                    backgroundTintList = null; stateListAnimator = null
+                    fun paint(focused: Boolean) = GradientDrawable().apply {
+                        setColor(if (selected) 0xFF2B1744.toInt() else 0xFF0D0B14.toInt())
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(if (focused) 3 else 1), if (focused) 0xFFB985FF.toInt() else if (selected) 0xFF8B5CF6.toInt() else 0xFF30293D.toInt())
+                    }
+                    background = paint(false)
+                    setOnFocusChangeListener { view, focused -> view.background = paint(focused) }
+                    setOnClickListener { if (!busy && enabled) action() }
+                    contentDescription = if (selected) label + if (ar) "، محدد" else ", selected" else label
+                }
+                if (enabled) navigation.add(button)
+                tabs.addView(button,LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd = dp(3) })
+            }
+            tab(if (ar) "الكود" else "Code",false) { finish() }
+            tab("Xtream",false,tv.blofy.player.core.identity.NativeExternalCatalogSession.qaEnabled(this) &&
+                !tv.blofy.player.core.identity.StreamCodeSession.isClaimed(this)) { setResult(RESULT_FIRST_USER); finish() }
+            tab("M3U",true) { }
+            panel.addView(tabs,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(16) })
+            panel.addView(TextView(this).apply {
+                text = if (ar) "الدخول عبر M3U" else "Sign in with M3U"; textSize = 22f
+                setTextColor(Color.WHITE); typeface = BlofyTvDesign.preferredTypeface(this,true); gravity = Gravity.CENTER
+            })
+            panel.addView(TextView(this).apply {
+                text = if (ar) "أضف رابط قائمة التشغيل الخاصة بك لبدء المشاهدة." else "Add your playlist URL to start watching."
+                textSize = 14f; setTextColor(0xFFABA5B8.toInt()); gravity = Gravity.CENTER; setPadding(0,dp(8),0,dp(8))
+            })
+        }
 
         fun field(hintText: String, passwordField: Boolean = false) = EditText(this).apply {
             hint = hintText; isSingleLine = true; gravity = Gravity.START or Gravity.CENTER_VERTICAL; setTextColor(Color.WHITE); setHintTextColor(0xFF8E829A.toInt()); setPadding(dp(22), 0, dp(22), 0)
@@ -93,12 +135,13 @@ class PlaylistActivity : AppCompatActivity() {
                 }
             }
             if (passwordField) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            if (infinity) { isSaveEnabled = false; textDirection = android.view.View.TEXT_DIRECTION_LTR; gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL }
         }
         val name = field(getString(R.string.playlist_form_name_hint))
         val url = field(if (m3u) getString(R.string.m3u_playlist_url) else getString(R.string.playlist_form_url_hint), m3u)
         val username = field(getString(R.string.playlist_form_username_hint))
         val password = field(getString(R.string.playlist_form_password_hint), true)
-        listOf(name, url).forEach { panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(if (phone) 62 else 64)).apply { topMargin = dp(9) }) }
+        (if (infinity) listOf(url) else listOf(name,url)).forEach { panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(if (phone) 62 else 64)).apply { topMargin = dp(9) }) }
 
         val transportNotice = TextView(this).apply { text = getString(R.string.playlist_form_https_preferred); textSize = if (phone) 12f else 13f; setTextColor(0xFFB78CFF.toInt()); gravity = Gravity.START; setPadding(dp(8), dp(8), dp(8), dp(1)) }
         panel.addView(transportNotice)
@@ -115,7 +158,6 @@ class PlaylistActivity : AppCompatActivity() {
         panel.addView(status)
 
         var confirmedHttpUrl: String? = null
-        var busy = false
         suspend fun persist(connectAfter: Boolean) {
             val baseUrl = url.text.toString().trim(); val user = username.text.toString().trim(); val pass = password.text.toString()
             val playlistName = name.text.toString().trim().ifBlank { "BLOFY Server" }
@@ -197,11 +239,19 @@ class PlaylistActivity : AppCompatActivity() {
             setOnClickListener { lifecycleScope.launch { persist(connectAfter) } }
         }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = resources.configuration.layoutDirection; gravity = Gravity.CENTER }
-        val saveConnect = action(getString(R.string.playlist_form_save_connect), true, true); val saveOnly = action(getString(R.string.playlist_form_save), false, false)
+        val saveConnect = action(if (infinity) { if (ar) "تسجيل الدخول" else "Sign in" } else getString(R.string.playlist_form_save_connect), true, true); val saveOnly = action(getString(R.string.playlist_form_save), false, false)
         actions.addView(saveConnect, LinearLayout.LayoutParams(if (phone) 0 else dp(300), dp(if (phone) 62 else 66), if (phone) 1f else 0f).apply { marginStart = dp(8) })
         if (!m3u) actions.addView(saveOnly, LinearLayout.LayoutParams(if (phone) 0 else dp(220), dp(if (phone) 62 else 66), if (phone) 1f else 0f))
         panel.addView(actions, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (phone) 72 else 76)).apply { topMargin = dp(12) })
-        setContentView(if (m3u) android.widget.ScrollView(this).apply { isFillViewport = true; addView(root) } else root); name.requestFocus()
+        setContentView(if (m3u) android.widget.ScrollView(this).apply { isFillViewport = true; addView(root) } else root)
+        if (infinity) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            url.requestFocus()
+            url.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            url.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { saveConnect.performClick(); true } else false
+            }
+        } else name.requestFocus()
 
         if (editingProviderId != null) lifecycleScope.launch {
             saveConnect.isEnabled = false
