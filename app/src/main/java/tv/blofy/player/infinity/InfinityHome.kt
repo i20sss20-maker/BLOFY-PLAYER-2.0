@@ -63,29 +63,42 @@ internal fun InfinityHome(
     var settled by remember(snapshot?.providerId) { mutableStateOf<StreamEntity?>(null) }
     var preview by remember { mutableStateOf<CinemaBackgroundPreview?>(null) }
     val hero = settled ?: snapshot?.hero?.takeUnless { it.locked || it.kind == "live" }
-    LaunchedEffect(focused?.key, snapshot?.providerId, preview) {
-        preview?.focusOn("", null)
+    LaunchedEffect(focused?.key, snapshot?.providerId) {
         val item = focused?.takeUnless { it.locked || it.kind == "live" }
         if (item == null) { settled = null; return@LaunchedEffect }
         delay(350)
         settled = item
-        if (!reducedMotion && CinemaPreviewSettings.enabled(activity)) {
-            val matched = withContext(Dispatchers.IO) {
-                UniversalMetadataClient.cachedDetails(item)?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
-            }
-            preview?.focusOn(item.kind, matched)
-        }
     }
     var details by remember(hero?.key) { mutableStateOf<ProviderMetadata.Metadata?>(null) }
-    LaunchedEffect(hero?.key) {
+    LaunchedEffect(hero?.key, preview) {
+        preview?.focusOn("", null)
         val item = hero ?: return@LaunchedEffect
-        details = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
+        val cached = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
+        details = cached
+        val foreground = activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            activity.hasWindowFocus() && !activity.isFinishing
+        if (!foreground) return@LaunchedEffect
+        delay(450)
+        if (cached == null && !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
+            val enriched = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                UniversalMetadataClient.fetch(item)
+            }
+            if (enriched != null) details = enriched
+        }
+        if (!reducedMotion && CinemaPreviewSettings.enabled(activity) &&
+            activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            activity.hasWindowFocus()) {
+            preview?.focusOn(item.kind, details?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId)
+        }
     }
     MaterialTheme(colorScheme = darkColorScheme(primary = purple, background = canvas)) {
         Box(Modifier.fillMaxSize().background(canvas)) {
             InfinityArtwork(listOf(details?.backdropUrl, hero?.backdrop, hero?.icon),
                 modifier = Modifier.fillMaxSize().alpha(.55f), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also {
+                it.isFocusable = false
+                it.isClickable = false
+                it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 preview = CinemaBackgroundPreview(activity, it, lookupOfficialLink = false) { }
             } }, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
