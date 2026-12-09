@@ -13,6 +13,7 @@ plugins {
 val securityR8Enabled = providers.gradleProperty("BLOFY_SECURITY_R8")
     .map { it.toBooleanStrict() }.orElse(false).get()
 val unifiedStreamRelease = providers.gradleProperty("BLOFY_UNIFIED_STREAM_RELEASE").orElse("false").get().toBooleanStrict()
+val infinityCandidate = providers.gradleProperty("BLOFY_INFINITY_CANDIDATE").orElse("false").get().toBooleanStrict()
 val activationBaseUrl = providers.gradleProperty("BLOFY_ACTIVATION_BASE_URL").orElse("https://api.blofyplayer.com").get().trim()
 val updateBaseUrl = providers.gradleProperty("BLOFY_UPDATE_BASE_URL").orElse("https://updates.blofyplayer.com").get().trim()
 val distribution = providers.gradleProperty("BLOFY_DISTRIBUTION").orElse("website").get()
@@ -51,9 +52,9 @@ android {
         targetSdk = 36
         // Isolated STREAM 56.0.4 final: nonblocking catalog refresh, poster recovery, and Android 9 compatibility fixes. This branch does
         // not change the main app, customer updater or Google Play releases.
-        versionCode = 2000141
+        versionCode = if (infinityCandidate) 2000142 else 2000141
         // VersionCode is higher than the published signed STREAM 55.8.24 (2000101).
-        versionName = "2.0.0-rc07.57.0.3" // STREAM build type appends -STREAM
+        versionName = if (infinityCandidate) "58.0.0" else "2.0.0-rc07.57.0.3" // STREAM build type appends -STREAM
         manifestPlaceholders["blofyApplicationLabel"] = "@string/app_name"
         manifestPlaceholders["blofyApplicationIcon"] = "@drawable/blofy_logo"
         manifestPlaceholders["blofyApplicationBanner"] = "@drawable/blofy_tv_banner"
@@ -100,6 +101,7 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".stream"
             buildConfigField("boolean", "UNIFIED_STREAM_RELEASE", unifiedStreamRelease.toString())
+            buildConfigField("boolean", "INFINITY_REBUILD", infinityCandidate.toString())
             versionNameSuffix = "-STREAM"
             manifestPlaceholders["blofyApplicationLabel"] = "BLOFY STREAM"
             manifestPlaceholders["blofyApplicationIcon"] = "@drawable/stream_app_icon"
