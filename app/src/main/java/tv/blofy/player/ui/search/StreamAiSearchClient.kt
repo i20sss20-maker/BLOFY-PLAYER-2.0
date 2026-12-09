@@ -11,6 +11,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import tv.blofy.player.BuildConfig
 import tv.blofy.player.core.identity.StreamCodeSession
+import tv.blofy.player.core.identity.NativeExternalCatalogSession
+import tv.blofy.player.core.identity.LocalM3uSession
+import tv.blofy.player.core.network.BlofyActivationDns
 import tv.blofy.player.core.network.awaitResponse
 import java.util.concurrent.TimeUnit
 
@@ -30,11 +33,12 @@ internal object StreamAiSearchClient {
         data class Unavailable(val reason: Problem) : Outcome()
     }
 
-    private const val ENDPOINT =
-        "https://blofy-ai-gateway-production.up.railway.app/v1/search/interpret"
+    private val ENDPOINT get() = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/search/interpret"
+    private val GUEST_ENDPOINT get() = BuildConfig.ACTIVATION_BASE_URL.trimEnd('/') + "/api/ai/v1/guest/search/interpret"
     // First-party session verification can take 5.5s and Groq inference can
     // take up to 8.5s. The old 13-second callTimeout killed valid responses.
     private val client = OkHttpClient.Builder()
+        .dns(BlofyActivationDns)
         .callTimeout(21, TimeUnit.SECONDS)
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(19, TimeUnit.SECONDS)
@@ -49,17 +53,24 @@ internal object StreamAiSearchClient {
         val clean = phrase.trim().take(160)
         if (!BuildConfig.CODE_ONLY_LOGIN || clean.length !in 3..160)
             return Outcome.Unavailable(Problem.NOT_ACTIVATED)
-        val access = StreamCodeSession.authorization(context)
-            ?: return Outcome.Unavailable(Problem.NOT_ACTIVATED)
-        val key = access.hashCode().toString() + ":" + locale + ":" + clean.lowercase()
-        synchronized(cache) { cache[key]?.let { return Outcome.Ready(it, cached = true) } }
+        val guest = NativeExternalCatalogSession.activeId(context) != null ||
+            LocalM3uSession.activeId(context) != null
+        val access = if (guest) null else StreamCodeSession.authorization(context)
+        if (!guest && access == null) return Outcome.Unavailable(Problem.NOT_ACTIVATED)
+        // Anonymous requests use the existing guest budget and never reuse private session data.
+        val key = access?.let { token ->
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) } +
+                ":" + locale + ":" + clean.lowercase()
+        }
+        if (key != null) synchronized(cache) { cache[key]?.let { return Outcome.Ready(it, cached = true) } }
         return withContext(Dispatchers.IO) {
             try {
                 val payload = JSONObject().put("text", clean)
                     .put("locale", if (locale == "en") "en" else "ar").toString()
-                val request = Request.Builder().url(ENDPOINT)
+                val request = Request.Builder().url(if (guest) GUEST_ENDPOINT else ENDPOINT)
                     .post(payload.toRequestBody(jsonType))
-                    .header("Authorization", access)
+                    .apply { if (access != null) header("Authorization", access) }
                     .header("Accept", "application/json")
                     .header("Cache-Control", "no-store")
                     .build()
@@ -88,7 +99,7 @@ internal object StreamAiSearchClient {
                         year = year, suggestedTitles = titles.distinct(),
                         reply = root.optString("reply").take(240)
                     )
-                    synchronized(cache) { cache[key] = output }
+                    if (key != null && StreamCodeSession.authorization(context) == access) synchronized(cache) { cache[key] = output }
                     Outcome.Ready(output)
                 }
             } catch (cancelled: CancellationException) {

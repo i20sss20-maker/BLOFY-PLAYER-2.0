@@ -94,6 +94,8 @@ internal class SettingCard(context: Context) : LinearLayout(context) {
     private fun valueBackground(focused: Boolean) = android.graphics.drawable.GradientDrawable(
         android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
         when {
+            tv.blofy.player.ui.common.StreamAppearance.cinema && focused -> intArrayOf(0xFF16464A.toInt(), 0xFF14272B.toInt())
+            tv.blofy.player.ui.common.StreamAppearance.cinema -> intArrayOf(0xFF1D292E.toInt(), 0xFF10171B.toInt())
             BuildConfig.CODE_ONLY_LOGIN && focused -> intArrayOf(0xFF1C6872.toInt(), 0xFF0F4854.toInt())
             BuildConfig.CODE_ONLY_LOGIN -> intArrayOf(0xFF123641.toInt(), 0xFF0A2833.toInt())
             focused -> intArrayOf(0xFF5A377D.toInt(), 0xFF3A2452.toInt())

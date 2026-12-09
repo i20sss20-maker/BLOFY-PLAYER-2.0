@@ -38,12 +38,13 @@ class SubscriptionActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            background = AppCompatResources.getDrawable(this@SubscriptionActivity, R.drawable.blofy_home_background)
+            background = if (BuildConfig.CODE_ONLY_LOGIN) tv.blofy.player.ui.common.StreamAppearance.background() else AppCompatResources.getDrawable(this@SubscriptionActivity, R.drawable.blofy_home_background)
         }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            setPadding(dp(36), dp(28), dp(36), dp(34))
+            val inset = if (resources.configuration.screenWidthDp < 600) 16 else 36
+            setPadding(dp(inset), dp(28), dp(inset), dp(34))
         }
         content.addView(TextView(this).apply {
             text = "باقات BLOFY"

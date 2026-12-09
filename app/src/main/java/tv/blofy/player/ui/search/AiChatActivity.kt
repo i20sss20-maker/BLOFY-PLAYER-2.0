@@ -56,8 +56,7 @@ class AiChatActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = resources.configuration.layoutDirection
             setPadding(dp(pad), dp(19), dp(pad), dp(16))
-            background = AppCompatResources.getDrawable(this@AiChatActivity,
-                R.drawable.blofy_home_background)
+            background = tv.blofy.player.ui.common.StreamAppearance.background()
         }
 
         root.addView(TextView(this).apply {
@@ -114,8 +113,9 @@ class AiChatActivity : AppCompatActivity() {
                 promptOptions.addView(Button(this).apply {
                     text = phrase
                     isAllCaps = false
-                    maxLines = 2
                     CinemaStyle.styleButton(this)
+                    isSingleLine = false
+                    maxLines = 2
                     contentDescription = phrase
                     setOnClickListener { ask(phrase) }
                 }, LinearLayout.LayoutParams(dp(if (promptLanguage == "en") 240 else 222),
@@ -304,7 +304,6 @@ class AiChatActivity : AppCompatActivity() {
         val body = TextView(this).apply {
             text = message
             textSize = 15f
-            maxLines = 8
             setTextColor(if (fromUser) CinemaStyle.Background else CinemaStyle.White)
             setPadding(dp(18), dp(13), dp(18), dp(13))
             background = if (fromUser) CinemaStyle.buttonBackground(this@AiChatActivity, true, false)
@@ -312,7 +311,7 @@ class AiChatActivity : AppCompatActivity() {
             gravity = Gravity.START
         }
         outer.addView(body, LinearLayout.LayoutParams(-2, -2).apply {
-            width = if (resources.configuration.screenWidthDp < 650) dp(270) else dp(610)
+            width = dp((resources.configuration.screenWidthDp - 56).coerceIn(200, 610))
         })
         transcript.addView(outer, LinearLayout.LayoutParams(-1, -2))
         scrollBottom()

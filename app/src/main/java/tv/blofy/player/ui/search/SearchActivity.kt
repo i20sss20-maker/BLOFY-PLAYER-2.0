@@ -68,7 +68,21 @@ class SearchActivity : AppCompatActivity() {
     private lateinit var recentScroll: HorizontalScrollView
     private lateinit var filterStrip: LinearLayout
     private val filterButtons = linkedMapOf<String, Button>()
-    private val searchRunner by lazy { CatalogSearchRunner(lifecycleScope, ::runSearch) }
+    private val searchRunner by lazy {
+        CatalogSearchRunner(lifecycleScope) { query, moveFocus ->
+            try {
+                runSearch(query, moveFocus)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed && input.text?.toString()?.trim() == query) {
+                    val message = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                        "تعذر البحث الآن • حاول مرة أخرى" else "Search unavailable · try again"
+                    showAiStatus(message)
+                }
+            }
+        }
+    }
     private val initialKind by lazy {
         intent.getStringExtra(EXTRA_KIND)?.lowercase()?.takeIf { it in SEARCH_ORDER }
     }
@@ -837,7 +851,7 @@ class SearchActivity : AppCompatActivity() {
 
             val art = ImageView(this@SearchActivity).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xFF17111F.toInt()) }
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(CinemaStyle.Surface) }
             }
             addView(art, LinearLayout.LayoutParams(dp(58), dp(68)).apply { marginStart = dp(14) })
             var artworkJob: kotlinx.coroutines.Job? = null
@@ -922,7 +936,9 @@ class SearchActivity : AppCompatActivity() {
                         dao,
                         providerId
                     )
-                } catch (_: Throwable) {
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
                     Toast.makeText(this@SearchActivity, "تعذر تحديث اتصال مشترك BLOFY. أعد فتح القائمة.", Toast.LENGTH_LONG).show()
                     return@launch
                 } ?: return@launch
