@@ -212,6 +212,21 @@ interface BlofyDao {
     @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId AND rowid > :afterRowId ORDER BY rowid LIMIT :limit")
     suspend fun catalogPageAfterInCategory(providerId: String, kind: String, categoryId: String, afterRowId: Long, limit: Int): List<StreamEntity>
 
+    // Infinity's All view respects hidden categories while the cursor remains a real database row ID.
+    @Query("""SELECT s.* FROM streams s INDEXED BY index_streams_providerId_kind
+        WHERE s.providerId = :providerId AND s.kind = :kind AND s.rowid > :afterRowId
+        AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.providerId = s.providerId
+            AND c.kind = s.kind AND c.remoteId = s.categoryId AND c.hidden = 1)
+        ORDER BY s.rowid LIMIT :limit""")
+    suspend fun infinityVisibleAfter(providerId: String, kind: String, afterRowId: Long, limit: Int): List<StreamEntity>
+
+    @Query("""SELECT s.* FROM streams s INDEXED BY index_streams_providerId_kind
+        WHERE s.providerId = :providerId AND s.kind = :kind AND s.rowid < :beforeRowId
+        AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.providerId = s.providerId
+            AND c.kind = s.kind AND c.remoteId = s.categoryId AND c.hidden = 1)
+        ORDER BY s.rowid DESC LIMIT :limit""")
+    suspend fun infinityVisibleBefore(providerId: String, kind: String, beforeRowId: Long, limit: Int): List<StreamEntity>
+
     // Reverse keyset pagination returns only a bounded window; no OFFSET scan or schema migration.
     @Query("SELECT * FROM streams INDEXED BY index_streams_providerId_kind WHERE providerId = :providerId AND kind = :kind AND rowid < :beforeRowId ORDER BY rowid DESC LIMIT :limit")
     suspend fun catalogPageBeforeAll(providerId: String, kind: String, beforeRowId: Long, limit: Int): List<StreamEntity>
