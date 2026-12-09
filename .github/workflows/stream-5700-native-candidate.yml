@@ -1,5 +1,5 @@
 name: STREAM 57.0.3 private native candidate
-# Build cumulative private candidate with playback suppression regression coverage.
+# 57.0.3 exact-head native build after foreground-maintenance compile fix.
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]

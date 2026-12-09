@@ -3,7 +3,6 @@ package tv.blofy.player
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.os.Bundle
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import kotlinx.coroutines.CoroutineScope

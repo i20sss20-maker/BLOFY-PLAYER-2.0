@@ -114,13 +114,11 @@ internal class StreamCatalogDeltaWorker(
         var completedItems = prefs.getLong(KEY_APPLIED_COUNT, 0L)
         val fromPart = prefs.getInt(KEY_PART_INDEX, 0).coerceIn(0, stages.size)
         for (position in fromPart until stages.size) {
-            if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
-                return recoverableFailure("foreground_busy")
+            if (CatalogPlaybackGate.isPlaying) return recoverableFailure("playback_busy")
             val (kind, part) = stages[position]
             var cursor = if (position == fromPart) prefs.getLong(KEY_CURSOR, 0L) else 0L
             do {
-                if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
-                    return recoverableFailure("foreground_busy")
+                if (CatalogPlaybackGate.isPlaying) return recoverableFailure("playback_busy")
                 if (!StreamCodeSession.isClaimed(app) ||
                     StreamCodeSession.token(app) != sessionAtStart ||
                     dao.activeProviderId() != providerId ||

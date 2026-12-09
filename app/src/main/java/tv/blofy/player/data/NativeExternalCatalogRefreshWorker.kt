@@ -37,8 +37,7 @@ class NativeExternalCatalogRefreshWorker(context: Context, params: WorkerParamet
             if (repairId != null && (repairId != id || !needsArtworkRepair(app,id))) return Result.success()
             val completed = withTimeoutOrNull(CatalogAutoRefreshPolicy.MAX_SINGLE_SYNC_MS) {
                 NativeExternalCatalogSession.refresh(app) {
-                    if (CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
-                        throw PlaybackInProgressException()
+                    if (CatalogPlaybackGate.isPlaying) throw PlaybackInProgressException()
                 }
             }
             if (completed == null) Result.retry() else Result.success()
