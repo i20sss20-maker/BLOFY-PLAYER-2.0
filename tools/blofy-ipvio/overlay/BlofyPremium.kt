@@ -37,10 +37,27 @@ private fun premiumText(ar: String, en: String) = if (Lang.code() == "ar") ar el
 
 /** Lightweight system click, no media focus request, no click on repeated keys or during playback. */
 internal object BlofyUiAudio {
+    var previewAudio by mutableStateOf(false)
+        private set
+    var autoXray by mutableStateOf(true)
+        private set
     var enabled by mutableStateOf(true)
         private set
     private var last = 0L
-    fun init(c: Context) { enabled = c.getSharedPreferences("blofy_ui", Context.MODE_PRIVATE).getBoolean("click", true) }
+    fun init(c: Context) {
+        val p = c.getSharedPreferences("blofy_ui", Context.MODE_PRIVATE)
+        enabled = p.getBoolean("click", true)
+        previewAudio = p.getBoolean("preview_audio", false)
+        autoXray = p.getBoolean("auto_xray", true)
+    }
+    fun setPreviewAudio(c: Context, value: Boolean) {
+        previewAudio = value
+        c.getSharedPreferences("blofy_ui", Context.MODE_PRIVATE).edit().putBoolean("preview_audio", value).apply()
+    }
+    fun setAutoXray(c: Context, value: Boolean) {
+        autoXray = value
+        c.getSharedPreferences("blofy_ui", Context.MODE_PRIVATE).edit().putBoolean("auto_xray", value).apply()
+    }
     fun set(c: Context, value: Boolean) {
         enabled = value
         c.getSharedPreferences("blofy_ui", Context.MODE_PRIVATE).edit().putBoolean("click", value).apply()
@@ -130,10 +147,12 @@ internal fun BlofyXray(req: PlayReq, item: Item?, onDismiss: () -> Unit, onPerso
     var meta by remember(req.itemId) { mutableStateOf<Meta?>(item?.let(MetaRepo::cached)) }
     var credits by remember(req.itemId) { mutableStateOf<Credits?>(null) }
     var finished by remember(req.itemId) { mutableStateOf(false) }
+    var production by remember(req.itemId) { mutableStateOf<BlofyProductionFacts.Facts?>(null) }
     LaunchedEffect(req.itemId) {
         if (item != null) {
             meta = MetaRepo.extended(ctx, item) ?: meta
             credits = meta?.let { CreditsRepo.credits(ctx, it) }
+            production = meta?.let { BlofyProductionFacts.get(it) }
         }
         finished = true
     }
@@ -152,6 +171,14 @@ internal fun BlofyXray(req: PlayReq, item: Item?, onDismiss: () -> Unit, onPerso
                 val facts = listOfNotNull(meta?.year, meta?.runtime?.let { "$it " + premiumText("دقيقة","min") }, meta?.genres?.joinToString(" · ")?.takeIf { it.isNotBlank() })
                 if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), color=Tok.TextMid, fontSize=DS.TextBody, raw=true)
                 credits?.directors?.takeIf { it.isNotEmpty() }?.let { Text(premiumText("الإخراج: ","Directed by: ") + it.joinToString(", ") { p -> p.name }, color=Tok.TextMid, fontSize=DS.TextBody, raw=true) }
+                production?.let { data ->
+                    Text(premiumText("حقائق الإنتاج","Production facts"), color=Color.White, fontSize=DS.TextLead, fontWeight=FontWeight.Bold, raw=true)
+                    data.budget?.let { Text(premiumText("الميزانية: ","Budget: ") + BlofyProductionFacts.money(it), color=Tok.TextMid, fontSize=DS.TextBody, raw=true) }
+                    data.revenue?.let { Text(premiumText("الإيرادات: ","Revenue: ") + BlofyProductionFacts.money(it), color=Tok.TextMid, fontSize=DS.TextBody, raw=true) }
+                    if (data.studios.isNotEmpty()) Text(premiumText("الإنتاج: ","Production: ") + data.studios.joinToString(" · "), color=Tok.TextMid, fontSize=DS.TextBody, raw=true)
+                    if (data.countries.isNotEmpty()) Text(premiumText("بلدان الإنتاج: ","Production countries: ") + data.countries.joinToString(" · "), color=Tok.TextMid, fontSize=DS.TextBody, raw=true)
+                    Text("TMDB", color=Muted, fontSize=DS.TextHint, raw=true)
+                }
                 Text(premiumText("الممثلون","Cast"), color=Color.White, fontSize=DS.TextLead, fontWeight=FontWeight.Bold, raw=true)
                 val cast = credits?.cast.orEmpty()
                 if (cast.isEmpty()) Text(if (!finished) premiumText("جاري تحميل البيانات…","Loading…") else premiumText("بيانات الممثلين غير متاحة لهذا العنوان.","Cast data unavailable for this title."), color=Muted, fontSize=DS.TextHint, raw=true)
