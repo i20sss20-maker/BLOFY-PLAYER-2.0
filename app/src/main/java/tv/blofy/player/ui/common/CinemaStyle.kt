@@ -16,11 +16,11 @@ import android.widget.LinearLayout
 /** Shared cinematic actions: compact visuals and a distinct remote focus state. */
 object CinemaStyle {
     // Only STREAM's separate package gets the ocean/cyan identity. PLAYER is unchanged.
-    val Background get() = if (StreamAppearance.ocean) 0xFF06161D.toInt() else if(StreamAppearance.lite) 0xFF101116.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF090611.toInt() else 0xFF08090F.toInt()
-    val Surface get() = if (StreamAppearance.ocean) 0xFF10303B.toInt() else if(StreamAppearance.lite) 0xFF191A20.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF21162F.toInt() else 0xFF171322.toInt()
+    val Background get() = if (StreamAppearance.ocean) 0xFF06161D.toInt() else if(StreamAppearance.lite) 0xFF101116.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF090611.toInt() else 0xFF080B0E.toInt()
+    val Surface get() = if (StreamAppearance.ocean) 0xFF10303B.toInt() else if(StreamAppearance.lite) 0xFF191A20.toInt() else if(!BuildConfig.CODE_ONLY_LOGIN) 0xFF21162F.toInt() else 0xFF161C20.toInt()
     val White get() = if (StreamAppearance.ocean) 0xFFF2FCFB.toInt() else 0xFFF8F5FC.toInt()
-    val Muted get() = if (StreamAppearance.ocean) 0xFFAACBD0.toInt() else 0xFFCFC3DD.toInt()
-    val Accent get() = if (StreamAppearance.ocean) 0xFF46E4D0.toInt() else 0xFFC9A7FF.toInt()
+    val Muted get() = if (StreamAppearance.ocean) 0xFFAACBD0.toInt() else if (StreamAppearance.cinema) 0xFFB5C0C5.toInt() else 0xFFCFC3DD.toInt()
+    val Accent get() = if (StreamAppearance.ocean) 0xFF46E4D0.toInt() else if (StreamAppearance.cinema) 0xFF24E5E1.toInt() else 0xFFC9A7FF.toInt()
     const val ActionHeight = 34
 
     fun surface(context: Context, focused: Boolean = false, filledFocus: Boolean = false, radiusDp: Int = BlofyTvDesign.CardRadius) = GradientDrawable(
@@ -30,6 +30,9 @@ object CinemaStyle {
             StreamAppearance.ocean && focused -> intArrayOf(0xFF174D5C.toInt(), 0xFF123C46.toInt(), Surface)
             StreamAppearance.ocean -> intArrayOf(Surface, 0xFF09242E.toInt())
             StreamAppearance.lite -> intArrayOf(Surface,Surface)
+            StreamAppearance.cinema && focused && filledFocus -> intArrayOf(0xFF8CFFF5.toInt(), Accent, 0xFF08B8C3.toInt())
+            StreamAppearance.cinema && focused -> intArrayOf(0xFF163E42.toInt(), 0xFF14272B.toInt(), Surface)
+            StreamAppearance.cinema -> intArrayOf(Surface, 0xFF0D1114.toInt())
             focused && filledFocus -> intArrayOf(0xFFE6D2FF.toInt(), Accent, 0xFFB882F0.toInt())
             focused -> intArrayOf(0xFF63408A.toInt(), 0xFF3D2756.toInt(), Surface)
             else -> intArrayOf(Surface, 0xFF180F23.toInt())
@@ -39,7 +42,7 @@ object CinemaStyle {
         cornerRadius = radiusDp * density
         setStroke(
             ((if (focused) 2 else 1) * density).toInt(),
-            if (focused) (if (StreamAppearance.ocean) 0xFFE8FFFC.toInt() else 0xFFEBD8FF.toInt()) else 0x52FFFFFF
+            if (focused) (if (StreamAppearance.cinema) Accent else if (StreamAppearance.ocean) 0xFFE8FFFC.toInt() else 0xFFEBD8FF.toInt()) else 0x52FFFFFF
         )
     }
 
@@ -51,8 +54,11 @@ object CinemaStyle {
             StreamAppearance.ocean && focused -> intArrayOf(0xFF1A6470.toInt(), 0xFF0E3A46.toInt())
             StreamAppearance.ocean -> intArrayOf(Surface, 0xFF09242E.toInt())
             StreamAppearance.lite -> intArrayOf(if(primary) Accent else Surface,if(primary) Accent else Surface)
+            StreamAppearance.cinema && primary && focused -> intArrayOf(0xFF9FFFF5.toInt(), Accent, 0xFF08B8C3.toInt())
+            StreamAppearance.cinema && primary -> intArrayOf(Accent, 0xFF0AB8C0.toInt())
+            StreamAppearance.cinema && focused -> intArrayOf(0xFF17474A.toInt(), 0xFF132B30.toInt())
+            StreamAppearance.cinema -> intArrayOf(Surface, 0xFF0D1114.toInt())
             primary && focused -> intArrayOf(0xFFE9D4FF.toInt(), 0xFFD3B2FF.toInt(), 0xFFB67DEA.toInt())
-            StreamAppearance.cinema && primary -> intArrayOf(0xFF8050E9.toInt(),0xFF7B10BC.toInt())
             primary -> intArrayOf(Accent, 0xFFB98AEF.toInt())
             focused -> intArrayOf(0xFF7650A2.toInt(), 0xFF4A2E69.toInt())
             else -> intArrayOf(Surface, 0xFF1A1026.toInt())
@@ -61,7 +67,7 @@ object CinemaStyle {
         cornerRadius = BlofyTvDesign.ButtonRadius * context.resources.displayMetrics.density
         setStroke(
             ((if (focused) 2 else 1) * context.resources.displayMetrics.density).toInt(),
-            if (focused) (if (StreamAppearance.ocean) 0xFFE8FFFC.toInt() else 0xFFF0E1FF.toInt()) else 0x52FFFFFF
+            if (focused) (if (StreamAppearance.cinema) Accent else if (StreamAppearance.ocean) 0xFFE8FFFC.toInt() else 0xFFF0E1FF.toInt()) else 0x52FFFFFF
         )
     }
 
@@ -83,10 +89,10 @@ object CinemaStyle {
             backgroundTintList = null
             elevation = 0f
             background = buttonBackground(context, primary, false)
-            setTextColor(if (primary && (!StreamAppearance.cinema || hasFocus())) Background else White)
+            setTextColor(if (primary) Background else White)
             setOnFocusChangeListener { view, focused ->
                 background = buttonBackground(context, primary, focused)
-                setTextColor(if (primary && (!StreamAppearance.cinema || focused)) Background else White)
+                setTextColor(if (primary) Background else White)
                 view.animate().cancel()
                 val targetScale = if (focused) TvUiTuning.focusScale(context, 1.028f) else 1f
                 view.animate()
