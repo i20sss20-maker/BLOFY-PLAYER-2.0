@@ -16,6 +16,17 @@ class NativeDownloadResumePolicyTest {
         assertNull(NativeDownloadResumePolicy.plan(206,100,tag,tag,"bytes 100-999/1000",899))
     }
 
+    @Test fun rejectedRangeRestartsAndTruncatedValidatedPrefixCanResume() {
+        assertTrue(NativeDownloadResumePolicy.resetRange(416,100L))
+        assertFalse(NativeDownloadResumePolicy.resetRange(416,0L))
+        assertFalse(NativeDownloadResumePolicy.resetRange(503,100L))
+        assertTrue(NativeDownloadResumePolicy.canKeepPrefix(100L,100L,200L))
+        assertFalse(NativeDownloadResumePolicy.canKeepPrefix(0L,0L,200L))
+        assertFalse(NativeDownloadResumePolicy.canKeepPrefix(99L,100L,200L))
+        assertFalse(NativeDownloadResumePolicy.canKeepPrefix(200L,200L,200L))
+        assertFalse(NativeDownloadResumePolicy.canKeepPrefix(201L,201L,200L))
+    }
+
     @Test fun fullResponseRestartsAndWeakValidatorsNeverResume() {
         assertEquals(NativeDownloadResumePolicy.Plan(0,1000,"\"version-2\""),
             NativeDownloadResumePolicy.plan(200,100,tag,"\"version-2\"",null,1000))

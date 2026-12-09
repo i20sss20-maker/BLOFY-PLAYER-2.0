@@ -1,5 +1,5 @@
 name: STREAM 57.0.2 private native candidate
-# Rebuild exact private 57.0.2 source including bounded cinematic previews and collection recovery.
+# Rebuild exact private 57.0.2 source including validated download recovery and cinematic previews.
 on:
   push:
     branches: [dev/stream-57-0-independent-ui-20261209]

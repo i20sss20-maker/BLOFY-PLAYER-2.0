@@ -8,6 +8,13 @@ internal object NativeDownloadResumePolicy {
         raw?.takeIf { it.length in 3..256 && it.first() == '"' && it.last() == '"' &&
             it.substring(1,it.length-1).all { c -> c.code in 33..126 && c != '"' } }
 
+    /** 416 rejects the saved prefix. A new attempt must start at byte zero. */
+    fun resetRange(status:Int,requestedOffset:Long):Boolean = status==416 && requestedOffset>0L
+
+    /** Only retain a strictly incomplete, internally consistent byte prefix. */
+    fun canKeepPrefix(fileBytes:Long,receivedBytes:Long,total:Long):Boolean =
+        fileBytes>0L && fileBytes==receivedBytes && receivedBytes<total
+
     data class Plan(val offset: Long, val total: Long, val tag: String?)
 
     fun plan(status: Int, requestedOffset: Long, previousTag: String?, responseTag: String?,

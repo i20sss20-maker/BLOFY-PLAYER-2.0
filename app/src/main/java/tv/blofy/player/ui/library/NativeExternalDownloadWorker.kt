@@ -58,6 +58,8 @@ class NativeExternalDownloadWorker(context: Context, params: WorkerParameters) :
             val previousTag = if (validator.isFile && validator.length() in 1L..256L)
                 NativeDownloadResumePolicy.strongTag(validator.readText()) else null
             val requestedOffset = if (previousTag != null && partial.isFile) partial.length() else 0L
+            // Preserve an already validated prefix across a transient HTTP/network failure.
+            preservePartial = requestedOffset > 0L
             val request = Request.Builder().url(route).header("Accept-Encoding","identity").apply {
                 if (requestedOffset > 0) {
                     header("Range","bytes=$requestedOffset-")
@@ -67,7 +69,11 @@ class NativeExternalDownloadWorker(context: Context, params: WorkerParameters) :
             val call = NativeExternalMediaTransport.client(app,provider).newCall(request)
             call.execute().use { response ->
                 if (response.code !in setOf(200,206)) {
-                    if ((response.code == 416 && requestedOffset > 0L) || response.code in 500..599)
+                    if (NativeDownloadResumePolicy.resetRange(response.code,requestedOffset)) {
+                        preservePartial=false
+                        throw IOException("Resume range rejected; restart")
+                    }
+                    if (response.code == 408 || response.code == 429 || response.code in 500..599)
                         throw IOException("Download response retry")
                     return@withContext failure(DownloadManager.ERROR_UNHANDLED_HTTP_CODE)
                 }
@@ -80,7 +86,11 @@ class NativeExternalDownloadWorker(context: Context, params: WorkerParameters) :
                     return@withContext failure(DownloadManager.ERROR_UNHANDLED_HTTP_CODE)
                 val plan = NativeDownloadResumePolicy.plan(response.code,requestedOffset,previousTag,
                     response.header("ETag"),response.header("Content-Range"),body.contentLength())
-                    ?: throw IOException("Invalid download range")
+                    ?: run {
+                        // Invalid 206 or a changed validator must never reuse old bytes.
+                        preservePartial=false
+                        throw IOException("Invalid download range; restart")
+                    }
                 if (!DownloadTransferPolicy.enoughSpace(file.parentFile!!.usableSpace,plan.total-plan.offset))
                     return@withContext failure(DownloadManager.ERROR_INSUFFICIENT_SPACE)
                 if (plan.offset == 0L) {
@@ -112,9 +122,14 @@ class NativeExternalDownloadWorker(context: Context, params: WorkerParameters) :
                         }
                     }
                 }
-                if (done != total || partial.length() != total ||
-                    NativeExternalCatalogSession.activeId(app) != provider)
+                if (NativeExternalCatalogSession.activeId(app) != provider) {
+                    preservePartial=false
                     return@withContext failure(DownloadManager.ERROR_HTTP_DATA_ERROR)
+                }
+                if (done != total || partial.length() != total) {
+                    preservePartial=preservePartial && NativeDownloadResumePolicy.canKeepPrefix(partial.length(),done,total)
+                    throw IOException("Incomplete download")
+                }
                 currentCoroutineContext().ensureActive()
                 check(OfflineDownloadStore.records(app,provider).any { it.workerId == id.toString() })
                 check(OfflineDownloadStore.publishNativeFile(app,provider,id,partial,file))
@@ -124,10 +139,12 @@ class NativeExternalDownloadWorker(context: Context, params: WorkerParameters) :
             }
         } catch (cancelled: CancellationException) {
             retrying = true
-            preservePartial = preservePartial && OfflineDownloadStore.records(app,provider).any { it.workerId == id.toString() }
+            preservePartial = preservePartial && NativeExternalCatalogSession.activeId(app)==provider &&
+                OfflineDownloadStore.records(app,provider).any { it.workerId == id.toString() }
             throw cancelled
         } catch (_: IOException) {
-            if (runAttemptCount < 2) { retrying = true; Result.retry() } else {
+            if (runAttemptCount < 3 && NativeExternalCatalogSession.activeId(app)==provider &&
+                OfflineDownloadStore.records(app,provider).any { it.workerId == id.toString() }) { retrying = true; Result.retry() } else {
                 preservePartial = false
                 failure(DownloadManager.ERROR_HTTP_DATA_ERROR)
             }
