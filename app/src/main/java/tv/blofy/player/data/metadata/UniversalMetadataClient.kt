@@ -272,11 +272,18 @@ internal object UniversalMetadataClient {
         rememberPosterRatings(stream.key,summary,remaining)
         return cachedPosterRatings(stream.key) ?: summary
     }
-    /** Visible Home shelves read the shared cache only. A miss must not fan out to providers. */
+    /**
+     * Strict local-only lookup for Home's 600 ms visibility poll.
+     * Never enqueue a metadata batch or wait for the network here: posterNetwork
+     * work is started separately by visiblePosterRatings after visibility/focus
+     * and pacing checks. This prevents dozens of attached cards from creating
+     * a request backlog when Home first renders or the user scrolls quickly.
+     */
     suspend fun posterCacheOnly(stream:StreamEntity):PosterRatings? {
         if(!BuildConfig.CODE_ONLY_LOGIN || stream.kind !in setOf("movie","series"))return null
         cachedPosterRatings(stream.key)?.let { return it }
-        return lookupIdentity(stream,null)?.let { cachedMatchedPoster(stream,it) ?: batchPoster(stream,it) }
+        val identity = lookupIdentity(stream,null) ?: return null
+        return cachedMatchedPoster(stream,identity)
     }
 
     private suspend fun localDetail(stream:StreamEntity):ProviderMetadata.Metadata? = withContext(Dispatchers.IO) {
