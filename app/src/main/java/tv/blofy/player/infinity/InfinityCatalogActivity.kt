@@ -121,7 +121,12 @@ class InfinityCatalogActivity : AppCompatActivity() {
         var preview by remember { mutableStateOf<CinemaBackgroundPreview?>(null) }
         var backgroundItem by remember { mutableStateOf<StreamEntity?>(null) }
         var focusedDetails by remember { mutableStateOf<tv.blofy.player.data.metadata.ProviderMetadata.Metadata?>(null) }
-        LaunchedEffect(focused?.key, preview) {
+        val foreground = rememberInfinityForeground(this@InfinityCatalogActivity)
+        DisposableEffect(preview) {
+            val owned = preview
+            onDispose { owned?.dispose() }
+        }
+        LaunchedEffect(focused?.key, preview, foreground) {
             val item = focused?.takeUnless { it.locked }
             preview?.focusOn("", null)
             focusedDetails = null
@@ -130,8 +135,6 @@ class InfinityCatalogActivity : AppCompatActivity() {
             backgroundItem = item
             val cached = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
             focusedDetails = cached
-            val foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                hasWindowFocus() && !isFinishing
             if (!foreground) return@LaunchedEffect
             if (cached == null && !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
                 delay(450)
