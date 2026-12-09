@@ -74,6 +74,7 @@ class LiveGuideActivity : AppCompatActivity() {
     private lateinit var reminderButton: Button
     private lateinit var progress: ProgressBar
     private lateinit var countView: TextView
+    private var fullSchedule: LinearLayout? = null
 
     private var selectedCategoryId: String? = null
     private var categoryRows: List<CategoryEntity> = emptyList()
@@ -175,7 +176,13 @@ class LiveGuideActivity : AppCompatActivity() {
         }
         body.addView(channelList, LinearLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(20) })
 
-        body.addView(buildGuidePanel(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val detail = buildGuidePanel()
+        val guidePane = if (BuildConfig.INFINITY_REBUILD) android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            isFocusable = false
+            addView(detail)
+        } else detail
+        body.addView(guidePane, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
         return root
     }
@@ -264,13 +271,23 @@ class LiveGuideActivity : AppCompatActivity() {
         }
         addView(reminderButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(12) })
 
+        if (BuildConfig.INFINITY_REBUILD) {
+            val arabic = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            addView(sectionLabel(if (arabic) "جدول البرامج المتاح" else "Available programme schedule").apply {
+                setPadding(0,dp(20),0,dp(8))
+            })
+            fullSchedule = LinearLayout(this@LiveGuideActivity).apply { orientation = LinearLayout.VERTICAL }
+            addView(fullSchedule,LinearLayout.LayoutParams(-1,-2))
+        }
+
         addView(TextView(this@LiveGuideActivity).apply {
             text = getString(R.string.guide_remote_hint)
             textSize = 11.8f
             typeface = BlofyTvDesign.preferredTypeface(this)
             setTextColor(BlofyTvDesign.TextMuted)
             gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { gravity = Gravity.BOTTOM })
+        }, if (BuildConfig.INFINITY_REBUILD) LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(16) }
+            else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { gravity = Gravity.BOTTOM })
     }
 
     private fun sectionLabel(value: String) = TextView(this).apply {
@@ -354,6 +371,14 @@ class LiveGuideActivity : AppCompatActivity() {
     }
 
     private fun showGuide(stream: StreamEntity) {
+        guideJob?.cancel()
+        epgRefreshJob?.cancel()
+        if (BuildConfig.INFINITY_REBUILD && stream.locked) {
+            selectedStream = null
+            clearGuide()
+            return
+        }
+        if (BuildConfig.INFINITY_REBUILD) clearGuide()
         selectedStream = stream
         guideTitle.text = stream.name
         guideMeta.text = buildString {
@@ -363,24 +388,30 @@ class LiveGuideActivity : AppCompatActivity() {
         guideJob?.cancel()
         guideJob = lifecycleScope.launch {
             val now = System.currentTimeMillis()
-            var epg = dao.epg(provider.id, stream.remoteId, now).first()
-            if (epg.isEmpty() && !provider.providerType.equals("m3u", true)) {
-                epgRefreshJob?.cancel()
-                epgRefreshJob = lifecycleScope.launch {
-                    runCatching { PlaylistManager.forProvider(applicationContext, provider, dao).syncShortEpg(provider, stream.remoteId) }
-                }
-                epgRefreshJob?.join()
-                if (selectedStream?.key != stream.key) return@launch
-                epg = dao.epg(provider.id, stream.remoteId, now).first()
-            }
-            if (selectedStream?.key != stream.key) return@launch
-            renderEpg(epg, now)
+            val owner = provider.id
+            val limit = if (BuildConfig.INFINITY_REBUILD) 48 else 20
+            val epg = try {
+                kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                    var cached = dao.epg(owner, stream.remoteId, now, limit).first()
+                    if (cached.isEmpty() && !provider.providerType.equals("m3u", true)) {
+                        if (BuildConfig.INFINITY_REBUILD) delay(350L)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            PlaylistManager.forProvider(applicationContext, provider, dao).syncShortEpg(provider, stream.remoteId)
+                        }
+                        cached = dao.epg(owner, stream.remoteId, now, limit).first()
+                    }
+                    cached
+                }.orEmpty()
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c }
+            catch (_: Exception) { emptyList() }
+            if (selectedStream?.key != stream.key || provider.id != owner || isFinishing || isDestroyed) return@launch
+            renderEpg(epg, System.currentTimeMillis())
         }
     }
 
     private fun renderEpg(items: List<EpgEntity>, now: Long) {
-        val current = items.firstOrNull { now in it.startMs until it.endMs } ?: items.firstOrNull()
-        val next = current?.let { item -> items.firstOrNull { it.startMs >= item.endMs } }
+        val current = items.firstOrNull { now in it.startMs until it.endMs }
+        val next = items.firstOrNull { it.startMs >= (current?.endMs ?: now) && it.startMs > now }
         nextProgram = next
         if (current == null) {
             nowTitle.text = getString(R.string.guide_program_unavailable)
@@ -401,12 +432,43 @@ class LiveGuideActivity : AppCompatActivity() {
         }
         reminderButton.isEnabled = next != null && next.startMs > now
         reminderButton.text = if (reminderButton.isEnabled) getString(R.string.guide_remind_before, time(checkNotNull(next).startMs)) else getString(R.string.guide_no_reminder)
+        fullSchedule?.let { schedule ->
+            schedule.removeAllViews()
+            val arabic = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val stream = selectedStream
+            val visible = items.filter { it.endMs > now && it.endMs > it.startMs }.take(48)
+            if (visible.isEmpty()) schedule.addView(sectionLabel(if (arabic) "لا توجد برامج متاحة" else "No programmes available"))
+            else visible.forEach { programme ->
+                val active = now in programme.startMs until programme.endMs
+                val row = Button(this).apply {
+                    text = listOf(if (active) (if (arabic) "الآن" else "NOW") else "",time(programme.startMs) + " – " + time(programme.endMs),programme.title).filter { it.isNotBlank() }.joinToString("  •  ")
+                    isAllCaps = false
+                    maxLines = 3
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    textSize = 14f
+                    CinemaStyle.styleButton(this)
+                    setOnClickListener {
+                        if (stream != null && stream.key == selectedStream?.key && !stream.locked) {
+                            val dialog = androidx.appcompat.app.AlertDialog.Builder(this@LiveGuideActivity)
+                                .setTitle(programme.title)
+                                .setMessage(getString(R.string.guide_time_range,time(programme.startMs),time(programme.endMs)) + "\n\n" + programme.description.orEmpty())
+                                .setNegativeButton(android.R.string.cancel,null)
+                            if (programme.startMs > System.currentTimeMillis()) {
+                                dialog.setPositiveButton(if (arabic) "ذكّرني" else "Remind me") { _,_ -> requestProgramReminder(programme) }
+                            }
+                            dialog.show()
+                        }
+                    }
+                }
+                schedule.addView(row,LinearLayout.LayoutParams(-1,dp(68)).apply { topMargin = dp(6) })
+            }
+        }
     }
 
-    private fun requestProgramReminder() {
+    private fun requestProgramReminder(programme: EpgEntity? = nextProgram) {
         val stream = selectedStream ?: return
-        val program = nextProgram ?: return
-        if (program.startMs <= System.currentTimeMillis()) return
+        val program = programme ?: return
+        if (stream.locked || program.startMs <= System.currentTimeMillis()) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -453,6 +515,7 @@ class LiveGuideActivity : AppCompatActivity() {
     private fun clearGuide() {
         nextProgram = null
         pendingReminder = null
+        fullSchedule?.removeAllViews()
         guideTitle.setText(R.string.guide_select_channel)
         guideMeta.setText(R.string.guide_now_next)
         nowTitle.text = getString(R.string.guide_program_unavailable)
@@ -465,6 +528,7 @@ class LiveGuideActivity : AppCompatActivity() {
     }
 
     private fun guardedPlay(stream: StreamEntity) {
+        if (BuildConfig.INFINITY_REBUILD && (stream.locked || !::provider.isInitialized || stream.providerId != provider.id || isFinishing || isDestroyed)) return
         play(stream)
     }
 
