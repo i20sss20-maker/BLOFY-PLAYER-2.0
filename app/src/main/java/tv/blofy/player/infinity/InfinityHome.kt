@@ -13,10 +13,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,7 +26,6 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
-import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -77,8 +76,8 @@ internal fun InfinityHome(
     }
     MaterialTheme(colorScheme = darkColorScheme(primary = purple, background = canvas)) {
         Box(Modifier.fillMaxSize().background(canvas)) {
-            AsyncImage(model = hero?.backdrop ?: hero?.icon, contentDescription = null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = .55f)
+            InfinityArtwork(listOf(hero?.backdrop, hero?.icon),
+                modifier = Modifier.fillMaxSize().alpha(.55f), landscape = true)
             AndroidView(factory = { context -> FrameLayout(context).also {
                 preview = CinemaBackgroundPreview(activity, it, lookupOfficialLink = false) { }
             } }, modifier = Modifier.fillMaxSize())
@@ -142,8 +141,8 @@ internal fun InfinityHome(
                                         }.graphicsLayer { scaleX = scale; scaleY = scale },
                                         contentPadding = PaddingValues(4.dp)) {
                                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            AsyncImage(model = item.icon.takeUnless { item.locked }, contentDescription = null,
-                                                modifier = Modifier.weight(1f).fillMaxWidth(), contentScale = ContentScale.Crop)
+                                            InfinityArtwork(listOf(item.icon.takeUnless { item.locked }),
+                                                modifier = Modifier.weight(1f).fillMaxWidth())
                                             Text(ContentPresentation.title(item.name, item.kind), color = Color.White,
                                                 fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
