@@ -42,6 +42,7 @@ import tv.blofy.player.ui.series.EpisodesActivity
 
 class SeriesDetailsActivity : ContentAccessActivity() {
     private var mediaConnectionJob: Job? = null
+    private var mediaNavigationPending = false
     private var detailsPreview: CinemaBackgroundPreview? = null
     private lateinit var favoriteButton: Button
     private var arabicPresenter: ArabicDetailsPresenter? = null
@@ -528,11 +529,46 @@ class SeriesDetailsActivity : ContentAccessActivity() {
         }
     }
 
-    private fun openEpisodes(providerId: String,stream: StreamEntity,verified: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?,backdrop: String?) {
-        if(mediaConnectionJob?.isActive == true) return
-        detailsPreview?.stopForPlayback()
+    override fun onResume() {
+        super.onResume()
+        if (mediaConnectionJob?.isActive != true) mediaNavigationPending = false
+    }
+
+    override fun onPause() {
+        mediaConnectionJob?.cancel()
+        super.onPause()
+    }
+
+    private fun navigateMedia(providerId: String, action: (ProviderEntity) -> Unit) {
+        if (mediaNavigationPending || mediaConnectionJob?.isActive == true) return
+        mediaNavigationPending = true
         mediaConnectionJob = lifecycleScope.launch {
-            DetailsConnection.resolve(this@SeriesDetailsActivity,providerId,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
+            var launched = false
+            try {
+                detailsPreview?.stopForPlayback()
+                val connected = DetailsConnection.resolve(this@SeriesDetailsActivity, providerId, true) ?: return@launch
+                if (isFinishing || isDestroyed ||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+                action(connected)
+                launched = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this@SeriesDetailsActivity,
+                    if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                        "تعذر تجهيز التشغيل. حاول مرة أخرى." else "Could not prepare playback. Retry.",
+                    Toast.LENGTH_SHORT).show()
+            } finally {
+                if (!launched) {
+                    mediaNavigationPending = false
+                    detailsPreview?.restoreAfterFailedNavigation()
+                }
+            }
+        }
+    }
+
+    private fun openEpisodes(providerId: String,stream: StreamEntity,verified: tv.blofy.player.data.metadata.ProviderMetadata.Metadata?,backdrop: String?) {
+        navigateMedia(providerId) {
             startActivity(Intent(this@SeriesDetailsActivity,EpisodesActivity::class.java).apply {
                 putExtra(EpisodesActivity.EXTRA_PROVIDER_ID,providerId)
                 putExtra(EpisodesActivity.EXTRA_SERIES_ID,stream.remoteId)
@@ -545,16 +581,13 @@ class SeriesDetailsActivity : ContentAccessActivity() {
     }
 
     private fun launchEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
-        if(mediaConnectionJob?.isActive == true) return
-        detailsPreview?.stopForPlayback()
-        mediaConnectionJob = lifecycleScope.launch {
-            val connected = DetailsConnection.resolve(this@SeriesDetailsActivity,provider.id,true) ?: run { detailsPreview?.restoreAfterFailedNavigation();return@launch }
-            launchConnectedEpisode(connected,episode,resume)
+        navigateMedia(provider.id) { connected ->
+            check(connected.id == episode.providerId)
+            launchConnectedEpisode(connected, episode, resume)
         }
     }
 
     private fun launchConnectedEpisode(provider: ProviderEntity, episode: EpisodeEntity, resume: Long) {
-        detailsPreview?.stopForPlayback()
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, ContentUrlResolver.episode(provider, episode))
             putExtra(PlayerActivity.EXTRA_CONTENT_KEY, episode.key)
