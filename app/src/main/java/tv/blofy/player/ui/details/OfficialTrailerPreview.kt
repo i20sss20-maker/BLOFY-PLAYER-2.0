@@ -86,7 +86,10 @@ internal class OfficialTrailerPreview(
             if(stopped || suspendedForPlayback || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             val visible=eligible()
             if(!visible) {
-                if(web!=null) { playedVideo=null;manualRequested=false;releasePlayer() }
+                if(web!=null) {
+                    if(!inlineHero || !officialStarted) playedVideo=null
+                    manualRequested=false;releasePlayer()
+                }
                 if(nativePreview?.active==true) nativePreview.stop()
             }
             if(visible && (enabled() || manualRequested) && web==null && nativePreview?.active!=true) {
@@ -105,7 +108,7 @@ internal class OfficialTrailerPreview(
             }
             val waitingForTrailer = manualRequested || web!=null || nativePreview?.active==true ||
                 (!nativeAttempted && nativePreview!=null && enabled()) ||
-                (backgroundTarget==null && enabled() && key!=null && !officialFailed)
+                (backgroundTarget==null && enabled() && key!=null && !officialFailed && playedVideo!=key)
             if(waitingForTrailer) handler.postDelayed(this,500L)
         }
     }
@@ -233,6 +236,7 @@ internal class OfficialTrailerPreview(
             }
             player.webChromeClient=object:WebChromeClient() {
                 override fun onReceivedTitle(view:WebView,title:String?) {
+                    if(web!==view) return
                     if(title=="blofy-preview-playing") {
                         officialStarted=true
                         autoplayBlocked=false
@@ -293,7 +297,12 @@ internal class OfficialTrailerPreview(
         if((backgroundTarget!=null || manualOnly) && !manualRequested) {box.visibility=View.GONE;host.visibility=View.GONE}
     }
     override fun onResume(owner:LifecycleOwner) {
-        stopped=false;suspendedForPlayback=false;playedVideo=null;officialFailed=false;retries=0;retryAt=0L;handler.removeCallbacks(poll);handler.post(poll)
+        stopped=false;suspendedForPlayback=false
+        // Returning to the same details screen does not replay an already-started automatic trailer.
+        if(!inlineHero || !officialStarted || playedVideo!=key) {
+            playedVideo=null;officialFailed=false;retries=0;retryAt=0L
+        }
+        handler.removeCallbacks(poll);handler.post(poll)
     }
     fun stopForPlayback() { suspendedForPlayback=true;handler.removeCallbacks(poll);manualRequested=false;playedVideo=key;nativeAttempted=true;releasePlayer();nativePreview?.stop() }
     override fun onPause(owner:LifecycleOwner) {
