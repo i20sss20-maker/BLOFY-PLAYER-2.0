@@ -392,6 +392,9 @@ internal object UniversalMetadataClient {
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
+            if (configConfirmed && !tmdbAvailable) {
+                synchronized(cinemaPreviewCache) { cinemaPreviewCache.clear() }
+            }
             if (MetadataConfigCachePolicy.shouldInvalidate(configConfirmed, providerAvailable)) {
                 synchronized(posterCache) { posterCache.clear() }
                 synchronized(matchedCache) { matchedCache.clear() }
@@ -555,20 +558,23 @@ internal object UniversalMetadataClient {
     private val cinemaPreviewLocks = Array(8) { kotlinx.coroutines.sync.Mutex() }
 
     suspend fun fetchCinemaPreview(kind: String, tmdbId: Int, wantYouTube: Boolean): CinemaPreview? {
-        if (kind !in setOf("movie", "series") || tmdbId <= 0 || !tmdbAvailable) return null
+        if (!BuildConfig.CODE_ONLY_LOGIN || kind !in setOf("movie", "series") || tmdbId <= 0 ||
+            !enabled() || !tmdbAvailable) return null
         val identity = kind to tmdbId
         val lock = cinemaPreviewLocks[(identity.hashCode() and Int.MAX_VALUE) % cinemaPreviewLocks.size]
         return lock.withLock {
             val cached = synchronized(cinemaPreviewCache) { cinemaPreviewCache[identity] }
             if (cached != null && cached.expires > android.os.SystemClock.elapsedRealtime() &&
                 (!wantYouTube || cached.value.youtubeId != null || cached.checkedYouTube)) return@withLock cached.value
-            val data = enrichment(JSONObject().put("action", "cinemaPreview").put("kind", kind).put("tmdbId", tmdbId).put("wantYouTube", wantYouTube), "blofy")
-                ?.takeIf { it.optString("kind") == kind && it.optInt("tmdbId") == tmdbId } ?: return@withLock null
+            val data = enrichment(JSONObject().put("action", "cinemaPreview")
+                .put("kind", kind).put("tmdbId", tmdbId).put("wantYouTube", wantYouTube), "blofy")
+                ?.takeIf { it.optString("kind") == kind && it.optInt("tmdbId") == tmdbId }
             val clipUrl = CinemaPreviewSource.approvedClip(BuildConfig.ACTIVATION_BASE_URL, text(data, "clipPath", 200))
             val youtubeId = text(data, "youtubeId", 32)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
             CinemaPreview(clipUrl, youtubeId).also {
                 synchronized(cinemaPreviewCache) {
-                    cinemaPreviewCache[identity] = CinemaPreviewEntry(it, android.os.SystemClock.elapsedRealtime() + 300_000L, wantYouTube)
+                    val lifetime = if (data == null) 45_000L else 300_000L
+                    cinemaPreviewCache[identity] = CinemaPreviewEntry(it, android.os.SystemClock.elapsedRealtime() + lifetime, wantYouTube)
                 }
             }
         }

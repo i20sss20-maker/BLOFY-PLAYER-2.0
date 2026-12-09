@@ -337,7 +337,7 @@ class SeriesDetailsActivity : ContentAccessActivity() {
             actions.addView(officialTrailer, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(6) })
             actions.addView(presenter.button, LinearLayout.LayoutParams(-2, dp(CinemaStyle.ActionHeight)).apply { marginStart = dp(6) })
             layout.attachActions(actions)
-            val trailerPreview = CinemaBackgroundPreview(this, layout.backgroundPreview) { preview ->
+            val trailerPreview = CinemaBackgroundPreview(this@SeriesDetailsActivity, layout.backgroundPreview) { preview ->
                 val label = when {
                     preview.isPlaying -> if (initialArabic) "إيقاف المعاينة" else "Stop preview"
                     preview.hasClip -> if (initialArabic) "تشغيل المعاينة" else "Play preview"

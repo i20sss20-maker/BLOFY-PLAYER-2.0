@@ -1214,13 +1214,9 @@ class HomeActivity : AppCompatActivity() {
                             getGlobalVisibleRect(rect) && rect.width()>0 && rect.height()>0
                     }
                     val scores=meta.posterCacheOnly(item)
-                    if(visible() && scores!=null)bindHomeRatings(scores)
-                    if(visible() && (scores?.imdb==null || scores.tmdb==null)) {
-                        val enriched=meta.visiblePosterRatings(item,::visible)
-                        if(visible() && enriched!=null) {
-                            bindHomeRatings(enriched)
-                            if(heroItem?.key==item.key) renderHeroRatings(item)
-                        }
+                    if (visible() && scores != null) {
+                        bindHomeRatings(scores)
+                        if (heroItem?.key == item.key) renderHeroRatings(item)
                     }
                 }
             }
@@ -1254,8 +1250,13 @@ class HomeActivity : AppCompatActivity() {
                 ratingJob?.cancel()
                 ratingJob=lifecycleScope.launch {
                     kotlinx.coroutines.delay(400L)
-                    val scores=tv.blofy.player.data.metadata.UniversalMetadataClient.posterRatings(item)
-                    if(view.isAttachedToWindow && scores!=null) {bindHomeRatings(scores);if(heroItem?.key==item.key) renderHeroRatings(item)}
+                    val stillFocused = { view.isAttachedToWindow && view.hasFocus() && homeResumed && hasWindowFocus() }
+                    if (!stillFocused()) return@launch
+                    val scores = tv.blofy.player.data.metadata.UniversalMetadataClient.visiblePosterRatings(item, stillFocused)
+                    if (stillFocused() && scores != null) {
+                        bindHomeRatings(scores)
+                        if (heroItem?.key == item.key) renderHeroRatings(item)
+                    }
                 }
                 FocusMemory.save(this@HomeActivity, SCREEN_KEY, key)
                 heroItem = item
