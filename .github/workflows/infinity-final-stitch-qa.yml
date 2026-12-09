@@ -1,0 +1,50 @@
+name: Infinity final Stitch integration QA
+on:
+  push:
+    branches: [dev/infinity-final-stitch]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: infinity-final-stitch-qa
+  cancel-in-progress: true
+jobs:
+  qa:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/infinity-final-stitch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Compile and test separate QA package
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          bash scripts/gradle-retry-maven-429.sh --no-daemon --max-workers=2 :app:assembleStreamCodeDemo :app:testStreamCodeDemoUnitTest :app:lintStreamCodeDemo
+      - name: Verify package cannot replace production
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk/streamCodeDemo -name '*.apk' -type f -print -quit)"
+          test -n "$apk"
+          mkdir -p qa-artifact
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > qa-artifact/BADGING.txt
+          grep -Fq "name='tv.blofy.player.v2.stream.qa'" qa-artifact/BADGING.txt
+          cp "$apk" qa-artifact/BLOFY-INFINITY-58-QA.apk
+          printf 'source_commit=%s\nproduction_release=false\noriginal_certificate_verified=false\nphysical_tv_test=false\n' "$GITHUB_SHA" > qa-artifact/BUILD-IDENTITY.txt
+          (cd qa-artifact && sha256sum BLOFY-INFINITY-58-QA.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-INFINITY-FINAL-STITCH-QA
+          path: qa-artifact/
+          retention-days: 14
