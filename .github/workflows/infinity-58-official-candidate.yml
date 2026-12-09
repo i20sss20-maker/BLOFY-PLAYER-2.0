@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/infinity-58-official-candidate.yml'
       - 'app/src/main/**'
+      - 'app/src/test/**'
+      - 'tools/metadata/**'
       - 'app/build.gradle.kts'
   workflow_dispatch:
 permissions:
