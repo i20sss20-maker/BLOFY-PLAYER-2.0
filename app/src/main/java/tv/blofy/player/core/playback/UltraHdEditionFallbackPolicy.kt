@@ -2,6 +2,24 @@ package tv.blofy.player.core.playback
 
 /** Conservative edition selection after an 8K hardware-decoder failure. */
 internal object UltraHdEditionFallbackPolicy {
+    /** Actual dimensions, not filename, establish the failed resolution. */
+    fun resolutionRank(width: Int, height: Int): Int = when {
+        width >= 7680 || height >= 4320 -> 8
+        width >= 3840 || height >= 2160 -> 4
+        width >= 2560 || height >= 1440 -> 3
+        width >= 1920 || height >= 1080 -> 2
+        width >= 1280 || height >= 720 -> 1
+        else -> 0
+    }
+
+    fun eligibleEdition(name: String, failedRank: Int): Boolean =
+        compatibleLowerResolutionRank(name) in 1 until failedRank
+
+    /** Select only a genuinely advertised, supported lower video rendition.
+     * Never pretend that a single fixed-resolution file can be downscaled by track selection. */
+    fun lowerRendition(failedRank: Int, supportedRanks: List<Int>): Int? =
+        supportedRanks.filter { it in 1 until failedRank }.maxOrNull()
+
     /**
      * Return a positive rank only when the edition name explicitly advertises a
      * resolution below 8K. Unknown labels are deliberately not guessed.
