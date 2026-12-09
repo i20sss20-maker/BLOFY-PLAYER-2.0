@@ -44,6 +44,29 @@ internal data class InfinityHomeSnapshot(val providerId: String, val hero: Strea
 internal data class InfinityHomeAction(val key: String, val icon: Int, val label: String)
 
 @Composable
+internal fun rememberInfinityForeground(activity: AppCompatActivity): Boolean {
+    var active by remember(activity) { mutableStateOf(false) }
+    DisposableEffect(activity) {
+        val decor = activity.window.decorView
+        fun update() {
+            active = activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> update() }
+        val tree = decor.viewTreeObserver
+        val focus = android.view.ViewTreeObserver.OnWindowFocusChangeListener { update() }
+        activity.lifecycle.addObserver(observer)
+        tree.addOnWindowFocusChangeListener(focus)
+        update()
+        onDispose {
+            activity.lifecycle.removeObserver(observer)
+            if (tree.isAlive) tree.removeOnWindowFocusChangeListener(focus)
+        }
+    }
+    return active
+}
+
+@Composable
 internal fun InfinityHome(
     activity: AppCompatActivity,
     snapshot: InfinityHomeSnapshot?,
@@ -70,13 +93,16 @@ internal fun InfinityHome(
         settled = item
     }
     var details by remember(hero?.key) { mutableStateOf<ProviderMetadata.Metadata?>(null) }
-    LaunchedEffect(hero?.key, preview) {
+    val foreground = rememberInfinityForeground(activity)
+    DisposableEffect(preview) {
+        val owned = preview
+        onDispose { owned?.dispose() }
+    }
+    LaunchedEffect(hero?.key, preview, foreground) {
         preview?.focusOn("", null)
         val item = hero ?: return@LaunchedEffect
         val cached = withContext(Dispatchers.IO) { UniversalMetadataClient.cachedDetails(item) }
         details = cached
-        val foreground = activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-            activity.hasWindowFocus() && !activity.isFinishing
         if (!foreground) return@LaunchedEffect
         delay(450)
         if (cached == null && !tv.blofy.player.data.CatalogPlaybackGate.isPlaying) {
