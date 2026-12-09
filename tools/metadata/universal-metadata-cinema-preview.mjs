@@ -57,7 +57,7 @@ export function createCinemaPreviewResolver({
     const find = async () => {
       try {
         const url = new URL(kind === 'movie' ? '/movies' : '/shows', 'https://api.kinocheck.com');
-        url.search = new URLSearchParams({ tmdb_id: String(id), categories: 'Trailer,Teaser', limit: '3' });
+        url.search = new URLSearchParams({ tmdb_id: String(id), limit: '5' });
         const headers = { Accept: 'application/json' };
         if (apiKey) {
           headers['X-Api-Key'] = apiKey;
@@ -70,6 +70,7 @@ export function createCinemaPreviewResolver({
         }
         if (!response.ok && response.status !== 404) return null;
         const payload = response.ok ? await readKinoCheck(response) : null;
+        if (payload?.error) return null;
         const candidates = payload?.tmdb_id === id
           ? [payload.trailer, ...(Array.isArray(payload.videos) ? payload.videos : [])] : [];
         const selected = candidates.find(item => youtubeIdPattern.test(item?.youtube_video_id ?? '')

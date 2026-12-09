@@ -39,7 +39,7 @@ internal class CinemaBackgroundPreview(
         if (focused) schedule() else stop()
     }
     private val automatic = Runnable { play() }
-    private val startupTimeout = Runnable { stop() }
+    private val startupTimeout = Runnable { failClip() }
     private val durationLimit = Runnable { stop() }
     private var lookup: Job? = null
     private var identity: Pair<String, Int>? = null
@@ -47,11 +47,12 @@ internal class CinemaBackgroundPreview(
     private var suspended = false
     private var metadataTrailer: String? = null
     private var trailer: UniversalMetadataClient.CinemaPreview? = null
+    private var clipFailed = false
     private var session: BlofyPlaybackSession? = null
     private var output: PlayerView? = null
 
     val officialUrl: String? get() = metadataTrailer ?: trailer?.youtubeId?.let { "https://www.youtube.com/watch?v=$it" }
-    val hasClip: Boolean get() = target != null && trailer?.clipUrl != null
+    val hasClip: Boolean get() = target != null && !clipFailed && trailer?.clipUrl != null
     val isPlaying: Boolean get() = session != null
     var hasVideoFrame: Boolean = false
         private set
@@ -73,6 +74,7 @@ internal class CinemaBackgroundPreview(
             stop()
             identity = next
             trailer = null
+            clipFailed = false
             if (next != null && !ProfileStore.isKids(activity)) {
                 lookup = activity.lifecycleScope.launch {
                     // On Home only a settled D-pad focus needs a preview lookup.
@@ -113,7 +115,7 @@ internal class CinemaBackgroundPreview(
     private fun play(): Boolean {
         handler.removeCallbacks(automatic)
         val container = target ?: return false
-        val url = trailer?.clipUrl ?: return false
+        val url = trailer?.clipUrl?.takeUnless { clipFailed } ?: return false
         if (suspended || ProfileStore.isKids(activity) || !container.isShown || !activity.hasWindowFocus() ||
             !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || CatalogPlaybackGate.isPlaying
         ) return false
@@ -124,7 +126,7 @@ internal class CinemaBackgroundPreview(
             val profile = ProviderProfile(providerKey = "cinema-preview", allowCrossProtocolRedirects = false,
                 allowHttpFallback = false)
             val playback = BlofyPlaybackSession(activity, profile, "preview",
-                onTerminalError = { handler.post { if (session?.player === view.player) stop() } }, previewOnly = true)
+                onTerminalError = { handler.post { if (session?.player === view.player) failClip() } }, previewOnly = true)
             CatalogPlaybackGate.playerStarted()
             session = playback
             output = view
@@ -138,20 +140,34 @@ internal class CinemaBackgroundPreview(
             playback.player.trackSelectionParameters = tracks.build()
             playback.player.volume = 0f
             var firstFrame = false
+            fun showVideo(visible: Boolean) {
+                view.alpha = if (visible) 1f else 0f
+                playback.player.volume = if (visible) 1f else 0f
+                hasVideoFrame = visible
+                onChanged(this)
+            }
             playback.player.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     if (session !== playback || firstFrame) return
                     firstFrame = true
                     handler.removeCallbacks(startupTimeout)
                     handler.postDelayed(durationLimit, MAX_PLAYBACK_MS)
-                    view.alpha = 1f
-                    playback.player.volume = 1f
-                    hasVideoFrame = true
-                    onChanged(this@CinemaBackgroundPreview)
+                    showVideo(true)
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_ENDED) handler.post { if (session === playback) stop() }
+                    if (session !== playback) return
+                    when (state) {
+                        Player.STATE_BUFFERING -> if (firstFrame) {
+                            showVideo(false)
+                            handler.postDelayed(startupTimeout, STARTUP_TIMEOUT_MS)
+                        }
+                        Player.STATE_READY -> if (firstFrame) {
+                            handler.removeCallbacks(startupTimeout)
+                            showVideo(true)
+                        }
+                        Player.STATE_ENDED -> handler.post { if (session === playback) stop() }
+                    }
                 }
             })
             playback.play(url)
@@ -160,9 +176,14 @@ internal class CinemaBackgroundPreview(
             return true
         } catch (failure: Exception) {
             android.util.Log.w("BlofyCinemaPreview", failure.javaClass.simpleName)
-            stop()
+            failClip()
             return false
         }
+    }
+
+    private fun failClip() {
+        clipFailed = true
+        if (session != null) stop() else onChanged(this)
     }
 
     private fun stop() {

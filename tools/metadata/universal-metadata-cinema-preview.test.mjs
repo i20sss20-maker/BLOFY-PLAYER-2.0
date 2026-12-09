@@ -41,6 +41,7 @@ test('duplicate exact lookups share a request and cannot cross movie and series'
   assert.equal(urls.length, 2);
   assert.equal(urls[0].hostname, 'api.kinocheck.com');
   assert.equal(urls[0].searchParams.get('tmdb_id'), '1396');
+  assert.equal(urls[0].searchParams.has('categories'), false);
   assert.equal(urls[1].pathname, '/shows');
   assert.equal((await resolve({ ...movie, tmdbId: 200, wantYouTube: false })).data.youtubeId, null);
   assert.equal(urls.length, 2);
@@ -62,6 +63,19 @@ test('regains access after a KinoCheck rate limit without blocking local artwork
   assert.equal((await resolve(movie)).data.youtubeId, null);
   assert.equal(calls, 1);
   clock += 61 * 60_000;
+  assert.equal((await resolve(movie)).data.youtubeId, video.youtube_video_id);
+  assert.equal(calls, 2);
+});
+
+test('a provider error with HTTP 200 cannot poison the exact-match cache', async () => {
+  let calls = 0;
+  const resolve = createCinemaPreviewResolver({
+    kinoCheckEnabled: true,
+    fetchImpl: async () => ++calls === 1
+      ? Response.json({ error: 'Error', message: 'One or more categories not found' })
+      : Response.json({ tmdb_id: 1396, trailer: video })
+  });
+  assert.equal((await resolve(movie)).data.youtubeId, null);
   assert.equal((await resolve(movie)).data.youtubeId, video.youtube_video_id);
   assert.equal(calls, 2);
 });
