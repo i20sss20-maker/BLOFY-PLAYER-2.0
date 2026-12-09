@@ -105,7 +105,9 @@ class InfinityCatalogActivity : AppCompatActivity() {
             delay(250)
             backgroundItem = item
             if (!item.locked && CinemaPreviewSettings.enabled(this@InfinityCatalogActivity) && !TvUiTuning.reducedMotion(this@InfinityCatalogActivity)) {
-                val matchedId = UniversalMetadataClient.cachedDetails(item)?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
+                val matchedId = withContext(Dispatchers.IO) {
+                    UniversalMetadataClient.cachedDetails(item)?.takeIf { it.tmdbMatched }?.tmdbId ?: item.catalogTmdbId
+                }
                 preview?.focusOn(item.kind, matchedId)
             }
         }
@@ -153,7 +155,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) {
                         val dao = BlofyDatabase.get(applicationContext).dao()
                         val id = dao.activeProviderId() ?: return@withContext null
-                        id to dao.categorySnapshot(id, kind).map { it.remoteId to it.name }
+                        id to dao.categorySnapshot(id, kind).filterNot { it.hidden }.sortedWith(compareBy({ it.orderIndex }, { it.name })).map { it.remoteId to it.name }
                     }
                 }
                 if (data == null) error = true
@@ -165,7 +167,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
         }
         LaunchedEffect(Unit) { start() }
         LaunchedEffect(selected, owner) {
-            if (owner != null && selected !in pages && !busy) load(selected)
+            if (owner != null && selected !in pages && !busy && !error) load(selected)
         }
 
         Box(Modifier.fillMaxSize().background(Canvas)) {
@@ -182,12 +184,12 @@ class InfinityCatalogActivity : AppCompatActivity() {
                 if (categoryOpen) {
                     LazyColumn(Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Button(onClick = { if (!busy) { selected = null; focused = null; categoryOpen = false } }) {
+                            Button(onClick = { if (!busy) { error = false; selected = null; focused = null; categoryOpen = false } }) {
                                 Text(t("الكل", "All"))
                             }
                         }
                         items(categories, key = { it.first }) { category ->
-                            Button(onClick = { if (!busy) { selected = category.first; focused = null; categoryOpen = false } },
+                            Button(onClick = { if (!busy) { error = false; selected = category.first; focused = null; categoryOpen = false } },
                                 modifier = Modifier.fillMaxWidth()) {
                                 Text(category.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
