@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native-candidate:
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && (github.ref == 'refs/heads/dev/stream-57-0-independent-ui-20261209' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/blofy-infinity-purple-on-5703-20261209'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
