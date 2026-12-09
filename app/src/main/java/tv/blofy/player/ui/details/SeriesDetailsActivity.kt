@@ -380,6 +380,50 @@ class SeriesDetailsActivity : ContentAccessActivity() {
                 visibility = View.GONE
             }
             layout.addLowerSection(productionContainer, LinearLayout.LayoutParams(-1,-2))
+            // Keep the separately licensed source in its own attributed section. Never
+            // replace the provider's episodes, rating or primary metadata with TVmaze.
+            val tvmazeId = stream.catalogImdbId?.takeIf { it.matches(Regex("tt[0-9]{7,12}")) }
+            if (BuildConfig.INFINITY_REBUILD && tvmazeId != null) {
+                val sourcePanel = LinearLayout(this@SeriesDetailsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+                layout.addLowerSection(sourcePanel, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(10) })
+                lifecycleScope.launch {
+                    val extra = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                        tv.blofy.player.data.metadata.UniversalMetadataClient.fetchTvmazeSeries(tvmazeId)
+                    } ?: return@launch
+                    if (isFinishing || isDestroyed || !sourcePanel.isAttachedToWindow) return@launch
+                    val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                    val lines = listOfNotNull(
+                        extra.status?.let { if(ar) "حالة المسلسل: $it" else "Status: $it" },
+                        extra.premiered?.let { if(ar) "بداية العرض: $it" else "Premiered: $it" },
+                        extra.ended?.let { if(ar) "نهاية العرض: $it" else "Ended: $it" },
+                        extra.runtimeMinutes?.let { if(ar) "مدة الحلقة: $it دقيقة" else "Episode runtime: $it min" }
+                    )
+                    if(lines.isEmpty()) return@launch
+                    sourcePanel.addView(TextView(this@SeriesDetailsActivity).apply {
+                        text = lines.joinToString("\n")
+                        textSize = 13f
+                        setTextColor(BlofyTvDesign.TextSecondary)
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    sourcePanel.addView(Button(this@SeriesDetailsActivity).apply {
+                        text = "TVmaze · CC BY-SA 4.0"
+                        isFocusable = true
+                        setOnClickListener {
+                            detailsPreview?.stopForPlayback()
+                            try {
+                                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(extra.sourceUrl)))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                detailsPreview?.restoreAfterFailedNavigation()
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(-2,-2))
+                    sourcePanel.visibility = View.VISIBLE
+                }
+            }
             showRelatedSeries(dao,provider.id,stream,metadata?.genres.orEmpty(),relatedContainer,metadata?.recommendedTmdbIds.orEmpty())
             ProviderDetailsBinding(this@SeriesDetailsActivity, overviewView, crewView,
                 castContainer, provider, stream) { updated ->
