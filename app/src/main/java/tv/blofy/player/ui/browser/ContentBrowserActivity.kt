@@ -80,6 +80,9 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var catalogRetry: Button? = null
     private var lastPreviewKey: String? = null
     private var resumedOnce = false
+    private var previewForeground = false
+    private val rightLiveRail get() = kind == KIND_LIVE && deviceKind == DeviceClass.Kind.TV &&
+        tv.blofy.player.ui.common.StreamAppearance.cinema && resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private var restoreLiveRowFocusAfterPlayer = false
     private val epgRefreshAt = mutableMapOf<String, Long>()
 
@@ -117,7 +120,7 @@ class ContentBrowserActivity : AppCompatActivity() {
                 } else if (index >= catalogItems.size - CATALOG_PREFETCH_THRESHOLD) {
                     loadNextCatalogPage()
                 }
-                if (previewEnabled && !stream.locked) schedulePreview(stream)
+                if (previewEnabled) schedulePreview(stream)
             },
             onLongClick = { if (kind == KIND_LIVE && it.archiveEnabled) openCatchup(it) },
             itemKey = { it.key }
@@ -141,7 +144,9 @@ class ContentBrowserActivity : AppCompatActivity() {
                     dao,
                     activeId
                 )
-            } catch (_: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 Toast.makeText(this@ContentBrowserActivity, "تعذر تحديث اتصال مشترك BLOFY. أعد فتح القائمة.", Toast.LENGTH_LONG).show()
                 finish()
                 return@launch
@@ -211,7 +216,7 @@ class ContentBrowserActivity : AppCompatActivity() {
 
         val body = LinearLayout(this).apply {
             orientation = if (phoneMode) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutDirection = if (rightLiveRail) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
         }
@@ -262,6 +267,7 @@ class ContentBrowserActivity : AppCompatActivity() {
             body.addView(streamList, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         } else {
             val railWidth = when {
+                rightLiveRail && previewEnabled -> (screenWidthDp * .16f).toInt().coerceIn(120, 200)
                 previewEnabled -> (screenWidthDp * .19f).toInt().coerceIn(128, 228)
                 screenWidthDp >= 1600 -> 244
                 screenWidthDp >= 1100 -> 228
@@ -281,9 +287,14 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!phoneMode && ::categoryList.isInitialized && ::streamList.isInitialized &&
-            TwoPaneFocusGuard.handle(event, categoryList, streamList,
-                ::focusCurrentCategory, ::focusFirstChannel)) return true
+        if (!phoneMode && ::categoryList.isInitialized && ::streamList.isInitialized) {
+            val handled = if (rightLiveRail)
+                TwoPaneFocusGuard.handleRightRail(event, categoryList, streamList,
+                    ::focusCurrentCategory, ::focusFirstChannel)
+            else TwoPaneFocusGuard.handle(event, categoryList, streamList,
+                    ::focusCurrentCategory, ::focusFirstChannel)
+            if (handled) return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -642,8 +653,9 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun catalogLabel(): String = getString(if (kind == KIND_MOVIE) R.string.browser_movies_label else R.string.browser_series_label)
 
     private fun schedulePreview(stream: StreamEntity, immediate: Boolean = false) {
-        if (!previewEnabled || !::provider.isInitialized || stream.locked || stream.key == lastPreviewKey) return
+        if (!previewForeground || !previewEnabled || !::provider.isInitialized) return
         previewJob?.cancel()
+        if (stream.locked || (stream.key == lastPreviewKey && previewSession != null)) return
         previewJob = lifecycleScope.launch {
             if (!immediate) delay(220)
             startPreview(stream)
@@ -651,7 +663,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     private fun startPreview(stream: StreamEntity) {
-        if (!previewEnabled) return
+        if (!previewForeground || !previewEnabled || !::provider.isInitialized || stream.locked || stream.providerId != provider.id) return
         val profile = profile(provider)
         val route = ContentUrlResolver.liveRoute(provider, profile, stream)
         if (previewSession == null) {
@@ -678,6 +690,8 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun stopPreview() {
         previewJob?.cancel()
+        previewJob = null
+        lastPreviewKey = null
         val active = previewSession ?: return
         previewSession = null
         try {
@@ -749,6 +763,7 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        previewForeground = true
         if (::provider.isInitialized) refreshExactCount(currentCategoryId)
         restoreFocusedLiveRowIfNeeded()
         if (resumedOnce && previewEnabled && ::provider.isInitialized) {
@@ -792,6 +807,7 @@ class ContentBrowserActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        previewForeground = false
         saveLiveMemorySnapshot()
         saveCatalogMemorySnapshot()
         // Search and other screens can launch playback too. Release the preview before they

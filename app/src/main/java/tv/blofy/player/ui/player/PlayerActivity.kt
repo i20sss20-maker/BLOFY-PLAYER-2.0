@@ -830,8 +830,11 @@ open class PlayerActivity : ContentAccessActivity() {
         minimumWidth = dp(48); minimumHeight = dp(48)
         fun surface(focused: Boolean) = GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
-            setColor(if (focused) 0xFF744AC2.toInt() else if (icon == R.drawable.player_pause) 0xFF4E317C.toInt() else 0xB31B1A20.toInt())
-            setStroke(dp(1), if (focused) 0xFFE2D0FF.toInt() else 0x404D455A)
+            setColor(if (tv.blofy.player.ui.common.StreamAppearance.cinema) {
+                if (focused) BlofyTvDesign.SurfaceFocused else if (icon == R.drawable.player_pause) BlofyTvDesign.PurpleDeep else 0xD0161C20.toInt()
+            } else if (focused) 0xFF744AC2.toInt() else if (icon == R.drawable.player_pause) 0xFF4E317C.toInt() else 0xB31B1A20.toInt())
+            setStroke(dp(if (focused && tv.blofy.player.ui.common.StreamAppearance.cinema) 2 else 1),
+                if (focused && tv.blofy.player.ui.common.StreamAppearance.cinema) CinemaStyle.Accent else if (focused) 0xFFE2D0FF.toInt() else 0x404D455A)
         }
         background = surface(false)
         setOnFocusChangeListener { view, focused ->

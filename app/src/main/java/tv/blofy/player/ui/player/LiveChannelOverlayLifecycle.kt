@@ -339,8 +339,8 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 id = View.generateViewId()
                 background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
-                    setColor(0xFF41305B.toInt())
-                    setStroke(dp(1), 0xFF9976C6.toInt())
+                    setColor((if (tv.blofy.player.ui.common.StreamAppearance.cinema) 0xFF163E42.toInt() else 0xFF41305B.toInt()))
+                    setStroke(dp(1), (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.FocusStroke else 0xFF9976C6.toInt()))
                 }
                 setOnClickListener {
                     if (dialog?.isShowing == true) openSearchWindow(displayedChannels.take(80))
@@ -398,7 +398,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                             isClickable = true
                             background = GradientDrawable().apply {
                                 cornerRadius = dp(10).toFloat()
-                                setColor(if (tab == activeTab) 0xFF5A3384.toInt() else 0xE52C2538.toInt())
+                                setColor(if (tab == activeTab) (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.SurfaceFocused else 0xFF5A3384.toInt()) else (if (tv.blofy.player.ui.common.StreamAppearance.cinema) 0xE51D292E.toInt() else 0xE52C2538.toInt()))
                             }
                             // Explicit transition between the channel list and its tabs.
                             // UP reaches Search only after the user has focused a tab.
@@ -421,7 +421,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                                     tabContainer.getChildAt(index)?.background = GradientDrawable().apply {
                                         cornerRadius = dp(10).toFloat()
                                         setColor(if (index == options.indexOfFirst { it.first == tab })
-                                            0xFF5A3384.toInt() else 0xE52C2538.toInt())
+                                            (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.SurfaceFocused else 0xFF5A3384.toInt()) else (if (tv.blofy.player.ui.common.StreamAppearance.cinema) 0xE51D292E.toInt() else 0xE52C2538.toInt()))
                                     }
                                 }
                                 refreshList(focusList = true)
@@ -672,7 +672,7 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
                     setColor(0xFF483267.toInt())
-                    setStroke(dp(1), 0xFF9976C6.toInt())
+                    setStroke(dp(1), (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.FocusStroke else 0xFF9976C6.toInt()))
                 }
                 setOnClickListener {
                     searchDialog?.dismiss()
@@ -961,9 +961,9 @@ class LiveChannelOverlayLifecycle : Application.ActivityLifecycleCallbacks {
                     isClickable = true
                     fun shape(focused: Boolean) = GradientDrawable().apply {
                         cornerRadius = dp(10).toFloat()
-                        setColor(if (focused) 0xFF60428D.toInt() else 0xEF272238.toInt())
+                        setColor(if (focused) (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.SurfaceFocused else 0xFF60428D.toInt()) else (if (tv.blofy.player.ui.common.StreamAppearance.cinema) 0xEF161C20.toInt() else 0xEF272238.toInt()))
                         setStroke(dp(if (focused) 2 else 1),
-                            if (focused) 0xFFCFADFF.toInt() else 0xFF5E4787.toInt())
+                            if (focused) (if (tv.blofy.player.ui.common.StreamAppearance.cinema) BlofyTvDesign.FocusStroke else 0xFFCFADFF.toInt()) else 0xFF5E4787.toInt())
                     }
                     background = shape(false)
                     setOnFocusChangeListener { view, focused ->
