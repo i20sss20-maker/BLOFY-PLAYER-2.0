@@ -150,6 +150,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
             if (append && previous?.more != true) return
             if (backwards && previous?.hasPrevious != true) return
             val newWindow = append && (previous?.items?.size ?: 0) >= maxActiveItems
+            val batchLimit = if (append && !newWindow) minOf(PAGE_SIZE, maxActiveItems - (previous?.items?.size ?: 0)) else PAGE_SIZE
             busy = true
             error = false
             try {
@@ -163,8 +164,8 @@ class InfinityCatalogActivity : AppCompatActivity() {
                             if (category == null) dao.catalogPageBeforeAll(id, kind, before, maxActiveItems + 1)
                             else dao.catalogPageBeforeInCategory(id, kind, category, before, maxActiveItems + 1)
                         } else {
-                            if (category == null) dao.catalogPageAfterAll(id, kind, cursor, PAGE_SIZE)
-                            else dao.catalogPageAfterInCategory(id, kind, category, cursor, PAGE_SIZE)
+                            if (category == null) dao.catalogPageAfterAll(id, kind, cursor, batchLimit)
+                            else dao.catalogPageAfterInCategory(id, kind, category, cursor, batchLimit)
                         }
                         check(dao.activeProviderId() == id)
                         if (backwards) {
@@ -179,7 +180,7 @@ class InfinityCatalogActivity : AppCompatActivity() {
                             val combined = if (append && !newWindow) previous?.items.orEmpty() + rows else rows
                             val first = if (append && !newWindow) previous?.firstRowId ?: 0L
                                 else rows.firstOrNull()?.let { dao.streamRowId(it.key) } ?: 0L
-                            CatalogPage(combined.distinctBy { it.key }, next, rows.size == PAGE_SIZE && next > cursor,
+                            CatalogPage(combined.distinctBy { it.key }, next, rows.size == batchLimit && next > cursor,
                                 first, newWindow || (append && previous?.hasPrevious == true))
                         }
                     }
