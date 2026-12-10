@@ -1,5 +1,8 @@
-name: BLOFY STREAM consolidated development (manual build only)
+name: BLOFY STREAM isolated verification
 on:
+  push:
+    branches: [dev/blofy-stream-final]
+    paths: [.github/workflows/blofy-ipvio-native.yml]
   workflow_dispatch:
     inputs:
       build_preview:
@@ -27,12 +30,12 @@ jobs:
           ref: 70ff690b26bbd95a46053cb278cafcf5eee2efc9
           persist-credentials: false
           path: ipvio
-      - if: ${{ inputs.build_preview }}
+      - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - if: ${{ inputs.build_preview }}
+      - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: gradle/actions/setup-gradle@v6
       - name: Check patch script syntax
         run: python -m py_compile blofy/tools/blofy-ipvio/*.py
@@ -134,15 +137,15 @@ jobs:
           name: BLOFY-IPVIO-corresponding-source
           path: delivery/BLOFY-IPVIO-preview-source.tar.gz
       - name: Upstream unit tests
-        if: ${{ inputs.build_preview }}
+        if: ${{ github.event_name == 'push' || inputs.build_preview }}
         working-directory: ipvio
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
       - name: Build optimized standalone preview
-        if: ${{ inputs.build_preview }}
+        if: ${{ github.event_name == 'push' || inputs.build_preview }}
         working-directory: ipvio
         run: ./gradlew --no-daemon assembleFasttest
       - name: Verify ARM native playback libraries
-        if: ${{ inputs.build_preview }}
+        if: ${{ github.event_name == 'push' || inputs.build_preview }}
         shell: bash
         run: |
           set -euo pipefail
@@ -150,7 +153,7 @@ jobs:
           apks=(ipvio/app/build/outputs/apk/fasttest/*.apk)
           test "${#apks[@]}" -eq 1
           python blofy/tools/blofy-ipvio/verify_arm_apk.py "${apks[0]}"
-      - if: ${{ inputs.build_preview }}
+      - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: actions/upload-artifact@v7
         with:
           name: BLOFY-IPVIO-premium-preview
