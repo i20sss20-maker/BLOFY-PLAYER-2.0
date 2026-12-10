@@ -999,5 +999,5 @@ class BlofyPressurePolicyTest {
 # Suspend only background previews while resources or measured bandwidth are
 # constrained; preserve the title artwork and explicit full playback.
 patch("TrailerPreview.kt","!Mem.previewPressure && !Mem.heapTight(.78)","!Mem.previewPressure && !Mem.heapTight(.78) && DevicePerf.automaticPreviewAllowed")
-patch("LivePreview.kt","val run = active && resumed && !DevicePerf.reduceVisuals","val run = active && resumed && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed")
+patch("LivePreview.kt","val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals","val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed")
 print("BLOFY_ADAPTIVE=FOREGROUND_RAM_CPU_THERMAL_NETWORK,PASSIVE_BANDWIDTH,HYSTERESIS,USER_PREFERENCES_RETAINED")
