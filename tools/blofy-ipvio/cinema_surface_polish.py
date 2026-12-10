@@ -492,3 +492,62 @@ for old,new in [
     t=t.replace(old,new)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_SETTINGS=LOCALIZED_22_PAGES_AND_SEARCH,EXISTING_HANDLERS_RETAINED")
+
+# Physical TV playback: stop and release the preview before acquiring another
+# hardware decoder. The foreground path never shares a live preview player.
+patch("LivePreview.kt",'''    fun stopNow() {
+        runCatching { player?.stop() }
+    }''','''    fun stopNow() {
+        val p=player?:return
+        player=null
+        runCatching { p.stop() }
+        runCatching { p.release() }
+    }''')
+patch("LivePreview.kt",'''            runCatching { player.stop() }
+            runCatching { player.release() }
+            if (LivePreviewHub.player === player) LivePreviewHub.player = null''','''            if(LivePreviewHub.player===player)LivePreviewHub.stopNow()''')
+# Shut down the hidden trailer's media activity synchronously at hand-off.
+# A single callback owns the WebView currently playing a trailer.
+patch("TrailerPreview.kt",'''    var rect by mutableStateOf<Rect?>(null)
+}''','''    var rect by mutableStateOf<Rect?>(null)
+    internal var stopCurrent:(()->Unit)?=null
+    fun stopNow(){
+        val stop=stopCurrent
+        stopCurrent=null
+        rect=null
+        stop?.invoke()
+    }
+}''')
+patch("TrailerPreview.kt","        DisposableEffect(Unit) {\n            onDispose {",'''        DisposableEffect(Unit) {
+            val stop:()->Unit={
+                holder[0]?.let{w->
+                    runCatching{w.onPause()}
+                    runCatching{w.stopLoading()}
+                    runCatching{(w.parent as? ViewGroup)?.removeView(w)}
+                    runCatching{w.destroy()}
+                }
+                holder[0]=null
+                done=true
+            }
+            TrailerHole.stopNow()
+            TrailerHole.stopCurrent=stop
+            onDispose {
+                if(TrailerHole.stopCurrent===stop)TrailerHole.stopCurrent=null''')
+patch("MainActivity.kt","        LivePreviewHub.stopNow()\n        History.add(ctx, item.id)","        TrailerHole.stopNow()\n        LivePreviewHub.stopNow()\n        History.add(ctx, item.id)")
+# Native FFmpeg availability is checked without allocating an extra audio sink
+# or constructing a throwaway renderer on the main thread of an ARM TV.
+p=src/"SoftAudio.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index('            val c = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")')
+end=t.index('        } catch (t: Throwable)',start)
+t=t[:start]+'''            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
+            true
+'''+t[end:]
+p.write_text(t,encoding="utf-8")
+# Use platform refresh rate unless the owner explicitly enables it on a TV
+# with resources to spare; a display-mode transition can blank an HDMI TV.
+patch("PlayerScreen.kt","if (AppSettings.autoFps) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF","if (AppSettings.autoFps && Mem.tier(ctx)>1) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF")
+# FFmpeg is audio-only; retain hardware video and its decoder fallback. No
+# credentials, URLs or account data enter the diagnostic messages.
+patch("PlayerScreen.kt","    val player = remember {\n        val http = DefaultHttpDataSource.Factory()","    val player = remember {\n        TrailerHole.stopNow()\n        LivePreviewHub.stopNow()\n        Diag.note(\"BLOFY playback device ABI=\"+android.os.Build.SUPPORTED_ABIS.joinToString(\",\")+\" API=\"+android.os.Build.VERSION.SDK_INT+\" tier=\"+Mem.tier(ctx))\n        val http = DefaultHttpDataSource.Factory()")
+print("BLOFY_ARM_PLAYBACK=PREVIEW_HANDOFF,NO_EXTRA_FFMPEG_SINK,STABLE_HDMI_MODE,ABI_DIAGNOSTICS")
