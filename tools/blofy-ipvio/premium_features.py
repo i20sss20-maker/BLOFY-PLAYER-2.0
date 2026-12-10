@@ -459,7 +459,10 @@ patch("DetailScreen.kt", "        return epMetas.firstOrNull { it.num == n } ?: 
             still=extra.still?.takeIf{it.isNotBlank()}?:local.still,
             rating=extra.rating?:local.rating,imdb=extra.imdb?:local.imdb,
             runtime=extra.runtime?:local.runtime,air=extra.air?:local.air)
-        return BlofyCentralServices.mergeMaze(merged,mazeSeason?.episodes?.get(n),mazeSeason?.sourceUrl)''')
+        // An offset/re-grouped provider season is not proof of TVmaze numbering.
+        // Keep TMDB's mapped data in that case, without attaching another episode's score.
+        val mazeExact=ep.season==metaSeason && ep.num==n
+        return if(mazeExact)BlofyCentralServices.mergeMaze(merged,mazeSeason?.episodes?.get(n),mazeSeason?.sourceUrl) else merged''')
 patch("DetailScreen.kt", '                            if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }', '''                            blofySeason?.poster?.let { art ->
                                 AsyncImage(art,null,Modifier.width(dpx(30)).height(dpx(44)).clip(RoundedCornerShape(4.dp)),
                                     contentScale=ContentScale.Crop)
