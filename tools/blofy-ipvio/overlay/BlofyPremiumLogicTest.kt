@@ -52,4 +52,19 @@ class BlofyPremiumLogicTest {
         assertNull(BlofyCinemaQuality("unknown"))
         assertNull(BlofyCinemaQuality("720p"))
     }
+    @Test fun discoveredPlatformAliasesAndCombinedGroups() {
+        fun match(name:String,category:String)=BlofyStudioHubs.matches(BlofyStudioHubs.studios.first{it.name==name},category)
+        assertTrue(match("Prime Video","GERMANY PRIME"))
+        assertTrue(match("Prime Video","FR - AMAZONE"))
+        assertTrue(match("Paramount+","GERMANY PARAMOUNT+ & MTV STUDIOS"))
+        assertTrue(match("Watch IT","مسلسلات واتش ات الأصلية"))
+        assertTrue(match("TOD","مسلسلات تود الاصلية"))
+        assertTrue(match("Viu","مسلسلات فيو الأصلية"))
+        assertTrue(match("Discovery+","ديسكفري + مدبلج"))
+        assertTrue(match("SkyShowtime","NETHERLANDS SKY SHOWTIME"))
+        assertFalse(match("Showtime","NETHERLANDS SKY SHOWTIME"))
+        assertTrue(match("Atresplayer / STARZ / RTVE","ESPAÑA ATRESPLAYER - STARZ - RTVE"))
+        assertFalse(match("Netflix","EN - NEW RELEASE"))
+        assertEquals(65,BlofyStudioHubs.studios.map{it.name}.distinct().size)
+    }
 }
