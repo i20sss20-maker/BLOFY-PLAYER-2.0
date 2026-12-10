@@ -10,7 +10,7 @@ def patch(name,old,new):
 patch("LiveTab.kt","            .background(bgC)\n            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }\n            .menuKeys(onMenu = { menu = true }, onLong = { menu = true })","            .background(bgC)\n            .border(DS.Line,if(f)DS.FocusFill else DS.Hairline,shape)\n            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }\n            .menuKeys(onMenu = { menu = true }, onLong = { menu = true })")
 patch("LiveTab.kt","Box(Modifier.fillMaxWidth().height(DS.ProgressHeight)) {\n                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(ink.acc))","Box(Modifier.fillMaxWidth().height(DS.ProgressHeight).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(ink.mid.copy(alpha=.18f))) {\n                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(RoundedCornerShape(DS.RadiusPillPercent)).background(ink.acc))")
 patch("LoadingOverlay.kt","val barW = 480.dp","val barW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - DS.PageX * 2).coerceIn(120.dp,480.dp)")
-patch("LoadingOverlay.kt","BrandMark(Modifier.size(96.dp).rotate(if (moving) spin else 0f))","BrandMark(Modifier.size(96.dp))")
+# Restore the rotating brand mark; animation honors the existing motion setting.
 patch("LoadingOverlay.kt","Modifier.width(barW).height(4.dp).clip(RoundedCornerShape(DS.RadiusPillPercent))","Modifier.width(barW).height(8.dp).clip(RoundedCornerShape(DS.RadiusPillPercent))")
 patch("DownloadUi.kt","                        Column(Modifier.width(420.dp)) {","                        Column(Modifier.weight(1f)) {")
 patch("DownloadUi.kt","    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {\n        val playable = r.state == DownloadState.COMPLETED","    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(DS.RadiusCard)).background(Surf).border(DS.Line,DS.Hairline,RoundedCornerShape(DS.RadiusCard)).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {\n        val playable = r.state == DownloadState.COMPLETED")
@@ -564,7 +564,16 @@ print("BLOFY_ARM_JNI=VLC_KEEP,PREVIEW_LATE_CALLBACK_GUARD")
 # touching a preview player after foreground playback released it.
 patch("LivePreview.kt","        if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true",'''        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
         if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true''')
-patch("LivePreview.kt","texture[0] = tv; player.setVideoTextureView(tv)","texture[0] = tv; if(LivePreviewHub.player===player&&!AppNav.playing)player.setVideoTextureView(tv)")
+patch("LivePreview.kt","texture[0] = tv; player.setVideoTextureView(tv)","texture[0] = tv")
+patch("LivePreview.kt","        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect","        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect")
+patch("LivePreview.kt","    LaunchedEffect(player, shown, failed, BlofyUiAudio.previewAudio) {","    LaunchedEffect(player, shown, failed, BlofyUiAudio.previewAudio) {\n        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect")
+patch("LivePreview.kt","    LaunchedEffect(item.id, shown) {","    LaunchedEffect(player) {\n        androidx.compose.runtime.withFrameNanos { }\n        if(LivePreviewHub.player===player&&!AppNav.playing)texture[0]?.let{player.setVideoTextureView(it)}\n    }\n    LaunchedEffect(item.id, shown) {")
 # Muted live previews need no FFmpeg/audio-level renderer initialization.
 patch("LivePreview.kt","ExoPlayer.Builder(ctx, SoftAudio.factory(ctx))","ExoPlayer.Builder(ctx, androidx.media3.exoplayer.DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))")
 print("BLOFY_PREVIEW=STALE_RESOLUTION_GUARD,PLATFORM_RENDERERS")
+
+# Actual progress is not fabricated. Unknown-length loads already use the
+# moving streak; known-length loads retain the real percentage and gradient.
+patch("LoadingOverlay.kt","infiniteRepeatable(tween(12000, easing = LinearEasing))","infiniteRepeatable(tween(3200, easing = LinearEasing))")
+patch("LoadingOverlay.kt","fillMaxWidth(frac).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(line)","fillMaxWidth(frac).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(Brush.horizontalGradient(listOf(Color(0xFF7223CB),Color(0xFFC69AFF))))")
+print("BLOFY_LOADING=ROTATING_MARK,REAL_GRADIENT_PROGRESS")
