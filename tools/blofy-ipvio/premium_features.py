@@ -128,3 +128,147 @@ patch("BlofyPremium.kt", '                    Text(studio.name,color=Color.White
                     Spacer(Modifier.height(6.dp))
                     Text(hub.categories.size.toString() + " " + premiumText("فئة","categories") + " · " + hub.entries + " " + premiumText("عنوانًا","titles"),color=Tok.TextMid,fontSize=DS.TextHint,raw=true)''')
 print("BLOFY_STUDIO_LOGOS=8_BUNDLED_WITH_SOURCE_MANIFEST")
+
+
+# A studio opens as a real catalogue destination, not a category-picker dialog.
+patch("BrowseScreen.kt", "    val db: BrowseDbReq? = null)", "    val db: BrowseDbReq? = null, val blofyStudio: String? = null)")
+patch("BrowseScreen.kt", "    BrowsePrefs.init(ctx)\n    val req = state.req", """    val studio = state.req.blofyStudio
+    if (studio != null) {
+        BlofyStudioPage(studio, all, onOpen, onBack)
+        return
+    }
+    BrowsePrefs.init(ctx)
+    val req = state.req""")
+patch("BlofyPremium.kt", "    var selected by remember(all,version,dbKey,noAdult) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }\n    selected?.let { BlofyStudioCategories(it,{selected=null},onBrowse) }\n", "")
+patch("BlofyPremium.kt", ".onFocusChanged { focused=it.isFocused }.clickable { selected=hub }.padding(14.dp)", ".onFocusChanged { focused=it.isFocused }.clickable { onBrowse(BrowseReq(studio.name, emptyList(), blofyStudio=studio.name)) }.padding(14.dp)")
+patch("BlofyPremium.kt", "import androidx.compose.foundation.lazy.LazyRow", """import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.flow.collect
+import androidx.compose.foundation.lazy.LazyRow""")
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+/** A dedicated subscription-scoped studio page. Every matching movie/series category is
+ * represented as a complete horizontally scrollable shelf, not a sampled list.
+ * SQLite mode opens one shelf only as it becomes visible, with the existing bounded
+ * page cache; a read failure offers retry instead of silently using a partial window.
+ */
+@Composable
+internal fun BlofyStudioPage(studioName: String, all: List<Item>, onOpen: (Item) -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val dbKey = PlaylistStore.dbKey
+    val noAdult = Parental.hideAdult
+    val studio = BlofyStudioHubs.studios.firstOrNull { it.name == studioName }
+    val start = remember { FocusRequester() }
+    var kind by remember(studioName) { mutableStateOf<Kind?>(null) }
+    var retry by remember(studioName, dbKey) { mutableIntStateOf(0) }
+    var hub by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }
+    var loaded by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf(false) }
+    LaunchedEffect(studioName, all, dbKey, noAdult, retry) {
+        try {
+            hub = withContext(Dispatchers.IO) {
+                BlofyStudioHubs.discover(ctx, all, noAdult).firstOrNull { it.studio.name == studioName }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { hub = null }
+        loaded = true
+    }
+    BackHandler { onBack() }
+    LaunchedEffect(studioName) { runCatching { start.requestFocus() } }
+    val tint = studio?.let { Color(it.tint) } ?: Color.White
+    Column(Modifier.fillMaxSize().background(Bg)
+        .background(Brush.verticalGradient(listOf(tint.copy(alpha=.25f),Color.Transparent,Color.Transparent)))
+        .padding(top=14.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=RowPadX), verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+            FocusButton(premiumText("رجوع","Back"), Modifier.focusRequester(start), compact=true, onClick=onBack)
+            if (studio != null) BlofyStudioLogo(studio, Modifier.width(160.dp).height(58.dp))
+            Column {
+                Text(studioName,color=Color.White,fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+                Text(premiumText("مكتبة اشتراكك","Your subscription library"),color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
+            }
+        }
+        Row(Modifier.padding(horizontal=RowPadX),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            FocusButton(premiumText("الكل","All"),primary=kind==null,compact=true) { kind=null }
+            FocusButton(premiumText("الأفلام","Movies"),primary=kind==Kind.MOVIE,compact=true) { kind=Kind.MOVIE }
+            FocusButton(premiumText("المسلسلات","Series"),primary=kind==Kind.SERIES,compact=true) { kind=Kind.SERIES }
+        }
+        val visible = hub?.categories.orEmpty().filter { kind == null || it.kind == kind }
+        if (!loaded) {
+            Text(premiumText("جاري تحميل المكتبة…","Loading library…"),Modifier.padding(RowPadX),color=Muted,raw=true)
+        } else if (hub == null) {
+            FocusButton(premiumText("إعادة تحميل المكتبة","Reload library"),Modifier.padding(RowPadX),compact=true) { retry++ }
+        } else if (visible.isEmpty()) {
+            Text(premiumText("لا يوجد محتوى في هذا القسم","No content in this section"),Modifier.padding(RowPadX),color=Muted,raw=true)
+        } else {
+            key(kind, dbKey) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp),
+                    contentPadding=PaddingValues(bottom=24.dp)) {
+                    items(visible,key={it.kind.name+"|"+it.name}) { cat ->
+                        BlofyStudioShelf(cat,noAdult,dbKey,onOpen)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, dbKey: String?, onOpen: (Item) -> Unit) {
+    val ctx=LocalContext.current
+    var retry by remember(cat.kind,cat.name,dbKey,noAdult) { mutableIntStateOf(0) }
+    var paged by remember(cat,dbKey,noAdult,retry) { mutableStateOf<BrowsePaged?>(null) }
+    var loaded by remember(cat,dbKey,noAdult,retry) { mutableStateOf(!cat.db) }
+    val rowState=rememberLazyListState()
+    LaunchedEffect(cat,dbKey,noAdult,retry) {
+        if (!cat.db) return@LaunchedEffect
+        paged=withContext(Dispatchers.IO) {
+            val shown=PlaylistStore.shownFilter()
+            BrowseDb.open(ctx,BrowseDbReq(cat.kind,cat.name),0,
+                BrowseDbLogic.Want(sort=0,ratingFilter=false,yearFilter=false,genre=false,country=false,
+                    lang=false,source=false,severalPlaylists=PlaylistStore.sourceNames.size>1,
+                    sublist=PlaylistStore.sublistOn,stalker=StalkerMore.added.isNotEmpty(),
+                    hideAdult=true,hideBroken=DeadLinks.hide,ignored=!IgnoredGroups.isEmpty,privateWhole=true),
+                rowState.firstVisibleItemIndex, { emptyList() },
+                pass={ BrowseDb.Pass({ i -> shown(i) && (!noAdult || !ParentalLogic.isAdult(i.group,i.title)) &&
+                    PrivateCats.filter(listOf(i)).isNotEmpty() && i.kind==cat.kind && i.group==cat.name },null,false) })
+        }
+        loaded=true
+    }
+    val p=paged
+    LaunchedEffect(p,rowState) {
+        if(p!=null) snapshotFlow { rowState.firstVisibleItemIndex }.collect { p.want(it) }
+    }
+    val memory=remember(cat,noAdult) {
+        if(cat.db) emptyList() else cat.items.filter { !CatPlaceholder.isPlaceholder(it) &&
+            (!noAdult || !ParentalLogic.isAdult(it.group,it.title)) }
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+        Text((if(cat.kind==Kind.MOVIE) premiumText("أفلام","Movies") else premiumText("مسلسلات","Series"))+
+            " · "+cat.name,Modifier.padding(horizontal=RowPadX),color=Color.White,
+            fontSize=DS.TextLead,fontWeight=FontWeight.Bold,raw=true)
+        if(!loaded) {
+            Text(premiumText("جاري التحميل…","Loading…"),Modifier.padding(RowPadX),color=Muted,raw=true)
+        } else if(cat.db && (p==null || p.broken)) {
+            FocusButton(premiumText("إعادة محاولة تحميل القسم","Retry category"),Modifier.padding(horizontal=RowPadX),compact=true) { retry++ }
+        } else {
+            val size=p?.size ?: memory.size
+            if(size==0) {
+                Text(premiumText("لا يوجد محتوى ظاهر","No visible titles"),Modifier.padding(horizontal=RowPadX),color=Muted,raw=true)
+            } else LazyRow(state=rowState,contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),
+                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                items(count=size,key={idx -> idx}) { idx ->
+                    val i=if(p!=null) p.at(idx) else memory.getOrNull(idx)
+                    if(i==null) {
+                        Box(Modifier.width(126.dp).height(195.dp).background(Surf,RoundedCornerShape(DS.RadiusCard)))
+                    } else {
+                        RowPosterCard(i,126.dp,Modifier,overlay=0) { onOpen(i) }
+                    }
+                }
+            }
+        }
+    }
+}
+''')
+print("BLOFY_STUDIO_DESTINATION=FULL_PAGE_ALL_MOVIES_AND_SERIES; DB_SHELVES=BOUNDED_PAGED")
