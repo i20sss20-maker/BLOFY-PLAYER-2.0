@@ -3,6 +3,7 @@ package com.ipvio.stream
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -112,6 +113,88 @@ internal object BlofyCentralServices {
     /** Detail-only enrichment, independently adapted to IPVIO's Item/Meta types.
      * The gateway never receives provider IDs, playback URLs or credentials.
      * The native cache remains untouched; licensed response fields are transient. */
+    data class PosterScores(val imdb:Double?,val tmdb:Double?)
+    private data class PosterIdentity(val kind:String,val name:String,val year:Int,val tmdbId:Int?,val imdbId:String?,val locale:String){
+        fun body()=JSONObject().put("kind",kind).put("title",name).put("year",year)
+            .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)
+    }
+    private data class PosterEntry(val value:PosterScores?,val until:Long)
+    private val posterLock=Any()
+    private val posterCache=object:LinkedHashMap<PosterIdentity,PosterEntry>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<PosterIdentity,PosterEntry>?)=size>2048
+    }
+    private val posterPending=LinkedHashMap<PosterIdentity,kotlinx.coroutines.CompletableDeferred<PosterScores?>>()
+    private val posterScope=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
+    private var workerRunning=false
+
+    /** Visible cards only: coalesce into cache-only server batches, at most 12
+     * identities per request and one request at a time. No bulk provider refresh. */
+    suspend fun posterScores(item:Item,m:Meta?):PosterScores? {
+        if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return null
+        val name=MatchLogic.searchTitle(item.title).trim().take(240)
+        val year=item.year?:m?.year?.take(4)?.toIntOrNull()?:return null
+        if(name.isBlank()||name.contains("://")||year !in 1888..2100)return null
+        val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
+        val identity=PosterIdentity(if(item.kind==Kind.SERIES)"series" else "movie",name,year,
+            known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0},
+            known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))},if(Lang.code()=="ar")"ar" else "en")
+        val deferred=synchronized(posterLock){
+            posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.let{return it.value}
+            posterPending[identity]?:run{
+                if(posterPending.size>=128)return null
+                kotlinx.coroutines.CompletableDeferred<PosterScores?>().also{
+                    posterPending[identity]=it
+                    if(!workerRunning){
+                        workerRunning=true
+                        posterScope.launch{drainPosters()}
+                    }
+                }
+            }
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(18_000L){deferred.await()}
+    }
+    private suspend fun drainPosters(){
+        while(true){
+            kotlinx.coroutines.delay(350)
+            val batch=synchronized(posterLock){
+                if(posterPending.isEmpty()){
+                    workerRunning=false
+                    return
+                }
+                posterPending.entries.take(12).map{it.key to it.value}
+            }
+            val hits=HashMap<PosterIdentity,PosterEntry>()
+            try{
+                val body=JSONObject().put("action","poster_batch").put("items",org.json.JSONArray().apply{
+                    batch.forEach{put(it.first.body())}
+                })
+                val root=post("/api/metadata/v1/resolve",body)
+                val arr=root?.takeIf{it.optString("status")=="ready"}?.optJSONArray("items")
+                if(arr!=null&&arr.length()==batch.size&&batch.indices.all{arr.optJSONObject(it)?.optInt("index",-1)==it}){
+                    batch.indices.forEach{i->
+                        val row=arr.getJSONObject(i)
+                        val ttl=row.optLong("ttlMs",0).coerceIn(0L,86_400_000L)
+                        fun rating(key:String)=row.optDouble(key).takeIf{it.isFinite()&&it>0&&it<=10}
+                        if(row.optString("status")=="hit"&&ttl>0){
+                            val value=PosterScores(rating("imdb"),rating("tmdb"))
+                            if(value.imdb!=null||value.tmdb!=null)
+                                hits[batch[i].first]=PosterEntry(value,SystemClock.elapsedRealtime()+ttl)
+                        }
+                    }
+                }
+            }catch(e:CancellationException){throw e}catch(_:Exception){}
+            synchronized(posterLock){
+                val now=SystemClock.elapsedRealtime()
+                batch.forEach{(key,reply)->
+                    val entry=hits[key]?:PosterEntry(null,now+60_000L)
+                    posterCache[key]=entry
+                    posterPending.remove(key)
+                    reply.complete(entry.value)
+                }
+            }
+        }
+    }
+
     data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null)
     private val detailLock=Mutex()
     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
