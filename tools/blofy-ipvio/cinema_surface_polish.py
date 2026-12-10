@@ -3180,3 +3180,103 @@ class BlofyOriginalContentLockTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_ORIGINAL_CONTENT_LOCK=EXACT_LEGACY_MEDIA_LOCK_CHECK,ORIGINAL_CHILD_POLICY_PORTED,RESTRICTED_UPGRADE_GATE_RETAINED")
+
+
+# Field feedback: repeated catalog loading and freezes on physical TV.
+# Open the committed catalog first; schedule the full refresh only after
+# the startup hot path has settled. Explicit manual reloads are unaffected.
+(src/"BlofyRefreshAdmission.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.os.SystemClock
+
+internal object BlofyRefreshAdmission {
+    private const val STARTUP_GRACE_MS=90_000L
+    private const val RETRY_GAP_MS=30*60*1000L
+    @Volatile private var startupAt=0L
+    internal fun admissible(now:Long,lastAttempt:Long,playing:Boolean,busy:Boolean,pressure:Boolean):Boolean=
+        !playing&&!busy&&!pressure&&(lastAttempt<=0L||now<lastAttempt||now-lastAttempt>=RETRY_GAP_MS)
+    fun beginStartup(){startupAt=SystemClock.elapsedRealtime()}
+    fun startupGrace():Boolean= startupAt!=0L&&SystemClock.elapsedRealtime()-startupAt<STARTUP_GRACE_MS
+    private fun prefs(c:Context)=c.applicationContext.getSharedPreferences("blofy_refresh_admission_v1",Context.MODE_PRIVATE)
+    private fun key(url:String):String="attempt_"+java.security.MessageDigest.getInstance("SHA-256")
+        .digest(url.toByteArray(Charsets.UTF_8)).take(16).joinToString(""){"%02x".format(it.toInt() and 255)}
+    @Synchronized fun admit(c:Context,url:String):Boolean{
+        val p=prefs(c)
+        val k=key(url)
+        val now=System.currentTimeMillis()
+        if(!admissible(now,p.getLong(k,0L),AppNav.playing,PlaylistStore.loading,Mem.heapTight(.78)))return false
+        return p.edit().putLong(k,now).commit()
+    }
+}
+''',encoding="utf-8")
+
+# Existing displayed catalog must match the requested playlist before a
+# cache-only call can succeed. Busy means not performed, not successful.
+patch("PlaylistStore.kt","        if (!loadLock.tryLock()) return rawChannels.isNotEmpty()","        if (!loadLock.tryLock()) return false")
+patch("PlaylistStore.kt","        var usedCache = false\n        if (rawChannels.isEmpty()) {",'''        var usedCache = false
+        if(!save&&skipNetworkWhenCached&&primaryUrl==u&&rawChannels.isNotEmpty()&&slimmed!=u)return true
+        if (rawChannels.isEmpty() || primaryUrl!=u) {''')
+# Cache-first startup includes the compressed local source when an index
+# needs rebuilding. No network request is issued for a valid local cache.
+patch("MainActivity.kt",'''            val skip = !SettingsLogic.refreshDue(PlaylistRefresh.effective(ctx, u), PlaylistRefresh.lastFor(ctx, u), System.currentTimeMillis(), General.zone())
+            val ok = PlaylistStore.load(ctx, u, false, skip, startup = true)
+            if (ok && !skip) PlaylistRefresh.markFor(ctx, u)
+            // Other playlists with their own plan that is due: in the background, after the first screens
+            delay(StartupLogic.OTHER_PLAYLISTS_DELAY_MS)
+            Calm.await()
+            runCatching { PlaylistStore.refreshOthersDue(ctx) }''','''            BlofyRefreshAdmission.beginStartup()
+            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
+            // A cache miss still uses the normal initial network load, which
+            // records its own successful refresh timestamp. Do not mark a
+            // cache hit or a failed network refresh as updated here.
+            delay(90_000L)
+            Calm.await()
+            if(PlaylistStore.savedUrl(ctx)==u&&PlaylistStore.shownUrl==u&&
+                SettingsLogic.refreshDue(PlaylistRefresh.effective(ctx,u),PlaylistRefresh.lastFor(ctx,u),System.currentTimeMillis(),General.zone())&&
+                BlofyRefreshAdmission.admit(ctx,u)){
+                PlaylistStore.load(ctx,u,false,ask=false,startup=true)
+            }
+            if(!AppNav.playing&&!PlaylistStore.loading&&!Mem.heapTight(.78))
+                runCatching { PlaylistStore.refreshOthersDue(ctx) }''')
+# WorkManager must not race the cache-first foreground startup. Admission
+# records attempts separately from successful refresh timestamps, so a
+# provider failure cannot trigger repeated full re-parses every launch.
+patch("Updater.kt","        if (AppNav.playing) return Result.success()","        if (AppNav.playing||PlaylistStore.loading||BlofyRefreshAdmission.startupGrace()||Mem.heapTight(.78)) return Result.success()")
+patch("Updater.kt",'''        if (SettingsLogic.refreshDue(PlaylistRefresh.effective(c, url), PlaylistRefresh.lastFor(c, url), now, General.zone())) {''','''        if (SettingsLogic.refreshDue(PlaylistRefresh.effective(c, url), PlaylistRefresh.lastFor(c, url), now, General.zone()) &&
+            BlofyRefreshAdmission.admit(c,url)) {''')
+patch("Updater.kt","PlaylistStore.load(c, url, false, ask = false) && PlaylistStore.error == null","PlaylistStore.load(c, url, false, ask = false) && PlaylistStore.error == null && PlaylistStore.refreshError == null")
+patch("PlaylistStore.kt",'''            if (AppNav.playing) return
+            refreshOtherNow(c, i)''','''            if (AppNav.playing||loading||Mem.heapTight(.78)) return
+            val url=lists.getOrNull(i)?.url?:continue
+            if(BlofyRefreshAdmission.admit(c,url))refreshOtherNow(c,i)''')
+# The old code deleted the previous compressed catalog before attempting
+# rename, then deleted the raw source even if replacement failed. Android's
+# same-directory rename replaces atomically; retain raw and old cache on
+# failure rather than triggering a fresh network download next launch.
+patch("PlaylistStore.kt",'''        if (gzTmp.exists() && gzTmp.length() > 0) { gz.delete(); gzTmp.renameTo(gz) }
+        rawFile(c, u).delete(); infoFile(c, u).delete()''','''        if(gzTmp.exists()&&gzTmp.length()>0){
+            if(!gzTmp.renameTo(gz)){
+                Diag.note("BLOFY compressed catalog replacement failed; previous cache and raw retained")
+                return
+            }
+        }
+        if(gz.exists()&&gz.length()>0){rawFile(c,u).delete();infoFile(c,u).delete()}''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyRefreshAdmissionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyRefreshAdmissionTest{
+    @Test fun automaticRefreshIsDeferredDuringPlaybackLoadOrPressure(){
+        assertFalse(BlofyRefreshAdmission.admissible(1000,0,true,false,false))
+        assertFalse(BlofyRefreshAdmission.admissible(1000,0,false,true,false))
+        assertFalse(BlofyRefreshAdmission.admissible(1000,0,false,false,true))
+        assertTrue(BlofyRefreshAdmission.admissible(1000,0,false,false,false))
+    }
+    @Test fun failuresCannotCauseImmediateRepeatedFullRefreshes(){
+        assertFalse(BlofyRefreshAdmission.admissible(2000,1000,false,false,false))
+        assertTrue(BlofyRefreshAdmission.admissible(1801000,1000,false,false,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CATALOG_STABILITY=CACHE_FIRST,DEFERRED_REFRESH,ATTEMPT_COOLDOWN,NO_FALSE_BUSY_SUCCESS,SAFE_COMPRESSED_CACHE_REPLACEMENT")
