@@ -651,3 +651,34 @@ assert t.count(old)==1
 t=t.replace(old,"if (q.length < 3) { value = emptyList(); return@produceState }")
 p.write_text(t,encoding="utf-8")
 print("BLOFY_ULTIMATE_QUALITY=LOCAL_FRAME_METRICS,EXIT_REASON,PLAYBACK_ANALYTICS,NETWORK_METRICS,NONBLOCKING_SEARCH_CACHE")
+
+# Verify the same short-query limit for both the in-memory and disk-backed
+# catalogues, while keeping unrestricted full-title results.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/SearchKeysLogicTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test\n    fun staleOrDamagedFilesAreNotUsed()"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test
+    fun blofyShortQueriesAreBoundedWithoutDroppingFullTitleHits(){
+        val dir=Files.createTempDirectory("blofy-search").toFile()
+        try{
+            val items=List(500){i->Item("$i",if(i%2==0)Kind.MOVIE else Kind.SERIES,"مدينة $i",null,"u",null,"g")}
+            val file=write(items,dir,71L)
+            for(mapped in listOf(false,true)){
+                val keys=SearchKeysLogic.open(file,71L,mapped)!!
+                for(q in listOf("م","مد")){
+                    val expected=expect(items,q)
+                    val actual=keys.find(q)
+                    assertEquals(120,actual.movies.size)
+                    assertEquals(120,actual.series.size)
+                    assertEquals(expected.first,actual.movies.toList())
+                    assertEquals(expected.second,actual.series.toList())
+                }
+                assertEquals(250,keys.find("مدينة").movies.size)
+                assertEquals(250,keys.find("مدينة").series.size)
+            }
+        }finally{dir.deleteRecursively()}
+    }
+
+'''+anchor),encoding="utf-8")
+print("BLOFY_ULTIMATE_REGRESSION=SHORT_QUERY_MEMORY_AND_DISK")
