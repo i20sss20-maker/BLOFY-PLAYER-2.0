@@ -531,3 +531,65 @@ internal fun BlofySeriesFactsSection(data:BlofyCentralServices.SeriesFacts?) {
 }
 ''')
 print("BLOFY_CENTRAL_NATIVE_DETAILS=STAGED; SERIES_FACTS=STAGED; SERVICE_ENABLE_REQUIRED")
+
+
+# Cinema polish uses existing layout, focus, image and quality state. No new provider calls.
+patch("HomeParts.kt", "fun ScoreRow(m: Meta, sp: Int) {\n    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(dpx(sp * 0.6f))) {\n        m.imdbRating?.let {\n            Text(raw = true, text = \"IMDb $it\", color = Color.Black, fontSize = spx(sp * 0.9f), fontWeight = FontWeight.ExtraBold, maxLines = 1,\n                modifier = Modifier.clip(RoundedCornerShape(DS.RadiusBadge)).background(DS.ImdbYellow).padding(horizontal = dpx(sp * 0.5f), vertical = dpx(sp * 0.12f)))\n        }\n        m.rtRating?.let {\n            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(dpx(sp * 0.3f))) {\n                AppIcon(AIcon.Tomato, DS.TomatoRed, size = dpx(sp * 1.1f))\n                Text(raw = true, text = it, color = Color.White, fontSize = spx(sp), fontWeight = FontWeight.Bold, maxLines = 1)\n            }\n        }\n        if (m.imdbRating == null && m.rtRating == null) m.rating?.let { r ->\n            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(dpx(sp * 0.3f))) {\n                AppIcon(AIcon.Star, Accent1, size = dpx(sp * 1.1f))\n                Text(raw = true, text = String.format(\"%.1f\", r), color = Accent1, fontSize = spx(sp), fontWeight = FontWeight.SemiBold)\n            }\n        }\n    }\n}", "fun ScoreRow(m: Meta, sp: Int) {\n    val imdb = m.imdbRating?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 10 }\n    val rating = m.rating?.takeIf { it.isFinite() && it > 0 && it <= 10 }\n    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(dpx(sp * 0.5f))) {\n        imdb?.let { BlofyCinemaRating(\"IMDb\", it, Color(0xFFF5C518), sp) }\n        // Positive TMDB identity distinguishes native TMDB metadata from a generic provider score.\n        if (m.tmdbId > 0) rating?.let { BlofyCinemaRating(\"TMDB\", it, Color(0xFF65D9C7), sp) }\n        else if (imdb == null) rating?.let { r ->\n            Text(raw=true,text=\"★ \"+String.format(java.util.Locale.ROOT,\"%.1f\",r),color=Tok.TextMid,\n                fontSize=spx(sp),fontWeight=FontWeight.SemiBold,maxLines=1)\n        }\n    }\n}")
+patch("HomeParts.kt", '        // 17c: darkening as a simple surface on top (cheaper than transparency of the whole card)', '''        // Premium quality marker: no new probing and no animation while scrolling.
+        if (item.kind != Kind.LIVE && p < .12f && !DevicePerf.reduceVisuals) {
+            val q=BlofyCinemaQuality(item.quality ?: QualityStore.get(item.id))
+            if(q!=null) Box(Modifier.align(Alignment.TopEnd).padding(dpx(7))) { BlofyCinemaQualityTag(q) }
+        }
+        // 17c: darkening as a simple surface on top (cheaper than transparency of the whole card)''')
+patch("BlofyPremium.kt", '                    .clip(shape).background(Brush.verticalGradient(listOf(tint.copy(alpha=.32f),Surf)))', '''                    .clip(shape).background(Brush.linearGradient(listOf(tint.copy(alpha=if(focused) .42f else .23f),Surf,Bg)))''')
+patch("DetailScreen.kt", '                            Kicker(kindLabel(item.kind), raw = false)\n                            qualityOf(item)?.let { PreviewQualityBadge(it) }', '''                            Kicker(kindLabel(item.kind), raw = false)
+                            qualityOf(item)?.let { PreviewQualityBadge(it) }
+                            if(showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE)
+                                BlofyCinemaEdition(meta?.checked == true)''')
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+/** Compact dual-source score treatment shared by home, detail and previews. */
+@Composable
+internal fun BlofyCinemaRating(source:String,score:Double,tint:Color,size:Int) {
+    val shape=RoundedCornerShape(DS.RadiusBadge)
+    Row(Modifier.clip(shape).background(Color.Black.copy(alpha=.68f))
+        .border(1.dp,tint.copy(alpha=.52f),shape).padding(horizontal=dpx(size*.44f),vertical=dpx(size*.17f)),
+        horizontalArrangement=Arrangement.spacedBy(dpx(size*.34f)),verticalAlignment=Alignment.CenterVertically) {
+        Text(source,color=tint,fontSize=spx(size*.80f),fontWeight=FontWeight.ExtraBold,maxLines=1,raw=true)
+        Text(String.format(java.util.Locale.ROOT,"%.1f",score),color=Color.White,
+            fontSize=spx(size*.95f),fontWeight=FontWeight.Bold,maxLines=1,raw=true)
+    }
+}
+
+/** A source quality label, not a claim that the device has decoded the resolution. */
+internal fun BlofyCinemaQuality(raw:String?):String? {
+    val q=raw?.trim()?.uppercase(java.util.Locale.ROOT)?:return null
+    return when {
+        q in setOf("8K","4320P","UHD 8K","8K UHD") -> "8K"
+        q in setOf("4K","2160P","UHD","UHD 4K","4K UHD") -> "4K"
+        else -> null
+    }
+}
+@Composable
+internal fun BlofyCinemaQualityTag(quality:String) {
+    val shape=RoundedCornerShape(5.dp)
+    Box(Modifier.clip(shape).background(Color(0xDD10101A))
+        .border(1.dp,Color(0xFFBD9DF5).copy(alpha=.7f),shape)
+        .padding(horizontal=7.dp,vertical=3.dp)) {
+        Text(quality,color=Color(0xFFF4E8FF),fontSize=11.sp,fontWeight=FontWeight.Bold,raw=true)
+    }
+}
+
+/** Understated brand treatment; no separate hero, animation loop or decorative overlay. */
+@Composable
+internal fun BlofyCinemaEdition(verified:Boolean) {
+    if(!verified || DevicePerf.reduceVisuals) return
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFB18AF5)))
+        Text("BLOFY CINEMA",color=Color(0xFFD8C3FA),fontSize=DS.TextHint,
+            fontWeight=FontWeight.SemiBold,raw=true)
+    }
+}
+''')
+print("BLOFY_CINEMA_POLISH=DUAL_RATINGS_QUALITY_MARKERS_BRAND_STUDIO_LIGHT; NO_NEW_PROVIDER_CALLS")
