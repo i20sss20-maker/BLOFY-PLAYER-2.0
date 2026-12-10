@@ -884,3 +884,34 @@ patch("DetailScreen.kt",'''    val similar by produceState(emptyList<Item>(), cr
         }
     }''')
 print("BLOFY_CINEMA_RECOMMENDATIONS=EXACT_LOCAL_TMDB_IDENTITIES")
+
+# Preserve the original BLOFY foreground and bounded-preview lifecycle.
+patch("TrailerPreview.kt",'''    var resumed by remember { mutableStateOf(true) }
+    val lifecycle = activity?.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, ev ->''','''    val lifecycle = activity?.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true) }
+    var windowFocused by remember(activity) { mutableStateOf(activity?.hasWindowFocus()==true) }
+    DisposableEffect(activity) {
+        val tree=activity?.window?.decorView?.viewTreeObserver
+        val listener=android.view.ViewTreeObserver.OnWindowFocusChangeListener { focus -> windowFocused=focus }
+        tree?.addOnWindowFocusChangeListener(listener)
+        windowFocused=activity?.hasWindowFocus()==true
+        onDispose { if(tree?.isAlive==true)tree.removeOnWindowFocusChangeListener(listener) }
+    }
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, ev ->''')
+patch("TrailerPreview.kt","    val run = active && resumed","    val run = active && resumed && windowFocused && !DevicePerf.reduceVisuals")
+patch("TrailerPreview.kt",'''    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        delay(REVEAL_DELAY_MS)
+        shown = true
+    }''','''    LaunchedEffect(playing,run) {
+        if (!playing||!run) return@LaunchedEffect
+        delay(REVEAL_DELAY_MS)
+        shown=true
+        // Do not keep a preview decoder or WebView alive indefinitely.
+        delay(180_000L)
+        done=true
+    }''')
+print("BLOFY_PREVIEW_LIFECYCLE=FOREGROUND_ONLY,BOUNDED_DURATION,LOW_DEVICE_GUARD")
