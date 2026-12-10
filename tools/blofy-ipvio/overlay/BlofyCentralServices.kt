@@ -5,6 +5,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -31,6 +36,8 @@ internal object BlofyCentralServices {
     private val client = OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS)
         .readTimeout(23,TimeUnit.SECONDS).callTimeout(26,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    private val metadataClient=client.newBuilder().connectTimeout(5,TimeUnit.SECONDS)
+        .readTimeout(9,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).build()
     private val configLock=Mutex()
     private var metadataAllowed=false
     @Volatile private var mazeAllowed=false
@@ -67,12 +74,31 @@ internal object BlofyCentralServices {
             metadataAllowed
         }
     }
-    private fun httpConfig(req:Request):JSONObject?=client.newCall(req).execute().use{r->
-        if(!r.isSuccessful)return@use null
-        val src=r.body?.source()?:return@use null
-        if(src.request(16385L))return@use null
-        JSONObject(src.readUtf8())
-    }
+    // Cancel the actual socket call when a viewer leaves the screen. No blocking
+    // read survives a cancelled detail/season request or holds a metadata lock.
+    private suspend fun readJson(http:OkHttpClient,req:Request,limit:Long,onStatus:(Response)->Unit={}):JSONObject? =
+        suspendCancellableCoroutine { continuation ->
+            val call=http.newCall(req)
+            continuation.invokeOnCancellation{call.cancel()}
+            call.enqueue(object:Callback{
+                override fun onFailure(call:Call,e:IOException){
+                    if(continuation.isActive)continuation.resumeWith(Result.success(null))
+                }
+                override fun onResponse(call:Call,response:Response){
+                    val value=try{
+                        response.use{r->
+                            onStatus(r)
+                            if(!continuation.isActive||!r.isSuccessful)return@use null
+                            val src=r.body?.source()?:return@use null
+                            if(src.request(limit+1))return@use null
+                            JSONObject(src.readUtf8())
+                        }
+                    }catch(_:Exception){null}
+                    if(continuation.isActive)continuation.resumeWith(Result.success(value))
+                }
+            })
+        }
+    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L)
     private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false):JSONObject? = withContext(Dispatchers.IO) {
         val isMetadata=path=="/api/metadata/v1/resolve"
         if(isMetadata) {
@@ -89,18 +115,20 @@ internal object BlofyCentralServices {
                 .header("Accept","application/json").header("Cache-Control","no-store")
                 .apply{if(token!=null)header("Authorization","Bearer "+token)}
                 .post(body.toString().toRequestBody(json)).build()
-            metadataSlots.withPermit { client.newCall(request).execute().use { r ->
+            val fetch:suspend ()->JSONObject?={
+                readJson(if(isMetadata)metadataClient else client,request,262_144L){r->
                 if(r.code==429 && isMetadata) {
                     metadataRetryUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
                 }
                 if(r.code==429 && path.startsWith("/api/ai/")) {
                     rateLimitUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
                 }
-                if(!r.isSuccessful)return@withContext null
-                val source=r.body?.source()?:return@withContext null
-                if(source.request(262145L))return@withContext null
-                JSONObject(source.readUtf8())
-            } }
+                }
+            }
+            if(isMetadata) metadataSlots.withPermit {
+                if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil)null
+                else fetch()
+            } else fetch()
         }catch(e:CancellationException){throw e}catch(_:Exception){null}
     }
     suspend fun awards(meta:Meta):List<Award> {
