@@ -253,12 +253,9 @@ internal fun BlofyDetailAction(label:String,icon:AIcon,selected:Boolean=false,on
 
 @Composable
 internal fun BlofyEpisodeScores(em:EpMeta?,modifier:Modifier=Modifier){
-    val imdb=em?.imdb?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
-    val tmdb=em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
-    if(imdb==null&&tmdb==null)return
-    Row(modifier,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        if(imdb!=null)BlofyCinemaRating("IMDb",imdb,Color(0xFFF5C518),12)
-        if(tmdb!=null)BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),12)
+    val tmdb=em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?:return
+    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha=.78f)).padding(3.dp)){
+        BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),14)
     }
 }
 
