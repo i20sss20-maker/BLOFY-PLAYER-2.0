@@ -956,3 +956,15 @@ patch("LoadingOverlay.kt",'Text(if (known) ((frac * 100).toInt()).toString() + "
 # Explain the real available data rather than suggesting the user must buy a key.
 patch("DetailScreen.kt",'"Tipp: Unter Einstellungen > API-Schlüssel einen eigenen TMDB-Schlüssel eintragen, dann erscheinen hier Beschreibung, Cover und Bewertungen."','if(Lang.code()=="ar")"بيانات هذا العمل غير متوفرة حاليًا." else "Details are not available for this title yet."')
 print("BLOFY_ENTRY_POLISH=EXPLICIT_CODE_XTREAM_M3U,OPTIONAL_PHONE_IMPORT,UPRIGHT_LOGO,LTR_PROGRESS")
+
+# Central AI is available only for an already loaded subscription, without
+# exposing its URL or password. Translation is requested explicitly if Arabic
+# TMDB metadata is missing; never spend the shared model quota for each card.
+patch("DetailScreen.kt","BlofyCentralServices.ENABLED && BlofyNativeBridge.adapter != null && showActions &&","BlofyCentralServices.AI_ENABLED && BlofyNativeBridge.activeSession(ctx)!=null && showActions &&")
+# Both scores independently displayed for episodes (do not suppress TMDB when IMDb exists).
+patch("DetailScreen.kt",'''                em?.imdb?.let { Badge("IMDb $it", DS.ImdbYellow, Color.Black) }
+                if (em?.imdb == null) em?.rating?.let { RatingBadge(it, DS.Overlay2) }''','''                em?.imdb?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+                    ?.let{BlofyCinemaRating("IMDb",it,Color(0xFFF5C518),13)}
+                em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+                    ?.let{BlofyCinemaRating("TMDB",it,Color(0xFF65D9C7),13)}''')
+print("BLOFY_CINEMA_AI_AND_EPISODES=ACTIVE_EXTERNAL_SESSION,EXPLICIT_TRANSLATION,DUAL_EPISODE_SCORES")
