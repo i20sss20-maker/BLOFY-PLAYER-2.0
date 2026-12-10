@@ -430,3 +430,29 @@ internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, on
 }
 ''')
 print("BLOFY_COLLECTIONS=STAGED_MATCHED_SUBSCRIPTION_PARTS; CENTRAL_ENABLE_REQUIRED")
+
+
+# Central season enrichment complements, rather than replaces, native episode
+# numbering and IMDb data. Only load the selected season, never every season at once.
+patch("DetailScreen.kt", "    val epMetas = epCache[metaSeason] ?: emptyList()", '''    val blofySeason by produceState<BlofyCentralServices.Season?>(null,item.id,tmdbId,metaSeason,meta?.checked) {
+        value=null
+        if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded &&
+            item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0)
+            value=BlofyCentralServices.season(tmdbId,metaSeason)
+    }
+    val epMetas = epCache[metaSeason] ?: emptyList()''')
+patch("DetailScreen.kt", "        return epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null", '''        val local=epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null
+        val extra=blofySeason?.episodes?.get(n)
+        if(extra==null) return local
+        if(local==null) return extra
+        // Never attach a central episode to a local fallback with different numbering.
+        if(local.num!=n) return local
+        return local.copy(name=local.name?:extra.name,overview=local.overview?:extra.overview,
+            still=local.still?:extra.still,rating=local.rating?:extra.rating,
+            runtime=local.runtime?:extra.runtime,air=local.air?:extra.air)''')
+patch("DetailScreen.kt", '                            if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }', '''                            blofySeason?.poster?.let { art ->
+                                AsyncImage(art,null,Modifier.width(dpx(30)).height(dpx(44)).clip(RoundedCornerShape(4.dp)),
+                                    contentScale=ContentScale.Crop)
+                            }
+                            if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }''')
+print("BLOFY_SEASON_ENRICHMENT=STAGED_SELECTED_SEASON_NATIVE_EPISODE_MAPPING")
