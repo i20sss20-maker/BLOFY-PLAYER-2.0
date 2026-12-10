@@ -34,6 +34,19 @@ class BlofyPlaybackSession(
     private val previewOnly:Boolean=false
 ) {
     private var closing = false
+    private var vodDroppedFrames=0L
+    private var vodAudioUnderruns=0L
+    private var vodHealthLastLog=0L
+    private var vodHealthActive=false
+
+    private fun reportVodRenderHealth(force:Boolean=false){
+        if(!vodHealthActive)return
+        val now=SystemClock.elapsedRealtime()
+        if(!force&&now-vodHealthLastLog<10_000L)return
+        vodHealthLastLog=now
+        if(vodDroppedFrames==0L&&vodAudioUnderruns==0L&&!force)return
+        android.util.Log.i("BLOFY_VOD_HEALTH","render droppedFrames="+vodDroppedFrames+" audioUnderruns="+vodAudioUnderruns)
+    }
     private var resumeFallbackUrls: List<String> = emptyList()
     private var metric: PlaybackMetric? = null
     private var firstFrameRecorded = false
@@ -98,6 +111,18 @@ class BlofyPlaybackSession(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true
             )
+            addAnalyticsListener(object: androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onDroppedVideoFrames(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){
+                    if(closing||!vodHealthActive||!firstFrameRecorded||!playWhenReady)return
+                    vodDroppedFrames=(vodDroppedFrames+droppedFrames.coerceAtLeast(0)).coerceAtMost(1_000_000L)
+                    reportVodRenderHealth()
+                }
+                override fun onAudioUnderrun(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,bufferSize:Int,bufferSizeMs:Long,elapsedSinceLastFeedMs:Long){
+                    if(closing||!vodHealthActive||!firstFrameRecorded||!playWhenReady)return
+                    vodAudioUnderruns=(vodAudioUnderruns+1).coerceAtMost(1_000_000L)
+                    reportVodRenderHealth()
+                }
+            })
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (closing) return
@@ -300,6 +325,11 @@ class BlofyPlaybackSession(
 
     fun play(url: String, resumeMs: Long = 0L, fallbackUrl: String? = null, fallbackUrls: List<String> = emptyList()) {
         if (closing) return
+        reportVodRenderHealth(force=true)
+        vodDroppedFrames=0L
+        vodAudioUnderruns=0L
+        vodHealthLastLog=0L
+        vodHealthActive=!previewOnly&&contentKind in setOf("movie","episode","vod","series")
         retryHandler.removeCallbacksAndMessages(null)
         seekRecoveryGeneration++
         vodBufferGeneration++
@@ -755,6 +785,8 @@ class BlofyPlaybackSession(
 
     fun release(detachOutput: () -> Unit = {}) {
         if (closing) return
+        reportVodRenderHealth(force=true)
+        vodHealthActive=false
         closing = true
         liveRecoveryGeneration++
         liveEndRecoveryPending = false
