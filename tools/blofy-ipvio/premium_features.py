@@ -373,9 +373,7 @@ print("BLOFY_TRANSLATION=STAGED_EXPLICIT_AND_SESSION_SCOPED")
 
 # Use the same poster cards and navigation as existing similar titles. No extra player,
 # external playback links or invented parts; the current subscription remains authoritative.
-patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && meta?.checked == true)
-                item(key = "blofy_collection") { BlofyCollectionSection(item,meta,all,onOpenItem,blofyCentralDetail?.facts?.collectionId) }
-            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
+patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
                 item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
 with (src/"BlofyPremium.kt").open("a") as out:
     out.write('''
@@ -383,15 +381,15 @@ with (src/"BlofyPremium.kt").open("a") as out:
 @Composable
 private fun BlofyCollectionSectionInternal(title: String, parts: List<Item>, current: Item, onOpen: (Item) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(title,Modifier.padding(horizontal=RowPadX),color=Color.White,fontSize=DS.TextSection,
+        Text(premiumText("أجزاء السلسلة","Collection parts")+" · "+parts.size,Modifier.padding(horizontal=RowPadX),color=Color.White,fontSize=DS.TextSection,
             fontWeight=FontWeight.Bold,raw=true)
-        Text(premiumText("الأجزاء المتوفرة في اشتراكك","Parts available in your subscription"),
+        Text(title+" · "+premiumText("متوفرة في اشتراكك","Available in your subscription"),
             Modifier.padding(horizontal=RowPadX),color=Muted,fontSize=DS.TextHint,raw=true)
         LazyRow(contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             items(parts,key={it.id}) { i ->
                 Column {
                     RowPosterCard(i,126.dp,Modifier,overlay=0) { if(i.id!=current.id) onOpen(i) }
-                    if(i.id==current.id) Text(premiumText("الجزء الحالي","Current film"),color=Muted,fontSize=DS.TextHint,raw=true)
+                    Text(if(i.id==current.id)premiumText("الجزء الحالي","Current film") else i.year?.toString().orEmpty(),color=Muted,fontSize=DS.TextHint,raw=true,maxLines=1)
                 }
             }
         }
@@ -427,7 +425,8 @@ internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, on
                              else i.year!=null && i.year==ref.year?.toIntOrNull())
                     })
                 }
-                candidate?.takeIf { shown(it) && seen.add(it.id) && PrivateCats.filter(listOf(it)).isNotEmpty() }
+                candidate?.takeIf { shown(it) && (!Parental.hideAdult || !ParentalLogic.isAdult(it.group,it.title)) &&
+                    PrivateCats.filter(listOf(it)).isNotEmpty() && seen.add(it.id) }
             }
         }
         if(parts.size>1) value=(collection.name ?: premiumText("سلسلة الأفلام","Film collection")) to parts
@@ -1448,3 +1447,7 @@ print("BLOFY_P03C=COMPACT_DETAIL_ACTIONS,EPISODE_ART_SCORES,CAST_COUNTS")
 # Phase 03D: preserve current UI, add separate production/network shelves and readable crew roles.
 patch("CastUi.kt","p.role?.let { Text(raw = true, text = it, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }","p.role?.let { Text(raw = true, text = if(Lang.code()!=\"ar\")it else when(it){\"Director\"->\"مخرج\";\"Creator\",\"Created By\",\"Series Creator\"->\"مبتكر العمل\";\"Writer\",\"Screenplay\",\"Teleplay\"->\"كاتب\";\"Producer\",\"Co-Producer\"->\"منتج\";\"Executive Producer\"->\"منتج تنفيذي\";\"Story\",\"Original Story\",\"Screenstory\"->\"القصة\";\"Novel\"->\"الرواية\";else->it}, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }")
 print("BLOFY_P03D=COMPANY_NETWORK_ARTWORK,SEPARATE_CREATOR_DIRECTOR_ROWS,LOCALIZED_ROLES")
+
+# Phase 03E: collections directly after the movie header, before cast.
+patch("DetailScreen.kt","            credits?.let { c ->","            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && meta?.checked == true)\n                item(key = \"blofy_collection\") { BlofyCollectionSection(item,meta,all,onOpenItem,blofyCentralDetail?.facts?.collectionId) }\n            credits?.let { c ->")
+print("BLOFY_P03E=COLLECTION_BEFORE_CAST,AVAILABLE_PART_COUNT,CURRENT_PART,PARENTAL_FILTER")
