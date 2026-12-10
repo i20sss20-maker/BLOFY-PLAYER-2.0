@@ -3213,7 +3213,7 @@ internal object BlofyRefreshAdmission {
 
 # Existing displayed catalog must match the requested playlist before a
 # cache-only call can succeed. Busy means not performed, not successful.
-patch("PlaylistStore.kt","        if (!loadLock.tryLock()) return rawChannels.isNotEmpty()","        if (!loadLock.tryLock()) return false")
+# Already enforced in premium_features.py; do not patch the original anchor twice.
 patch("PlaylistStore.kt","        var usedCache = false\n        if (rawChannels.isEmpty()) {",'''        var usedCache = false
         if(!save&&skipNetworkWhenCached&&primaryUrl==u&&rawChannels.isNotEmpty()&&slimmed!=u)return true
         if (rawChannels.isEmpty() || primaryUrl!=u) {''')
@@ -3254,14 +3254,10 @@ patch("PlaylistStore.kt",'''            if (AppNav.playing) return
 # rename, then deleted the raw source even if replacement failed. Android's
 # same-directory rename replaces atomically; retain raw and old cache on
 # failure rather than triggering a fresh network download next launch.
-patch("PlaylistStore.kt",'''        if (gzTmp.exists() && gzTmp.length() > 0) { gz.delete(); gzTmp.renameTo(gz) }
-        rawFile(c, u).delete(); infoFile(c, u).delete()''','''        if(gzTmp.exists()&&gzTmp.length()>0){
-            if(!gzTmp.renameTo(gz)){
-                Diag.note("BLOFY compressed catalog replacement failed; previous cache and raw retained")
-                return
-            }
-        }
-        if(gz.exists()&&gz.length()>0){rawFile(c,u).delete();infoFile(c,u).delete()}''')
+# premium_features.py already uses atomic android.system.Os.rename.
+# Keep that stricter implementation: an exception prevents raw deletion.
+patch("PlaylistStore.kt","        rawFile(c,u).delete();infoFile(c,u).delete()","        if(gz.exists()&&gz.length()>0){rawFile(c,u).delete();infoFile(c,u).delete()}")
+
 p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyRefreshAdmissionTest.kt"
 p.write_text('''package com.ipvio.stream
 import org.junit.Assert.*
@@ -3280,3 +3276,17 @@ class BlofyRefreshAdmissionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CATALOG_STABILITY=CACHE_FIRST,DEFERRED_REFRESH,ATTEMPT_COOLDOWN,NO_FALSE_BUSY_SUCCESS,SAFE_COMPRESSED_CACHE_REPLACEMENT")
+
+# Establish startup grace BEFORE WorkManager is scheduled, not after the
+# first compose frame. Keep the old catalog during automatic refreshes
+# when enough heap exists; postpone the heavy refresh entirely otherwise.
+patch("MainActivity.kt","        super.onCreate(savedInstanceState)\n","        super.onCreate(savedInstanceState)\n        BlofyRefreshAdmission.beginStartup()\n")
+patch("MainActivity.kt","            BlofyRefreshAdmission.beginStartup()\n            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)","            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)")
+# Avoid the unnecessary full list reduction on foreground automatic
+# refreshes: DB parsing already defers the new window and uses bounded
+# storage. Keep original low-memory fallback for explicit manual reloads.
+patch("PlaylistStore.kt","    @Volatile private var slimmed: String? = null","    @Volatile private var slimmed: String? = null\n    @Volatile private var preserveVisibleCatalog=false")
+patch("PlaylistStore.kt","            return loadInner(c, url, save, skipNetworkWhenCached, ask, resumed, startup)","            preserveVisibleCatalog=!save&&!ask\n            return loadInner(c, url, save, skipNetworkWhenCached, ask, resumed, startup)")
+patch("PlaylistStore.kt","            pre = null   // T-047: an unused read-ahead must not keep the list in memory","            preserveVisibleCatalog=false\n            pre = null   // T-047: an unused read-ahead must not keep the list in memory")
+patch("PlaylistStore.kt","        if (deferWindow && primaryUrl == url && dbKey != null) slimForReload(c, url)","        if (deferWindow && primaryUrl == url && dbKey != null && !preserveVisibleCatalog) slimForReload(c, url)")
+print("BLOFY_CATALOG_VISIBLE=BACKGROUND_REFRESH_RETAINS_EXISTING_WINDOW,EARLY_STARTUP_GRACE")
