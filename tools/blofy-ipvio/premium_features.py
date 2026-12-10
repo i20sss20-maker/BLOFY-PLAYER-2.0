@@ -1336,3 +1336,14 @@ patch("HomeScreen.kt","modifier=Modifier.fillMaxSize(),trailerLang=previewMeta?.
 patch("TrailerDialog.kt","LaunchedEffect(key, attempt) {\n            delay(ATTEMPT_MS)",
     "LaunchedEffect(key,attempt,failed) {\n            if(failed)return@LaunchedEffect\n            delay(ATTEMPT_MS)")
 print("BLOFY_TRAILER_DWELL=BOUNDED_STARTUP,STILL_IMAGE_FALLBACK,NO_FORCED_EXTERNAL_LAUNCH")
+
+# Premium identity and cleaner TV typography on the main slideshow.
+patch("HomeScreen.kt",'''                    // Only the picture quality: the filter above already says movie or series
+                    qualityOf(c)?.let { Kicker(it.uppercase()) }''','''                    BlofyHeroBrand(c)''')
+patch("HomeScreen.kt","val hsz = if (big) BillboardLogic.titleSp(c.title.length) else if (home) 80 else 72",
+    "val hsz=if(big)BillboardLogic.titleSp(BlofyCinemaTitle.display(c).length).coerceAtMost(72) else if(home)76 else 68")
+patch("HomeScreen.kt","maxLines = if (big) 1 else 2, overflow = TextOverflow.Ellipsis",
+    "maxLines=2,overflow=TextOverflow.Ellipsis")
+# Keep the primary action reachable while the background is playing, and
+# do not shrink the interactive target merely to achieve a compact visual.
+print("BLOFY_HERO_IDENTITY=STUDIO_SIGNATURE,CONTENT_TYPE,QUALITY,CLEAN_TITLE")
