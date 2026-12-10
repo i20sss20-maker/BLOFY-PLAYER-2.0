@@ -131,10 +131,11 @@ print("BLOFY_STUDIO_LOGOS=8_BUNDLED_WITH_SOURCE_MANIFEST")
 
 
 # A studio opens as a real catalogue destination, not a category-picker dialog.
+patch("BrowseScreen.kt", "class BrowseState(req0: BrowseReq) {", "class BrowseState(req0: BrowseReq) {\n    internal val blofyStudioMemory = BlofyStudioMemory()")
 patch("BrowseScreen.kt", "    val db: BrowseDbReq? = null)", "    val db: BrowseDbReq? = null, val blofyStudio: String? = null)")
 patch("BrowseScreen.kt", "    BrowsePrefs.init(ctx)\n    val req = state.req", """    val studio = state.req.blofyStudio
     if (studio != null) {
-        BlofyStudioPage(studio, all, onOpen, onBack)
+        BlofyStudioPage(studio, state.blofyStudioMemory, all, onOpen, onBack)
         return
     }
     BrowsePrefs.init(ctx)
@@ -143,11 +144,33 @@ patch("BlofyPremium.kt", "    var selected by remember(all,version,dbKey,noAdult
 patch("BlofyPremium.kt", ".onFocusChanged { focused=it.isFocused }.clickable { selected=hub }.padding(14.dp)", ".onFocusChanged { focused=it.isFocused }.clickable { onBrowse(BrowseReq(studio.name, emptyList(), blofyStudio=studio.name)) }.padding(14.dp)")
 patch("BlofyPremium.kt", "import androidx.compose.foundation.lazy.LazyRow", """import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.LazyRow""")
 with (src/"BlofyPremium.kt").open("a") as out:
     out.write('''
+
+/** Keep only scroll coordinates and selected tab in the existing navigation state.
+ * Never retain catalogue cards, tokens or a previous subscription's row positions. */
+internal class BlofyStudioMemory {
+    val kind = mutableStateOf<Kind?>(null)
+    private var identity: Triple<Int,Int?,Boolean>? = null
+    private val vertical = mutableMapOf<Kind?,LazyListState>()
+    private val horizontal = object : LinkedHashMap<Pair<Kind,String>,LazyListState>(16,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Kind,String>,LazyListState>?) = size > 96
+    }
+    fun resetIfChanged(account: Int, db: Int?, noAdult: Boolean) {
+        val next=Triple(account,db,noAdult)
+        if(identity != next) {
+            identity=next
+            kind.value=null
+            vertical.clear()
+            horizontal.clear()
+        }
+    }
+    fun vertical(kind: Kind?) = vertical.getOrPut(kind) { LazyListState() }
+    fun horizontal(cat: BlofyStudioHubs.Category) = horizontal.getOrPut(cat.kind to cat.name) { LazyListState() }
+}
 
 /** A dedicated subscription-scoped studio page. Every matching movie/series category is
  * represented as a complete horizontally scrollable shelf, not a sampled list.
@@ -155,13 +178,15 @@ with (src/"BlofyPremium.kt").open("a") as out:
  * page cache; a read failure offers retry instead of silently using a partial window.
  */
 @Composable
-internal fun BlofyStudioPage(studioName: String, all: List<Item>, onOpen: (Item) -> Unit, onBack: () -> Unit) {
+internal fun BlofyStudioPage(studioName: String, memory: BlofyStudioMemory, all: List<Item>, onOpen: (Item) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val dbKey = PlaylistStore.dbKey
     val noAdult = Parental.hideAdult
+    val accountKey = System.identityHashCode(all)
+    LaunchedEffect(accountKey,dbKey,noAdult) { memory.resetIfChanged(accountKey,dbKey,noAdult) }
     val studio = BlofyStudioHubs.studios.firstOrNull { it.name == studioName }
     val start = remember { FocusRequester() }
-    var kind by remember(studioName) { mutableStateOf<Kind?>(null) }
+    var kind by memory.kind
     var retry by remember(studioName, dbKey) { mutableIntStateOf(0) }
     var hub by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }
     var loaded by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf(false) }
@@ -203,10 +228,10 @@ internal fun BlofyStudioPage(studioName: String, all: List<Item>, onOpen: (Item)
             Text(premiumText("لا يوجد محتوى في هذا القسم","No content in this section"),Modifier.padding(RowPadX),color=Muted,raw=true)
         } else {
             key(kind, dbKey) {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp),
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=memory.vertical(kind),verticalArrangement=Arrangement.spacedBy(12.dp),
                     contentPadding=PaddingValues(bottom=24.dp)) {
                     items(visible,key={it.kind.name+"|"+it.name}) { cat ->
-                        BlofyStudioShelf(cat,noAdult,dbKey,onOpen)
+                        BlofyStudioShelf(cat,noAdult,dbKey,memory.horizontal(cat),onOpen)
                     }
                 }
             }
@@ -215,12 +240,11 @@ internal fun BlofyStudioPage(studioName: String, all: List<Item>, onOpen: (Item)
 }
 
 @Composable
-private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, dbKey: String?, onOpen: (Item) -> Unit) {
+private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, dbKey: Int?, rowState: androidx.compose.foundation.lazy.LazyListState, onOpen: (Item) -> Unit) {
     val ctx=LocalContext.current
     var retry by remember(cat.kind,cat.name,dbKey,noAdult) { mutableIntStateOf(0) }
     var paged by remember(cat,dbKey,noAdult,retry) { mutableStateOf<BrowsePaged?>(null) }
     var loaded by remember(cat,dbKey,noAdult,retry) { mutableStateOf(!cat.db) }
-    val rowState=rememberLazyListState()
     LaunchedEffect(cat,dbKey,noAdult,retry) {
         if (!cat.db) return@LaunchedEffect
         paged=withContext(Dispatchers.IO) {
@@ -241,8 +265,9 @@ private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, db
         if(p!=null) snapshotFlow { rowState.firstVisibleItemIndex }.collect { p.want(it) }
     }
     val memory=remember(cat,noAdult) {
-        if(cat.db) emptyList() else cat.items.filter { !CatPlaceholder.isPlaceholder(it) &&
-            (!noAdult || !ParentalLogic.isAdult(it.group,it.title)) }
+        val shown=PlaylistStore.shownFilter()
+        if(cat.db) emptyList() else PrivateCats.filter(cat.items.filter { !CatPlaceholder.isPlaceholder(it) &&
+            shown(it) && (!noAdult || !ParentalLogic.isAdult(it.group,it.title)) })
     }
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
         Text((if(cat.kind==Kind.MOVIE) premiumText("أفلام","Movies") else premiumText("مسلسلات","Series"))+
