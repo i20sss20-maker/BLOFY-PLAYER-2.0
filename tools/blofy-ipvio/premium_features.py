@@ -1255,3 +1255,53 @@ patch("DetailScreen.kt",'DetailPill(if (showOptions) "Optionen ausblenden" else 
 patch("TrailerPreview.kt","val run = active && resumed && windowFocused && !DevicePerf.reduceVisuals",
     "val run = active && resumed && windowFocused && !PlaylistStore.loading && !AppNav.playing")
 print("BLOFY_DETAIL_STABILITY=STABLE_ACTIONS,ONE_INLINE_PREVIEW_CONTROL,ARABIC_PLAYBACK_OPTIONS")
+
+# Manual viewing and automatic cinematic background are separate actions.
+# The manual dialog opens only on a user click; close it before handing
+# control to an external YouTube application.
+patch("DetailScreen.kt","val previewActive=trailerOk&&!trailerPaused&&headerTop&&!AppNav.playing",
+    "val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing")
+patch("DetailScreen.kt",'''                                if (trailerOk) HeroButton(
+                                    if(Lang.code()=="ar") { if(trailerPaused)"المعاينة" else "إيقاف المعاينة" }
+                                    else if(trailerPaused)"Preview" else "Stop preview",
+                                    if(trailerPaused) AIcon.Play else AIcon.Close,false,Modifier,bh){trailerPaused=!trailerPaused}
+                                else if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton("Trailer",AIcon.Play,false,Modifier,bh){trailerMenu=true}''','''                                if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton(
+                                    if(Lang.code()=="ar")"المقطع الدعائي" else "Trailer",
+                                    AIcon.Play,false,Modifier,bh){trailerInApp=true}''')
+# Keep the manual trailer composed independently of whether the background
+# happens to be visible. The existing dialog is otherwise unchanged.
+patch("TrailerDialog.kt",'''                if (attempt + 1 < TrailerLogic.ATTEMPTS) attempt++ else { Diag.report("Trailer: no way played, opening outside"); external() }''','''                if(attempt+1<TrailerLogic.ATTEMPTS)attempt++ else {
+                    Diag.report("Trailer: no embed available")
+                    failed=true
+                }''')
+patch("TrailerDialog.kt","    var attempt by remember(key) { mutableStateOf(0) }","    var attempt by remember(key) { mutableStateOf(0) }\n    var failed by remember(key){mutableStateOf(false)}")
+patch("TrailerDialog.kt","                if (way != null) AndroidView(","                if (way != null && !failed) AndroidView(")
+patch("TrailerDialog.kt","                                    if (TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) external()",
+    "                                    if (TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) failed=true")
+patch("TrailerDialog.kt",'''                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading''','''                            webViewClient = object : WebViewClient() {
+                                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+                                    if(holder[0]===view)holder[0]=null
+                                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                    view.destroy()
+                                    failed=true
+                                    return true
+                                }
+                                override fun shouldOverrideUrlLoading''')
+patch("TrailerDialog.kt",'''            PillButton(Lang.tr("Im YouTube öffnen"), modifier = Modifier.align(Alignment.TopEnd).padding(24.dp).focusRequester(buttonFocus), light = true) { onOpenExternal() }''','''            if(failed)Text(
+                if(Lang.code()=="ar")"تعذر عرض الإعلان داخل التطبيق. يمكنك فتحه في YouTube." else "This trailer cannot be played here. You can open it in YouTube.",
+                modifier=Modifier.align(Alignment.Center).padding(48.dp),color=Color.White,fontSize=DS.TextLead,raw=true)
+            PillButton(Lang.tr("Im YouTube öffnen"), modifier = Modifier.align(Alignment.TopEnd).padding(24.dp).focusRequester(buttonFocus), light = true) { external() }''')
+# Keep the renderer's lifecycle tied to the visible manual embed.
+patch("TrailerDialog.kt","            androidx.compose.runtime.key(attempt) {","            androidx.compose.runtime.key(attempt,failed) {")
+# Automatic featured preview: the hero itself is the background, and it
+# should not require the viewer to land on a particular button first.
+# While a card is focused the existing Billboard owns the preview instead.
+patch("HomeScreen.kt","val previewAllowed=allowTrailer&&heroActionsFocused&&!Billboard.active&&General.trailerHome&&!DemoMode.active&&!DevicePerf.reduceVisuals&&!AppNav.playing",
+    "val previewAllowed=allowTrailer&&!Billboard.active&&General.trailerHome&&!DemoMode.active&&!AppNav.playing&&!PlaylistStore.loading&&scrollY()<48")
+# RTL contrast on the featured banner, with a less aggressive bottom fade.
+patch("HomeScreen.kt",'''        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Bg, 0.28f to Bg.copy(alpha = .9f), 0.5f to Bg.copy(alpha = .45f), 0.72f to Color.Transparent)))''','''        val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+        val shades=if(rtl)listOf(Color.Transparent,Color.Transparent,Bg.copy(alpha=.47f),Bg.copy(alpha=.92f))
+            else listOf(Bg.copy(alpha=.92f),Bg.copy(alpha=.47f),Color.Transparent,Color.Transparent)
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))''')
+print("BLOFY_CINEMA_TRAILER=MANUAL_DIALOG_EXPLICIT_EXTERNAL,AUTOMATIC_BACKGROUND,RTL_HERO")
