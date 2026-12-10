@@ -1338,3 +1338,160 @@ class BlofyAccountGateTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_ACCOUNT=REDEEM_COORDINATOR,EXPLICIT_RESTORE,ENCRYPTED_PENDING_EXTERNAL,ORIGINAL_PACKAGE_GATE_CLOSED")
+
+
+# Verified against original STREAM's actual StreamCodeSession,
+# ExternalStreamConnectStore, LocalM3uSession and ProviderSecretCodec.
+# Read old sources only; no Room migrations, deletes, or guessed account IDs.
+p=src/"BlofyLegacyRecovery.kt"
+p.write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal object BlofyLegacyRecovery {
+    private const val CONNECT="blofy_connect_profile"
+    private const val M3U="blofy_local_m3u_selection"
+    private const val DB="blofy-player-2.db"
+    private const val PREFIX="BLOFYENC1:"
+    private const val CONNECT_ALIAS="blofy-connect-profile-v1"
+    private fun prefs(c:Context,name:String)=c.getSharedPreferences(name,Context.MODE_PRIVATE)
+
+    // Presence alone is sufficient to prohibit a second redemption; a failed
+    // decrypt or an unsupported old schema must not be interpreted as no account.
+    fun hasSaved(c:Context):Boolean{
+        val a=prefs(c,CONNECT)
+        val b=prefs(c,M3U)
+        return a.contains("native_stage_v1")||a.contains("sealed_v1")||
+            a.all.keys.any{it.startsWith("parked_external_v1:")}||
+            b.contains("provider_id")||b.getStringSet("saved_playlist_ids",emptySet()).orEmpty().isNotEmpty()
+    }
+    private fun key(alias:String):SecretKey{
+        val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        return store.getKey(alias,null) as? SecretKey?:error("Saved key unavailable")
+    }
+    private fun decrypt(value:String,alias:String,aad:String):JSONObject{
+        require(value.length<=16000)
+        val bytes=Base64.decode(value,Base64.NO_WRAP)
+        require(bytes.size in 29..8192)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(alias),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
+        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        val plain=cipher.doFinal(bytes.copyOfRange(12,bytes.size))
+        return try{JSONObject(String(plain,Charsets.UTF_8))}finally{plain.fill(0)}
+    }
+    private fun providerValue(value:String):String{
+        if(!value.startsWith(PREFIX))return value
+        require(value.length<=32000)
+        val bytes=Base64.decode(value.removePrefix(PREFIX),Base64.DEFAULT)
+        require(bytes.isNotEmpty())
+        val size=bytes[0].toInt() and 255
+        require(size in 8..32&&bytes.size>=1+size+16)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key("blofy_provider_credentials_v1"),GCMParameterSpec(128,bytes.copyOfRange(1,1+size)))
+        val plain=cipher.doFinal(bytes.copyOfRange(1+size,bytes.size))
+        return try{String(plain,Charsets.UTF_8)}finally{plain.fill(0)}
+    }
+    // Only a unique, enabled old provider may be recovered automatically.
+    // Parked accounts remain intact; they require a separate selected-account
+    // migration, not guessing the first saved subscription.
+    internal fun choose(active:List<String>,hint:String?):Boolean=
+        hint!=null&&active.size==1&&active.single()==hint
+
+    private fun activeIds(db:SQLiteDatabase):List<String> =
+        db.rawQuery("SELECT id FROM providers WHERE enabled=1 ORDER BY updatedAt DESC LIMIT 2",null).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}
+        }
+    private fun externalUrl(data:JSONObject):String?{
+        val host=data.getString("host")
+        val parsed=host.toHttpUrlOrNull()?:return null
+        if(parsed.username.isNotEmpty()||parsed.password.isNotEmpty()||parsed.query!=null||parsed.fragment!=null)return null
+        val user=data.getString("username");val pass=data.getString("password")
+        if(user.length !in 1..256||pass.length !in 1..256||(user+pass).any{it.code<32||it.code==127})return null
+        return PlaylistStore.xtreamUrl(host,user,pass)?.takeUnless(::reserved)
+    }
+    private fun reserved(raw:String)=BlofyPaidLibrary.reserved(raw)
+    /** Call on IO. No old file is created, altered, or exported. */
+    fun activeUrl(c:Context):String? = try{
+        val file=c.getDatabasePath(DB)
+        if(!file.isFile)return null
+        SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            val ids=activeIds(db)
+            if(ids.size!=1)return@use null
+            val a=prefs(c,CONNECT)
+            val b=prefs(c,M3U)
+            val m3u=b.getString("provider_id",null)
+            if(choose(ids,m3u)&&m3u!!.startsWith("m3u-")){
+                return@use db.rawQuery("SELECT baseUrl,providerType FROM providers WHERE id=?",arrayOf(m3u)).use{q->
+                    if(!q.moveToFirst()||!q.getString(1).equals("m3u",true))return@use null
+                    val raw=providerValue(q.getString(0))
+                    PlaylistLogic.normalizeUrl(raw)?.takeIf{it==raw&&!reserved(it)}
+                }
+            }
+            val staged=a.getString("native_stage_v1",null)
+            if(staged!=null){
+                val data=decrypt(staged,CONNECT_ALIAS,"blofy-native-external-stage-v1")
+                val id=data.getString("providerId")
+                if(!id.startsWith("external-")||!choose(ids,id))return@use null
+                java.util.UUID.fromString(id.removePrefix("external-"))
+                return@use externalUrl(data)
+            }
+            // The older sealed CONNECT record lacks an authenticated provider
+            // ID. Keep it intact rather than linking it to an unrelated library.
+            null
+        }
+    }catch(_:Exception){null}
+
+    // Numeric migration evidence only. Never log names, IDs, credentials,
+    // titles, history contents or database paths.
+    fun inventory(c:Context):String{
+        val file=c.getDatabasePath(DB)
+        if(!file.isFile)return "legacyDb=absent"
+        return try{
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+                val out=ArrayList<String>()
+                for(table in listOf("providers","categories","streams","episodes","watch_state")){
+                    val count=db.rawQuery("SELECT count(*) FROM "+table,null).use{q->if(q.moveToFirst())q.getLong(0)else -1L}
+                    out.add(table+"="+count)
+                }
+                val favorites=db.rawQuery("SELECT count(*) FROM streams WHERE favorite=1",null).use{q->if(q.moveToFirst())q.getLong(0)else -1L}
+                out.add("favorites="+favorites)
+                out.joinToString(" ")
+            }
+        }catch(_:Exception){"legacyDb=unavailable"}
+    }
+}
+''',encoding="utf-8")
+patch("BlofyAccountAdapter.kt","override fun canResume(context:Context)=BlofyDeviceIdentity.hasAccountState(context)","override fun canResume(context:Context)=BlofyDeviceIdentity.hasAccountState(context)||BlofyLegacyRecovery.hasSaved(context)")
+patch("BlofyAccountAdapter.kt","if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)})return false","if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)||BlofyLegacyRecovery.hasSaved(c)})return false")
+patch("BlofyAccountAdapter.kt","BlofyDeviceIdentity.Local.Missing->BlofyDeviceIdentity.pendingExternal(c)","BlofyDeviceIdentity.Local.Missing->BlofyDeviceIdentity.pendingExternal(c)?:BlofyLegacyRecovery.activeUrl(c)")
+# Provide read-only migration diagnostics on the owner package only, off the
+# main thread. This is evidence gathering, not a claim that rows were migrated.
+patch("MainActivity.kt","        BlofyAccountGate.install(this)","""        BlofyAccountGate.install(this)
+        if(packageName==BlofyAccountGate.ORIGINAL_PACKAGE){
+            val app=applicationContext
+            Thread({Diag.note("BLOFY legacy inventory: "+BlofyLegacyRecovery.inventory(app))},"blofy-legacy-inventory").start()
+        }""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyRecoveryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyRecoveryTest {
+    @Test fun onlyMatchingUniqueActiveProviderIsEligible(){
+        assertTrue(BlofyLegacyRecovery.choose(listOf("a"),"a"))
+        assertFalse(BlofyLegacyRecovery.choose(listOf("a"),"b"))
+        assertFalse(BlofyLegacyRecovery.choose(listOf("a","b"),"a"))
+        assertFalse(BlofyLegacyRecovery.choose(emptyList(),"a"))
+        assertFalse(BlofyLegacyRecovery.choose(listOf("a"),null))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY=ORIGINAL_ENCRYPTION_READERS,ACTIVE_XTREAM_M3U_RECOVERY,READ_ONLY_DB_INVENTORY,NO_SECOND_REDEMPTION")
