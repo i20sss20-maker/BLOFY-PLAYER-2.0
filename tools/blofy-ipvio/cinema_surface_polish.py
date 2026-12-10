@@ -2365,3 +2365,178 @@ class BlofyLegacyProtectedDataTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROTECTED_UPGRADE=ORIGINAL_PIN_VERIFIER,PROFILE_AND_DOWNLOAD_READ_ONLY_INVENTORY,ATOMIC_NEW_SESSION_PROVENANCE")
+
+
+# Reuse completed legacy DownloadManager files in place, without copying
+# large videos, restarting transfers, or claiming an unfinished job is ready.
+# This first supported subset is the verified, original paid main profile
+# without a legacy parental PIN. Protected/external/worker records remain
+# untouched until their authorization and worker migration are complete.
+(src/"BlofyLegacyOffline.kt").write_text('''package com.ipvio.stream
+
+import android.app.DownloadManager
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Environment
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.*
+import androidx.compose.ui.unit.sp
+
+internal object BlofyLegacyOffline {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    private const val PREFIX="https://blofyplayer.com/__blofy_local_v1/offline/"
+    private val suffix=Regex("[a-f0-9]{28}\\\\.(mp4|mkv|webm|mov|m4v)")
+    data class Row(val id:String,val title:String,val bytes:Long,val route:String)
+    private data class Record(val key:String,val title:String,val kind:String,val id:Long,val ext:String)
+    private fun hash(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .take(14).joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+    internal fun isRoute(raw:String):Boolean=raw.startsWith(PREFIX)
+    private fun scope(c:Context):String?{
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c)||
+            !BlofyDeviceIdentity.legacySession(c)||!BlofyLegacyLibrary.mainProfile(c))return null
+        if(c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE).getInt("active",0)!=0)return null
+        if(!c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null).isNullOrBlank())return null
+        val saved=BlofyPaidLibrary.session(c)?:return null
+        val url=BlofyPaidRoutes.playlist(saved.bearer).toString()
+        if(PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return null
+        return url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()
+    }
+    private fun records(c:Context):List<Record>{
+        val out=ArrayList<Record>()
+        for((name,value) in c.getSharedPreferences("blofy_offline_downloads_v1",Context.MODE_PRIVATE).all){
+            if(!name.startsWith("d_"))continue
+            if(out.size>=140)break
+            val record=runCatching{
+                val o=JSONObject(value as String)
+                val key=o.getString("key")
+                val kind=o.getString("kind")
+                val ext=o.getString("extension").lowercase(java.util.Locale.ROOT)
+                require(o.getString("provider")==provider&&key.startsWith(provider+":"))
+                require(name=="d_"+hash(key)&&kind in setOf("movie","episode")&&ext in setOf("mp4","mkv","webm","mov","m4v"))
+                require(o.optString("workerId").isBlank()&&o.getLong("id")>0)
+                Record(key,o.getString("title").take(130),kind,o.getLong("id"),ext)
+            }.getOrNull()
+            if(record!=null)out.add(record)
+        }
+        return out
+    }
+    private fun unlocked(c:Context,r:Record):Boolean{
+        val file=c.getDatabasePath("blofy-player-2.db")
+        if(!file.isFile)return false
+        return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+            val active=d.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+                q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+            }
+            if(!active)return@use false
+            val sql=if(r.kind=="movie")
+                "SELECT count(*) FROM streams WHERE providerId=? AND key=? AND kind='movie' AND locked=0"
+            else
+                "SELECT count(*) FROM episodes e JOIN streams s ON s.providerId=e.providerId AND s.remoteId=e.seriesId AND s.kind='series' AND s.locked=0 WHERE e.providerId=? AND e.key=?"
+            d.rawQuery(sql,arrayOf(provider,r.key)).use{q->q.moveToFirst()&&q.getInt(0)==1}
+        }
+    }
+    private fun completed(c:Context,r:Record):File?{
+        val directory=c.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.canonicalFile?:return null
+        val expected=File(directory,"BLOFY-"+hash(provider+":"+r.key)+"."+r.ext).canonicalFile
+        if(expected.parentFile!=directory||!expected.isFile||expected.length()<=0)return null
+        val dm=c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        return dm.query(DownloadManager.Query().setFilterById(r.id))?.use{q->
+            if(!q.moveToFirst())return@use null
+            val status=q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val done=q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val uri=Uri.parse(q.getString(q.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))?:return@use null)
+            if(status!=DownloadManager.STATUS_SUCCESSFUL||done!=expected.length()||uri.scheme!="file"||
+                uri.path?.let{File(it).canonicalFile}!=expected||dm.getUriForDownloadedFile(r.id)==null)return@use null
+            expected
+        }
+    }
+    fun rows(c:Context):List<Row>{
+        val scope=scope(c)?:return emptyList()
+        return records(c).mapNotNull{r->
+            runCatching{
+                if(!unlocked(c,r))return@runCatching null
+                val file=completed(c,r)?:return@runCatching null
+                val id=hash(r.key)
+                Row("rec:blofy-legacy:"+id,r.title,file.length(),PREFIX+scope+"/"+id+"."+r.ext)
+            }.getOrNull()
+        }
+    }
+    internal fun routeKey(raw:String,scope:String):String?{
+        val prefix=PREFIX+scope+"/"
+        if(!raw.startsWith(prefix))return null
+        val key=raw.removePrefix(prefix)
+        return key.takeIf{suffix.matches(it)}
+    }
+    fun checkedFile(c:Context,raw:String):File{
+        val scope=scope(c)?:throw IOException("Saved download unavailable")
+        val key=routeKey(raw,scope)?:throw IOException("Saved download scope mismatch")
+        val r=records(c).singleOrNull{hash(it.key)+"."+it.ext==key}
+            ?:throw IOException("Saved download record unavailable")
+        if(!unlocked(c,r))throw IOException("Saved download restricted")
+        return completed(c,r)?:throw IOException("Saved download incomplete")
+    }
+}
+
+@Composable
+internal fun BlofyLegacyDownloads(c:Context,onPlay:((DownloadStore.Entry)->Unit)?):Int{
+    if(onPlay==null)return 0
+    val profile=Profiles.active
+    val url=PlaylistStore.shownUrl
+    var rows by remember(profile,url){mutableStateOf<List<BlofyLegacyOffline.Row>>(emptyList())}
+    LaunchedEffect(profile,url){
+        rows=withContext(Dispatchers.IO){runCatching{BlofyLegacyOffline.rows(c)}.getOrDefault(emptyList())}
+    }
+    if(rows.isEmpty())return 0
+    SectionTitle(if(Lang.code()=="ar")"التنزيلات السابقة" else "Previous downloads")
+    for(r in rows){
+        Text(r.title,color=androidx.compose.ui.graphics.Color.White,fontSize=17.sp,raw=true,maxLines=2)
+        PillButton((if(Lang.code()=="ar")"تشغيل" else "Play")+" · "+SettingsLogic.fmtBytes(r.bytes),light=true){
+            onPlay(DownloadStore.Entry(r.id,r.title,androidx.media3.exoplayer.offline.Download.STATE_COMPLETED,r.bytes,r.route,100))
+        }
+    }
+    return rows.size
+}
+''',encoding="utf-8")
+# Intercept the local-only protected route outside both the cache and the
+# network. It must never be opened by an ordinary HTTP or external player.
+patch("BlofyScopedPlayback.kt",'''            val protected=reserved(dataSpec.uri.toString())
+            val auth=if(protected)checked(context,dataSpec.uri) else null''','''            val raw=dataSpec.uri.toString()
+            val offline=BlofyLegacyOffline.isRoute(raw)
+            val protected=reserved(raw)
+            val auth=if(protected&&!offline)checked(context,dataSpec.uri) else null''')
+patch("BlofyScopedPlayback.kt",'''            if(auth!=null&&network){''','''            if(offline){
+                val file=BlofyLegacyOffline.checkedFile(context,raw)
+                source=androidx.media3.datasource.FileDataSource()
+                spec=dataSpec.withUri(Uri.fromFile(file))
+            }else if(auth!=null&&network){''')
+patch("DownloadUi.kt",'''    if(rows.isEmpty()){
+        if(!failed)Text(if(!loaded)''','''    val previousCount=BlofyLegacyDownloads(ctx,onPlay)
+    if(rows.isEmpty()){
+        if(previousCount>0)return
+        if(!failed)Text(if(!loaded)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyOfflineTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyOfflineTest{
+    @Test fun localRouteRejectsOtherScopesAndArbitraryFiles(){
+        val scope="a".repeat(32)
+        val key="b".repeat(28)+".mp4"
+        val base="https://blofyplayer.com/__blofy_local_v1/offline/"
+        assertEquals(key,BlofyLegacyOffline.routeKey(base+scope+"/"+key,scope))
+        assertNull(BlofyLegacyOffline.routeKey(base+"c".repeat(32)+"/"+key,scope))
+        assertNull(BlofyLegacyOffline.routeKey(base+scope+"/../../"+key,scope))
+        assertNull(BlofyLegacyOffline.routeKey(base+scope+"/"+key+"?token=1",scope))
+        assertNull(BlofyLegacyOffline.routeKey(base+scope+"/secret.txt",scope))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY_OFFLINE=IN_PLACE_VERIFIED_DOWNLOADMANAGER_FILES,LOCAL_ONLY_SCOPED_ROUTE,NO_TRANSFER_RESTART")
