@@ -79,7 +79,7 @@ patch(src/"PlayerScreen.kt",'fun PlayerScreen(req: PlayReq, zapList: List<Item>,
     var usedVlc by remember(req){mutableStateOf(fallback!=null)}
     val vlc=fallback
     if(vlc!=null){
-        BlofyVlcScreen(vlc,mode==3,{at->native=at;fallback=null},onBack)
+        BlofyVlcScreen(vlc,mode==3,{at->native=at;fallback=null},onBack,autoReturnToNative=mode>=2)
     }else{
         androidx.compose.runtime.key(native){
             BlofyMedia3Screen(native,zapList,liveAll,seriesItem,onXrayPerson,{candidate->
