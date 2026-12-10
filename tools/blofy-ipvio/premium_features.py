@@ -15,7 +15,7 @@ patch("HomeScreen.kt",'                                    "tiles" -> { item(key
 patch("BrowseScreen.kt","        Modifier.fillMaxSize().background(Bg)\n            .onPreviewKeyEvent","        Modifier.fillMaxSize().background(Bg).blofyStudioTint(req.title)\n            .onPreviewKeyEvent")
 patch("PlayerScreen.kt","seriesItem: Item? = null, onBack: () -> Unit)","seriesItem: Item? = null, onXrayPerson: (PersonRef) -> Unit = {}, onBack: () -> Unit)")
 patch("PlayerScreen.kt","    fun togglePlay() { if (player.isPlaying) player.pause() else player.play() }","    var blofyXrayOpen by remember(cur.itemId) { mutableStateOf(false) }\n    fun togglePlay() {\n        if (player.isPlaying) {\n            player.pause()\n            if (!cur.live && cur.archive == null && BlofyUiAudio.autoXray) blofyXrayOpen = true\n        } else { blofyXrayOpen = false; player.play() }\n    }")
-patch("PlayerScreen.kt","    BackHandler { handleBack() }","    BackHandler { handleBack() }\n    if (blofyXrayOpen) {\n        val xItem = remember(cur.itemId, seriesItem) { seriesItem ?: PlaylistStore.channels.firstOrNull { it.id == cur.itemId } }\n        BlofyXray(cur, xItem, { blofyXrayOpen = false }) { person -> blofyXrayOpen = false; onXrayPerson(person) }\n    }")
+patch("PlayerScreen.kt","    BackHandler { handleBack() }","    BackHandler { handleBack() }\n    if (blofyXrayOpen) {\n        val xId=cur.itemId\n        val xItem by produceState<Item?>(null,xId,seriesItem,PlaylistStore.dbKey) {\n            value=seriesItem?.takeIf { it.id==xId } ?: PlaylistStore.channels.firstOrNull { it.id==xId }\n            if(value==null && PlaylistStore.dbKey!=null) value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DbMatch.byId(xId) }\n        }\n        BlofyXray(cur, xItem, { blofyXrayOpen = false }) { person -> blofyXrayOpen = false; onXrayPerson(person) }\n    }")
 patch("MainActivity.kt","                    PlayerScreen(p, zap, liveAll, seriesItem) {","                    PlayerScreen(p, zap, liveAll, seriesItem, onXrayPerson = { person -> playing = null; pushTop(person) }) {")
 # Verify the existing skip path stays in place.
 epg=(src/"Epg.kt").read_text(); player=(src/"PlayerScreen.kt").read_text()
@@ -594,3 +594,16 @@ internal fun BlofyCinemaEdition(verified:Boolean) {
 }
 ''')
 print("BLOFY_CINEMA_POLISH=DUAL_RATINGS_QUALITY_MARKERS_BRAND_STUDIO_LIGHT; NO_NEW_PROVIDER_CALLS")
+
+
+# Source-only hardening: the X-Ray lookup may resolve after the dialog opens.
+patch("BlofyPremium.kt", "    LaunchedEffect(req.itemId) {\n        if (item != null)", "    LaunchedEffect(req.itemId,item?.id) {\n        if (item != null)")
+# Avoid retaining the entire memory window in category objects while using SQLite.
+patch("BlofyPremium.kt", "        for (item in all) {\n            if (item.kind == Kind.LIVE", "        if (PlaylistStore.dbKey == null) for (item in all) {\n            if (item.kind == Kind.LIVE")
+patch("BlofyPremium.kt", "                    val visible = PrivateCats.filter(groups[kind to name].orEmpty()).distinctBy { it.id }\n                    categories.add(Category(kind,name,count,visible.ifEmpty { listOf(CatPlaceholder.of(kind,name)) },true))", "                    categories.add(Category(kind,name,count,emptyList(),true))")
+# The visible row may change when the source/filter is changed; only reuse matching navigation coordinates.
+
+patch("BlofyPremium.kt", "                        RowPosterCard(i,126.dp,Modifier,overlay=0) { onOpen(i) }", "                        RowPosterCard(i,126.dp,Modifier.onFocusChanged { focus -> if(focus.isFocused) p?.want(idx) },overlay=0,expand=false) { onOpen(i) }")
+# Prevent overlapping cards in collection shelves too.
+patch("BlofyPremium.kt", "                    RowPosterCard(i,126.dp,Modifier,overlay=0) { if(i.id!=current.id) onOpen(i) }", "                    RowPosterCard(i,126.dp,Modifier,overlay=0,expand=false) { if(i.id!=current.id) onOpen(i) }")
+print("BLOFY_NATIVE_HARDENING=DB_XRAY_RELOAD_BOUNDED_STUDIO_SHELVES")
