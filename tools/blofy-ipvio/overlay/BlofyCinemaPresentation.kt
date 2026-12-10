@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -327,3 +330,45 @@ internal fun BlofyEpisodeArt(still:String?,fallback:String?,episode:Int){
         }else Text("E$episode",color=Color.White,fontSize=spx(26),fontWeight=FontWeight.ExtraBold,raw=true)
     }
 }
+
+
+/** Subtle artwork-derived illumination, without a second HTTP/image request.
+ * Sample only the existing decoded bitmap, never run this in light/weak mode.
+ * The existing artwork and title contrast remain the authoritative layers. */
+@Composable
+internal fun BlofyCinemaBackdrop(url:String,modifier:Modifier=Modifier,alignment:Alignment=Alignment.Center){
+    if(DemoMode.active||DevicePerf.reduceVisuals||Look.motion==0){
+        ArtImage(url,null,modifier,contentScale=ContentScale.Crop,alignment=alignment)
+        return
+    }
+    val ctx=LocalContext.current
+    val request=remember(ctx,url){coil.request.ImageRequest.Builder(ctx).data(url).allowHardware(false).build()}
+    var tint by remember(url){mutableStateOf<Color?>(null)}
+    Box(modifier){
+        coil.compose.AsyncImage(model=request,contentDescription=null,modifier=Modifier.fillMaxSize(),
+            contentScale=ContentScale.Crop,alignment=alignment,
+            onSuccess={state->
+                val bitmap=(state.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                tint=bitmap?.let{blofySampleArtwork(it)}
+            },onError={tint=null})
+        tint?.let{c->
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                Color.Transparent,Color.Transparent,c.copy(alpha=.12f),c.copy(alpha=.32f)))))
+        }
+    }
+}
+
+private fun blofySampleArtwork(bitmap:android.graphics.Bitmap):Color?=runCatching{
+    if(bitmap.isRecycled||bitmap.width<2||bitmap.height<2)return@runCatching null
+    var rs=0.0;var gs=0.0;var bs=0.0;var total=0.0
+    // 49 samples from the existing artwork, no resized bitmap allocation.
+    for(y in 1..7)for(x in 1..7){
+        val p=bitmap.getPixel((bitmap.width-1)*x/8,(bitmap.height-1)*y/8)
+        val r=android.graphics.Color.red(p);val g=android.graphics.Color.green(p);val b=android.graphics.Color.blue(p)
+        val max=maxOf(r,g,b);val min=minOf(r,g,b)
+        if(max<30||min>225||android.graphics.Color.alpha(p)<128)continue
+        val weight=(max-min+12).toDouble()
+        rs+=r*weight;gs+=g*weight;bs+=b*weight;total+=weight
+    }
+    if(total<=0.0)null else Color((rs/total/255.0).toFloat(),(gs/total/255.0).toFloat(),(bs/total/255.0).toFloat())
+}.getOrNull()
