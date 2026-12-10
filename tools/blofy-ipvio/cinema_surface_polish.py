@@ -3577,3 +3577,75 @@ t=t.replace("    @Test fun exactMediaIdentityOnly(){",'''    @Test fun legacyAcc
     @Test fun exactMediaIdentityOnly(){''')
 p.write_text(t,encoding="utf-8")
 print("BLOFY_LEGACY_CONTENT_ACCESS=EXACT_ORIGINAL_RECORD,PIN_PROMPT_OFF_MAIN,ACCOUNT_PROFILE_CREDENTIAL_BOUND_GRANT,NO_PUBLIC_RELEASE")
+
+
+# Build 49 generated-source review: never hold a UI-accessed monitor
+# during SQLite or PBKDF2. A request epoch rejects late authorization
+# after a new request, profile switch, dismissal, or player close.
+patch("BlofyOriginalContentLock.kt","    @Volatile private var grant:Binding?=null","""    @Volatile private var grant:Binding?=null
+    private val epoch=AccessEpoch()
+    internal class AccessEpoch {
+        private var value=0L
+        @Synchronized fun advance():Long{value++;return value}
+        @Synchronized fun current(request:Long):Boolean=request==value
+        @Synchronized fun publish(request:Long,action:()->Unit):Boolean{
+            if(request!=value)return false
+            action()
+            return true
+        }
+    }
+    fun current(request:Long):Boolean=epoch.current(request)""")
+patch("BlofyOriginalContentLock.kt","    @Synchronized fun authorize(c:Context,raw:String,pin:String):Boolean=runCatching{","""    fun authorize(c:Context,raw:String,pin:String,request:Long):Boolean=runCatching{
+        if(!epoch.current(request))return false""")
+patch("BlofyOriginalContentLock.kt","""        grant=expected
+        true
+    }.getOrDefault(false)
+    @Synchronized fun revoke(){grant=null}""","""        epoch.publish(request){grant=expected}
+    }.getOrDefault(false)
+    fun revoke():Long{
+        val request=epoch.advance()
+        epoch.publish(request){grant=null}
+        return request
+    }""")
+patch("BlofyOriginalAccessPrompt.kt","    suspend fun check(c:Activity,raw:String):Boolean{","""    suspend fun check(c:Activity,raw:String,request:Long):Boolean{
+        if(!BlofyOriginalContentLock.current(request))return false""")
+patch("BlofyOriginalAccessPrompt.kt","        if(c.isFinishing||c.isDestroyed)return false","        if(c.isFinishing||c.isDestroyed||!BlofyOriginalContentLock.current(request))return false")
+patch("BlofyOriginalAccessPrompt.kt","BlofyOriginalContentLock.authorize(c,raw,pin)","BlofyOriginalContentLock.authorize(c,raw,pin,request)")
+patch("BlofyOriginalAccessPrompt.kt","        return ok&&!c.isFinishing&&!c.isDestroyed","        return ok&&!c.isFinishing&&!c.isDestroyed&&BlofyOriginalContentLock.current(request)")
+patch("MainActivity.kt","""        accessJob?.cancel()
+        BlofyOriginalContentLock.revoke()
+        if(!BlofyOriginalContentLock.applies(ctx,url))""","""        accessJob?.cancel()
+        val request=BlofyOriginalContentLock.revoke()
+        if(!BlofyOriginalContentLock.applies(ctx,url))""")
+patch("MainActivity.kt","        val owner=ctx as? android.app.Activity?:return","""        var ownerContext:android.content.Context=ctx
+        while(ownerContext is android.content.ContextWrapper&&ownerContext !is android.app.Activity){
+            val base=ownerContext.baseContext
+            if(base===ownerContext)break
+            ownerContext=base
+        }
+        val owner=ownerContext as? android.app.Activity?:return""")
+patch("MainActivity.kt","""            if(BlofyOriginalAccessPrompt.check(owner,url)&&Profiles.active==profile&&PlaylistStore.shownUrl==shown)
+                startApproved(item,title,url,startMs)
+            else BlofyOriginalContentLock.revoke()""","""            if(BlofyOriginalAccessPrompt.check(owner,url,request)&&
+                BlofyOriginalContentLock.current(request)&&Profiles.active==profile&&PlaylistStore.shownUrl==shown)
+                startApproved(item,title,url,startMs)
+            else if(BlofyOriginalContentLock.current(request))BlofyOriginalContentLock.revoke()""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAccessEpochTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAccessEpochTest{
+    @Test fun latePinResultCannotPublishAfterRevocation(){
+        val epoch=BlofyOriginalContentLock.AccessEpoch()
+        val first=epoch.advance()
+        val next=epoch.advance()
+        var published=false
+        assertFalse(epoch.publish(first){published=true})
+        assertFalse(published)
+        assertTrue(epoch.current(next))
+        assertTrue(epoch.publish(next){published=true})
+        assertTrue(published)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ACCESS_NONBLOCKING=SHORT_REVOCATION_LOCK,STALE_PIN_RESULT_REJECTED,ACTIVITY_CONTEXT_RESOLVED")
