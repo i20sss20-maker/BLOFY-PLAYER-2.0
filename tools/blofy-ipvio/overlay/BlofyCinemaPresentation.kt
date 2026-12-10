@@ -256,9 +256,13 @@ internal fun BlofyDetailAction(label:String,icon:AIcon,selected:Boolean=false,on
 
 @Composable
 internal fun BlofyEpisodeScores(em:EpMeta?,modifier:Modifier=Modifier){
-    val tmdb=em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?:return
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha=.78f)).padding(3.dp)){
-        BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),14)
+    val tmdb=em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+    val maze=em?.blofyMazeRating?.takeIf{it.isFinite()&&it>0&&it<=10}
+    if(tmdb==null&&maze==null)return
+    Column(modifier.clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha=.78f)).padding(3.dp),
+        verticalArrangement=Arrangement.spacedBy(3.dp)){
+        if(tmdb!=null)BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),14)
+        if(maze!=null)BlofyCinemaRating("TVmaze",maze,Color(0xFF90CFC9),12)
     }
 }
 
@@ -313,20 +317,20 @@ private fun BlofyBrandShelf(title:String,brands:List<BlofyProductionFacts.Brand>
 /** Keep the real still whenever it loads; label a season/title fallback so it
  * can never be mistaken for the episode's own artwork. */
 @Composable
-internal fun BlofyEpisodeArt(still:String?,fallback:String?,episode:Int){
-    var failed by remember(still){mutableStateOf(false)}
-    var fallbackFailed by remember(fallback){mutableStateOf(false)}
-    val exact=still?.takeIf{it.isNotBlank()&&!failed}
-    val art=exact?:fallback?.takeIf{it.isNotBlank()&&!fallbackFailed&&it!=still}
+internal fun BlofyEpisodeArt(still:String?,fallback:String?,episode:Int,mazeStill:String?=null){
+    var failed by remember(still,mazeStill,fallback){mutableStateOf(emptySet<String>())}
+    val exact=still?.takeIf{it.isNotBlank()&&it !in failed}
+    val maze=mazeStill?.takeIf{it.isNotBlank()&&it !in failed}
+    val art=exact?:maze?:fallback?.takeIf{it.isNotBlank()&&it !in failed}
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         if(art!=null){
             coil.compose.AsyncImage(model=art,contentDescription=null,modifier=Modifier.fillMaxSize(),
-                contentScale=androidx.compose.ui.layout.ContentScale.Crop,
-                onError={if(exact!=null)failed=true else fallbackFailed=true})
-            if(exact==null)Text(if(Lang.code()=="ar")"صورة العمل · $episode" else "Title artwork · E$episode",
-                modifier=Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(5.dp))
-                    .background(Color.Black.copy(alpha=.75f)).padding(horizontal=6.dp,vertical=3.dp),
-                color=Color.White,fontSize=spx(12),raw=true,maxLines=1)
+                contentScale=ContentScale.Crop,onError={failed=failed+art})
+            if(art==mazeStill || (exact==null&&maze==null))
+                Text(if(art==mazeStill)"TVmaze" else if(Lang.code()=="ar")"صورة العمل · $episode" else "Title artwork · E$episode",
+                    modifier=Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha=.75f)).padding(horizontal=6.dp,vertical=3.dp),
+                    color=Color.White,fontSize=spx(12),raw=true,maxLines=1)
         }else Text("E$episode",color=Color.White,fontSize=spx(26),fontWeight=FontWeight.ExtraBold,raw=true)
     }
 }
