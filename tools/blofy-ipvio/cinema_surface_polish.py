@@ -3795,3 +3795,96 @@ end=t.index("\n}\n",start)+2
 t=t[:start]+"internal fun phoneDiagReport(ctx: Context): String = BlofyHealth.report(ctx)"+t[end:]
 p.write_text(t,encoding="utf-8")
 print("BLOFY_OWNER_NO_ADB=LOCAL_NUMERIC_HEALTH_REPORT,MANUAL_SNAPSHOT,SAFE_CLIPBOARD_PHONE_REPORT")
+
+
+# Subscription restoration uses the existing production contract. Verify
+# the saved bearer online BEFORE applying local expiry, so a renewal can
+# restore the same account without a new code or a new device identity.
+# No production redemption is made by CI or by the isolated preview.
+(src/"BlofySessionEpoch.kt").write_text('''package com.ipvio.stream
+
+internal object BlofySessionEpoch {
+    fun millis(value:Long):Long?=when(value){
+        in 1_500_000_000L..4_102_444_800L->value*1000L
+        in 1_500_000_000_000L..4_102_444_800_000L->value
+        else->null
+    }
+    fun confirmedExpiry(activated:Long,previous:Long,server:Long?):Long?{
+        val start=millis(activated)?:return null
+        val end=millis(server?:previous)?:return null
+        if(end<=start)return null
+        // Preserve the units of the existing legacy activation timestamp.
+        return if(activated<10_000_000_000L)end/1000L else end
+    }
+}
+''',encoding="utf-8")
+patch("BlofyDeviceIdentity.kt","    fun isWithinLocalValidity(c:Context):Boolean = try {","""    @Synchronized fun recordInactive(c:Context,bearer:String):Boolean{
+        val saved=read(c) as? Local.Saved?:return false
+        if(saved.bearer!=bearer)return false
+        return prefs(c).edit().putBoolean("server_denied_v1",true).commit()
+    }
+    @Synchronized fun confirmActive(c:Context,bearer:String,expires:Long?):Boolean{
+        val saved=read(c) as? Local.Saved?:return false
+        if(saved.bearer!=bearer)return false
+        val p=prefs(c)
+        val end=BlofySessionEpoch.confirmedExpiry(p.getLong("activated_at",0L),p.getLong("expires_at",0L),expires)
+            ?:return false
+        return p.edit().putLong("expires_at",end).remove("server_denied_v1").commit()
+    }
+    fun isWithinLocalValidity(c:Context):Boolean = try {""")
+patch("BlofyDeviceIdentity.kt","        val start=p.getLong(\"activated_at\",0L)","        check(!p.getBoolean(\"server_denied_v1\",false))\n        val start=p.getLong(\"activated_at\",0L)")
+patch("BlofyActivationTransport.kt",'''                if(!d.optBoolean("ok")||!d.optBoolean("active"))Status.Inactive
+                else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})''','''                if(d.opt("ok")!=true||d.opt("active") !is Boolean)Status.Unavailable
+                else if(!d.optBoolean("active"))Status.Inactive
+                else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})''')
+patch("BlofyAccountAdapter.kt",'''        val account=if(paid)withContext(Dispatchers.IO){BlofyPaidLibrary.forPlaylist(c,url)}?:return false else null
+        if(account!=null){
+            val status=BlofyActivationTransport.status(account.bearer)
+            if(status !is BlofyActivationTransport.Status.Active){verified=null;return false}
+        }
+        if(scope!=Profiles.active)return false
+        // The existing transactional importer retains the last successful
+        // catalogue and commits selection only on successful load.
+        val ok=PlaylistStore.load(c,url,save=true,skipNetworkWhenCached=false,ask=false)''','''        val account=if(paid)withContext(Dispatchers.IO){
+            val saved=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved?:return@withContext null
+            saved.takeIf{BlofyPaidRoutes.playlist(it.bearer).toString()==url}
+        }?:return false else null
+        if(account!=null){
+            when(val status=BlofyActivationTransport.status(account.bearer)){
+                is BlofyActivationTransport.Status.Active->{
+                    val accepted=withContext(Dispatchers.IO){BlofyDeviceIdentity.confirmActive(c,account.bearer,status.expires)}
+                    if(!accepted){verified=null;return false}
+                }
+                BlofyActivationTransport.Status.Inactive->{
+                    withContext(Dispatchers.IO){BlofyDeviceIdentity.recordInactive(c,account.bearer)}
+                    verified=null
+                    return false
+                }
+                BlofyActivationTransport.Status.Unavailable->{verified=null;return false}
+            }
+        }
+        if(scope!=Profiles.active)return false
+        // Restore the same verified account from its committed catalog
+        // instead of repeating a full import after every process restart.
+        // Fresh redemption still performs a complete transactional import.
+        val alreadyShown=restoreLegacy&&PlaylistStore.savedUrl(c)==url&&
+            PlaylistStore.shownUrl==url&&PlaylistStore.hasData
+        val ok=alreadyShown||PlaylistStore.load(c,url,save=true,skipNetworkWhenCached=restoreLegacy,ask=false)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionEpochTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofySessionEpochTest{
+    @Test fun authenticatedRenewalPreservesOldTimestampUnits(){
+        assertEquals(1900000000L,BlofySessionEpoch.confirmedExpiry(1800000000L,1810000000L,1900000000000L))
+        assertEquals(1900000000000L,BlofySessionEpoch.confirmedExpiry(1800000000000L,1810000000000L,1900000000L))
+    }
+    @Test fun authenticatedShorteningAndInvalidEpochs(){
+        assertEquals(1810000000L,BlofySessionEpoch.confirmedExpiry(1800000000L,1900000000L,1810000000L))
+        assertEquals(1900000000L,BlofySessionEpoch.confirmedExpiry(1800000000L,1900000000L,null))
+        assertNull(BlofySessionEpoch.confirmedExpiry(1800000000L,1900000000L,1700000000L))
+        assertNull(BlofySessionEpoch.confirmedExpiry(1800000000L,1900000000L,1L))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_SUBSCRIPTION_LINK=EXISTING_BEARER_ONLINE_RENEWAL,EXPLICIT_DENIAL_RETAINS_IDENTITY,CACHE_FIRST_RESTORE,NO_REDEEM_IN_CI")
