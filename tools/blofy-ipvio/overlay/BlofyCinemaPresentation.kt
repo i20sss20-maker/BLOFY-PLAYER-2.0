@@ -147,7 +147,7 @@ internal fun BlofyArtworkTitle(item:Item,meta:Meta?,size:Int,maxLines:Int=2){
             fontSize=spx(size),lineHeight=spx(size+8),fontWeight=FontWeight.ExtraBold,
             maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         if(url!=null) coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
-            modifier=Modifier.widthIn(max=dpx(360)).height(dpx(if(size>=68)96 else 76)),
+            modifier=Modifier.widthIn(max=dpx(420)).height(dpx(if(size>=68)112 else 86)),
             contentScale=androidx.compose.ui.layout.ContentScale.Fit,
             alignment=Alignment.CenterStart,
             onSuccess={loaded=true},onError={loaded=false})
@@ -159,4 +159,63 @@ internal fun blofyCinemaFeatured(movies:List<Item>,series:List<Item>,limit:Int=6
     val m=movies.asSequence().filter{it.kind==Kind.MOVIE&&!CatPlaceholder.isPlaceholder(it)}.distinctBy{it.id}.take(limit).toList()
     val s=series.asSequence().filter{it.kind==Kind.SERIES&&!CatPlaceholder.isPlaceholder(it)}.distinctBy{it.id}.take(limit).toList()
     return buildList { for(i in 0 until limit){m.getOrNull(i)?.let{add(it)};s.getOrNull(i)?.let{add(it)}} }.take(limit)
+}
+
+
+/** Wrap the complete detail facts and give each source its own vote counter.
+ * No fictitious zero values, no age label and no provider-derived score
+ * presented as a verified IMDb or TMDB score. */
+@Composable
+internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServices.Detail?){
+    val ar=Lang.code()=="ar"
+    fun label(a:String,e:String)=if(ar)a else e
+    val m=detail?.meta?:meta
+    val verified=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
+    val countries=detail?.facts?.countries.orEmpty().ifEmpty{verified?.countries.orEmpty()}
+    val facts=buildList<String>{
+        add(if(item.kind==Kind.SERIES)label("مسلسل","Series") else label("فيلم","Movie"))
+        qualityOf(item)?.let{BlofyCinemaQuality(it)}?.let{add(it)}
+        (m?.year?:item.year?.toString())?.takeIf{it.isNotBlank()}?.let{add(it)}
+        val minutes=detail?.series?.runtime?:m?.runtime
+        minutes?.takeIf{it>1}?.let{add(if(ar)"$it دقيقة" else "$it min")}
+        m?.genres.orEmpty().filter{it.isNotBlank()}.take(3).takeIf{it.isNotEmpty()}?.let{add(it.joinToString(" / "))}
+        if(countries.isNotEmpty())add(label("الدولة: ","Country: ")+countries.take(3).joinToString(" / "))
+        if(item.kind==Kind.SERIES){
+            val count=seriesCountText(item)
+            if(count.isNotBlank())add(count)
+            val status=when(detail?.series?.status){
+                "Returning Series","Running"->label("مستمر","Returning")
+                "Ended"->label("منتهٍ","Ended")
+                "Canceled","Cancelled"->label("ملغى","Canceled")
+                "In Production"->label("قيد الإنتاج","In production")
+                "Planned"->label("مخطط له","Planned")
+                else->null
+            }
+            status?.let{add(it)}
+            detail?.series?.premiered?.let{add(label("بداية العرض: ","Premiered: ")+it)}
+            detail?.series?.ended?.let{add(label("نهاية العرض: ","Ended: ")+it)}
+        }
+        if(detail!=null&&detail.facts.studios.isNotEmpty())
+            add(label("الإنتاج: ","Production: ")+detail.facts.studios.take(2).joinToString(" / "))
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(facts.distinct().joinToString("  •  "),color=Tok.TextMid,fontSize=spx(16),lineHeight=spx(25),raw=true)
+        val imdb=verified?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+        val tmdb=verified?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+        if(imdb!=null||tmdb!=null)Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            if(imdb!=null)BlofyHeaderRating("IMDb",imdb,detail?.imdbVotes,Color(0xFFF5C518))
+            if(tmdb!=null)BlofyHeaderRating("TMDB",tmdb,detail?.tmdbVotes,Color(0xFF65D9C7))
+        }
+    }
+}
+
+@Composable
+private fun BlofyHeaderRating(source:String,value:Double,votes:Long?,tint:Color){
+    Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+        BlofyCinemaRating(source,value,tint,23)
+        votes?.takeIf{it>0}?.let{
+            Text(java.text.NumberFormat.getIntegerInstance(Lang.locale()).format(it)+
+                if(Lang.code()=="ar")" صوت" else " votes",color=Muted,fontSize=spx(13),raw=true)
+        }
+    }
 }
