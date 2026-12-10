@@ -301,7 +301,7 @@ print("BLOFY_STUDIO_DESTINATION=FULL_PAGE_ALL_MOVIES_AND_SERIES; DB_SHELVES=BOUN
 
 # Verified production facts in the full movie/series details, never guessed trivia.
 patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions) item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (showActions && !embedded && item.kind != Kind.LIVE && !DemoMode.active && meta?.checked == true)
-                item(key = "blofy_production_facts") { BlofyProductionSection(meta) }
+                item(key = "blofy_production_facts") { BlofyProductionSection(meta,blofyCentralDetail?.facts) }
             if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
                 item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
 with (src/"BlofyPremium.kt").open("a") as out:
@@ -309,11 +309,11 @@ with (src/"BlofyPremium.kt").open("a") as out:
 
 /** Sourced title facts, distinct from editorial trivia. Missing fields stay hidden. */
 @Composable
-internal fun BlofyProductionSection(meta: Meta?) {
+internal fun BlofyProductionSection(meta: Meta?, central: BlofyProductionFacts.Facts? = null) {
     if(meta==null || !meta.checked || meta.tmdbId<=0) return
     val locale=Lang.tmdb()
-    val facts by produceState<BlofyProductionFacts.Facts?>(null,meta.tmdbId,meta.isTv,locale) {
-        value=BlofyProductionFacts.get(meta)
+    val facts by produceState<BlofyProductionFacts.Facts?>(central,meta.tmdbId,meta.isTv,locale,central) {
+        value=central ?: BlofyProductionFacts.get(meta)
     }
     val data=facts ?: return
     if(data.budget==null && data.revenue==null && data.studios.isEmpty() && data.countries.isEmpty()) return
@@ -368,7 +368,7 @@ print("BLOFY_TRANSLATION=STAGED_EXPLICIT_AND_SESSION_SCOPED")
 # Use the same poster cards and navigation as existing similar titles. No extra player,
 # external playback links or invented parts; the current subscription remains authoritative.
 patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && meta?.checked == true)
-                item(key = "blofy_collection") { BlofyCollectionSection(item,meta,all,onOpenItem) }
+                item(key = "blofy_collection") { BlofyCollectionSection(item,meta,all,onOpenItem,blofyCentralDetail?.facts?.collectionId) }
             if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
                 item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
 with (src/"BlofyPremium.kt").open("a") as out:
@@ -393,13 +393,13 @@ private fun BlofyCollectionSectionInternal(title: String, parts: List<Item>, cur
 }
 
 @Composable
-internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, onOpen: (Item) -> Unit) {
+internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, onOpen: (Item) -> Unit, centralCollectionId: Int? = null) {
     if(!BlofyCentralServices.ENABLED || item.kind!=Kind.MOVIE || meta==null || !meta.checked || meta.isTv || meta.tmdbId<=0) return
     val dbKey=PlaylistStore.dbKey
     val locale=Lang.tmdb()
-    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult) {
+    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult,centralCollectionId) {
         value=null
-        val collectionId=BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
+        val collectionId=centralCollectionId ?: BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
         val collection=BlofyCentralServices.collection(collectionId) ?: return@produceState
         if(collection.parts.none { it.tmdbId==meta.tmdbId }) return@produceState
         val parts=withContext(Dispatchers.IO) {
@@ -456,3 +456,81 @@ patch("DetailScreen.kt", '                            if (item.episodes.size > E
                             }
                             if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }''')
 print("BLOFY_SEASON_ENRICHMENT=STAGED_SELECTED_SEASON_NATIVE_EPISODE_MAPPING")
+
+
+# Native detail enrichment only, never another full-screen layout. Preserve the
+# provider's item and existing playback actions; do not persist central licensed fields.
+patch("DetailScreen.kt", "    var meta by remember(item.id) { mutableStateOf(MetaRepo.cached(item)) }", '''    var meta by remember(item.id) { mutableStateOf(MetaRepo.cached(item)) }
+    var blofyCentralDetail by remember(item.id,Lang.code(),PlaylistStore.dbKey) { mutableStateOf<BlofyCentralServices.Detail?>(null) }''')
+patch("DetailScreen.kt", '''        MetaRepo.extended(ctx, item, needAge = needAge)?.let { meta = it }
+        metaDone = true
+    }''', '''        MetaRepo.extended(ctx, item, needAge = needAge)?.let { meta = it }
+        metaDone = true
+        if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE) {
+            val central=BlofyCentralServices.detail(item,meta)
+            if(central!=null) {
+                blofyCentralDetail=central
+                meta=central.meta
+            }
+        }
+    }''')
+patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE) {
+                if (blofyCentralDetail != null)
+                    item(key = "blofy_rating_sources") { BlofyRatingSources(blofyCentralDetail) }
+                if (item.kind == Kind.SERIES && meta?.checked == true)
+                    item(key = "blofy_series_facts") { BlofySeriesFactsSection(meta) }
+            }
+            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
+                item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+/** Compact source-labelled vote counts; no artificial scores or placeholder zeroes. */
+@Composable
+internal fun BlofyRatingSources(detail: BlofyCentralServices.Detail?) {
+    if(detail==null || (detail.imdbVotes==null && detail.tmdbVotes==null)) return
+    val fmt=java.text.NumberFormat.getIntegerInstance(Lang.locale())
+    Row(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=6.dp),
+        horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+        detail.imdbVotes?.let {
+            Text("IMDb · "+fmt.format(it)+" "+premiumText("صوت","votes"),
+                color=Color(0xFFF5C518),fontSize=DS.TextHint,raw=true)
+        }
+        detail.tmdbVotes?.let {
+            Text("TMDB · "+fmt.format(it)+" "+premiumText("صوت","votes"),
+                color=Color(0xFF64D8D1),fontSize=DS.TextHint,raw=true)
+        }
+    }
+}
+
+@Composable
+internal fun BlofySeriesFactsSection(meta:Meta?) {
+    if(meta==null || !meta.checked || !meta.isTv) return
+    val ctx=LocalContext.current
+    val facts by produceState<BlofyCentralServices.SeriesFacts?>(null,meta.imdbId) {
+        value=BlofyCentralServices.seriesFacts(meta)
+    }
+    val data=facts?:return
+    val status=when(data.status) {
+        "Running" -> premiumText("مستمر","Running")
+        "Ended" -> premiumText("منتهٍ","Ended")
+        "To Be Determined" -> premiumText("لم يُحدد","To be determined")
+        "In Development" -> premiumText("قيد التطوير","In development")
+        else -> null
+    }
+    if(status==null && data.premiered==null && data.ended==null && data.runtime==null) return
+    Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=8.dp),
+        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Text(premiumText("معلومات المسلسل","Series information"),color=Color.White,
+            fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+        status?.let { Text(premiumText("الحالة: ","Status: ")+it,color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        data.premiered?.let { Text(premiumText("بداية العرض: ","Premiered: ")+it,color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        data.ended?.let { Text(premiumText("نهاية العرض: ","Ended: ")+it,color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        data.runtime?.let { Text(premiumText("مدة الحلقة المعتادة: ","Typical episode runtime: ")+it+" "+premiumText("دقيقة","min"),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        FocusButton("TVmaze · CC BY-SA 4.0",compact=true) {
+            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(data.source))) }
+        }
+    }
+}
+''')
+print("BLOFY_CENTRAL_NATIVE_DETAILS=STAGED; SERIES_FACTS=STAGED; SERVICE_ENABLE_REQUIRED")
