@@ -226,3 +226,27 @@ patch("ProviderInfo.kt","        val acct = ProviderLogic.seriesAcct(i) ?: retur
         val acct = ProviderLogic.seriesAcct(i) ?: return null''')
 patch("ProviderLogic.kt","Kind.SERIES -> seriesAcct(i) != null","Kind.SERIES -> seriesAcct(i) != null || XtreamLogic.lazyParts(i).isNotEmpty()")
 print("BLOFY_SERIES_IDENTITY=PROVIDER_YEAR_TMDB_ADDED,STABLE_SERIES_IDS,BOUNDED_STUB_INFO")
+
+# Do not discard a usable bounded DB shelf while the same account is refreshing.
+patch("HomeScreen.kt",'''            value=emptyList()
+            if(dbScope==null||shownAccount==null||missingKinds.isEmpty()||DemoMode.active)return@produceState''','''            if(dbScope==null||shownAccount==null||missingKinds.isEmpty()||DemoMode.active){
+                value=emptyList()
+                return@produceState
+            }
+            value=value.filter{it.kind in missingKinds}''')
+patch("HomeScreen.kt","                if(!refreshActive)return@produceState","                if(!refreshActive){value=emptyList();return@produceState}")
+# Show only the actual device format on failure; do not confuse decoder errors
+# with a subscription outage or silently switch to a lower edition.
+patch("PlayerScreen.kt","                if (decoder && audioFallback()) return",'''                if(decoder){
+                    val format=(e as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
+                    val mime=format?.sampleMimeType?.takeIf{it.matches(Regex("[a-zA-Z0-9/._+-]{1,80}"))}?:"unknown"
+                    Diag.report("BLOFY decoder: "+e.errorCodeName+" mime="+mime+" width="+(format?.width?:-1)+" height="+(format?.height?:-1)+" fps="+(format?.frameRate?:-1f))
+                }
+                if (decoder && audioFallback()) return''')
+patch("PlayerScreen.kt",'''else { msg = Lang.tr(playbackErrorText(e.errorCode, status, cur.live, TlsFallback.isHostMismatch(e))) + "  " + Lang.tr("Zurück mit der Zurück-Taste."); if (Boomer.enabled) boomerFail = true }''','''else {
+                        msg=if(decoder&&Lang.code()=="ar")
+                            "تعذر فك ترميز هذا الفيديو أو الصوت على الجهاز. جرّب مصدرًا متوافقًا من خيارات التشغيل."
+                        else Lang.tr(playbackErrorText(e.errorCode,status,cur.live,TlsFallback.isHostMismatch(e)))+"  "+Lang.tr("Zurück mit der Zurück-Taste.")
+                        if(Boomer.enabled)boomerFail=true
+                    }''')
+print("BLOFY_STABILITY=RETAIN_SCOPED_SHELF,SAFE_DECODER_DIAGNOSTICS")
