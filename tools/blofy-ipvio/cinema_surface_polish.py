@@ -2540,3 +2540,104 @@ class BlofyLegacyOfflineTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY_OFFLINE=IN_PLACE_VERIFIED_DOWNLOADMANAGER_FILES,LOCAL_ONLY_SCOPED_ROUTE,NO_TRANSFER_RESTART")
+
+
+# Prepare profile identities without weakening the old parental contract.
+# Copy only validated identifiers and display data into a staging preference;
+# the original PIN hashes stay in their original store. A stable mapping
+# prevents histories from being assigned to a different numeric profile.
+(src/"BlofyLegacyProfilePlan.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal object BlofyLegacyProfilePlan {
+    data class Row(val oldId:String,val slot:Int,val name:String,val kids:Boolean,val guest:Boolean,val protected:Boolean)
+    data class Plan(val rows:List<Row>,val active:Int)
+    internal fun plan(raw:String?,active:String,mainPin:String?,kidsPin:String?):Plan {
+        val a=if(raw!=null)JSONArray(raw) else JSONArray().apply{
+            put(JSONObject().put("id","main").put("name","الرئيسي").put("pinHash",mainPin?:JSONObject.NULL))
+            put(JSONObject().put("id","kids").put("name","أطفال").put("kids",true).put("pinHash",kidsPin?:JSONObject.NULL))
+        }
+        require(a.length() in 1..8)
+        val seen=HashSet<String>()
+        val rows=ArrayList<Row>()
+        for(i in 0 until a.length()){
+            val r=a.getJSONObject(i)
+            val id=r.getString("id").trim()
+            val name=r.getString("name").trim()
+            require(id.isNotBlank()&&id.length<=100&&seen.add(id)&&name.isNotBlank())
+            val hash=r.optString("pinHash","")
+            val protected=hash.isNotBlank()&&hash!="null"
+            require(!protected||BlofyLegacyProtectedData.validHash(hash))
+            rows.add(Row(id,0,name.take(32),r.optBoolean("kids"),r.optBoolean("guest"),protected))
+        }
+        val ordered=rows.sortedWith(compareBy<Row>{if(it.oldId=="main")0 else 1}.thenBy{it.oldId})
+            .mapIndexed{i,r->r.copy(slot=i)}
+        val selected=ordered.singleOrNull{it.oldId==active}?:error("Unknown original active profile")
+        return Plan(ordered,selected.slot)
+    }
+    fun stage(c:Context){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return
+        val old=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        if(!old.contains("profiles_v2")&&!old.contains("active_profile")&&!old.contains("pin_main")&&!old.contains("pin_kids"))return
+        val staged=c.getSharedPreferences("blofy_native_profile_plan_v1",Context.MODE_PRIVATE)
+        if(staged.contains("rows"))return
+        val result=plan(old.getString("profiles_v2",null),old.getString("active_profile","main")?:"main",
+            old.getString("pin_main",null),old.getString("pin_kids",null))
+        val a=JSONArray()
+        for(r in result.rows)a.put(JSONObject().put("id",r.oldId).put("slot",r.slot).put("name",r.name)
+            .put("kids",r.kids).put("guest",r.guest).put("protected",r.protected))
+        check(staged.edit().putString("rows",a.toString()).putInt("active",result.active).commit())
+    }
+}
+''',encoding="utf-8")
+# Do not activate the profile plan automatically: the child/guest/global
+# parental policy must be integrated before importing private library rows.
+patch("MainActivity.kt","        runCatching{BlofyLegacySettings.importEquivalent(this)}","        runCatching{BlofyLegacyProfilePlan.stage(this)}\n        runCatching{BlofyLegacySettings.importEquivalent(this)}")
+# Allow manual PIN submission for longer existing PINs, while retaining the
+# familiar automatic four-digit entry on ordinary new-profile creation.
+patch("SettingsHub.kt","internal fun PinPad(title: String, hint: String?, error: String?, onSubmit: (String) -> Unit, onCancel: () -> Unit) {","internal fun PinPad(title: String, hint: String?, error: String?, onSubmit: (String) -> Unit, onCancel: () -> Unit, extended:Boolean=false) {")
+patch("SettingsHub.kt","    LaunchedEffect(pin) { if (pin.length == 4) { val p = pin; pin = \"\"; onSubmit(p) } }","    LaunchedEffect(pin,extended) { if (!extended&&pin.length == 4) { val p = pin; pin = \"\"; onSubmit(p) } }")
+patch("SettingsHub.kt","    fun add(d: Char) { if (pin.length < 4) pin += d }","    fun add(d: Char) { if (pin.length < (if(extended)8 else 4)) pin += d }")
+patch("SettingsHub.kt","            repeat(4) { i ->\n                Box(Modifier.size(22.dp)","            repeat(if(extended)8 else 4) { i ->\n                Box(Modifier.size(if(extended)16.dp else 22.dp)")
+# Scope insertion to the exact PIN-pad function; preserve all other UI.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("internal fun PinPad(")
+end=t.index("\n@Composable",start)
+block=t[start:end]
+anchor='''        val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "ESC")'''
+assert block.count(anchor)==1
+block=block.replace(anchor,'''        if(extended&&pin.length in 4..8){
+            PillButton(if(Lang.code()=="ar")"تأكيد PIN" else "Confirm PIN",light=true){
+                val entered=pin
+                pin=""
+                onSubmit(entered)
+            }
+        }
+'''+anchor)
+p.write_text(t[:start]+block+t[end:],encoding="utf-8")
+# Existing normal PIN records continue working. The old hash is only
+# accepted when explicitly tagged by an eventual verified migration.
+patch("ParentalLogic.kt","    fun check(pin: String, salt: String, expected: String): Boolean = validPin(pin) && hash(pin, salt) == expected","""    fun check(pin: String, salt: String, expected: String): Boolean =
+        if(salt=="blofy-legacy-profile-v1")BlofyLegacyProtectedData.verifyProfilePin(expected,pin)
+        else validPin(pin) && MessageDigest.isEqual(hash(pin,salt).toByteArray(Charsets.UTF_8),expected.toByteArray(Charsets.UTF_8))""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProfilePlanTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyProfilePlanTest{
+    @Test fun explicitLegacyPinCompatibilityDoesNotChangeOrdinaryPinLength(){
+        val pin="123456"
+        val hash=java.security.MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
+            .joinToString(""){"%02x".format(it)}
+        assertTrue(ParentalLogic.check(pin,"blofy-legacy-profile-v1",hash))
+        assertFalse(ParentalLogic.check("123457","blofy-legacy-profile-v1",hash))
+        assertFalse(ParentalLogic.validPin(pin))
+        assertTrue(ParentalLogic.validPin("1234"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROFILE_UPGRADE=STABLE_EIGHT_PROFILE_STAGING,LEGACY_PIN_VERIFICATION,EXTENDED_PIN_PAD_AVAILABLE,ACTIVATION_STILL_GATED")
