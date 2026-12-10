@@ -1147,3 +1147,89 @@ test=test.replace('fun newHomeHasNoTilesAndLiveRowUnderTheBigPicture()', 'fun ne
     'assertEquals(listOf("hero", "resume", "chnow", "newm"), BillboardLogic.homeOrder(order, classic = false))')
 p.write_text(test)
 print("BLOFY_LIBRARY_FALLBACK=BOUNDED_EXISTING_DB_READS,NO_IMPORTER_CHANGE")
+
+# Durability repair: do not unlink a good cache before replacing it.
+# Keep the original native importer and file format. Only commit and recovery change.
+patch("PlaylistStore.kt",'''        counts: Map<String, Int>, bytes: Map<String, Long>, hidden: Set<String>
+    ) {
+        bumpGen(url)''','''        counts: Map<String, Int>, bytes: Map<String, Long>, hidden: Set<String>,
+        requireDurable:Boolean=false
+    ) {
+        bumpGen(url)''')
+patch("PlaylistStore.kt",'''                BufferedOutputStream(FileOutputStream(t), 1 shl 16).use { PlaylistCacheIO.write(it, url, list, epg, order, counts, bytes, hidden) }''','''                FileOutputStream(t).use { stream ->
+                    BufferedOutputStream(stream,1 shl 16).use { buffer ->
+                        PlaylistCacheIO.write(buffer,url,list,epg,order,counts,bytes,hidden)
+                        buffer.flush()
+                        stream.fd.sync()
+                    }
+                }''')
+patch("PlaylistStore.kt",'''            f.delete()
+            t.renameTo(f)
+            SpeedLog.since("S7", "stored list written", t0, list.size)   // T-108b
+        } catch (e: Exception) {
+        }
+    }''','''            // Same directory, same filesystem: atomic replacement, no gap with missing cache.
+            android.system.Os.rename(t.absolutePath,f.absolutePath)
+            SpeedLog.since("S7", "stored list written", t0, list.size)
+        } catch (e: Exception) {
+            Diag.note("BLOFY stored library write failed: "+e.javaClass.simpleName)
+            if(requireDurable)throw java.io.IOException("Could not save library",e)
+        }
+    }''')
+patch("PlaylistStore.kt",'''        if (gzTmp.exists() && gzTmp.length() > 0) { gz.delete(); gzTmp.renameTo(gz) }
+        rawFile(c, u).delete(); infoFile(c, u).delete()''','''        if(gzTmp.exists()&&gzTmp.length()>0){
+            android.system.Os.rename(gzTmp.absolutePath,gz.absolutePath)
+        }
+        rawFile(c,u).delete();infoFile(c,u).delete()''')
+patch("PlaylistStore.kt",'''                writeCache(c, u, parsed.items, urls, order, parsed.counts, parsed.bytes, b.hidden)
+                saveTypeCounts''','''                writeCache(c,u,parsed.items,urls,order,parsed.counts,parsed.bytes,b.hidden,requireDurable=true)
+                saveTypeCounts''')
+# Adopt a successfully written subscription before scheduling EPG, artwork or
+# extra-playlist work. A process death in optional work must not force new login.
+patch("PlaylistStore.kt",'''                afterStore(c, u, b)   // T-108f: mode marker, real type counts, clean-up (after the whole list is in place)
+                val list = parsed.items''','''                afterStore(c,u,b)
+                if(save)finishSave(c,u)
+                val list=parsed.items''')
+patch("PlaylistStore.kt",'''                loadExtras(c, network = true)
+                if (save) finishSave(c, u)''','''                loadExtras(c, network = true)''')
+# Do not advance past the initial saved account until the preference write
+# has completed; encrypted format and existing account names stay intact.
+patch("PlaylistStore.kt",'''        else e.putString("lists", a.toString()).remove("lists_enc")
+        e.apply()
+    }''','''        else e.putString("lists",a.toString()).remove("lists_enc")
+        check(e.commit()){ "Could not persist playlist settings" }
+    }''')
+# Prevent redundant decrypt/key generation from racing across background workers.
+patch("Secrets.kt","    private fun key(): SecretKey? = try {","    @Synchronized private fun key(): SecretKey? = try {")
+# WebView renderer death otherwise can terminate the host Android process.
+# A broken official trailer must return to the still image, not to sign-in.
+patch("TrailerPreview.kt",'''                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading''','''                    webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            // Never call loadUrl/stopLoading on a dead renderer.
+                            if(holder[0]===view)holder[0]=null
+                            TrailerHole.rect=null
+                            (view.parent as? ViewGroup)?.removeView(view)
+                            view.destroy()
+                            done=true
+                            Diag.note("BLOFY trailer renderer stopped; keeping artwork")
+                            return true
+                        }
+                        override fun shouldOverrideUrlLoading''')
+# Keep the full-screen official trailer under the content, with a readable
+# gradient over the title side. No other video is started as a substitute.
+patch("DetailScreen.kt","val previewActive = trailerOk && !trailerPaused && (if (touchInput) headerTop else heroFocused)",
+    "val previewActive=trailerOk&&!trailerPaused&&headerTop&&!AppNav.playing")
+patch("DetailScreen.kt",'''        // T-080: no dark gradients while the trailer plays, so the picture is seen as it is
+        if (!trailerVisible) {''','''        // Maintain readable title-side contrast over still art and moving video.
+        if(trailerVisible){
+            val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+            val shades=if(rtl)listOf(Color.Transparent,Bg.copy(alpha=.15f),Bg.copy(alpha=.83f))
+                else listOf(Bg.copy(alpha=.83f),Bg.copy(alpha=.15f),Color.Transparent)
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Bg.copy(alpha=.90f)))))
+        }
+        if (!trailerVisible) {''')
+patch("DetailScreen.kt",'''!embedded && !DemoMode.active && Lang.code()=="ar" && !sourceOverview.isNullOrBlank()) {''','''!embedded && !DemoMode.active && Lang.code()=="ar" && !sourceOverview.isNullOrBlank() &&
+                            (blofyTranslation!=null || sourceOverview.count{it in '\\u0600'..'\\u06ff'} < sourceOverview.count{it.isLetter()}/3)) {''')
+print("BLOFY_RECOVERY=ATOMIC_CACHE_REPLACE,DURABLE_SUBSCRIPTION,TRAILER_RENDERER_RECOVERY")
