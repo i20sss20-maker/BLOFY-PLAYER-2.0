@@ -69,10 +69,10 @@ internal object BlofyCentralServices {
         if(src.request(16385L))return@use null
         JSONObject(src.readUtf8())
     }
-    private suspend fun post(path:String,body:JSONObject,token:String?=null):JSONObject? = withContext(Dispatchers.IO) {
+    private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false):JSONObject? = withContext(Dispatchers.IO) {
         val isMetadata=path=="/api/metadata/v1/resolve"
         if(isMetadata) {
-            if(!ENABLED||AppNav.playing||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
+            if(!ENABLED||(AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
         }else{
             if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading)return@withContext null
             val guest=path in setOf("/api/ai/v1/guest/search/interpret","/api/ai/v1/guest/translate")
@@ -220,7 +220,7 @@ internal object BlofyCentralServices {
     }
     private fun score(o:JSONObject?)=o?.optDouble("rating")?.takeIf{it.isFinite()&&it>0&&it<=10}
     private fun votes(o:JSONObject?)=o?.optLong("votes")?.takeIf{it>0}
-    suspend fun detail(item:Item, native:Meta?):Detail? {
+    suspend fun detail(item:Item, native:Meta?,pauseInspection:Boolean=false):Detail? {
         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
         val tv=item.kind==Kind.SERIES
         val name=MatchLogic.searchTitle(item.title).trim().take(240)
@@ -237,7 +237,7 @@ internal object BlofyCentralServices {
             val body=JSONObject().put("kind",kind).put("title",name).put("year",year).put("locale",locale)
             trustedId?.let{body.put("tmdbId",it)}
             knownImdb?.let{body.put("imdbId",it)}
-            val root=post("/api/metadata/v1/resolve",body)?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",body,pauseInspection=pauseInspection)?:return@withLock null
             if(root.optString("status")!="matched")return@withLock null
             val results=root.optJSONObject("results")?:return@withLock null
             val t=results.optJSONObject("tmdb")?.takeIf{it.optInt("confidence")>=95}?.optJSONObject("metadata")?:return@withLock null
@@ -362,13 +362,13 @@ internal object BlofyCentralServices {
         return url.takeIf { u.scheme=="https" && u.host=="image.tmdb.org" && u.userInfo==null &&
             u.port==-1 && u.path.startsWith("/t/p/") && u.query==null && u.fragment==null }
     }
-    suspend fun season(id:Int,number:Int):Season? {
+    suspend fun season(id:Int,number:Int,pauseInspection:Boolean=false):Season? {
         if(!ENABLED||id<=0||number !in 0..500)return null
         val locale=if(Lang.code()=="ar")"ar" else "en"
         val key=Triple(id,number,locale)
         return seasonLock.withLock {
             seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number).put("locale",locale))?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number).put("locale",locale),pauseInspection=pauseInspection)?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("tmdbId")==id&&it.optInt("season",-1)==number}?:return@withLock null
             val rows=d.optJSONArray("episodes")
