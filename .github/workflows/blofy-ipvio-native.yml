@@ -1,6 +1,9 @@
 name: BLOFY IPVIO premium TV features
 on:
   workflow_dispatch:
+  push:
+    branches: [qa/blofy-ipvio-cinematic-preview]
+    paths: ['.github/workflows/blofy-ipvio-native.yml']
 permissions:
   contents: read
 concurrency:
