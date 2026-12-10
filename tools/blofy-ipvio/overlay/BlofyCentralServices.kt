@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -85,7 +86,7 @@ internal object BlofyCentralServices {
                 .header("Accept","application/json").header("Cache-Control","no-store")
                 .apply{if(token!=null)header("Authorization","Bearer "+token)}
                 .post(body.toString().toRequestBody(json)).build()
-            client.newCall(request).execute().use { r ->
+            metadataSlots.withPermit { client.newCall(request).execute().use { r ->
                 if(r.code==429 && isMetadata) {
                     metadataRetryUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
                 }
@@ -96,7 +97,7 @@ internal object BlofyCentralServices {
                 val source=r.body?.source()?:return@withContext null
                 if(source.request(262145L))return@withContext null
                 JSONObject(source.readUtf8())
-            }
+            } }
         }catch(e:CancellationException){throw e}catch(_:Exception){null}
     }
     suspend fun awards(meta:Meta):List<Award> {
@@ -136,6 +137,8 @@ internal object BlofyCentralServices {
     private val posterPending=LinkedHashMap<PosterIdentity,kotlinx.coroutines.CompletableDeferred<PosterScores?>>()
     private val posterScope=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
     private var workerRunning=false
+    private val metadataSlots=kotlinx.coroutines.sync.Semaphore(2)
+    fun trimTransientArtwork(){synchronized(posterLock){posterCache.clear()}}
 
     /** Visible cards only: coalesce into cache-only server batches, at most 12
      * identities per request and one request at a time. No bulk provider refresh. */
@@ -153,12 +156,14 @@ internal object BlofyCentralServices {
         val deferred=synchronized(posterLock){
             posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.let{return it.value}
             posterPending[identity]?:run{
-                if(posterPending.size>=128)return null
+                if(Mem.heapTight(.72)||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null
                 kotlinx.coroutines.CompletableDeferred<PosterScores?>().also{
                     posterPending[identity]=it
                     if(!workerRunning){
                         workerRunning=true
-                        posterScope.launch{drainPosters()}
+                        posterScope.launch{try{drainPosters()}catch(e:CancellationException){throw e}catch(_:Exception){
+                            synchronized(posterLock){posterPending.values.forEach{it.complete(null)};posterPending.clear();workerRunning=false}
+                        }}
                     }
                 }
             }
@@ -173,14 +178,14 @@ internal object BlofyCentralServices {
                     workerRunning=false
                     return
                 }
-                posterPending.entries.take(12).map{it.key to it.value}
+                posterPending.entries.take(if(DevicePerf.reduceVisuals)6 else 12).map{it.key to it.value}
             }
             val hits=HashMap<PosterIdentity,PosterEntry>()
             try{
                 val body=JSONObject().put("action","poster_batch").put("items",org.json.JSONArray().apply{
                     batch.forEach{put(it.first.body())}
                 })
-                val root=post("/api/metadata/v1/resolve",body)
+                val root=if(Mem.heapTight(.75)||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)
                 val arr=root?.takeIf{it.optString("status")=="ready"}?.optJSONArray("items")
                 if(arr!=null&&arr.length()==batch.size&&batch.indices.all{arr.optJSONObject(it)?.optInt("index",-1)==it}){
                     batch.indices.forEach{i->
