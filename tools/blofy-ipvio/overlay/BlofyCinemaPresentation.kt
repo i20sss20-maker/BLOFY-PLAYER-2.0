@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 /** Presentation-only changes. Never change catalog titles, IDs or playback URLs. */
 internal object BlofyCinemaTitle {
@@ -29,7 +31,7 @@ internal object BlofyCinemaTitle {
         "NETFLIX","SHAHID","AMAZON","PRIME VIDEO","APPLE TV+","APPLE TV","VOD","MOV","SERIES",
         "4K","8K","UHD","FHD","HD","SD","2160P","4320P","1080P","HDR","HDR10","DV",
         "AR","EN","DE","FR","ES","IT","PT","RU","TR","HI","JP","JA","KO","KR","CN","ZH","NL","PL","SE","NO","DK","FI","US","UK",
-        "MULTI","DUB","DUBBED","SUBS","ANM","ANIME","TOP","GR","IR","VIP","FEATURED","TRENDING")
+        "MULTI","DUB","DUBBED","SUBS","ANM","ANIME","TOP","GR","IR","VIP","FEATURED","TRENDING","IN-TL","IN-TA","IN-HI","IN-ML","IN-KN","IN-TE")
     private val prefix=Regex("""^(\[[^\[\]]{1,32}\]\s*|([^:|–—]{1,40}?)(?:\s+[-–—]\s+|\s*[:|]\s+))""")
     fun clean(raw:String):String {
         var title=raw.trim()
@@ -55,8 +57,13 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
     val fetched by key(item.id,item.year,base?.tmdbId,base?.year,base?.checked,Lang.code()) {
         produceState(BlofyCentralServices.cachedPosterScores(item,base)) {
-            val hit=BlofyCentralServices.posterScores(item,base)
-            if(hit!=null)value=hit
+            launch {
+                if(BlofyCentralServices.posterScores(item,base)==null){
+                    delay(13_000L)
+                    BlofyCentralServices.posterScores(item,base)
+                }
+            }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}
         }
     }
     val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
@@ -112,7 +119,8 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier)
     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||!item.logo.isNullOrBlank()||base?.poster!=null)return
     val entry by key(item.id,item.year,base?.tmdbId,base?.checked,Lang.code()){
         produceState(BlofyCentralServices.cachedPosterScores(item,base)){
-            BlofyCentralServices.posterScores(item,base)?.let{value=it}
+            launch { BlofyCentralServices.posterScores(item,base) }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}
         }
     }
     val url=entry?.artwork?.firstOrNull()?:return
