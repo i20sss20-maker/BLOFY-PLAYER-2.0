@@ -24,4 +24,17 @@ class BlofyPaidRoutesTest {
         assertTrue(runCatching { BlofyPaidRoutes.media(BlofyPaidRoutes.Media.LIVE,"1","m3u8") }.isFailure)
         assertTrue(runCatching { BlofyPaidRoutes.media(BlofyPaidRoutes.Media.MOVIE,"../1","mp4") }.isFailure)
     }
+    @Test fun scopedMediaCanOnlyBeOpenedByItsOwnAccount() {
+        val other="v1."+"00000000-0000-0000-0000-000000000001"+"."+"b".repeat(43)
+        val scoped=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.SERIES,"123","mkv",token)
+        assertTrue(BlofyPaidRoutes.isReserved(scoped))
+        assertFalse(scoped.toString().contains(token))
+        assertNull(BlofyPaidRoutes.cleanScopedMedia(scoped,other))
+        assertEquals(BlofyPaidRoutes.media(BlofyPaidRoutes.Media.SERIES,"123","mkv"),
+            BlofyPaidRoutes.cleanScopedMedia(scoped,token))
+        assertNull(BlofyPaidRoutes.cleanScopedMedia(scoped.newBuilder().host("example.com").build(),token))
+        assertNull(BlofyPaidRoutes.cleanScopedMedia(scoped.newBuilder().addQueryParameter("extra","x").build(),token))
+        assertNull(BlofyPaidRoutes.cleanScopedMedia(scoped.newBuilder().fragment("x").build(),token))
+        assertNull(BlofyPaidRoutes.cleanScopedMedia(scoped.newBuilder().addQueryParameter("blofy_local_scope","other").build(),token))
+    }
 }
