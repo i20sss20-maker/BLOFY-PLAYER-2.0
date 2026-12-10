@@ -1420,9 +1420,10 @@ internal object BlofyLegacyRecovery {
     }
     private fun reserved(raw:String)=BlofyPaidLibrary.reserved(raw)
     /** Call on IO. No old file is created, altered, or exported. */
-    fun activeUrl(c:Context):String? = try{
+    fun activeUrl(c:Context):String? {
         val file=c.getDatabasePath(DB)
         if(!file.isFile)return null
+        return try{
         SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
             val ids=activeIds(db)
             if(ids.size!=1)return@use null
@@ -1430,8 +1431,8 @@ internal object BlofyLegacyRecovery {
             val b=prefs(c,M3U)
             val m3u=b.getString("provider_id",null)
             if(choose(ids,m3u)&&m3u!!.startsWith("m3u-")){
-                return@use db.rawQuery("SELECT baseUrl,providerType FROM providers WHERE id=?",arrayOf(m3u)).use{q->
-                    if(!q.moveToFirst()||!q.getString(1).equals("m3u",true))return@use null
+                return@use db.rawQuery("SELECT baseUrl,providerType FROM providers WHERE id=?",arrayOf(m3u)).use cursor@{q->
+                    if(!q.moveToFirst()||!q.getString(1).equals("m3u",true))return@cursor null
                     val raw=providerValue(q.getString(0))
                     PlaylistLogic.normalizeUrl(raw)?.takeIf{it==raw&&!reserved(it)}
                 }
@@ -1448,7 +1449,8 @@ internal object BlofyLegacyRecovery {
             // ID. Keep it intact rather than linking it to an unrelated library.
             null
         }
-    }catch(_:Exception){null}
+        }catch(_:Exception){null}
+    }
 
     // Numeric migration evidence only. Never log names, IDs, credentials,
     // titles, history contents or database paths.
