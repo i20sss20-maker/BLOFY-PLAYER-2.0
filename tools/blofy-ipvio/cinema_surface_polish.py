@@ -2217,3 +2217,151 @@ class BlofyLegacySeriesTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY_SERIES=VERIFIED_STUB_REFERENCES,LAZY_EXACT_EPISODE_PROGRESS,NO_FRESH_REDEMPTION_MIGRATION")
+
+
+# Native-created paid subscriptions are not legacy accounts, even on a
+# subsequent resume. Write provenance in the same commit as the new token.
+patch("BlofyDeviceIdentity.kt",'''        check(prefs(c).edit().putString(ACTIVE,sealed).putString("provider_id",provider)
+            .putLong("activated_at",session.activated).putLong("expires_at",session.expires).commit())''','''        check(prefs(c).edit().putString(ACTIVE,sealed).putString("provider_id",provider)
+            .putBoolean("native_created_session_v1",true)
+            .putLong("activated_at",session.activated).putLong("expires_at",session.expires).commit())''')
+patch("BlofyDeviceIdentity.kt","    fun hasAccountState(c:Context):Boolean{","""    fun legacySession(c:Context):Boolean{
+        val p=prefs(c)
+        return p.contains(ACTIVE)&&p.getString("provider_id",null)==provider&&!p.getBoolean("native_created_session_v1",false)
+    }
+    fun hasAccountState(c:Context):Boolean{""")
+patch("BlofyAccountAdapter.kt","            try{if(restoreLegacy){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account)}}","            try{if(restoreLegacy&&BlofyDeviceIdentity.legacySession(c)){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account)}}")
+patch("BlofyLegacySeries.kt","        Profiles.active==0&&BlofyAccountGate.originalSigner(c)&&BlofyLegacyLibrary.mainProfile(c)&&","        Profiles.active==0&&BlofyAccountGate.originalSigner(c)&&BlofyDeviceIdentity.legacySession(c)&&BlofyLegacyLibrary.mainProfile(c)&&")
+# Reject an ambiguous original series mapping permanently for this pass.
+patch("BlofyLegacySeries.kt","            val matches=LinkedHashMap<String,Pair<Item,Ref>>()","            val matches=LinkedHashMap<String,Pair<Item,Ref>>()\n            val ambiguous=HashSet<String>()")
+patch("BlofyLegacySeries.kt",'''                        if(!matches.containsKey(id))matches[id]=i to ref
+                        else if(matches[id]?.first?.id!=i.id)matches.remove(id)''','''                        if(id in ambiguous)continue
+                        if(!matches.containsKey(id))matches[id]=i to ref
+                        else if(matches[id]?.first?.id!=i.id){matches.remove(id);ambiguous.add(id)}''')
+
+# The original app supports eight named profiles and 4–8 digit PINs. Keep
+# the original derivation algorithm and validate exact records before any
+# protected-profile migration; do not replace them with a weaker hash.
+legacyRoot=Path(__file__).resolve().parents[2]/"app/src/main/java/tv/blofy/player"
+pin=(legacyRoot/"core/security/PinKeyDerivation.kt").read_text(encoding="utf-8")
+assert pin.count("package tv.blofy.player.core.security")==1
+(src/"PinKeyDerivation.kt").write_text(pin.replace("package tv.blofy.player.core.security","package com.ipvio.stream"),encoding="utf-8")
+(src/"BlofyLegacyProtectedData.kt").write_text('''package com.ipvio.stream
+
+import android.app.DownloadManager
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/** Read-only owner-upgrade compatibility checks. Never log names, PINs,
+ * hashes, file paths, download IDs, media URLs or titles. */
+internal object BlofyLegacyProtectedData {
+    internal fun validHash(stored:String):Boolean{
+        if(stored.matches(Regex("[a-fA-F0-9]{64}")))return true
+        val p=stored.split('$')
+        return p.size==4&&p[0]=="v2"&&(p[1].toIntOrNull()?:0) in 50_000..500_000&&
+            p[2].matches(Regex("(?:[a-fA-F0-9]{2}){12,32}"))&&p[3].matches(Regex("[a-fA-F0-9]{64}"))
+    }
+    private fun hex(s:String)=ByteArray(s.length/2){s.substring(it*2,it*2+2).toInt(16).toByte()}
+    internal fun verifyProfilePin(stored:String,pin:String):Boolean=runCatching{
+        if(!validHash(stored)||pin.length !in 4..8||!pin.all(Char::isDigit))return false
+        if(!stored.startsWith("v2$")){
+            return MessageDigest.isEqual(hex(stored),MessageDigest.getInstance("SHA-256").digest(pin.toByteArray(Charsets.UTF_8)))
+        }
+        val p=stored.split('$')
+        MessageDigest.isEqual(hex(p[3]),PinKeyDerivation.derive(pin,hex(p[2]),p[1].toInt()))
+    }.getOrDefault(false)
+
+    data class ProfileAudit(val total:Int,val children:Int,val guests:Int,val pins:Int,val invalid:Int,val activeValid:Boolean)
+    internal fun profileAudit(raw:String?,active:String,mainPin:String?,kidsPin:String?):ProfileAudit{
+        if(raw==null){
+            val pins=listOfNotNull(mainPin,kidsPin).filter{it.isNotBlank()}
+            return ProfileAudit(2,1,0,pins.size,pins.count{!validHash(it)},active in setOf("main","kids"))
+        }
+        val rows=JSONArray(raw)
+        require(rows.length() in 1..8)
+        val ids=HashSet<String>()
+        var kids=0;var guests=0;var pins=0;var invalid=0
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            val id=row.optString("id").trim()
+            if(id.isBlank()||!ids.add(id)||row.optString("name").isBlank())invalid++
+            if(row.optBoolean("kids"))kids++
+            if(row.optBoolean("guest"))guests++
+            val hash=row.optString("pinHash","")
+            if(hash.isNotBlank()&&hash!="null"){
+                pins++
+                if(!validHash(hash))invalid++
+            }
+        }
+        return ProfileAudit(rows.length(),kids,guests,pins,invalid,active in ids)
+    }
+    fun inventory(c:Context):String{
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return "ownerSigner=unverified"
+        return try{
+            val p=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+            val a=profileAudit(p.getString("profiles_v2",null),p.getString("active_profile","main")?:"main",p.getString("pin_main",null),p.getString("pin_kids",null))
+            val parental=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+            val downloads=c.getSharedPreferences("blofy_offline_downloads_v1",Context.MODE_PRIVATE)
+            var records=0;var completed=0;var pending=0;var invalid=0;var workerRecords=0
+            val dm=c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            for((k,v) in downloads.all){
+                if(!k.startsWith("d_"))continue
+                records++
+                if(records>140){invalid++;break}
+                try{
+                    val row=JSONObject(v as String)
+                    val id=row.getLong("id")
+                    require(id>0&&row.getString("key").isNotBlank()&&row.getString("provider").isNotBlank())
+                    require(row.getString("kind") in setOf("movie","episode"))
+                    if(row.optString("workerId").isNotBlank()){workerRecords++;continue}
+                    dm.query(DownloadManager.Query().setFilterById(id))?.use{q->
+                        if(q.moveToFirst()){
+                            val status=q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                            val bytes=q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            if(status==DownloadManager.STATUS_SUCCESSFUL&&bytes>0&&dm.getUriForDownloadedFile(id)!=null)completed++
+                            else pending++
+                        }else invalid++
+                    }?:run{invalid++}
+                }catch(_:Exception){invalid++}
+            }
+            "profiles="+a.total+" kids="+a.children+" guests="+a.guests+" protectedProfiles="+a.pins+
+                " profileErrors="+a.invalid+" activeProfileValid="+a.activeValid+" parentalConfigured="+(!parental.isNullOrBlank())+
+                " oldDownloads="+records+" completed="+completed+" pending="+pending+" workerRecords="+workerRecords+" invalidDownloads="+invalid
+        }catch(_:Exception){"legacyProtectedData=unavailable"}
+    }
+}
+''',encoding="utf-8")
+patch("MainActivity.kt",'''Thread({Diag.note("BLOFY legacy inventory: "+BlofyLegacyRecovery.inventory(app))},"blofy-legacy-inventory").start()''','''Thread({
+                Diag.note("BLOFY legacy inventory: "+BlofyLegacyRecovery.inventory(app))
+                Diag.note("BLOFY protected inventory: "+BlofyLegacyProtectedData.inventory(app))
+            },"blofy-legacy-inventory").start()''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProtectedDataTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyProtectedDataTest{
+    @Test fun oldProfilePinFormatsRemainExact(){
+        val pin="123456"
+        val legacy=java.security.MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
+            .joinToString(""){"%02x".format(it)}
+        assertTrue(BlofyLegacyProtectedData.verifyProfilePin(legacy,pin))
+        assertFalse(BlofyLegacyProtectedData.verifyProfilePin(legacy,"1234"))
+        val salt=ByteArray(16){it.toByte()}
+        val derived=PinKeyDerivation.derive(pin,salt,120000)
+        fun hex(a:ByteArray)=a.joinToString(""){"%02x".format(it)}
+        val record=listOf("v2","120000",hex(salt),hex(derived)).joinToString("$")
+        assertTrue(BlofyLegacyProtectedData.verifyProfilePin(record,pin))
+        assertFalse(BlofyLegacyProtectedData.verifyProfilePin(record,"123457"))
+        assertFalse(BlofyLegacyProtectedData.validHash(listOf("v2","1","00","00").joinToString("$")))
+    }
+    @Test fun legacyDefaultKidsProfileIsNotSilentlyDiscarded(){
+        val a=BlofyLegacyProtectedData.profileAudit(null,"kids",null,null)
+        assertEquals(2,a.total)
+        assertEquals(1,a.children)
+        assertTrue(a.activeValid)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROTECTED_UPGRADE=ORIGINAL_PIN_VERIFIER,PROFILE_AND_DOWNLOAD_READ_ONLY_INVENTORY,ATOMIC_NEW_SESSION_PROVENANCE")
