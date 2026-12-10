@@ -551,3 +551,11 @@ patch("PlayerScreen.kt","if (AppSettings.autoFps) C.VIDEO_CHANGE_FRAME_RATE_STRA
 # credentials, URLs or account data enter the diagnostic messages.
 patch("PlayerScreen.kt","    val player = remember {\n        val http = DefaultHttpDataSource.Factory()","    val player = remember {\n        TrailerHole.stopNow()\n        LivePreviewHub.stopNow()\n        Diag.note(\"BLOFY playback device ABI=\"+android.os.Build.SUPPORTED_ABIS.joinToString(\",\")+\" API=\"+android.os.Build.VERSION.SDK_INT+\" tier=\"+Mem.tier(ctx))\n        val http = DefaultHttpDataSource.Factory()")
 print("BLOFY_ARM_PLAYBACK=PREVIEW_HANDOFF,NO_EXTRA_FFMPEG_SINK,STABLE_HDMI_MODE,ABI_DIAGNOSTICS")
+
+# Reject late layout and WebView callbacks after the preview has relinquished
+# the decoder. A disposed preview must not recreate a hidden player.
+patch("TrailerPreview.kt","            Spacer(modifier.onGloballyPositioned { lc ->\n                box = lc.boundsInRoot()","            Spacer(modifier.onGloballyPositioned { lc ->\n                if(done||!run||AppNav.playing)return@onGloballyPositioned\n                box = lc.boundsInRoot()")
+# Keep VLC's JNI entry points in the optimized fasttest/release build.
+with (Path(sys.argv[1])/"app/src/main/keepRules/reflection.keep").open("a",encoding="utf-8") as out:
+    out.write("\n# VLC Java/JNI callback names must survive optimized ARM builds.\n-keep class org.videolan.libvlc.** { *; }\n")
+print("BLOFY_ARM_JNI=VLC_KEEP,PREVIEW_LATE_CALLBACK_GUARD")
