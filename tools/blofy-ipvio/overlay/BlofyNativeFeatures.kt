@@ -36,22 +36,40 @@ internal object BlofyNativeBridge {
         class Paid(val bearer: String) : Session
         class External(val localAccountId: String) : Session
     }
-    suspend fun translate(context: Context, title: String, overview: String): BlofyCentralServices.Translation? {
-        val a=adapter ?: return null
-        val session=a.session(context) ?: return null
-        val result=when(session) {
+    /** Use only a completed, currently selected, external playlist. The hash
+     * is local session identity only; never send playlist URLs or credentials
+     * to AI. Paid accounts never fall back to the anonymous endpoint. */
+    fun activeSession(context:Context):Session? {
+        if(!BlofyCentralServices.AI_ENABLED||DemoMode.active||PlaylistStore.loading||AppNav.playing)return null
+        val a=adapter
+        if(a!=null)return a.session(context)
+        val saved=PlaylistStore.savedUrl(context)?:return null
+        if(PlaylistStore.shownUrl!=saved||PlaylistStore.channels.isEmpty())return null
+        if(!(saved.startsWith("https://",true)||saved.startsWith("http://",true)||saved.startsWith("file:///")))return null
+        val h=java.security.MessageDigest.getInstance("SHA-256").digest(
+            ("blofy-external-v1:"+Profiles.active+":"+saved).toByteArray(Charsets.UTF_8))
+        val localId=h.joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+        return Session.External(localId)
+    }
+    private fun same(before:Session,after:Session?):Boolean=when(before){
+        is Session.Paid -> after is Session.Paid && before.bearer==after.bearer
+        is Session.External -> after is Session.External && before.localAccountId==after.localAccountId
+    }
+    suspend fun ask(context:Context,question:String,language:String):Answer?{
+        val session=activeSession(context)?:return null
+        val result=when(session){
+            is Session.Paid -> BlofyCentralServices.ask(question,language,session.bearer,false)
+            is Session.External -> BlofyCentralServices.ask(question,language,null,true)
+        }
+        return result.takeIf{same(session,activeSession(context))}
+    }
+    suspend fun translate(context:Context,title:String,overview:String):BlofyCentralServices.Translation?{
+        val session=activeSession(context)?:return null
+        val result=when(session){
             is Session.Paid -> BlofyCentralServices.translate(title,overview,session.bearer,false)
             is Session.External -> BlofyCentralServices.translate(title,overview,null,true)
         }
-        // Never apply a stale result after an account switch or logout.
-        if(adapter !== a) return null
-        val current=a.session(context)
-        return result.takeIf {
-            when(session) {
-                is Session.Paid -> current is Session.Paid && current.bearer == session.bearer
-                is Session.External -> current is Session.External && current.localAccountId == session.localAccountId
-            }
-        }
+        return result.takeIf{same(session,activeSession(context))}
     }
     data class Answer(val reply: String, val titles: List<String>)
     @Volatile var adapter: Adapter? = null
@@ -143,19 +161,21 @@ internal fun BlofyAiDialog(onClose: () -> Unit, onLocalSearch: (String) -> Unit)
     BlofyNativeDialog("BLOFY AI", onClose) {
         Text(btext("اسأل عن فيلم أو مسلسل أو ممثل.","Ask about a movie, series or actor."), color = Muted, fontSize = DS.TextBody, raw = true)
         Field(question, { question = it.take(160); error = "" }, btext("اكتب سؤالك","Your question"))
-        if (BlofyNativeBridge.adapter == null) Text(btext("اتصال الذكاء الاصطناعي مؤجل؛ البحث المحلي يعمل.","AI connection is deferred; local search is available."), color = Accent2, fontSize = DS.TextHint, raw = true)
+        if (BlofyNativeBridge.activeSession(ctx) == null) Text(btext("الذكاء الاصطناعي يحتاج مكتبة اشتراك جاهزة؛ البحث المحلي متاح.","AI needs a loaded subscription; local search remains available."), color = Accent2, fontSize = DS.TextHint, raw = true)
         if (error.isNotEmpty()) Text(error, color = DS.Error, fontSize = DS.TextHint, raw = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FocusButton(if (busy) btext("جاري البحث…","Searching…") else btext("إرسال","Send"), Modifier.focusRequester(first), primary = true, compact = true) {
                 if (!busy) {
                     val q = question.trim()
-                    val adapter = BlofyNativeBridge.adapter
                     if (q.length < 3) error = btext("اكتب سؤالاً أطول.","Enter a longer question.")
-                    else if (adapter == null) error = btext("خدمة AI غير مرتبطة بعد.","AI service is not connected yet.")
+                    else if (BlofyNativeBridge.activeSession(ctx)==null) error = btext("حمّل مكتبة اشتراكك أولاً.","Load your subscription first.")
                     else {
                         busy = true
                         scope.launch {
-                            try { answer = adapter.ask(ctx, q, Lang.code()) }
+                            try {
+                                answer=BlofyNativeBridge.ask(ctx,q,Lang.code())
+                                if(answer==null)error=btext("خدمة AI غير متاحة الآن. يمكنك البحث محليًا.","AI unavailable now; try local search.")
+                            }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { error = btext("تعذر الاتصال بخدمة AI.","AI service unavailable.") }
                             finally { busy = false }
