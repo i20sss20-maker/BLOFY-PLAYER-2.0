@@ -1508,3 +1508,18 @@ t=t.replace("assertEquals(1.04f, ThemeMath.focusScale(1.18f, 2), 0f)","assertEqu
 assert t.count("assertEquals(160, ThemeMath.FOCUS_MS)")==1
 t=t.replace("assertEquals(160, ThemeMath.FOCUS_MS)","assertEquals(180, ThemeMath.FOCUS_MS)")
 p.write_text(t)
+
+# Phase 03H: shared primary controls, player buttons, settings and filter focus.
+patch("Ui.kt","if (focused) ButtonColors(DS.FocusFill, DS.FocusInk, DS.FocusFill) else ButtonColors(DS.Overlay3, Color.White, DS.GlassLine)","if (focused) ButtonColors(DS.FocusFill, DS.FocusInk, DS.FocusFill) else if(primary) ButtonColors(Accent1,OnAccent,Accent2.copy(alpha=.65f)) else ButtonColors(DS.Overlay2,Color.White,DS.GlassLine)",1)
+patch("Ui.kt",".border(DS.Line, if (f) Color.White else DS.GlassLine, shape)",".border(if(f) DS.Border else DS.Line, if (f) DS.FocusFill else DS.GlassLine, shape)",1)
+patch("Ui.kt","val RowFocus: Color get() = lerp(Look.surf, Color.White, 0.08f)","val RowFocus: Color get() = lerp(Look.surf, Accent2, 0.16f)",1)
+patch("PlayerControls.kt","animationSpec = tween(140), label = \"pbtn\"","animationSpec = focusTween(), label = \"pbtn\"",1)
+patch("PlayerControls.kt",".background(if (f) Color.White else PT.BtnBg)",".background(if (f) DS.FocusFill else PT.BtnBg)\n            .border(DS.Line,if(f)DS.FocusFill else DS.GlassLine,CircleShape)",1)
+patch("PlayerControls.kt","else if (f) PT.Ink else Color.White","else if (f) DS.FocusInk else Color.White",1)
+patch("PlayerControls.kt","animationSpec = tween(120), label = \"skip\"","animationSpec = focusTween(), label = \"skip\"",1)
+patch("SettingsHub.kt","AppIcon(cat.icon, if (f) DS.FocusInk else if (danger) DS.Error else Accent1, size = dpx(28))","AppIcon(cat.icon, if (f) DS.FocusInk else if (danger) DS.Error else Accent2, size = dpx(28))",1)
+patch("SettingsHub.kt","Text(if (checked) \"An\" else \"Aus\", color = if (f) DS.FocusInk else if (checked) Accent2 else Muted, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(30.dp))","Text(if(Lang.code()==\"ar\") {if(checked)\"مفعّل\" else \"متوقف\"} else if(checked)\"An\" else \"Aus\", color = if (f) DS.FocusInk else if (checked) Accent2 else Muted, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.widthIn(min=42.dp))",1)
+patch("Dropdown.kt","focusScale(1.06f) else 1f, label = \"fp\"","focusScale(1.06f) else 1f, focusTween(), label = \"fp\"",1)
+patch("Dropdown.kt","focusScale(1.05f) else 1f, label = \"ft\"","focusScale(1.05f) else 1f, focusTween(), label = \"ft\"",1)
+patch("Dropdown.kt","else if (active) Color.White.copy(alpha = 0.7f)","else if (active) Accent2.copy(alpha = 0.85f)",2)
+print("BLOFY_P03H=PRIMARY_ACTIONS,PLAYER_CONTROLS,SETTINGS,ACTIVE_FILTERS")
