@@ -680,3 +680,105 @@ internal class BlofyFirstFrameGuard {
 }
 ''')
 print("BLOFY_VOD_FIRST_FRAME_GUARD=STAGED_BOUNDED_NATIVE_RECOVERY")
+
+# CINEMATIC EXPERIENCE: preserve the tested catalogue loader and all playback engines.
+shutil.copyfile(Path(__file__).parent/"overlay/BlofyCinemaPresentation.kt",src/"BlofyCinemaPresentation.kt")
+patch("MatchLogic.kt",'var t = title.trim().replace(COUNTRY_END, "").ifEmpty { title.trim() }','var t = BlofyCinemaTitle.clean(title).replace(COUNTRY_END, "").ifEmpty { title.trim() }')
+# Only presentation strings change; original IDs, titles, categories and provider URLs are retained.
+patch("HomeScreen.kt","text = c.title, color = Tok.TextHi","text = BlofyCinemaTitle.display(c), color = Tok.TextHi")
+patch("Billboard.kt","text = c.title, color = Tok.TextHi","text = BlofyCinemaTitle.display(c), color = Tok.TextHi",2)
+patch("DetailScreen.kt","text = item.title, color = Tok.TextHi","text = BlofyCinemaTitle.display(item), color = Tok.TextHi")
+patch("Components.kt","text = item.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = titleLines","text = BlofyCinemaTitle.display(item), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = titleLines")
+patch("HomeParts.kt","    m?.age?.let { parts.add(it to true) }\n","")
+patch("HomeParts.kt","else m?.runtime?.takeIf { it > 0 }?.let { parts.add","else m?.runtime?.takeIf { it > 1 }?.let { parts.add")
+patch("HomeParts.kt","if (!dots && m != null && (m.imdbRating != null || m.rtRating != null || m.rating != null))","if (m != null && (m.imdbRating != null || m.rating != null))")
+# Poster badges render above the dim layer, so ratings stay readable on unfocused posters.
+def in_function(name,start,end,old,new,count=1):
+    p=src/name; s=p.read_text(); a=s.index(start); b=s.index(end,a+len(start))
+    block=s[a:b]; assert block.count(old)==count,(name,start,old,block.count(old))
+    p.write_text(s[:a]+block.replace(old,new)+s[b:])
+dim_line='        Box(Modifier.fillMaxSize().drawBehind { val d = 1f - dimA; if (d > 0.01f) drawRect(Color.Black.copy(alpha = d)) })'
+in_function("HomeParts.kt","fun PosterTile(","fun LandscapeCard(",dim_line,dim_line+'\n        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))')
+in_function("HomeParts.kt","fun RowPosterCard(","private fun PosterInfo(",dim_line,dim_line+'\n        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))')
+patch("Components.kt",'''            m?.rating?.let {
+                Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                    RatingBadge(it)
+                }
+            }''','''            BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(7.dp))''')
+# Hero requests are debounced and shared by the central detail cache, never by bulk catalogue.
+patch("HomeScreen.kt","val m = rememberFullMeta(c, rememberMeta(c))","val m = rememberBlofyHeroMeta(c,rememberFullMeta(c, rememberMeta(c)),true)")
+patch("Billboard.kt","val m = rememberFullMeta(c, rememberMeta(c))","val m = rememberBlofyHeroMeta(c,rememberFullMeta(c, rememberMeta(c)),true)")
+patch("Billboard.kt","val m = rememberFullMeta(item, rememberMeta(item))","val m = rememberBlofyHeroMeta(item,rememberFullMeta(item, rememberMeta(item)),trailerOn)")
+# A poster fallback must never be stretched/cropped to a huge close-up.
+patch("Billboard.kt","contentScale = ContentScale.Crop, alignment = if (cinema) Alignment.Center else Alignment.TopEnd","contentScale = if(m?.backdrop!=null) ContentScale.Crop else ContentScale.Fit, alignment = Alignment.Center")
+# Correct title-side contrast in both RTL and LTR, without changing remote navigation.
+patch("Billboard.kt","        // Optional extra darkening (search): white text stays readable on bright scene images","""        if(item!=null && item.kind!=Kind.LIVE && !hole) {
+            val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+            val colors=if(rtl) listOf(Color.Transparent,Bg.copy(alpha=.72f)) else listOf(Bg.copy(alpha=.72f),Color.Transparent)
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(colors)))
+        }
+        // Optional extra darkening (search): white text stays readable on bright scene images""")
+# Detail metadata: prioritize central service rather than blocking on native provider keys.
+patch("DetailScreen.kt","val needAge = !embedded || showActions","val needAge = false")
+patch("DetailScreen.kt",'''        MetaRepo.extended(ctx, item, needAge = needAge)?.let { meta = it }
+        metaDone = true
+        if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE) {
+            val central=BlofyCentralServices.detail(item,meta)
+            if(central!=null) {
+                blofyCentralDetail=central
+                meta=central.meta
+            }
+        }''','''        val central=if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE)
+            BlofyCentralServices.detail(item,meta) else null
+        if(central!=null){
+            blofyCentralDetail=central
+            meta=central.meta
+        }else{
+            MetaRepo.extended(ctx,item,needAge=needAge)?.let { meta=it }
+            if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE){
+                BlofyCentralServices.detail(item,meta)?.let{blofyCentralDetail=it;meta=it.meta}
+            }
+        }
+        metaDone=true''')
+patch("DetailScreen.kt",'''    val credits by produceState<Credits?>(null, meta?.tmdbId) {
+        val m = meta
+        value = if (m != null && m.tmdbId > 0) CreditsRepo.credits(ctx, m) else null
+    }''','''    val credits by produceState<Credits?>(null,meta?.tmdbId,blofyCentralDetail?.credits) {
+        val central=blofyCentralDetail?.credits
+        value=central
+        val m=meta
+        val native=if(m!=null&&m.tmdbId>0&&MetaRepo.enabled()) CreditsRepo.credits(ctx,m) else null
+        if(native!=null)value=if(central==null)native else Credits(
+            central.cast.ifEmpty{native.cast},central.directors.ifEmpty{native.directors},native.similar)
+    }''')
+patch("DetailScreen.kt","modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.8f).aspectRatio(16f / 9f)","modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f)")
+patch("DetailScreen.kt","contentScale = ContentScale.Crop, alignment = Alignment.TopEnd) }","contentScale = ContentScale.Crop, alignment = Alignment.Center) }")
+patch("DetailScreen.kt","        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Bg, 0.3f to Bg.copy(alpha = .92f), 0.55f to Bg.copy(alpha = .5f), 0.8f to Color.Transparent)))","""        val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+        val shades=if(rtl) listOf(Color.Transparent,Bg.copy(alpha=.48f),Bg.copy(alpha=.91f)) else listOf(Bg.copy(alpha=.91f),Bg.copy(alpha=.48f),Color.Transparent)
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))""")
+patch("DetailScreen.kt","                                HeroButton(\"Trailer\", AIcon.Play, false, Modifier, bh) {","                                if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton(\"Trailer\", AIcon.Play, false, Modifier, bh) {")
+# Preserve both library data sets for now, without displaying a duplicated watchlist action.
+patch("DetailScreen.kt",'''                                val inList = Library.isWatch(item.id)
+                                HeroButton(if (inList) "In Meiner Liste" else "Meine Liste", if (inList) AIcon.Check else AIcon.Plus, false, Modifier, bh) { Library.toggleWatch(ctx, item.id) }
+''','')
+# Add the crew row using the same native person navigation and focused restore ID.
+patch("DetailScreen.kt",'''            if (credits == null && (meta?.tmdbId ?: 0) > 0 && CreditsRepo.lastError != null) item(key = "cerr") {''','''            credits?.directors?.takeIf{it.isNotEmpty()}?.let{crew->
+                item(key="blofy_crew"){CastRow(crew,title=if(Lang.code()=="ar")"الإخراج والكتابة والإنتاج" else "Directors, writers & production"){p->
+                    DetailFocus.last[item.id]="c:"+p.id
+                    onPerson(PersonRef(p.id,p.name,p.photo,item.id))
+                }}
+            }
+            if (credits == null && (meta?.tmdbId ?: 0) > 0 && CreditsRepo.lastError != null) item(key = "cerr") {''')
+patch("CastUi.kt","modifier.width(116.dp).graphicsLayer","modifier.width(132.dp).graphicsLayer")
+patch("CastUi.kt","Modifier.size(104.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Surf2, Surf)))\n                .border(3.dp, if (f) DS.FocusFill else Color.Transparent, CircleShape)","Modifier.size(124.dp,150.dp).clip(RoundedCornerShape(DS.RadiusCard)).background(Brush.linearGradient(listOf(Surf2, Surf)))\n                .border(2.dp, if (f) Accent2 else Color.White.copy(alpha=.12f), RoundedCornerShape(DS.RadiusCard))")
+patch("CastUi.kt","restoreId: Int? = null, restoreReq: FocusRequester? = null, onPerson: (Person) -> Unit","restoreId: Int? = null, restoreReq: FocusRequester? = null, title:String = if(Lang.code()==\"ar\")\"طاقم التمثيل\" else \"Cast\", onPerson: (Person) -> Unit")
+patch("CastUi.kt",'Text("Besetzung", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)','Text(title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,raw=true)')
+patch("CastUi.kt","LaunchedEffect(ref.id) { info = CreditsRepo.person(ref.id); loaded = true }","""LaunchedEffect(ref.id) {
+        val central=BlofyCentralServices.person(ref.id)
+        info=central
+        if(MetaRepo.enabled()) CreditsRepo.person(ref.id)?.let { native ->
+            info=if(central==null)native else central.copy(titles=native.titles,dept=native.dept)
+        }
+        loaded=true
+    }""")
+print("BLOFY_CINEMATIC=DUAL_POSTER_SCORES,CENTRAL_CREDITS,CLEAN_TITLES,RTL_CONTRAST,FULL_TRAILER,PERSON_DETAILS")
