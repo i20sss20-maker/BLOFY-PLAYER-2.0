@@ -77,6 +77,30 @@ internal object BlofyCentralServices {
             results
         }
     }
+    data class Collection(val name: String?, val parts: List<Ref>)
+    private val collectionLock=Mutex()
+    private val collections=object:LinkedHashMap<Int,Pair<Long,Collection>>(16,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Int,Pair<Long,Collection>>?)=size>32
+    }
+    suspend fun collection(id:Int):Collection? {
+        if(!ENABLED || id<=0)return null
+        return collectionLock.withLock {
+            collections[id]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","collection").put("tmdbId",id))?:return@withLock null
+            if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
+            val data=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return@withLock null
+            val rows=data.optJSONArray("parts")?:return@withLock null
+            val parts=(0 until minOf(rows.length(),60)).mapNotNull { index ->
+                val p=rows.optJSONObject(index)?:return@mapNotNull null
+                val partId=p.optInt("id").takeIf{it>0}?:return@mapNotNull null
+                val name=text(p,"title",200)?:return@mapNotNull null
+                val year=p.optInt("year").takeIf{it in 1888..2100}?:return@mapNotNull null
+                // Cards use the matched local item's artwork, not arbitrary remote URLs.
+                Ref(partId,false,name,text(p,"originalTitle",200),year.toString(),null)
+            }.distinctBy{it.tmdbId}.sortedBy{it.year}
+            Collection(text(data,"name",160),parts).also { collections[id]=(SystemClock.elapsedRealtime()+300_000L) to it }
+        }
+    }
     /** Guest path only for external M3U/Xtream sessions; paid path requires a genuine activation bearer. */
     suspend fun ask(question:String,language:String,token:String?,external:Boolean):BlofyNativeBridge.Answer? {
         val q=question.trim().take(160)
