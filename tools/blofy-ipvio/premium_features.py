@@ -1011,3 +1011,42 @@ patch("HomeScreen.kt",'''                                if (editing) item(key =
                                 if (!HomeLayout.shown(blockId)) continue''')
 patch("HomeScreen.kt",'"Bearbeiten: Über jeder Reihe kannst du sie verschieben oder ausblenden."','if(Lang.code()=="ar")"رتّب الأقسام وأظهر أو أخفِ ما تريده، ثم اختر تم." else "Reorder, show or hide sections, then select Done."')
 print("BLOFY_HOME_STABILITY=REFRESH_AWARE_EMPTY_STATES,LIGHTWEIGHT_CUSTOMIZATION")
+
+# Cinema defaults, not a forced reset of existing user preferences.
+# Put resume, studio portals and recently added films/series above the
+# secondary rows; retain every existing customization control.
+patch("HomeLayout.kt",'''object HomeLayout : BlockLayout("ipvio_homelayout", HOME_BLOCKS, setOf("favch", "hist"))''','''private val BLOFY_HOME_ORDER=listOf("hero","resume","blofy_studios","chnow","newm","news","trend","topm","tops","because","mg","sg","wl","favch","histlive","hist","tiles")
+object HomeLayout : BlockLayout("ipvio_homelayout",
+    HOME_BLOCKS.sortedBy{BLOFY_HOME_ORDER.indexOf(it.id).takeIf{n->n>=0}?:Int.MAX_VALUE},
+    setOf("favch","hist"))''')
+# Respect explicit row ordering instead of silently forcing Live TV ahead of it.
+patch("BillboardLogic.kt",'''        val t = order.indexOf("tiles")
+        val c = order.indexOf("chnow")
+        val moved = if (t >= 0 && c > t) order.toMutableList().also { it[t] = "chnow"; it[c] = "tiles" } else order
+        return moved.filter { it != "tiles" }''','''        return order.filter { it != "tiles" }''')
+# A thumbnail is a fallback, not a full landscape image. Draw a real gradient
+# and the title beneath art so a slow/failed image request never gives a blank box.
+patch("HomeParts.kt","        if (img == null && st.done) ArtPlaceholder(item, Modifier.fillMaxSize())",
+    "        ArtPlaceholder(item, Modifier.fillMaxSize())\n        BlofyMissingPoster(item,m,Modifier.fillMaxSize())",2)
+patch("HomeParts.kt","        st.done -> item.logo\n        else -> null","        else -> item.logo",1)
+patch("HomeParts.kt","            st.done -> item.logo\n            else -> null","            else -> item.logo",1)
+patch("Components.kt","            if ((!live && (st.done || img != null)) || (live && img == null && st.done)) ArtPlaceholder(item, Modifier.fillMaxSize())",
+    "            if (!live || img==null) ArtPlaceholder(item,Modifier.fillMaxSize())\n            BlofyMissingPoster(item,m,Modifier.fillMaxSize())")
+# Ratings should never obscure the focused expanded card's title and synopsis.
+patch("HomeParts.kt",'''        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))
+        if(!DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(dpx(7)))''',
+'''        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))
+        if(!DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(dpx(7)))''',2)
+# Disable all background billboard work while editing; keep keyboard/remote controls alive.
+patch("HomeScreen.kt","val bbTab = tab in 0..2 && !DevicePerf.reduceVisuals","val bbTab = tab in 0..2 && !DevicePerf.reduceVisuals && !HomeEdit.active")
+patch("HomeScreen.kt","val bbOnState = remember(tab) {","val bbOnState = remember(tab,bbTab) {")
+patch("HomeScreen.kt","trailerOn = General.trailerHome && full && !Billboard.trailerStopped,","trailerOn = General.trailerHome && full && !hidden && !HomeEdit.active && !AppNav.playing && !Billboard.trailerStopped,")
+# Use real artwork as soon as available on the slideshow, not an empty screen.
+patch("HomeScreen.kt","                m?.backdrop?.let { ArtImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopEnd) }",'''                val backdrop=m?.backdrop
+                val fallback=m?.poster?:c.logo
+                if(backdrop!=null)ArtImage(backdrop,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,alignment=Alignment.Center)
+                else if(!fallback.isNullOrBlank())ArtImage(fallback,null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit,alignment=Alignment.Center)
+                else ArtPlaceholder(c,Modifier.fillMaxSize(),showTitle=false)''')
+patch("HomeScreen.kt","text = item.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,",
+    "text = BlofyCinemaTitle.display(item), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,")
+print("BLOFY_VISUAL_STABILITY=RESPECTED_HOME_ORDER,REAL_ART_FALLBACK,NO_PREVIEW_DURING_CUSTOMIZATION")
