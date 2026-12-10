@@ -134,3 +134,29 @@ internal fun BlofyHeroBrand(item:Item){
         qualityOf(item)?.let{BlofyCinemaQuality(it)?.let{q->BlofyCinemaQualityTag(q)}}
     }
 }
+
+
+/** Same verified title artwork treatment for films and series, in the title slot.
+ * Keep the readable title until the transparent artwork actually loads. */
+@Composable
+internal fun BlofyArtworkTitle(item:Item,meta:Meta?,size:Int,maxLines:Int=2){
+    val url=meta?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}?.blofyTitleLogo
+    var loaded by remember(item.id,url){mutableStateOf(false)}
+    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterStart){
+        if(!loaded||url==null) Text(raw=true,text=BlofyCinemaTitle.display(item),color=Tok.TextHi,
+            fontSize=spx(size),lineHeight=spx(size+8),fontWeight=FontWeight.ExtraBold,
+            maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if(url!=null) coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
+            modifier=Modifier.widthIn(max=dpx(360)).height(dpx(if(size>=68)96 else 76)),
+            contentScale=androidx.compose.ui.layout.ContentScale.Fit,
+            alignment=Alignment.CenterStart,
+            onSuccess={loaded=true},onError={loaded=false})
+    }
+}
+
+/** Alternate kinds rather than allowing a movie-heavy catalogue to consume all hero slots. */
+internal fun blofyCinemaFeatured(movies:List<Item>,series:List<Item>,limit:Int=6):List<Item>{
+    val m=movies.asSequence().filter{it.kind==Kind.MOVIE&&!CatPlaceholder.isPlaceholder(it)}.distinctBy{it.id}.take(limit).toList()
+    val s=series.asSequence().filter{it.kind==Kind.SERIES&&!CatPlaceholder.isPlaceholder(it)}.distinctBy{it.id}.take(limit).toList()
+    return buildList { for(i in 0 until limit){m.getOrNull(i)?.let{add(it)};s.getOrNull(i)?.let{add(it)}} }.take(limit)
+}
