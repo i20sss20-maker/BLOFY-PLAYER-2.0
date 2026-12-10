@@ -30,6 +30,7 @@ internal object BlofyCinemaTitle {
 internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
     val fetched by produceState<BlofyCentralServices.PosterScores?>(null,item.id,item.year,base?.tmdbId,base?.year,base?.checked,Lang.code()){
+        value=null
         delay(450)
         value=BlofyCentralServices.posterScores(item,base)
     }
@@ -46,10 +47,33 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
 @Composable
 internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
     val details by produceState<BlofyCentralServices.Detail?>(null,item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled){
+        value=null
         if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active){
             delay(650)
             value=BlofyCentralServices.detail(item,base)
         }
     }
     return details?.meta?:base
+}
+
+/** A category-sourced logo is shown only when the category matches one studio,
+ * and only for the eight already bundled brand assets. No guessed affiliations. */
+@Composable
+internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
+    if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
+    val studio=remember(item.group){
+        BlofyStudioHubs.studios.filter{BlofyStudioHubs.matches(it,item.group)}.singleOrNull()
+            ?.takeIf{it.name in setOf("Netflix","OSN+","Apple TV+","Prime Video","Shahid","HBO","Disney+","Marvel")}
+    }
+    val addedRecently=remember(item.added){
+        val now=System.currentTimeMillis()/1000
+        item.added>0&&item.added<=now&&now-item.added<=7*86400L
+    }
+    if(studio==null&&!addedRecently)return
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
+        if(studio!=null)BlofyStudioLogo(studio,Modifier.size(55.dp,25.dp),compact=true)
+        if(addedRecently)Text("NEW",Modifier.background(Color(0xFF8729DE),RoundedCornerShape(5.dp))
+            .padding(horizontal=5.dp,vertical=2.dp),color=Color.White,fontSize=spx(11),
+            fontWeight=FontWeight.Bold,raw=true,maxLines=1)
+    }
 }
