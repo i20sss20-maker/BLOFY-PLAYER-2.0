@@ -577,3 +577,77 @@ print("BLOFY_PREVIEW=STALE_RESOLUTION_GUARD,PLATFORM_RENDERERS")
 patch("LoadingOverlay.kt","infiniteRepeatable(tween(12000, easing = LinearEasing))","infiniteRepeatable(tween(3200, easing = LinearEasing))")
 patch("LoadingOverlay.kt","fillMaxWidth(frac).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(line)","fillMaxWidth(frac).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(Brush.horizontalGradient(listOf(Color(0xFF7223CB),Color(0xFFC69AFF))))")
 print("BLOFY_LOADING=ROTATING_MARK,REAL_GRADIENT_PROGRESS")
+
+# Ultimate quality integration: no third-party analytics account, no paid
+# services, and no replacement of the existing catalogue or protected routes.
+import shutil
+shutil.copyfile(Path(__file__).parent/"overlay/BlofyQuality.kt",src/"BlofyQuality.kt")
+patch("MainActivity.kt","class MainActivity : ComponentActivity() {","class MainActivity : ComponentActivity() {\n    private val blofyQuality by lazy{BlofyQuality.WindowProbe(this)}")
+patch("MainActivity.kt","        super.onCreate(savedInstanceState)\n","        super.onCreate(savedInstanceState)\n        BlofyQuality.previousExit(this)\n")
+patch("MainActivity.kt","        super.onStart()\n        Reminders.foreground = true","        super.onStart()\n        blofyQuality.start()\n        Reminders.foreground = true")
+patch("MainActivity.kt","    override fun onStop() {\n        Reminders.foreground = false","    override fun onStop() {\n        blofyQuality.stop()\n        Reminders.foreground = false")
+patch("PlayerScreen.kt","                // Frame rate: only switch if the TV can do it seamlessly","                BlofyQuality.observePlayback(it)\n                // Frame rate: only switch if the TV can do it seamlessly")
+patch("Net.kt","val base: OkHttpClient = OkHttpClient.Builder()","val base: OkHttpClient = OkHttpClient.Builder().eventListenerFactory{BlofyQuality.networkListener()}")
+patch("BlofyCentralServices.kt","private val client = OkHttpClient.Builder()","private val client = OkHttpClient.Builder().eventListenerFactory{BlofyQuality.networkListener()}")
+patch("BlofyEngine.kt","private val ok by lazy{OkHttpClient.Builder()","private val ok by lazy{OkHttpClient.Builder().eventListenerFactory{BlofyQuality.networkListener()}")
+# SearchIndex construction previously held the monitor shared with the main
+# thread's get(). A large playlist could block remote input for seconds.
+p=src/"SearchScreen.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("internal object SearchCache {")
+end=t.index("\n/**",start)
+t=t[:start]+'''internal object SearchCache {
+    private var idx:SearchIndex?=null
+    private var src:List<Item>?=null
+    private var live:List<Item>?=null
+    private var indexedDb:String?=null
+    private var generation=0L
+    private var sug:Pair<List<Item>,WordSuggest>?=null
+    private val buildLock=Any()
+    private val suggestLock=Any()
+
+    @Synchronized fun get(all:List<Item>):SearchIndex?{
+        val db=PlaylistStore.dbKey
+        if(indexedDb!=db)return null
+        val target=if(db==null)all else if(src===all)live else null
+        return idx?.takeIf{it.all===target}
+    }
+    fun build(all:List<Item>):SearchIndex=synchronized(buildLock){
+        get(all)?.let{return@synchronized it}
+        val stamp=synchronized(this){generation}
+        val db=PlaylistStore.dbKey
+        val target=if(db==null)all else all.filter{it.kind==Kind.LIVE}
+        val result=SearchIndex(target)
+        synchronized(this){
+            if(stamp==generation&&db==PlaylistStore.dbKey){
+                idx=result;src=all;live=if(db==null)null else target;indexedDb=db
+            }
+        }
+        result
+    }
+    @Synchronized fun clear(){generation++;idx=null;src=null;live=null;sug=null;indexedDb=null}
+    fun suggest(all:List<Item>):WordSuggest=synchronized(suggestLock){
+        val hit=synchronized(this){sug?.takeIf{it.first===all}?.second}
+        if(hit!=null)return@synchronized hit
+        val stamp=synchronized(this){generation}
+        val result=WordSuggest(all)
+        synchronized(this){if(stamp==generation)sug=all to result}
+        result
+    }
+}
+'''+t[end:]
+# Do not allocate the extra whole-library word index on the constrained TVs.
+# This does not disable the indexed title search itself.
+old="if (Mem.heapTight(0.7)) null else try { SearchCache.suggest(all) }"
+assert t.count(old)==1
+t=t.replace(old,"if (DevicePerf.profile.searchOnDemand || Mem.heapTight(0.7)) null else try { SearchCache.suggest(all) }")
+# Program/people searches are expensive and independent of the local results.
+# A single-letter query should never launch a remote provider scan.
+old="if (q.length < 2) { value = q to ProgState(emptyList(), emptyList()); return@produceState }"
+assert t.count(old)==1
+t=t.replace(old,"if (q.length < 3) { value = q to ProgState(emptyList(), emptyList()); return@produceState }")
+old="if (q.length < 2) { value = emptyList(); return@produceState }"
+assert t.count(old)==1
+t=t.replace(old,"if (q.length < 3) { value = emptyList(); return@produceState }")
+p.write_text(t,encoding="utf-8")
+print("BLOFY_ULTIMATE_QUALITY=LOCAL_FRAME_METRICS,EXIT_REASON,PLAYBACK_ANALYTICS,NETWORK_METRICS,NONBLOCKING_SEARCH_CACHE")
