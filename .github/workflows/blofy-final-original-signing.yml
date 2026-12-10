@@ -42,16 +42,21 @@ jobs:
           [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
           [[ "$VERIFIED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           [[ "$PREVIOUS_VERSION" =~ ^[0-9]{1,9}$ ]]
-          gh run view "$VERIFIED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,headBranch,conclusion,status,workflowName > "$RUNNER_TEMP/blofy-ci-evidence.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$RUNNER_TEMP/blofy-ci-evidence.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/blofy-ci-jobs.json"
           python - <<'PY'
           import json, os
           from pathlib import Path
           r=json.loads((Path(os.environ["RUNNER_TEMP"])/"blofy-ci-evidence.json").read_text())
-          assert r["headSha"] == os.environ["VERIFIED_COMMIT"]
-          assert r["headBranch"] == "dev/blofy-stream-final"
-          assert r["workflowName"] == "BLOFY STREAM internal release verification"
+          assert r["head_sha"] == os.environ["VERIFIED_COMMIT"]
+          assert r["head_branch"] == "dev/blofy-stream-final"
+          assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+          assert r["path"].split("@",1)[0] == ".github/workflows/blofy-ipvio-native.yml"
           assert r["status"] == "completed" and r["conclusion"] == "success"
-          assert int(os.environ["PREVIOUS_VERSION"]) >= 2000142
+          assert 2000142 <= int(os.environ["PREVIOUS_VERSION"]) < 2100000000
+          jobs=json.loads((Path(os.environ["RUNNER_TEMP"])/"blofy-ci-jobs.json").read_text())["jobs"]
+          required={"Upstream unit tests","Build optimized standalone preview","Verify ARM native playback libraries","Preserve corresponding source"}
+          assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), "Required verification steps did not run successfully"
           PY
       - uses: actions/download-artifact@v4
         with:
@@ -85,6 +90,14 @@ jobs:
           # NEVER rewrite RELEASE_APPROVED, remove a migration blocker, or bypass
           # any test in this workflow. The checked-in code must satisfy the gate.
           python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json"
+      - name: Preserve pre-sign decision even if blocked
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-owner-source-gate-evidence
+          path: ${{ runner.temp }}/blofy-source-gate.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
