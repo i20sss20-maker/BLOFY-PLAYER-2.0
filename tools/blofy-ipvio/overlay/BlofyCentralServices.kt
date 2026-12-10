@@ -119,8 +119,8 @@ internal object BlofyCentralServices {
     /** Detail-only enrichment, independently adapted to IPVIO's Item/Meta types.
      * The gateway never receives provider IDs, playback URLs or credentials.
      * The native cache remains untouched; licensed response fields are transient. */
-    data class PosterScores(val imdb:Double?,val tmdb:Double?)
-    private data class PosterIdentity(val kind:String,val name:String,val year:Int,val tmdbId:Int?,val imdbId:String?,val locale:String){
+    data class PosterScores(val imdb:Double?,val tmdb:Double?,val artwork:List<String> = emptyList())
+    private data class PosterIdentity(val kind:String,val name:String,val year:Int?,val tmdbId:Int?,val imdbId:String?,val locale:String){
         fun body()=JSONObject().put("kind",kind).put("title",name).put("year",year)
             .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)
     }
@@ -138,12 +138,14 @@ internal object BlofyCentralServices {
     suspend fun posterScores(item:Item,m:Meta?):PosterScores? {
         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return null
         val name=MatchLogic.searchTitle(item.title).trim().take(240)
-        val year=item.year?:m?.year?.take(4)?.toIntOrNull()?:return null
-        if(name.isBlank()||name.contains("://")||year !in 1888..2100)return null
         val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
+        val tmdb=known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0}
+        val imdb=known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
+        val year=item.year?:known?.year?.take(4)?.toIntOrNull()
+        if(name.isBlank()||name.contains("://")||(year!=null&&year !in 1888..2100)||
+            (year==null&&tmdb==null&&imdb==null))return null
         val identity=PosterIdentity(if(item.kind==Kind.SERIES)"series" else "movie",name,year,
-            known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0},
-            known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))},if(Lang.code()=="ar")"ar" else "en")
+            tmdb,imdb,if(Lang.code()=="ar")"ar" else "en")
         val deferred=synchronized(posterLock){
             posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.let{return it.value}
             posterPending[identity]?:run{
@@ -182,9 +184,15 @@ internal object BlofyCentralServices {
                         val ttl=row.optLong("ttlMs",0).coerceIn(0L,86_400_000L)
                         fun rating(key:String)=row.optDouble(key).takeIf{it.isFinite()&&it>0&&it<=10}
                         if(row.optString("status")=="hit"&&ttl>0){
-                            val value=PosterScores(rating("imdb"),rating("tmdb"))
-                            if(value.imdb!=null||value.tmdb!=null)
-                                hits[batch[i].first]=PosterEntry(value,SystemClock.elapsedRealtime()+ttl)
+                            val images=row.optJSONArray("artwork")
+                            val artwork=(0 until minOf(images?.length()?:0,2)).mapNotNull{n->
+                                images?.optString(n)?.takeIf{it.length<=300&&it.matches(Regex("https://image\\.tmdb\\.org/t/p/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+"))}
+                            }.distinct()
+                            val value=PosterScores(rating("imdb"),rating("tmdb"),artwork)
+                            if(value.imdb!=null||value.tmdb!=null||artwork.isNotEmpty()){
+                                val lifetime=if(artwork.isEmpty())ttl else ttl.coerceAtMost(300_000L)
+                                hits[batch[i].first]=PosterEntry(value,SystemClock.elapsedRealtime()+lifetime)
+                            }
                         }
                     }
                 }
@@ -213,9 +221,9 @@ internal object BlofyCentralServices {
         val tv=item.kind==Kind.SERIES
         val name=MatchLogic.searchTitle(item.title).trim().take(240)
         val year=item.year?:native?.year?.take(4)?.toIntOrNull()
-        if(name.isBlank()||year==null||year !in 1888..2100||name.contains("://"))return null
         val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0}
         val trustedId=known?.tmdbId?:item.tmdb.takeIf{it>0}
+        if(name.isBlank()||(year!=null&&year !in 1888..2100)||(year==null&&trustedId==null)||name.contains("://"))return null
         val knownImdb=known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
         val kind=if(tv)"series" else "movie"
         val locale=if(Lang.code()=="ar")"ar" else "en"
@@ -233,7 +241,8 @@ internal object BlofyCentralServices {
             if(trustedId!=null&&trustedId!=id)return@withLock null
             val release=text(t,"releaseDate",20)?.take(4)?.toIntOrNull()
             // Without an already verified native match, require exact year and gateway confidence.
-            if(known==null&&release!=year)return@withLock null
+            if(year!=null&&known==null&&release!=year)return@withLock null
+            if(year==null&&trustedId!=id)return@withLock null
             val imdb=results.optJSONObject("imdb")?.takeIf{it.optInt("confidence")>=95}?.optJSONObject("metadata")
             fun names(o:JSONObject,k:String):List<String>{
                 val a=o.optJSONArray(k)?:return emptyList()
@@ -276,11 +285,12 @@ internal object BlofyCentralServices {
             val recommendations=(0 until minOf(ids?.length()?:0,40)).mapNotNull{
                 ids?.optInt(it)?.takeIf{v->v>0&&v!=id}
             }.distinct()
-            val base=known?:Meta(id,tv,null,null,null,null,year.toString(),checked=true)
+            val base=known?:Meta(id,tv,null,null,null,null,(release?:year)?.toString(),checked=true)
             val result=Detail(base.copy(
                 poster=tmdbImage(t,"posterUrl")?:base.poster,
                 backdrop=tmdbImage(t,"backdropUrl")?:base.backdrop,
                 overview=text(t,"overview",5500)?:base.overview,
+                year=(release?:year)?.toString()?:base.year,
                 rating=score(t)?:base.rating,
                 imdbRating=score(imdb)?.toString()?:base.imdbRating,
                 votes=votes(t)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:base.votes,
