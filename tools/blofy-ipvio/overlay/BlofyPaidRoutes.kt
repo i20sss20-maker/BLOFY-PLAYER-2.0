@@ -63,8 +63,24 @@ internal object BlofyPaidRoutes {
     }
     fun scopedMedia(kind:Media,identifier:String,extension:String,bearer:String):HttpUrl =
         media(kind,identifier,extension).newBuilder().addQueryParameter(LOCAL_SCOPE,scope(bearer)).build()
+    // These are local identifiers, never destinations to be fetched by HTTP.
+    private const val LOCAL_PREFIX="/__blofy_local_v1/"
+    fun playlist(bearer:String):HttpUrl=root.newBuilder()
+        .addPathSegments("__blofy_local_v1/catalog").addPathSegment(scope(bearer)).build()
+    fun seriesStub(identifier:String,bearer:String):HttpUrl=root.newBuilder()
+        .addPathSegments("__blofy_local_v1/series").addPathSegment(scope(bearer))
+        .addPathSegment(id(identifier)+".xtser").build()
+    fun isLocal(url:HttpUrl):Boolean=url.host==root.host&&url.encodedPath.startsWith(LOCAL_PREFIX)
+    fun matchesPlaylist(url:HttpUrl,bearer:String):Boolean=url==playlist(bearer)
+    fun seriesId(url:HttpUrl,bearer:String):String? {
+        val parts=url.pathSegments
+        if(parts.size!=4)return null
+        val identifier=parts.last().removeSuffix(".xtser")
+        if(!identifier.matches(Regex("[0-9]{1,20}")))return null
+        return identifier.takeIf{url==seriesStub(it,bearer)}
+    }
     fun isReserved(url:HttpUrl):Boolean =
-        url.queryParameterNames.contains(LOCAL_SCOPE) ||
+        isLocal(url) || url.queryParameterNames.contains(LOCAL_SCOPE) ||
             (url.host==root.host && url.encodedPath.startsWith("/api/v1/stream/media/"))
     fun cleanScopedMedia(url:HttpUrl,bearer:String):HttpUrl? {
         if(url.queryParameterNames!=setOf(LOCAL_SCOPE) || url.queryParameterValues(LOCAL_SCOPE).size!=1 ||
