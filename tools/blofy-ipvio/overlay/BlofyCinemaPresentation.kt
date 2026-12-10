@@ -20,14 +20,15 @@ internal object BlofyCinemaTitle {
         "NETFLIX","SHAHID","AMAZON","PRIME VIDEO","APPLE TV+","APPLE TV","VOD","MOV","SERIES",
         "4K","8K","UHD","FHD","HD","SD","2160P","4320P","1080P","HDR","HDR10","DV",
         "AR","EN","DE","FR","ES","IT","PT","RU","TR","HI","JP","JA","KO","KR","CN","ZH","NL","PL","SE","NO","DK","FI","US","UK",
-        "MULTI","DUB","DUBBED","SUBS","ANM","ANIME")
+        "MULTI","DUB","DUBBED","SUBS","ANM","ANIME","TOP","GR","IR","VIP","FEATURED","TRENDING")
     private val prefix=Regex("""^(\[[^\[\]]{1,32}\]\s*|([^:|–—]{1,40}?)(?:\s+[-–—]\s+|\s*[:|]\s+))""")
     fun clean(raw:String):String {
         var title=raw.trim()
         repeat(6){
             val m=prefix.find(title)?:return title.ifBlank{raw}
             val candidate=(m.groups[2]?.value?:m.value.trim().removePrefix("[").removeSuffix("]")).trim().uppercase(java.util.Locale.ROOT)
-            if(candidate !in tags && !candidate.split(Regex("[-_]+")).all{it.trim() in tags})return title.ifBlank{raw}
+            val pieces=candidate.split(Regex("[-_]+")).map{it.trim()}
+            if(candidate !in tags && !(pieces.size>1&&pieces.all{it in tags||it=="S"}&&pieces.any{it in tags}))return title.ifBlank{raw}
             // A bare IT: is also a genuine title (IT: Welcome to Derry).
             // Require an explicit bracket or provider delimiter for this ambiguous label.
             if(candidate=="IT" && !m.value.trimStart().startsWith("[") && m.value.trimEnd().endsWith(":"))return title
@@ -48,8 +49,8 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
         delay(450)
         value=BlofyCentralServices.posterScores(item,base)
     }
-    val imdb=fetched?.imdb?:base?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
-    val tmdb=fetched?.tmdb?:base?.takeIf{it.tmdbId>0}?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+    val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+    val tmdb=fetched?.tmdb?:base?.takeIf{it.checked&&it.tmdbId>0}?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
     if(imdb==null&&tmdb==null)return
     Column(modifier,verticalArrangement=Arrangement.spacedBy(3.dp),horizontalAlignment=Alignment.End){
         imdb?.let{BlofyCinemaRating("IMDb",it,Color(0xFFF5C518),13)}
@@ -90,4 +91,20 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
             .padding(horizontal=5.dp,vertical=2.dp),color=Color.White,fontSize=spx(11),
             fontWeight=FontWeight.Bold,raw=true,maxLines=1)
     }
+}
+
+
+/** When a source has no artwork, reuse the same batch as the ratings.
+ * Existing covers stay in place until the replacement is ready. */
+@Composable
+internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier){
+    if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||!item.logo.isNullOrBlank()||base?.poster!=null)return
+    val entry by produceState<BlofyCentralServices.PosterScores?>(null,item.id,item.year,base?.tmdbId,base?.checked,Lang.code()){
+        value=null
+        delay(450)
+        value=BlofyCentralServices.posterScores(item,base)
+    }
+    val url=entry?.artwork?.firstOrNull()?:return
+    coil3.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
+        contentScale=androidx.compose.ui.layout.ContentScale.Crop)
 }
