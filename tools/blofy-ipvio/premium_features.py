@@ -1032,11 +1032,6 @@ patch("HomeParts.kt","        st.done -> item.logo\n        else -> null","     
 patch("HomeParts.kt","            st.done -> item.logo\n            else -> null","            else -> item.logo",1)
 patch("Components.kt","            if ((!live && (st.done || img != null)) || (live && img == null && st.done)) ArtPlaceholder(item, Modifier.fillMaxSize())",
     "            if (!live || img==null) ArtPlaceholder(item,Modifier.fillMaxSize())\n            BlofyMissingPoster(item,m,Modifier.fillMaxSize())")
-# Ratings should never obscure the focused expanded card's title and synopsis.
-patch("HomeParts.kt",'''        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))
-        if(!DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(dpx(7)))''',
-'''        BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))
-        if(!DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(dpx(7)))''',2)
 # Disable all background billboard work while editing; keep keyboard/remote controls alive.
 patch("HomeScreen.kt","val bbTab = tab in 0..2 && !DevicePerf.reduceVisuals","val bbTab = tab in 0..2 && !DevicePerf.reduceVisuals && !HomeEdit.active")
 patch("HomeScreen.kt","val bbOnState = remember(tab) {","val bbOnState = remember(tab,bbTab) {")
@@ -1050,3 +1045,44 @@ patch("HomeScreen.kt","                m?.backdrop?.let { ArtImage(it, null, Mod
 patch("HomeScreen.kt","text = item.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,",
     "text = BlofyCinemaTitle.display(item), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,")
 print("BLOFY_VISUAL_STABILITY=RESPECTED_HOME_ORDER,REAL_ART_FALLBACK,NO_PREVIEW_DURING_CUSTOMIZATION")
+
+# Main slideshow preview: only while the viewer is at its watch/info actions.
+# It uses the existing WebView trailer path; no new playback engine or stream.
+patch("HomeScreen.kt","Hero(ready.toList(), heroH, true, onOpen, onPlayNow, header, { heroScroll(states[0]) })",
+    "Hero(ready.toList(), heroH, true, onOpen, onPlayNow, header, { heroScroll(states[0]) }, !hidden && !inSidebar && !HomeEdit.active)")
+patch("HomeScreen.kt","Hero(ready.toList(), heroH, false, onOpen, onPlayNow, header, { heroScroll(states[tab]) })",
+    "Hero(ready.toList(), heroH, false, onOpen, onPlayNow, header, { heroScroll(states[tab]) }, !hidden && !inSidebar)")
+patch("HomeScreen.kt","header: @Composable (Modifier) -> Unit, scrollY: () -> Int = { 0 }, onFocusTop: () -> Unit",
+    "header: @Composable (Modifier) -> Unit, scrollY: () -> Int = { 0 }, allowTrailer:Boolean=false, onFocusTop: () -> Unit")
+patch("HomeScreen.kt",'''    var idx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(featured.size, General.heroSec) {
+        while (featured.size > 1 && General.heroSec > 0) { delay(General.heroSec * 1000L); if (!Billboard.active) idx = (idx + 1) % featured.size }
+    }
+    val item = featured[idx.coerceIn(0, featured.lastIndex)]''','''    var idx by remember { mutableIntStateOf(0) }
+    var heroActionsFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(featured.size, General.heroSec) {
+        while (featured.size > 1 && General.heroSec > 0) {
+            delay(General.heroSec * 1000L)
+            if (!Billboard.active && !heroActionsFocused && TrailerHole.rect==null) idx = (idx + 1) % featured.size
+        }
+    }
+    val item = featured[idx.coerceIn(0, featured.lastIndex)]
+    val previewAllowed=allowTrailer&&heroActionsFocused&&!Billboard.active&&General.trailerHome&&!DemoMode.active&&!DevicePerf.reduceVisuals&&!AppNav.playing
+    val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),previewAllowed)
+    var stopped by remember(item.id,heroActionsFocused){mutableStateOf(false)}
+    val mainPreview=previewAllowed&&!stopped&&TrailerLogic.validKey(previewMeta?.trailerKey)
+    val mainVideo=mainPreview&&TrailerHole.rect!=null
+    androidx.activity.compose.BackHandler(enabled=mainVideo){stopped=true}''')
+patch("HomeScreen.kt",'''    Box(Modifier.fillMaxWidth().height(heroH).graphicsLayer { alpha = if (TrailerHole.rect != null) 0f else 1f }.background(Bg).clipToBounds().onFocusChanged { if (it.hasFocus) Billboard.cardFocus = false }) {''','''    Box(Modifier.fillMaxWidth().height(heroH).graphicsLayer { alpha=if(Billboard.active&&TrailerHole.rect!=null)0f else 1f }.holeBackground(Bg).clipToBounds().onFocusChanged { if (it.hasFocus) Billboard.cardFocus = false }) {''')
+patch("HomeScreen.kt",'''                translationY = if (Look.motion == 0) 0f else scrollY() * 0.4f
+            }) {''','''                translationY = if (Look.motion == 0) 0f else scrollY() * 0.4f
+                alpha=if(mainVideo)0f else 1f
+            }) {''')
+patch("HomeScreen.kt","        // Gradients: left and bottom into the background, subtle at the top behind the header; plus a soft vignette",
+'''        if(mainPreview)TrailerPreview(previewMeta?.trailerKey,active=true,
+            modifier=Modifier.fillMaxSize(),trailerLang=previewMeta?.trailerLang)
+        // Gradients: left and bottom into the background, subtle at the top behind the header; plus a soft vignette''')
+patch("HomeScreen.kt","Modifier.padding(top = dpx(if (home) 12 else 8)).onFocusChanged { if (it.hasFocus) onFocusTop() }",
+    "Modifier.padding(top = dpx(if (home) 12 else 8)).onFocusChanged { heroActionsFocused=it.hasFocus; if (it.hasFocus) onFocusTop() }")
+# Keep existing user's reduced-motion choice and external playback behavior.
+print("BLOFY_HERO_PREVIEW=FOCUS_SCOPED,EXISTING_TRAILER_PATH,STABLE_SELECTED_TITLE")
