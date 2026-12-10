@@ -385,6 +385,51 @@ internal object BlofyCentralServices {
         }
     }
 
+    // TVmaze is independently attributed. Never use its rating as TMDB or IMDb.
+    data class MazeEpisode(val number:Int,val rating:Double?,val name:String?,val still:String?,val runtime:Int?,val air:String?)
+    data class MazeSeason(val sourceUrl:String,val episodes:Map<Int,MazeEpisode>,val status:String?,val language:String?,val network:String?)
+    private val mazeLock=Mutex()
+    private val mazeCache=object:LinkedHashMap<Pair<String,Int>,Pair<Long,MazeSeason>>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<String,Int>,Pair<Long,MazeSeason>>?)=size>32
+    }
+    private fun mazeUrl(o:JSONObject,key:String,host:String,prefix:String):String?{
+        val v=text(o,key,500)?:return null
+        val u=runCatching{java.net.URI(v)}.getOrNull()?:return null
+        return v.takeIf{u.scheme=="https"&&u.host==host&&u.userInfo==null&&u.port==-1&&u.path.startsWith(prefix)&&u.query==null&&u.fragment==null}
+    }
+    suspend fun mazeSeason(imdb:String?,number:Int,pauseInspection:Boolean=false):MazeSeason?{
+        if(imdb==null||!imdb.matches(Regex("tt[0-9]{7,12}"))||number !in 1..500)return null
+        return mazeLock.withLock{
+            val key=imdb to number
+            mazeCache[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","tvmazeSeason").put("imdbId",imdb).put("season",number),pauseInspection=pauseInspection)?:return@withLock null
+            if(root.optString("status")!="ready"||root.optString("source")!="tvmaze")return@withLock null
+            val d=root.optJSONObject("data")?.takeIf{it.optString("imdbId")==imdb&&it.optInt("season")==number}?:return@withLock null
+            val id=d.optInt("tvmazeId").takeIf{it>0}?:return@withLock null
+            val at=d.optJSONObject("attribution")?.takeIf{it.optString("name")=="TVmaze"&&it.optString("license")=="CC BY-SA 4.0"}?:return@withLock null
+            val source=mazeUrl(at,"url","www.tvmaze.com","/shows/$id/")?:return@withLock null
+            val rows=d.optJSONArray("episodes")?:return@withLock null
+            val list=(0 until minOf(rows.length(),500)).mapNotNull{i->
+                val e=rows.optJSONObject(i)?:return@mapNotNull null
+                val n=e.optInt("episode").takeIf{it>0}?:return@mapNotNull null
+                MazeEpisode(n,e.optDouble("rating").takeIf{it.isFinite()&&it>0&&it<=10},text(e,"title",200),
+                    mazeUrl(e,"stillUrl","static.tvmaze.com","/uploads/images/"),
+                    e.optInt("runtimeMinutes").takeIf{it in 1..2000},text(e,"airDate",10))
+            }.groupBy{it.number}.filterValues{it.size==1}.mapValues{it.value.single()}
+            MazeSeason(source,list,text(d,"status",80),text(d,"language",80),text(d,"network",120)).also{
+                mazeCache[key]=(SystemClock.elapsedRealtime()+3_600_000L) to it
+            }
+        }
+    }
+    fun mergeMaze(base:EpMeta?,extra:MazeEpisode?,source:String?):EpMeta?{
+        if(extra==null||source==null)return base
+        if(base!=null&&base.num!=extra.number)return base
+        val m=base?:EpMeta(extra.number,null,null,null,null,null,null,null)
+        return m.copy(name=m.name?.takeIf{it.isNotBlank()}?:extra.name,still=m.still?.takeIf{it.isNotBlank()}?:extra.still,
+            runtime=m.runtime?:extra.runtime,air=m.air?:extra.air,blofyMazeRating=extra.rating,blofyMazeSource=source,
+            blofyMazeStill=extra.still)
+    }
+
     data class Collection(val name: String?, val parts: List<Ref>)
     private val collectionLock=Mutex()
     private val collections=object:LinkedHashMap<Int,Pair<Long,Collection>>(16,.75f,true) {
