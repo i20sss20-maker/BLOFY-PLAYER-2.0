@@ -3301,3 +3301,67 @@ patch("PlaylistStore.kt",'''                if ((e is ParseStop || (e is Playlis
                     Diag.note("BLOFY update stopped for memory; previous catalog retained")
                 }''')
 print("BLOFY_REFRESH_AUDIT=ACTUAL_GENERATED_SOURCE_ANCHORS,EXISTING_CACHE_RECOGNIZED,NO_FALSE_REFRESH_TIMESTAMP")
+
+
+# Build 47 field-performance audit: use the actual generated sources as
+# anchors. Keep the catalog hot path separate from background indexing.
+patch("BlofyRefreshAdmission.kt","    @Volatile private var startupAt=0L","    @Volatile private var startupAt=0L\n    @Volatile var foreground=false")
+patch("BlofyRefreshAdmission.kt","    @Synchronized fun admit(c:Context,url:String):Boolean{",'''    fun canRunHeavy():Boolean =
+        !AppNav.playing&&!PlaylistStore.catalogBusy&&!Mem.heapTight(.72)&&Calm.isCalm(5_000L)
+    // A background index may be postponed, but must not contend indefinitely
+    // with playback or an actively navigated screen. Search remains on-demand.
+    suspend fun awaitHeavy():Boolean{
+        repeat(90){
+            if(canRunHeavy())return true
+            kotlinx.coroutines.delay(2_000L)
+        }
+        return false
+    }
+    @Synchronized fun admit(c:Context,url:String):Boolean{''')
+patch("BlofyRefreshAdmission.kt","        if(!admissible(now,p.getLong(k,0L),AppNav.playing,PlaylistStore.loading,Mem.heapTight(.78)))return false","        if(!canRunHeavy()||!admissible(now,p.getLong(k,0L),AppNav.playing,PlaylistStore.catalogBusy,Mem.heapTight(.78)))return false")
+patch("PlaylistStore.kt","    private val loadLock = Mutex()","    private val loadLock = Mutex()\n    val catalogBusy:Boolean get()=loading||loadLock.isLocked")
+# Startup should wait for a pre-existing cache writer instead of silently
+# returning false, leaving no list displayed for the entire activity life.
+patch("PlaylistStore.kt","        // A different in-flight load cannot certify this subscription as imported.\n        if (!loadLock.tryLock()) return false","        // Startup must not lose its only load to an existing cache writer.\n        if(startup&&skipNetworkWhenCached&&!save)loadLock.lock() else if(!loadLock.tryLock())return false")
+# All automatic refreshes use the low-priority dispatcher once a catalog is
+# visible. Optional extra downloads must not make a durable main refresh
+# report failure or trigger a repeated attempt at the next app launch.
+patch("PlaylistStore.kt","        val ok = withContext(if (usedCache && startup) BgWork.io else Dispatchers.IO) {","        val ok = withContext(if (usedCache&&(startup||preserveVisibleCatalog)) BgWork.io else Dispatchers.IO) {")
+patch("PlaylistStore.kt","                if(!preserveVisibleCatalog||(!AppNav.playing&&!Mem.heapTight(.78)))loadExtras(c,network=true)","""                runCatching{PlaylistRefresh.markFor(c,u)}
+                if(!preserveVisibleCatalog||(!AppNav.playing&&!Mem.heapTight(.78)&&Calm.isCalm(5_000L))){
+                    try{loadExtras(c,network=true)}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){Diag.note("BLOFY optional extra refresh failed: "+e.javaClass.simpleName)}
+                    catch(e:OutOfMemoryError){Diag.note("BLOFY optional extra refresh stopped for memory")}
+                }""")
+patch("PlaylistStore.kt","                runCatching { PlaylistRefresh.markFor(c, u) }\n                askNext = false","                askNext = false")
+# A WorkManager refresh must not repeatedly initialize global preferences
+# while the UI is using them. Check admission before touching those stores.
+patch("Updater.kt","        General.init(c)\n        AppDns.init(c)\n        Config.init(c)","""        if(BlofyRefreshAdmission.startupGrace()||!BlofyRefreshAdmission.canRunHeavy())return Result.success()
+        if(!BlofyRefreshAdmission.foreground&&!PlaylistStore.hasData){
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){
+                if(!BlofyRefreshAdmission.foreground&&!BlofyRefreshAdmission.startupGrace()){
+                    General.init(c);AppDns.init(c);Config.init(c)
+                }
+            }
+        }
+        if(BlofyRefreshAdmission.startupGrace()||!BlofyRefreshAdmission.canRunHeavy())return Result.success()""")
+patch("Updater.kt","                if (ok0) for (u in PlaylistStore.extraUrls(c)) runCatching { PlaylistStore.refreshCacheOnly(c, u, db = false) }   // T-108 (F48)","""                if(ok0)for(u in PlaylistStore.extraUrls(c)){
+                    if(!BlofyRefreshAdmission.admit(c,u))break
+                    try{
+                        if(PlaylistStore.refreshCacheOnly(c,u,db=false))PlaylistRefresh.markFor(c,u)
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){}
+                }""")
+patch("MainActivity.kt","        super.onStart()\n        blofyQuality.start()","        super.onStart()\n        BlofyRefreshAdmission.foreground=true\n        blofyQuality.start()")
+patch("MainActivity.kt","    override fun onStop() {\n        blofyAdaptive.stop()","    override fun onStop() {\n        BlofyRefreshAdmission.foreground=false\n        blofyAdaptive.stop()")
+# Retain the lazy per-title DB path. Do not create multiple large eager
+# indexes alongside a newly loaded catalogue or during playback.
+patch("MainActivity.kt","        withContext(BgWork.io) { runCatching { SearchCache.build(PrivateCats.visible(searchList)) } }","        if(BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.io) { runCatching { SearchCache.build(PrivateCats.visible(searchList)) } }")
+patch("MainActivity.kt","LaunchedEffect(all) { if (all.isNotEmpty()) withContext(BgWork.io) { runCatching { LangVersions.build(all) } } }","LaunchedEffect(all) { if(all.isNotEmpty()&&BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.io){runCatching{LangVersions.build(all)}} }")
+patch("MainActivity.kt","        val idx = withContext(BgWork.io) { runCatching { Sources.buildIndex(all) }.getOrNull() } ?: return@LaunchedEffect","        if(!BlofyRefreshAdmission.awaitHeavy())return@LaunchedEffect\n        val idx = withContext(BgWork.io) { runCatching { Sources.buildIndex(all) }.getOrNull() } ?: return@LaunchedEffect")
+patch("MainActivity.kt","Calm.await(); if (!DemoMode.active) Classifier.restart(ctx, all)","Calm.await(); if(!DemoMode.active&&BlofyRefreshAdmission.awaitHeavy())Classifier.restart(ctx,all)")
+# A cache window top-up should not force a second category rebuild on a
+# busy remote, during playback, or when the heap is already constrained.
+patch("PlaylistStore.kt","                if (primaryUrl != u || dbKey == null || loadLock.isLocked) return@launch","                if (primaryUrl != u || dbKey == null || !BlofyRefreshAdmission.canRunHeavy()) return@launch")
+print("BLOFY_FIELD_STABILITY=STARTUP_WAITS_FOR_CACHE_WRITER,NO_ACTIVE_SETTINGS_REINIT,IDLE_INDEX_ADMISSION,MAIN_REFRESH_COMMIT_BEFORE_EXTRAS")
