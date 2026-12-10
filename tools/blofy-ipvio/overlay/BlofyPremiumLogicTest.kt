@@ -28,4 +28,28 @@ class BlofyPremiumLogicTest {
         assertNull(BlofyProductionFacts.positive(-1))
         assertEquals(123L,BlofyProductionFacts.positive(123L))
     }
+    @Test fun firstFrameGuardRespectsPauseAndFrameArrival() {
+        val guard=BlofyFirstFrameGuard()
+        assertFalse(guard.observe("a",0,true))
+        assertFalse(guard.observe("a",10000,false))
+        assertFalse(guard.observe("a",20000,true))
+        guard.rendered("a")
+        assertFalse(guard.observe("a",60000,true))
+    }
+    @Test fun firstFrameGuardBoundsRecoveryAcrossSources() {
+        val guard=BlofyFirstFrameGuard()
+        assertFalse(guard.observe("a",0,true))
+        assertTrue(guard.observe("a",15000,true))
+        assertFalse(guard.observe("a",50000,true))
+        assertFalse(guard.observe("b",60000,true))
+        assertTrue(guard.observe("b",75000,true))
+        assertFalse(guard.observe("c",80000,true))
+        assertFalse(guard.observe("c",100000,true))
+    }
+    @Test fun UHDQualityBadgeOnlyUsesKnownLabels() {
+        assertEquals("4K",BlofyCinemaQuality("2160p"))
+        assertEquals("8K",BlofyCinemaQuality("4320p"))
+        assertNull(BlofyCinemaQuality("unknown"))
+        assertNull(BlofyCinemaQuality("720p"))
+    }
 }
