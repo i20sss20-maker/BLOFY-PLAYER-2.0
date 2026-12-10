@@ -3017,3 +3017,80 @@ class BlofyProfileIsolationTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROFILE_ISOLATION=GUEST_NAMESPACE_AND_WATCHLIST,MONOTONIC_PROFILE_IDS,IMPORTED_PROFILE_DELETE_GUARD,SEPARATE_ORIGINAL_CONTENT_PIN_VERIFIER")
+
+
+# Never silently open a standard unrestricted profile over a protected
+# original installation. The original package is not an internal preview.
+# Preserve the legacy preference and database files without modifying them
+# if a child/content-lock migration is still unsupported.
+(src/"BlofyOriginalUpgradeGuard.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.widget.TextView
+import android.view.Gravity
+
+internal object BlofyOriginalUpgradeGuard {
+    enum class Reason { SIGNER, CHILD_POLICY, CONTENT_PIN, PROFILE_MAPPING, INVALID_RECORD }
+    internal fun restrictedReason(hasChild:Boolean,hasGlobalPin:Boolean):Reason? =
+        if(hasGlobalPin)Reason.CONTENT_PIN else if(hasChild)Reason.CHILD_POLICY else null
+
+    fun reason(c:Context):Reason? {
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE)return null
+        if(!BlofyAccountGate.originalSigner(c))return Reason.SIGNER
+        return try{
+            val old=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+            val global=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+            if(!global.isNullOrBlank())return Reason.CONTENT_PIN
+            val raw=old.getString("profiles_v2",null)
+            val exists=raw!=null||old.contains("active_profile")||old.contains("pin_main")||old.contains("pin_kids")
+            if(!exists)return null
+            val plan=BlofyLegacyProfilePlan.plan(raw,old.getString("active_profile","main")?:"main",
+                old.getString("pin_main",null),old.getString("pin_kids",null))
+            restrictedReason(plan.rows.any{it.kids},false)?.let{return it}
+            val target=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+            if(!target.getBoolean("legacy_adults_v1",false))return Reason.PROFILE_MAPPING
+            val ids=target.getString("ids","")?.split(",")?.mapNotNull{it.toIntOrNull()}?:emptyList()
+            if(plan.rows.any{r->r.slot !in ids||target.getString("legacy_id_"+r.slot,null)!=r.oldId})return Reason.PROFILE_MAPPING
+            null
+        }catch(_:Exception){Reason.INVALID_RECORD}
+    }
+
+    fun screen(c:Context):TextView=TextView(c).apply{
+        gravity=Gravity.CENTER
+        textSize=20f
+        setPadding(36,36,36,36)
+        setTextColor(android.graphics.Color.WHITE)
+        setBackgroundColor(android.graphics.Color.rgb(13,10,20))
+        text=if(c.resources.configuration.locales[0].language=="ar")
+            "لم يكتمل نقل إعدادات الحماية القديمة. تم إيقاف فتح هذه النسخة لحماية بياناتك. لا تحذف التطبيق أو بياناته."
+        else "Protected data migration is not complete. Opening this version is blocked to preserve your data. Do not uninstall or clear app data."
+    }
+}
+''',encoding="utf-8")
+# Gate before profile initialization, preread, background sync and navigation.
+# Migration preparation is allowed to run first for eligible adult records.
+patch("MainActivity.kt","        // Load settings early so colors and size are right in the very first frame.","""        BlofyOriginalUpgradeGuard.reason(this)?.let{
+            Diag.note("BLOFY original upgrade blocked: "+it.name)
+            setContentView(BlofyOriginalUpgradeGuard.screen(this))
+            return
+        }
+        // Load settings early so colors and size are right in the very first frame.""")
+# Do not let a persisted one-shot restart flag skip a protected cold start.
+patch("Profiles.kt","        return !skip&&(Parental.hasPinFor(c,active)||(list.size>1&&askAtStart))","        return Parental.hasPinFor(c,active)||(!skip&&list.size>1&&askAtStart)")
+# Eight profiles exceed TV width with a single non-scrolling row.
+patch("Profiles.kt","import androidx.compose.foundation.background","import androidx.compose.foundation.background\\nimport androidx.compose.foundation.horizontalScroll\\nimport androidx.compose.foundation.rememberScrollState")
+patch("Profiles.kt","            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {","            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(28.dp)) {")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalUpgradeGuardTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyOriginalUpgradeGuardTest{
+    @Test fun unsupportedProtectedInstallationsAreNeverOpenedAsStandard(){
+        assertNull(BlofyOriginalUpgradeGuard.restrictedReason(false,false))
+        assertEquals(BlofyOriginalUpgradeGuard.Reason.CHILD_POLICY,BlofyOriginalUpgradeGuard.restrictedReason(true,false))
+        assertEquals(BlofyOriginalUpgradeGuard.Reason.CONTENT_PIN,BlofyOriginalUpgradeGuard.restrictedReason(false,true))
+        assertEquals(BlofyOriginalUpgradeGuard.Reason.CONTENT_PIN,BlofyOriginalUpgradeGuard.restrictedReason(true,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_UPGRADE_FAIL_CLOSED=UNSUPPORTED_PROTECTED_INSTALLATIONS_BLOCKED,PROTECTED_COLD_START_NO_SKIP,EIGHT_PROFILE_HORIZONTAL_SCROLL")
