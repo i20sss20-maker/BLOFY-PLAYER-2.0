@@ -108,3 +108,29 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier)
     coil.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
         contentScale=androidx.compose.ui.layout.ContentScale.Crop)
 }
+
+
+/** A quiet studio signature on the hero. A logo is displayed only for an
+ * unambiguous existing provider category and an already bundled asset. */
+@Composable
+internal fun BlofyHeroBrand(item:Item){
+    val ar=Lang.code()=="ar"
+    val studio=remember(item.group){
+        BlofyStudioHubs.studios.filter{BlofyStudioHubs.matches(it,item.group)}.singleOrNull()
+    }
+    val type=when(item.kind){
+        Kind.MOVIE->if(ar)"فيلم" else "MOVIE"
+        Kind.SERIES->if(ar)"مسلسل" else "SERIES"
+        Kind.LIVE->if(ar)"بث مباشر" else "LIVE"
+    }
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        Box(Modifier.width(3.dp).height(18.dp).background(Accent2,RoundedCornerShape(2.dp)))
+        Text(type,color=Color.White,fontSize=spx(15),fontWeight=FontWeight.Bold,raw=true,maxLines=1)
+        if(studio!=null){
+            if(studio.name in setOf("Netflix","OSN+","Apple TV+","Prime Video","Shahid","HBO","Disney+","Marvel"))
+                BlofyStudioLogo(studio,Modifier.size(80.dp,28.dp),compact=true)
+            else Text(studio.name,color=Color(studio.tint),fontSize=spx(15),fontWeight=FontWeight.Bold,raw=true,maxLines=1)
+        }else Text("BLOFY CINEMA",color=Accent2,fontSize=spx(15),fontWeight=FontWeight.Bold,raw=true)
+        qualityOf(item)?.let{BlofyCinemaQuality(it)?.let{q->BlofyCinemaQualityTag(q)}}
+    }
+}
