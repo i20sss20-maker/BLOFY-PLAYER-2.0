@@ -782,3 +782,71 @@ patch("CastUi.kt","LaunchedEffect(ref.id) { info = CreditsRepo.person(ref.id); l
         loaded=true
     }""")
 print("BLOFY_CINEMATIC=DUAL_POSTER_SCORES,CENTRAL_CREDITS,CLEAN_TITLES,RTL_CONTRAST,FULL_TRAILER,PERSON_DETAILS")
+
+# Additional visual polish; do not alter playlist import, storage or stream engines.
+patch("BlofyPremium.kt","private fun BlofyStudioLogo(studio: BlofyStudioHubs.Studio, modifier: Modifier = Modifier)","internal fun BlofyStudioLogo(studio: BlofyStudioHubs.Studio, modifier: Modifier = Modifier, compact:Boolean=false)")
+patch("BlofyPremium.kt",".padding(horizontal=12.dp, vertical=7.dp), contentAlignment=Alignment.Center)",".padding(horizontal=if(compact) 3.dp else 12.dp, vertical=if(compact) 2.dp else 7.dp), contentAlignment=Alignment.Center)")
+patch("HomeParts.kt","BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))","BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(dpx(7)))\n        if(!DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(dpx(7)))",2)
+patch("Components.kt","BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(7.dp))","BlofyPosterScores(item,m,Modifier.align(Alignment.BottomEnd).padding(7.dp))\n            if(!kindBadge && !DeadLinks.isDead(item.url)) BlofyPosterMarkers(item,Modifier.align(Alignment.TopStart).padding(7.dp))")
+patch("Ui.kt","import androidx.compose.ui.draw.rotate","import androidx.compose.ui.draw.rotate\nimport androidx.compose.ui.draw.shadow")
+patch("Ui.kt","fun Modifier.focusGlow(focused: Boolean, shape: androidx.compose.ui.graphics.Shape): Modifier = this","""fun Modifier.focusGlow(focused: Boolean, shape: androidx.compose.ui.graphics.Shape): Modifier =
+    if(focused && !DevicePerf.reduceVisuals && Look.motion>0)
+        this.shadow(8.dp,shape,clip=false,ambientColor=Accent2,spotColor=Accent2)
+    else this""")
+patch("HomeScreen.kt","val m = rememberMeta(c)\n            // 17c: calm picture","val m = rememberBlofyHeroMeta(c,rememberMeta(c),true)\n            // 17c: calm picture")
+patch("Billboard.kt","val m = rememberMeta(it0)\n                // Full-screen picture","val m = rememberBlofyHeroMeta(it0,rememberMeta(it0),true)\n                // Full-screen picture")
+patch("Header.kt",'java.text.SimpleDateFormat(if (h24) "HH:mm" else "h:mm a", java.util.Locale.getDefault())','java.text.SimpleDateFormat(if (h24) "HH:mm" else "h:mm a", Lang.locale())')
+patch("Header.kt",'java.text.SimpleDateFormat("EEE, d. MMM", java.util.Locale.getDefault())','java.text.SimpleDateFormat(if(Lang.code()=="ar") "EEE، d MMM" else "EEE, d. MMM", Lang.locale())')
+# Let the system's Arabic sans fallback render Arabic text; preserve explicit
+# user font choices. A dedicated bundled Arabic font needs a licensed asset.
+patch("Lang.kt","    val merged = style.merge(\n","""    val shown=if(raw)text else Lang.tr(text)
+    val arabic=shown.any{it in '\\u0600'..'\\u06ff'||it in '\\u0750'..'\\u077f'||it in '\\u08a0'..'\\u08ff'}
+    val defaultFamily=if(arabic && General.fontIdx in 0..1) FontFamily.SansSerif else General.fontFamily()
+    val merged = style.merge(
+""")
+patch("Lang.kt","if (style.fontFamily == null) General.fontFamily() else null","if (style.fontFamily == null) defaultFamily else null")
+patch("Lang.kt","text = if (raw) text else Lang.tr(text), modifier = modifier","text = shown, modifier = modifier")
+# Keep the user on a cinematic title screen while real episodes are fetched.
+patch("DetailScreen.kt",'''        Box(Modifier.fillMaxSize().background(Bg), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (!failed) {
+                    Spinner(Accent2, Modifier.size(48.dp))
+                    Text("Folgen werden geladen …", color = Muted, fontSize = 18.sp)''','''        val loadingMeta=rememberBlofyHeroMeta(item,rememberMeta(item),true)
+        Box(Modifier.fillMaxSize().background(Bg), contentAlignment = Alignment.Center) {
+            val backdrop=loadingMeta?.backdrop
+            val cover=backdrop?:loadingMeta?.poster?:item.logo
+            if(cover!=null) AsyncImage(cover,null,Modifier.fillMaxSize(),contentScale=if(backdrop!=null) ContentScale.Crop else ContentScale.Fit)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg.copy(alpha=.45f),Bg.copy(alpha=.9f),Bg))))
+            Column(Modifier.padding(32.dp),horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (!failed) {
+                    Text(BlofyCinemaTitle.display(item),color=Color.White,fontSize=spx(52),fontWeight=FontWeight.ExtraBold,raw=true,maxLines=2)
+                    HeroMetaLine(item,loadingMeta)
+                    Spinner(Accent2, Modifier.size(40.dp))
+                    Text(if(Lang.code()=="ar")"جارٍ تجهيز المواسم والحلقات…" else "Preparing seasons and episodes…", color = Muted, fontSize = 18.sp,raw=true)''')
+# Compact media facts; the full track list remains available in the player.
+patch("MediaProbe.kt",'''    val text = MediaProbeLogic.line(i, { langLabel(it) }, Lang.tr("Ton"), Lang.tr("Untertitel"))''','''    val audioLabel=if(Lang.code()=="ar")"مسارات الصوت" else "Audio tracks"
+    val subtitleLabel=if(Lang.code()=="ar")"الترجمات" else "Subtitles"
+    val text=(listOfNotNull(i.quality,i.videoCodec)+i.hdr+
+        listOfNotNull(i.audio.size.takeIf{it>0}?.let{"$audioLabel: $it"},
+            i.subtitles.size.takeIf{it>0}?.let{"$subtitleLabel: $it"})).joinToString(" · ")''')
+# Dedicated trailer audio setting, distinct from live channel previews.
+patch("BlofyPremium.kt","    var previewAudio by mutableStateOf(false)","    var trailerSound by mutableStateOf(true)\n        private set\n    var previewAudio by mutableStateOf(false)")
+patch("BlofyPremium.kt",'        previewAudio = p.getBoolean("preview_audio", false)','        previewAudio = p.getBoolean("preview_audio", false)\n        trailerSound = p.getBoolean("trailer_sound", true)')
+patch("BlofyPremium.kt","    fun setPreviewAudio(c: Context, value: Boolean) {",'''    fun setTrailerSound(c:Context,value:Boolean){
+        trailerSound=value
+        c.getSharedPreferences("blofy_ui",Context.MODE_PRIVATE).edit().putBoolean("trailer_sound",value).apply()
+    }
+    fun setPreviewAudio(c: Context, value: Boolean) {''')
+patch("SettingsHub.kt",'    ToggleRow("Trailer automatisch abspielen", "Auf der Detailseite startet der Trailer nach 2 Sekunden hinter dem Titel, solange die Knöpfe oben ausgewählt sind. Braucht einen TMDB-Schlüssel.", General.trailerPreview) { General.setTrailerPreview(ctx, it) }','''    ToggleRow(if(Lang.code()=="ar")"المعاينة السينمائية التلقائية" else "Automatic cinematic preview",null,General.trailerPreview){General.setTrailerPreview(ctx,it)}
+    ToggleRow(if(Lang.code()=="ar")"صوت المعاينة السينمائية" else "Cinematic preview audio",null,BlofyUiAudio.trailerSound){BlofyUiAudio.setTrailerSound(ctx,it)}''')
+patch("TrailerPreview.kt","var done by remember(key) { mutableStateOf(false) }","var done by remember(key,run) { mutableStateOf(false) }")
+patch("TrailerLogic.kt",'fun attempt(n: Int, key: String?, preview: Boolean = false, lang: String = ""): Attempt?','fun attempt(n: Int, key: String?, preview: Boolean = false, lang: String = "", sound:Boolean=true): Attempt?')
+patch("TrailerLogic.kt","preview, lang)?.let { Attempt","preview, lang, sound)?.let { Attempt",3)
+patch("TrailerLogic.kt",'fun embedHtml(key: String?, host: String = NOCOOKIE, origin: String = host, preview: Boolean = false, lang: String = ""): String?','fun embedHtml(key: String?, host: String = NOCOOKIE, origin: String = host, preview: Boolean = false, lang: String = "", sound:Boolean=true): String?')
+patch("TrailerLogic.kt",'        val extra = (if (preview) "&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1" else "") + lang','''        val extra = (if (preview) "&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1"+(if(sound)"" else "&mute=1") else "") + lang
+        val script=if(preview) DIAG_SCRIPT.replace("func:'unMute'","func:'"+(if(sound)"unMute" else "mute")+"'").replace("args:[100]","args:[45]") else DIAG_SCRIPT''')
+patch("TrailerLogic.kt",'<script>$DIAG_SCRIPT</script>','<script>$script</script>')
+patch("TrailerPreview.kt",'lang = TrailerLogic.langParams(ui, TrailerLogic.wantCaptions(trailerLang, ui)))','lang = TrailerLogic.langParams(ui, TrailerLogic.wantCaptions(trailerLang, ui)),sound=BlofyUiAudio.trailerSound)')
+# Recreate the isolated WebView if its audio preference changes.
+patch("TrailerPreview.kt","androidx.compose.runtime.key(attempt) {","androidx.compose.runtime.key(attempt,BlofyUiAudio.trailerSound) {")
+print("BLOFY_CINEMATIC_POLISH=NEW_MARKERS,EXISTING_BRAND_ASSETS,LOW_DEVICE_GLOW,ARABIC_FALLBACK,EPISODE_LOADING,TRAILER_SOUND")
