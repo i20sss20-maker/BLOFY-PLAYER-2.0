@@ -33,6 +33,7 @@ internal object BlofyCentralServices {
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
     private val configLock=Mutex()
     private var metadataAllowed=false
+    @Volatile private var mazeAllowed=false
     private var configUntil=0L
     private val awardsLock=Mutex()
     private val aiLock=Mutex()
@@ -52,12 +53,14 @@ internal object BlofyCentralServices {
             val now=SystemClock.elapsedRealtime()
             if(now<configUntil)return@withLock metadataAllowed
             metadataAllowed=false
+            mazeAllowed=false
             try {
                 val req=Request.Builder().url(METADATA_ORIGIN+"/api/metadata/v1/config")
                     .header("Accept","application/json").header("Cache-Control","no-store").get().build()
                 httpConfig(req)?.let { o ->
                     val p=o.optJSONObject("providers")
                     metadataAllowed=o.optBoolean("enabled") && p?.optBoolean("tmdb")==true && p?.optBoolean("imdb")==true
+                    mazeAllowed=metadataAllowed && p?.optBoolean("tvmaze")==true
                 }
             } catch(e:CancellationException){throw e}catch(_:Exception){}
             configUntil=SystemClock.elapsedRealtime()+if(metadataAllowed)45_000L else 15_000L
@@ -394,6 +397,9 @@ internal object BlofyCentralServices {
     data class MazeEpisode(val number:Int,val rating:Double?,val name:String?,val still:String?,val runtime:Int?,val air:String?)
     data class MazeSeason(val sourceUrl:String,val episodes:Map<Int,MazeEpisode>,val status:String?,val language:String?,val network:String?)
     private val mazeLock=Mutex()
+    private val mazeMisses=object:LinkedHashMap<Pair<String,Int>,Long>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<String,Int>,Long>?)=size>64
+    }
     private val mazeCache=object:LinkedHashMap<Pair<String,Int>,Pair<Long,MazeSeason>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<String,Int>,Pair<Long,MazeSeason>>?)=size>32
     }
@@ -404,9 +410,14 @@ internal object BlofyCentralServices {
     }
     suspend fun mazeSeason(imdb:String?,number:Int,pauseInspection:Boolean=false):MazeSeason?{
         if(imdb==null||!imdb.matches(Regex("tt[0-9]{7,12}"))||number !in 1..500)return null
+        if(!ENABLED||PlaylistStore.loading||(AppNav.playing&&!pauseInspection)||Mem.heapTight(.75))return null
+        // Do not probe an undeployed action on every series. Existing IMDb/TMDB are unaffected.
+        if(!metadataReady()||!mazeAllowed)return null
         return mazeLock.withLock{
             val key=imdb to number
             mazeCache[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+            if((mazeMisses[key]?:0L)>SystemClock.elapsedRealtime())return@withLock null
+            mazeMisses[key]=SystemClock.elapsedRealtime()+120_000L
             val root=post("/api/metadata/v1/resolve",JSONObject().put("action","tvmazeSeason").put("imdbId",imdb).put("season",number),pauseInspection=pauseInspection)?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tvmaze")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optString("imdbId")==imdb&&it.optInt("season")==number}?:return@withLock null
@@ -422,6 +433,7 @@ internal object BlofyCentralServices {
                     e.optInt("runtimeMinutes").takeIf{it in 1..2000},text(e,"airDate",10))
             }.groupBy{it.number}.filterValues{it.size==1}.mapValues{it.value.single()}
             MazeSeason(source,list,text(d,"status",80),text(d,"language",80),text(d,"network",120)).also{
+                mazeMisses.remove(key)
                 mazeCache[key]=(SystemClock.elapsedRealtime()+3_600_000L) to it
             }
         }
