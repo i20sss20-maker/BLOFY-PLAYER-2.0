@@ -27,3 +27,38 @@ patch("DownloadUi.kt","    // T-085: reading the version redraws the list on eve
 # Final shared subscription entry presentation.
 import runpy
 runpy.run_path(str(Path(__file__).parent/"entry_polish.py"),run_name="__main__")
+
+# Physical remote focus is never replaced by a trailer-only focus mode.
+patch("HomeScreen.kt","if (wanted) { delay(BillboardLogic.CALM_IDLE_MS); Billboard.calmSel = BillboardLogic.CALM_PLAY; Billboard.calm = true }","// Keep normal D-pad focus and navigation during automatic previews.")
+patch("HomeScreen.kt","if (bbItemState.value != null) delay(280); bbItemState.value = f","if (bbItemState.value != null) delay(100); bbItemState.value = f")
+patch("HomeScreen.kt","else if(!fallback.isNullOrBlank())ArtImage(fallback,null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit,alignment=Alignment.Center)","else if(!fallback.isNullOrBlank())ArtImage(fallback,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,alignment=Alignment.Center)")
+patch("Billboard.kt","contentScale = if(m?.backdrop!=null) ContentScale.Crop else ContentScale.Fit, alignment = Alignment.Center","contentScale = ContentScale.Crop, alignment = Alignment.Center")
+patch("TrailerPreview.kt","                    isFocusableInTouchMode = false","                    isFocusableInTouchMode = false\n                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS\n                    isClickable = false\n                    isLongClickable = false")
+patch("TrailerPreview.kt","private const val REVEAL_DELAY_MS = 800L","private const val REVEAL_DELAY_MS = 250L")
+# A real title image is still shown while episodes/central metadata are loading.
+patch("DetailScreen.kt","contentScale=if(backdrop!=null) ContentScale.Crop else ContentScale.Fit","contentScale=ContentScale.Crop")
+patch("DetailScreen.kt","meta?.backdrop?.let { BlofyCinemaBackdrop(it,Modifier.fillMaxSize().graphicsLayer{alpha=if(trailerVisible)0f else 1f},Alignment.Center) }","(meta?.backdrop?:meta?.poster?:item.logo)?.takeIf{it.isNotBlank()}?.let { BlofyCinemaBackdrop(it,Modifier.fillMaxSize().graphicsLayer{alpha=if(trailerVisible)0f else 1f},Alignment.Center) }")
+patch("DetailScreen.kt","    var meta by remember(item.id) { mutableStateOf(MetaRepo.cached(item)) }\n    var blofyCentralDetail by remember(item.id,Lang.code(),PlaylistStore.dbKey) { mutableStateOf<BlofyCentralServices.Detail?>(null) }","    val initialCentral=remember(item.id,Lang.code(),PlaylistStore.dbKey){BlofyCentralServices.cachedDetail(item,MetaRepo.cached(item))}\n    var meta by remember(item.id,Lang.code(),PlaylistStore.dbKey) { mutableStateOf(initialCentral?.meta?:MetaRepo.cached(item)) }\n    var blofyCentralDetail by remember(item.id,Lang.code(),PlaylistStore.dbKey) { mutableStateOf(initialCentral) }")
+# Preserve source identities and make all download controls bilingual.
+patch("DownloadUi.kt",'Text("Downloads", color = Color.White, fontSize = spx(36), fontWeight = FontWeight.ExtraBold)','Text(if(Lang.code()=="ar")"التنزيلات" else "Downloads", color = Color.White, fontSize = spx(36), fontWeight = FontWeight.ExtraBold,raw=true)')
+patch("DownloadUi.kt",'Text("Die Dateien liegen auf diesem Gerät. Löschen gibt den Speicher frei.", color = Muted, fontSize = 15.sp)','Text(if(Lang.code()=="ar")"تُحفظ التنزيلات على هذا الجهاز. حذفها يحرر مساحة التخزين." else "Files are stored on this device. Delete to free space.", color = Muted, fontSize = 15.sp,raw=true)')
+patch("DownloadUi.kt",'PillButton(if (paused) "Fortsetzen" else "Pausieren", light = true)','PillButton(if(Lang.code()=="ar"){if(paused)"استئناف" else "إيقاف مؤقت"}else if(paused)"Resume" else "Pause", light = true)')
+patch("DownloadUi.kt",'HeroButton("Staffel laden", AIcon.Download, false, Modifier, h)','HeroButton(if(Lang.code()=="ar")"تنزيل الموسم" else "Download season", AIcon.Download, false, Modifier, h)')
+patch("DownloadUi.kt",'HeroButton("Folgen wählen", AIcon.Download, false, Modifier, h)','HeroButton(if(Lang.code()=="ar")"اختيار الحلقات" else "Pick episodes", AIcon.Download, false, Modifier, h)')
+patch("DownloadUi.kt",'st == null -> "Herunterladen"','st == null -> if(Lang.code()=="ar")"تنزيل" else "Download"')
+patch("DownloadUi.kt",'else -> Lang.tr("Lädt {0} %").replace("{0}", r.percent.toString())','else -> (if(Lang.code()=="ar")"جاري التنزيل " else "Downloading ")+r.percent+"%"')
+# Rename the pause inspection feature without changing its behavior or callbacks.
+patch("BlofyPremium.kt",'Text("BLOFY X-Ray", color=Accent2','Text(premiumText("عن العمل","About this title"), color=Accent2')
+patch("PlayerScreen.kt",'add(MenuEntry(32, "BLOFY X-Ray", null, false))','add(MenuEntry(32, if(Lang.code()=="ar")"عن العمل" else "About this title", null, false))')
+patch("SettingsHub.kt",'"عرض X-Ray عند الإيقاف المؤقت" else "X-Ray on pause"','"معلومات العمل عند الإيقاف المؤقت" else "Title details on pause"')
+patch("BlofyPremium.kt",'                Text(item?.let{BlofyCinemaTitle.display(it)} ?: req.title, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)','''                val cover=meta?.poster?:item?.logo
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(!cover.isNullOrBlank())coil.compose.AsyncImage(cover,null,Modifier.width(92.dp).height(138.dp).clip(RoundedCornerShape(10.dp)),contentScale=ContentScale.Crop)
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text(item?.let{BlofyCinemaTitle.display(it)} ?: req.title,color=Color.White,fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+                        meta?.overview?.takeIf{it.isNotBlank()}?.let{Text(it,color=Tok.TextMid,fontSize=DS.TextHint,raw=true,maxLines=4)}
+                    }
+                }''')
+# Use the same card focus treatment for the icon actions, with no disappearing caption.
+patch("BlofyCinemaPresentation.kt","        Text(caption,color=if(focused)Tok.TextHi else Color.Transparent,fontSize=spx(12),","        Text(caption,color=if(focused)Tok.TextHi else Muted,fontSize=spx(12),")
+print("BLOFY_FIELD_POLISH=REMOTE_PREVIEW,ARTWORK_FALLBACK,CACHED_DETAIL,DOWNLOAD_LOCALIZATION,TITLE_INSPECTION")
