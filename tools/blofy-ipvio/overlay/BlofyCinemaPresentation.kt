@@ -2,6 +2,11 @@ package com.ipvio.stream
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -217,5 +222,39 @@ private fun BlofyHeaderRating(source:String,value:Double,votes:Long?,tint:Color)
             Text(java.text.NumberFormat.getIntegerInstance(Lang.locale()).format(it)+
                 if(Lang.code()=="ar")" صوت" else " votes",color=Muted,fontSize=spx(13),raw=true)
         }
+    }
+}
+
+
+/** Icon-only detail action, preserving existing callbacks and focus restoration.
+ * The caption is visible on focus without changing the row width. */
+@Composable
+internal fun BlofyDetailAction(label:String,icon:AIcon,selected:Boolean=false,onClick:()->Unit){
+    var focused by remember{mutableStateOf(false)}
+    val shape=RoundedCornerShape(50)
+    val caption=Lang.tr(label)
+    Column(Modifier.width(dpx(84)),horizontalAlignment=Alignment.CenterHorizontally,
+        verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Box(Modifier.size(dpx(68),dpx(48)).clip(shape)
+            .background(if(focused)DS.FocusFill else Color.Black.copy(alpha=.38f))
+            .border(1.dp,if(focused)DS.FocusFill else if(selected)Accent2 else DS.GlassLine,shape)
+            .onFocusChanged{focused=it.isFocused}.trackFocus()
+            .semantics{contentDescription=caption}
+            .clickable(onClick=onClick),contentAlignment=Alignment.Center){
+            AppIcon(icon,if(focused)DS.FocusInk else if(selected)Accent2 else Color.White,size=dpx(25))
+        }
+        Text(caption,color=if(focused)Tok.TextHi else Color.Transparent,fontSize=spx(12),
+            raw=true,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun BlofyEpisodeScores(em:EpMeta?,modifier:Modifier=Modifier){
+    val imdb=em?.imdb?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+    val tmdb=em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+    if(imdb==null&&tmdb==null)return
+    Row(modifier,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        if(imdb!=null)BlofyCinemaRating("IMDb",imdb,Color(0xFFF5C518),12)
+        if(tmdb!=null)BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),12)
     }
 }
