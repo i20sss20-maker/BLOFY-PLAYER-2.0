@@ -250,3 +250,40 @@ patch("PlayerScreen.kt",'''else { msg = Lang.tr(playbackErrorText(e.errorCode, s
                         if(Boomer.enabled)boomerFail=true
                     }''')
 print("BLOFY_STABILITY=RETAIN_SCOPED_SHELF,SAFE_DECODER_DIAGNOSTICS")
+
+# Metadata display must not depend on whether the viewer enables video previews.
+patch("Billboard.kt","rememberBlofyHeroMeta(item,rememberFullMeta(item, rememberMeta(item)),trailerOn)","rememberBlofyHeroMeta(item,rememberFullMeta(item, rememberMeta(item)),true)")
+patch("DetailScreen.kt","    var blofyTranslation by remember(item.id, meta?.overview, Lang.code()) { mutableStateOf<BlofyCentralServices.Translation?>(null) }",'''    var blofyTranslation by remember(item.id,meta?.overview,Lang.code(),PlaylistStore.dbKey,Profiles.active) {
+        mutableStateOf(if(Lang.code()=="ar")meta?.overview?.let{BlofyNativeBridge.cachedTranslation(ctx,item.title,it)} else null)
+    }''')
+# Test that series metadata survives the normal Xtream -> M3U parser path
+# without changing the existing item ID or its provider episode placeholder.
+tests=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream"
+(tests/"BlofySeriesImportTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofySeriesImportTest {
+    @Test fun preservesOptionalIdentityWithoutChangingSeriesId(){
+        val a=XtreamLogic.Acct("http://example.test","demo","demo")
+        val basic=mapOf("series_id" to "12","name" to "Sample Series","category_id" to "5")
+        val enriched=basic+mapOf("releaseDate" to "2022-09-01","tmdb_id" to "1234","added" to "1700000000")
+        fun parsed(fields:Map<String,String>):Item{
+            val s=XtreamLogic.seriesOf(fields,mapOf("5" to "Series"))!!
+            val m3u=XtreamLogic.header(a)+"\\n"+XtreamLogic.lazyEntry(a,s)
+            return M3uParser.parseStream(java.io.StringReader(m3u)).items.single()
+        }
+        val old=parsed(basic)
+        val next=parsed(enriched)
+        assertEquals(old.id,next.id)
+        assertEquals(old.title,next.title)
+        assertEquals(old.episodes.first().url,next.episodes.first().url)
+        assertEquals(Kind.SERIES,next.kind)
+        assertEquals(2022,next.year)
+        assertEquals(1234,next.tmdb)
+        assertEquals(1700000000L,next.added)
+    }
+}
+''')
+print("BLOFY_REGRESSION=SERIES_IDENTITY_FIXTURE_AND_SESSION_TRANSLATION_CACHE")
