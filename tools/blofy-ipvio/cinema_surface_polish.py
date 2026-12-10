@@ -819,3 +819,181 @@ t=t.replace('    "إعادة ضبط الإعدادات" to "استعادة ال�
 t=t.replace('"حول BLOFY STREAM" to "الإصدار والمصادر والتحديثات"','"حول BLOFY STREAM" to "الإصدار والتراخيص"')
 p.write_text(t,encoding="utf-8")
 print("BLOFY_SETTINGS_POLISH=RESPONSIVE_GRID,ARABIC_SEARCH,RESET_RECOMPOSITION,FOCUS_RESTORE,READABLE_CONTROLS")
+
+
+# Runtime adaptation: retain explicit user preferences and never modify a
+# selected media edition, subscription, playback URL, or active player.
+p=src/"BlofyAdaptive.kt"
+p.write_text('''package com.ipvio.stream
+
+import android.app.ActivityManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.Process
+
+/** Pure hysteresis policy: downshift quickly, recover slowly, unknown signals
+ * do not count as failure. The device profile remains independent of accounts. */
+internal class BlofyPressurePolicy {
+    var level = 0
+        private set
+    private var bad = 0
+    private var good = 0
+    fun sample(critical:Boolean, constrained:Boolean):Int {
+        if(critical){level=2;bad=0;good=0;return level}
+        if(constrained){
+            good=0
+            bad=(bad+1).coerceAtMost(3)
+            if(bad>=2 && level==0)level=1
+        }else{
+            bad=0
+            good=(good+1).coerceAtMost(6)
+            if(good>=6 && level>0){level--;good=0}
+        }
+        return level
+    }
+}
+
+/** Foreground-only passive sampling. No test downloads, permissions prompts,
+ * external telemetry or player restarts. Android 8-9 use heap/CPU/network;
+ * Android 10+ also supplies the platform thermal status. */
+internal class BlofyAdaptive(context:Context) {
+    private val app=context.applicationContext
+    private val main=Handler(Looper.getMainLooper())
+    private val am=app.getSystemService(ActivityManager::class.java)
+    private val cm=app.getSystemService(ConnectivityManager::class.java)
+    private val power=app.getSystemService(PowerManager::class.java)
+    private val policy=BlofyPressurePolicy()
+    private var active=false
+    private var lastWall=0L
+    private var lastCpu=0L
+    private val beat=object:Runnable{
+        override fun run(){
+            if(!active)return
+            val now=SystemClock.uptimeMillis()
+            val cpu=Process.getElapsedCpuTime()
+            val elapsed=(now-lastWall).coerceAtLeast(1L)
+            val busy=(cpu-lastCpu).coerceAtLeast(0L).toDouble()/elapsed
+            val delayed=elapsed>6500L
+            lastWall=now;lastCpu=cpu
+            val low=runCatching{
+                val info=ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(info)
+                am!=null && info.lowMemory
+            }.getOrDefault(false)
+            val thermal=if(Build.VERSION.SDK_INT>=29)runCatching{power?.currentThermalStatus?:0}.getOrDefault(0) else 0
+            val link=runCatching{
+                val caps=cm?.getNetworkCapabilities(cm.activeNetwork)
+                caps?.linkDownstreamBandwidthKbps?:0
+            }.getOrDefault(0)
+            // Link capacity is an estimate, not a speed test. Actual recent
+            // transfer estimates from the foreground Media3 player take priority.
+            val measured=BlofyQuality.recentBandwidthKbps()
+            val bandwidth=measured.takeIf{it>0}?:link.toLong()
+            val critical=low||Mem.heapTight(.90)||thermal>=4
+            val constrained=critical||Mem.heapTight(.75)||thermal>=2||delayed||
+                busy>=maxOf(1.0,Runtime.getRuntime().availableProcessors()*.65)||
+                bandwidth in 1L..1500L
+            val level=policy.sample(critical,constrained)
+            DevicePerf.applyPressure(app,level)
+            main.postDelayed(this,5000L)
+        }
+    }
+    fun start(){
+        if(active)return
+        active=true;lastWall=SystemClock.uptimeMillis();lastCpu=Process.getElapsedCpuTime()
+        main.postDelayed(beat,5000L)
+    }
+    fun stop(){active=false;main.removeCallbacks(beat)}
+}
+''',encoding="utf-8")
+# Reuse the existing settings and runtime profile; do not persist the temporary
+# pressure override or replace the active decoder. Only reconfigure image
+# caches when an effective profile changes.
+patch("DevicePerf.kt","    private var tier = 1","    private var tier = 1\n    private var pressure = 0")
+patch("DevicePerf.kt","        profile = DevicePerfLogic.profile(mode, tier)","        profile = effectiveProfile()")
+patch("DevicePerf.kt","        profile = DevicePerfLogic.profile(v, tier)","        profile = effectiveProfile()")
+patch("DevicePerf.kt","    /** The app's image loader for the current [profile] (also used at start, see MainActivity). */",'''    private fun effectiveProfile():DevicePerfLogic.Profile{
+        if(pressure>=2)return DevicePerfLogic.profile(DevicePerfLogic.WEAK,0)
+        if(pressure==1 && mode==DevicePerfLogic.AUTO)return DevicePerfLogic.profile(DevicePerfLogic.AUTO,0)
+        return DevicePerfLogic.profile(mode,tier)
+    }
+
+    // Called only on the main looper. Explicit modes are retained; only an
+    // actual critical pressure event may temporarily reduce full cinema.
+    fun applyPressure(c:Context,next:Int){
+        val level=next.coerceIn(0,2)
+        if(level==pressure)return
+        val old=profile
+        pressure=level
+        val updated=effectiveProfile()
+        profile=updated
+        if(old.imageTier!=updated.imageTier||old.decoders!=updated.decoders){
+            val app=c.applicationContext
+            runCatching{
+                val previous=Coil.imageLoader(app)
+                Coil.setImageLoader(imageLoader(app))
+                previous.memoryCache?.clear()
+            }
+        }
+    }
+
+    /** The app's image loader for the current [profile] (also used at start, see MainActivity). */''')
+# The foreground-only sampler follows Activity lifetime; repeated start/stop
+# cannot register duplicate callbacks.
+patch("MainActivity.kt","    private val blofyQuality by lazy{BlofyQuality.WindowProbe(this)}","    private val blofyQuality by lazy{BlofyQuality.WindowProbe(this)}\n    private val blofyAdaptive by lazy{BlofyAdaptive(this)}")
+patch("MainActivity.kt","        blofyQuality.start()","        blofyQuality.start()\n        blofyAdaptive.start()")
+patch("MainActivity.kt","        blofyQuality.stop()","        blofyAdaptive.stop()\n        blofyQuality.stop()")
+# Media3 already observes playback. Add an expiring, passive bitrate estimate
+# without logging any account or URL information.
+patch("BlofyQuality.kt","    private val networkSlow=AtomicLong()","""    private val networkSlow=AtomicLong()
+    private data class Bandwidth(val kbps:Long,val at:Long)
+    @Volatile private var bandwidth:Bandwidth?=null
+    fun recentBandwidthKbps():Long{
+        val sample=bandwidth?:return 0L
+        return if(SystemClock.elapsedRealtime()-sample.at<=30_000L)sample.kbps else 0L
+    }""")
+patch("BlofyQuality.kt","            override fun onPlayerError(eventTime:AnalyticsListener.EventTime,error:PlaybackException){",'''            override fun onBandwidthEstimate(eventTime:AnalyticsListener.EventTime,totalLoadTimeMs:Int,totalBytesLoaded:Long,bitrateEstimate:Long){
+                if(totalLoadTimeMs>0&&totalBytesLoaded>=65_536L&&bitrateEstimate>0)
+                    bandwidth=Bandwidth(bitrateEstimate/1000L,SystemClock.elapsedRealtime())
+            }
+            override fun onPlayerError(eventTime:AnalyticsListener.EventTime,error:PlaybackException){''')
+# Deterministic regression tests for pressure escalation and recovery.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPressurePolicyTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class BlofyPressurePolicyTest {
+    @Test fun sustainedPressureAndSlowRecovery(){
+        val p=BlofyPressurePolicy()
+        assertEquals(0,p.sample(false,true))
+        assertEquals(1,p.sample(false,true))
+        repeat(5){assertEquals(1,p.sample(false,false))}
+        assertEquals(0,p.sample(false,false))
+    }
+    @Test fun criticalPressureIsImmediateAndRecoversInSteps(){
+        val p=BlofyPressurePolicy()
+        assertEquals(2,p.sample(true,true))
+        repeat(5){assertEquals(2,p.sample(false,false))}
+        assertEquals(1,p.sample(false,false))
+        repeat(5){assertEquals(1,p.sample(false,false))}
+        assertEquals(0,p.sample(false,false))
+    }
+    @Test fun interruptedRecoveryDoesNotOscillate(){
+        val p=BlofyPressurePolicy()
+        p.sample(false,true);p.sample(false,true)
+        repeat(5){p.sample(false,false)}
+        assertEquals(1,p.sample(false,true))
+        repeat(5){assertEquals(1,p.sample(false,false))}
+        assertEquals(0,p.sample(false,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ADAPTIVE=FOREGROUND_RAM_CPU_THERMAL_NETWORK,PASSIVE_BANDWIDTH,HYSTERESIS,USER_PREFERENCES_RETAINED")
