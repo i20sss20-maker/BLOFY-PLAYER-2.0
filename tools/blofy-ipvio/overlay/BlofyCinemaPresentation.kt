@@ -53,10 +53,11 @@ internal object BlofyCinemaTitle {
 @Composable
 internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
-    val fetched by produceState<BlofyCentralServices.PosterScores?>(null,item.id,item.year,base?.tmdbId,base?.year,base?.checked,Lang.code()){
-        value=null
-        delay(450)
-        value=BlofyCentralServices.posterScores(item,base)
+    val fetched by key(item.id,item.year,base?.tmdbId,base?.year,base?.checked,Lang.code()) {
+        produceState(BlofyCentralServices.cachedPosterScores(item,base)) {
+            val hit=BlofyCentralServices.posterScores(item,base)
+            if(hit!=null)value=hit
+        }
     }
     val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
     val tmdb=fetched?.tmdb?:base?.takeIf{it.checked&&it.tmdbId>0}?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
@@ -70,11 +71,12 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
 /** Bounded on-focus request; the cache-only poster path does not request full metadata. */
 @Composable
 internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
-    val details by produceState<BlofyCentralServices.Detail?>(null,item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled){
-        value=null
-        if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active){
-            delay(650)
-            value=BlofyCentralServices.detail(item,base)
+    val details by key(item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled) {
+        produceState(BlofyCentralServices.cachedDetail(item,base)) {
+            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active){
+                if(value==null)delay(120)
+                BlofyCentralServices.detail(item,base)?.let{value=it}
+            }
         }
     }
     return details?.meta?:base
@@ -108,10 +110,10 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
 @Composable
 internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier){
     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||!item.logo.isNullOrBlank()||base?.poster!=null)return
-    val entry by produceState<BlofyCentralServices.PosterScores?>(null,item.id,item.year,base?.tmdbId,base?.checked,Lang.code()){
-        value=null
-        delay(450)
-        value=BlofyCentralServices.posterScores(item,base)
+    val entry by key(item.id,item.year,base?.tmdbId,base?.checked,Lang.code()){
+        produceState(BlofyCentralServices.cachedPosterScores(item,base)){
+            BlofyCentralServices.posterScores(item,base)?.let{value=it}
+        }
     }
     val url=entry?.artwork?.firstOrNull()?:return
     coil.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
@@ -151,12 +153,13 @@ internal fun BlofyHeroBrand(item:Item){
 internal fun BlofyArtworkTitle(item:Item,meta:Meta?,size:Int,maxLines:Int=2){
     val url=meta?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}?.blofyTitleLogo
     var loaded by remember(item.id,url){mutableStateOf(false)}
-    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterStart){
+    val titleH=dpx(if(size>=68)112 else 86)
+    Box(Modifier.fillMaxWidth().height(titleH),contentAlignment=Alignment.CenterStart){
         if(!loaded||url==null) Text(raw=true,text=BlofyCinemaTitle.display(item),color=Tok.TextHi,
             fontSize=spx(size),lineHeight=spx(size+8),fontWeight=FontWeight.ExtraBold,
             maxLines=maxLines,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         if(url!=null) coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
-            modifier=Modifier.widthIn(max=dpx(420)).height(dpx(if(size>=68)112 else 86)),
+            modifier=Modifier.widthIn(max=dpx(420)).height(titleH).alpha(if(loaded)1f else 0f),
             contentScale=androidx.compose.ui.layout.ContentScale.Fit,
             alignment=Alignment.CenterStart,
             onSuccess={loaded=true},onError={loaded=false})
