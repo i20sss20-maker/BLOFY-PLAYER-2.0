@@ -70,6 +70,22 @@ internal object BlofyDeviceIdentity {
             Local.Saved(token)
         }catch(_:Exception){Local.Locked}
     }
+    /** Accept the persisted epoch from the original contract. No grace period
+     * for locally expired sessions; the server remains authoritative online. */
+    fun isWithinLocalValidity(c:Context):Boolean = try {
+        val p=prefs(c)
+        val start=p.getLong("activated_at",0L)
+        val end=p.getLong("expires_at",0L)
+        val now=System.currentTimeMillis()
+        // Original server uses epoch timestamps; refuse mixed units or invalid values.
+        when {
+            start in 1_500_000_000L..4_102_444_800L && end in 1_500_000_000L..4_102_444_800L ->
+                start<end && now/1000L in start until end
+            start>=1_500_000_000_000L && end>=1_500_000_000_000L ->
+                start<end && now in start until end
+            else -> false
+        }
+    } catch (_:Exception){false}
     /** Save only after confirmed activation. Do not overwrite an existing
      * different account; switching/parking is a separate owner action. */
     @Synchronized fun save(c:Context,session:BlofyActivationTransport.Redeemed.Paid) {
