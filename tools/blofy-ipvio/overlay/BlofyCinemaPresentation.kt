@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -176,7 +177,9 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
     fun label(a:String,e:String)=if(ar)a else e
     val m=detail?.meta?:meta
     val verified=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
-    val countries=detail?.facts?.countries.orEmpty().ifEmpty{verified?.countries.orEmpty()}
+    val countries=detail?.facts?.countries.orEmpty().ifEmpty{verified?.countries.orEmpty()}.map{country->
+        if(country.length==2&&country.all{it.isLetter()})java.util.Locale("",country.uppercase(java.util.Locale.ROOT)).getDisplayCountry(Lang.locale()) else country
+    }.distinct()
     val facts=buildList<String>{
         add(if(item.kind==Kind.SERIES)label("مسلسل","Series") else label("فيلم","Movie"))
         qualityOf(item)?.let{BlofyCinemaQuality(it)}?.let{add(it)}
@@ -256,5 +259,52 @@ internal fun BlofyEpisodeScores(em:EpMeta?,modifier:Modifier=Modifier){
     Row(modifier,horizontalArrangement=Arrangement.spacedBy(4.dp)){
         if(imdb!=null)BlofyCinemaRating("IMDb",imdb,Color(0xFFF5C518),12)
         if(tmdb!=null)BlofyCinemaRating("TMDB",tmdb,Color(0xFF65D9C7),12)
+    }
+}
+
+
+/** Production companies and actual broadcaster/network identities are distinct
+ * from home category hubs. Only the matched TMDB payload supplies logos. */
+@Composable
+internal fun BlofyProductionBrands(data:BlofyProductionFacts.Facts){
+    val ar=Lang.code()=="ar"
+    val companies=(data.companyBrands+data.studios.map{BlofyProductionFacts.Brand(it)})
+        .distinctBy{it.name.lowercase(java.util.Locale.ROOT)}
+    BlofyBrandShelf(if(ar)"شركات الإنتاج" else "Production companies",companies)
+    BlofyBrandShelf(if(ar)"شبكات العرض" else "Networks",data.networkBrands)
+}
+
+@Composable
+private fun BlofyBrandShelf(title:String,brands:List<BlofyProductionFacts.Brand>){
+    if(brands.isEmpty())return
+    Column(Modifier.fillMaxWidth().padding(top=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Text(title,color=Color.White,fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val columns=(maxWidth.value/150f).toInt().coerceIn(1,8)
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                brands.chunked(columns).forEach{line->
+                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        line.forEach{brand->
+                            val shape=RoundedCornerShape(12.dp)
+                            var loaded by remember(brand.name,brand.logoUrl){mutableStateOf(false)}
+                            Box(Modifier.width(140.dp).height(76.dp).clip(shape)
+                                .background(Color.White.copy(alpha=.065f))
+                                .border(1.dp,Color.White.copy(alpha=.15f),shape)
+                                .padding(8.dp),contentAlignment=Alignment.Center){
+                                if(!loaded||brand.logoUrl==null)
+                                    Text(brand.name,color=Color.White,fontSize=spx(14),raw=true,
+                                        maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                if(brand.logoUrl!=null)
+                                    coil.compose.AsyncImage(model=brand.logoUrl,contentDescription=brand.name,
+                                        modifier=Modifier.fillMaxWidth().height(52.dp).background(Color.White,RoundedCornerShape(6.dp))
+                                            .then(if(loaded)Modifier else Modifier.alpha(0f)),
+                                        contentScale=androidx.compose.ui.layout.ContentScale.Fit,
+                                        onSuccess={loaded=true},onError={loaded=false})
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
