@@ -972,3 +972,42 @@ print("BLOFY_CINEMA_AI_AND_EPISODES=ACTIVE_EXTERNAL_SESSION,EXPLICIT_TRANSLATION
 
 # Preserve an ambiguous real title through the legacy language-prefix matcher.
 patch("MatchLogic.kt","        repeat(2) {\n            val m = LEAD.find(t) ?: return@repeat","        if(t.startsWith(\"IT:\",ignoreCase=true))return t\n        repeat(2) {\n            val m = LEAD.find(t) ?: return@repeat")
+
+# The tested upstream intentionally slims the RAM window during large refreshes.
+# Do not change the importer or retain a second huge catalogue in RAM. Keep
+# navigation available and distinguish temporary indexing from an empty source.
+patch("HomeScreen.kt",'''                            if (movies.isEmpty() && series.isEmpty()) {
+                                item { EmptyHint("Diese Playlist enthält keine Filme oder Serien. Live TV findest du links.") }
+                                item { EmptyHint(CONTENT_MODE_HINT.format("Filme oder Serien", "Nur Live TV")) }
+                            }''','''                            if (!HomeEdit.active && movies.isEmpty() && series.isEmpty()) {
+                                if(PlaylistStore.loading || (PlaylistStore.dbVodTotal?:0)>0) {
+                                    item(key="blofy_vod_pending"){EmptyHint(if(Lang.code()=="ar")"جارٍ تجهيز مكتبة الأفلام والمسلسلات… يمكنك متابعة البث المباشر." else "Preparing the movie and series library. Live TV remains available.")}
+                                } else {
+                                    item { EmptyHint("Diese Playlist enthält keine Filme oder Serien. Live TV findest du links.") }
+                                    item { EmptyHint(CONTENT_MODE_HINT.format("Filme oder Serien", "Nur Live TV")) }
+                                }
+                            }''')
+patch("HomeScreen.kt",'''                            if (base.isEmpty()) {
+                                item { EmptyHint("Keine $noun in dieser Playlist") }
+                                item { EmptyHint(CONTENT_MODE_HINT.format(if (isM) "Filme" else "Serien", "Nur Live TV")) }
+                            }''','''                            if (base.isEmpty()) {
+                                if(PlaylistStore.loading) {
+                                    item(key="blofy_pending$tab"){EmptyHint(if(Lang.code()=="ar")"جارٍ تجهيز المحتوى، المكتبة المحفوظة لا تُحذف بسبب انقطاع الاتصال." else "Preparing content. A connection loss does not delete the saved library.")}
+                                } else if((PlaylistStore.dbVodTotal?:0)>0) {
+                                    item(key="blofy_db_hint$tab"){EmptyHint(if(Lang.code()=="ar")"افتح كل المحتوى أو الفئات لعرض المكتبة المخزنة. تحقق من الفلاتر إذا لم يظهر هذا القسم." else "Open All or Categories to browse the saved library. Check filters if this section is missing.")}
+                                } else {
+                                    item { EmptyHint("Keine $noun in dieser Playlist") }
+                                    item { EmptyHint(CONTENT_MODE_HINT.format(if (isM) "Filme" else "Serien", "Nur Live TV")) }
+                                }
+                            }''')
+# In edit mode, compose lightweight reorder controls, not the full hero,
+# images, video previews, and every shelf after each order change.
+patch("HomeScreen.kt",'if (ready.isNotEmpty() && HomeLayout.shown("hero")) item(key = "hero")','if (!HomeEdit.active && ready.isNotEmpty() && HomeLayout.shown("hero")) item(key = "hero")')
+patch("HomeScreen.kt",'''                                if (editing) item(key = "eb$blockId") { HomeEditBar(ctx, blockId) }
+                                if (!HomeLayout.shown(blockId)) continue''','''                                if (editing) {
+                                    item(key = "eb$blockId") { HomeEditBar(ctx, blockId) }
+                                    continue
+                                }
+                                if (!HomeLayout.shown(blockId)) continue''')
+patch("HomeScreen.kt",'"Bearbeiten: Über jeder Reihe kannst du sie verschieben oder ausblenden."','if(Lang.code()=="ar")"رتّب الأقسام وأظهر أو أخفِ ما تريده، ثم اختر تم." else "Reorder, show or hide sections, then select Done."')
+print("BLOFY_HOME_STABILITY=REFRESH_AWARE_EMPTY_STATES,LIGHTWEIGHT_CUSTOMIZATION")
