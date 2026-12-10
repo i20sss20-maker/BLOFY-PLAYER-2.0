@@ -2,12 +2,12 @@ name: BLOFY IPVIO premium TV features
 on:
   workflow_dispatch:
   push:
-    branches: [qa/blofy-ipvio-cinematic-preview]
+    branches: [qa/blofy-ipvio-account-integration]
     paths: ['.github/workflows/blofy-ipvio-native.yml']
 permissions:
   contents: read
 concurrency:
-  group: blofy-ipvio-premium
+  group: blofy-ipvio-account-integration
   cancel-in-progress: true
 jobs:
   build:
@@ -111,6 +111,7 @@ jobs:
           git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/HomeScreen.kt app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/PlayerScreen.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt
           echo UPSTREAM_CORE_LAYOUTS_UNCHANGED_BEFORE_PREMIUM=YES
           python blofy/tools/blofy-ipvio/premium_features.py ipvio
+          python blofy/tools/blofy-ipvio/secure_media.py ipvio
           git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt app/src/main/java/com/ipvio/stream/Epg.kt
           git -C ipvio diff --stat
           printf '\nPremium additions: navigation sounds, labelled provider studios, X-Ray.\n' >> ipvio/BLOFY-NOTICE.md
