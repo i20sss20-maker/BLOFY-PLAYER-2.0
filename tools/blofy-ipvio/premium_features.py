@@ -1086,3 +1086,59 @@ patch("HomeScreen.kt","Modifier.padding(top = dpx(if (home) 12 else 8)).onFocusC
     "Modifier.padding(top = dpx(if (home) 12 else 8)).onFocusChanged { heroActionsFocused=it.hasFocus; if (it.hasFocus) onFocusTop() }")
 # Keep existing user's reduced-motion choice and external playback behavior.
 print("BLOFY_HERO_PREVIEW=FOCUS_SCOPED,EXISTING_TRAILER_PATH,STABLE_SELECTED_TITLE")
+
+# Retain a small usable VOD shelf from the existing on-disk catalogue when
+# the importer intentionally slims its RAM window. Do not reload, duplicate
+# the database, download again, or keep a second full catalogue in memory.
+patch("HomeScreen.kt","    val allRaw = PlaylistStore.channels",'''    val visibleWindow=PlaylistStore.channels
+    val dbScope=PlaylistStore.dbKey
+    val shownAccount=PlaylistStore.shownUrl
+    val refreshActive=PlaylistStore.loading
+    val missingKinds=remember(visibleWindow,dbScope){
+        if(dbScope==null)emptyList() else listOf(Kind.MOVIE,Kind.SERIES).filter{kind->
+            visibleWindow.asSequence().filter{it.kind==kind}.take(32).count()<32
+        }
+    }
+    val supplemental by key(dbScope,shownAccount,Profiles.active,Parental.version,IgnoredGroups.version,PrivateCats.version,DeadLinks.version,PlaylistMode.version) {
+        produceState(emptyList<Item>(),missingKinds,refreshActive,visibleWindow){
+            value=emptyList()
+            if(dbScope==null||shownAccount==null||missingKinds.isEmpty()||DemoMode.active)return@produceState
+            val allowed=PlaylistStore.shownFilter()
+            repeat(3){attempt->
+                val extra=withContext(BgWork.io){
+                    val cat=PlaylistStore.catalogNow()?:return@withContext emptyList()
+                    val out=ArrayList<Item>(96)
+                    for(kind in missingKinds){
+                        var after:Long?=null
+                        val shelf=ArrayList<Item>(48)
+                        repeat(3){
+                            if(shelf.size<48){
+                                val page=cat.page(kind,null,CatalogLogic.Sort.NEW,false,after)
+                                shelf.addAll(PrivateCats.filter(page.rows.filter(allowed)).take(48-shelf.size))
+                                after=page.last
+                            }
+                        }
+                        out.addAll(shelf)
+                    }
+                    out.distinctBy{it.id}
+                }
+                if(PlaylistStore.dbKey!=dbScope||PlaylistStore.shownUrl!=shownAccount)return@produceState
+                if(extra.isNotEmpty()){value=extra;return@produceState}
+                if(!refreshActive)return@produceState
+                if(attempt<2)delay(900)
+            }
+        }
+    }
+    val allRaw=remember(visibleWindow,supplemental){
+        if(supplemental.isEmpty())visibleWindow
+        else (visibleWindow+supplemental).distinctBy{it.id}
+    }''')
+# Keep tests synchronized with the change to user-controlled ordering.
+p=root/"app/src/test/java/com/ipvio/stream/BillboardLogicTest.kt"
+test=p.read_text()
+assert test.count('assertEquals(listOf("hero", "chnow", "resume", "newm"), BillboardLogic.homeOrder(order, classic = false))')==1
+test=test.replace('fun newHomeHasNoTilesAndLiveRowUnderTheBigPicture()', 'fun newHomeHidesTilesAndRespectsCustomOrder()').replace(
+    'assertEquals(listOf("hero", "chnow", "resume", "newm"), BillboardLogic.homeOrder(order, classic = false))',
+    'assertEquals(listOf("hero", "resume", "chnow", "newm"), BillboardLogic.homeOrder(order, classic = false))')
+p.write_text(test)
+print("BLOFY_LIBRARY_FALLBACK=BOUNDED_EXISTING_DB_READS,NO_IMPORTER_CHANGE")
