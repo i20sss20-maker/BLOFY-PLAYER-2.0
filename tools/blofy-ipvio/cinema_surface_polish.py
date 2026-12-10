@@ -681,3 +681,61 @@ p.write_text(t.replace(anchor,'''    @Test
 
 '''+anchor),encoding="utf-8")
 print("BLOFY_ULTIMATE_REGRESSION=SHORT_QUERY_MEMORY_AND_DISK")
+
+# Product identity: remove the upstream donation surface entirely, not just
+# its label. Keep original copyright and license notices in About > Legal.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+old='''    // Donate is always the very last entry
+    Cat(AIcon.HeartFilled, "Spende", "Unterstütze IPVIO Stream")'''
+assert t.count(old)==1
+t=t.replace(old,"")
+t=t.replace('    "الدعم" to "دعم المشروع"\n',"")
+t=t.replace("val FOOTER: List<Int> = listOf(19, 20, 21)","val FOOTER: List<Int> = listOf(19, 20)")
+t=t.replace("                SettingsNav.RESET_ALL + 1 -> DonateSection(ctx)\n","")
+t=t.replace("if (p >= 0) { SettingsNav.openPage = -1; last = p; page = p }","if (p >= 0) { SettingsNav.openPage = -1; if(p in CATS.indices){last = p; page = p} }")
+t=t.replace('Cat(AIcon.Star, "API-Schlüssel", "TMDB, IMDb, Rotten Tomatoes, Untertitel")','Cat(AIcon.Star, "BLOFY Metadata", "Film and series information")')
+t=t.replace("                11 -> ApiKeysPage(ctx)","                11 -> BlofyMetadataSettings()")
+t=t.replace('    "مصادر البيانات" to "IMDb وTMDB وTVmaze",','    "معلومات الأعمال" to "التقييمات والصور والتفاصيل",')
+t=t.replace("val itemHits = SETTING_HITS.filter {","val itemHits = SETTING_HITS.filter { it.page!=11 && (",1)
+old='Lang.tr(it.label).contains(q,true)||it.label.contains(q,true)||it.words.contains(q,true) }'
+assert t.count(old)==1
+t=t.replace(old,'Lang.tr(it.label).contains(q,true)||it.label.contains(q,true)||it.words.contains(q,true)) }')
+t=t.replace('    UpdateSection(ctx)\n','    BlofyLegalNotices()\n',1)
+# Keep the mandated TMDB attribution and GPL notice, separated from the
+# normal product identity. No upstream donation or update address is shown.
+start=t.index('    Hint("Dieses Produkt verwendet die TMDB-API',t.index("private fun AboutPage"))
+end=t.index('    Row(horizontalArrangement',start)
+t=t[:start]+t[end:]
+t=t.replace('"IPVIO Diagnose"','"BLOFY STREAM"')
+t=t.replace("IPVIO Stream startet automatisch","BLOFY STREAM startet automatisch")
+t=t.replace("IPVIO Stream erlauben","BLOFY STREAM erlauben")
+t+= '''
+@Composable
+private fun BlofyMetadataSettings(){
+    SectionTitle(if(Lang.code()=="ar")"معلومات الأعمال" else "Title information")
+    Hint(if(Lang.code()=="ar")"تُدار الصور والتقييمات والمعلومات مركزيًا بواسطة BLOFY. لا تحتاج إلى إدخال مفاتيح API." else "Artwork, ratings and title information are managed centrally by BLOFY. No API keys are needed.")
+}
+@Composable
+private fun BlofyLegalNotices(){
+    var expanded by remember{mutableStateOf(false)}
+    PillButton(if(Lang.code()=="ar")"التراخيص والإشعارات القانونية" else "Licenses and legal notices"){expanded=!expanded}
+    if(expanded){
+        Hint("BLOFY STREAM incorporates modified IPVIO Stream software (Emrodev), licensed under GNU GPL v3. Original copyright notices and corresponding source are retained.")
+        Hint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        Hint("AndroidX / Jetpack Compose, Media3, OkHttp and Coil: Apache 2.0. FFmpeg and VLC: see accompanying component licenses. Outfit and Inter: SIL Open Font License.")
+        Hint("Corresponding source and full license notices must accompany the distributed release.")
+    }
+}
+'''
+p.write_text(t,encoding="utf-8")
+# Donation code is no longer reachable and must not be packaged. Preserve
+# upstream source in Git history and the corresponding GPL source archive.
+p=src/"Donate.kt"
+p.write_text("package com.ipvio.stream\n// Donation promotion removed from BLOFY product.\n",encoding="utf-8")
+# Preserve engine functionality and choices; show product-oriented labels.
+patch("BlofyEngine.kt",'val engines=listOf("Auto","Media3","VLC","VLC Software")','val engines=if(Lang.code()=="ar")listOf("تلقائي","BLOFY الأساسي","BLOFY توافق","BLOFY برمجي")else listOf("Auto","BLOFY Standard","BLOFY Compatibility","BLOFY Software")')
+patch("BlofyEngine.kt",'val transports=listOf("Auto","HTTP","Cronet","OkHttp")','val transports=if(Lang.code()=="ar")listOf("تلقائي","قياسي","سريع","بديل")else listOf("Auto","Standard","Fast","Alternative")')
+patch("BlofyEngine.kt",'VLC للمحتوى الخارجي المسجل فقط. المحتوى المحمي يبقى في مسار BLOFY الآمن.','وضع التوافق للمحتوى الخارجي المسجل. الاشتراكات المحمية تستخدم مسار BLOFY الآمن.')
+patch("BlofyEngine.kt",'VLC is for external VOD only. Protected content stays on BLOFY secure playback.','Compatibility mode is for external VOD. Protected content uses BLOFY secure playback.')
+print("BLOFY_PRODUCT_IDENTITY=DONATION_REMOVED,21_SETTINGS,MANAGED_METADATA,BRANDED_ENGINE_LABELS,LEGAL_NOTICES_RETAINED")
