@@ -11,6 +11,9 @@ def patch(p,old,new,count=1):
     assert text.count(old)==count,(p.name,old,text.count(old))
     p.write_text(text.replace(old,new))
 shutil.copyfile(Path(__file__).parent/"overlay/BlofyScopedPlayback.kt",src/"BlofyScopedPlayback.kt")
+# The selected Media3 1.11.1 FFmpeg AAR requires API 26. Do not override its manifest.
+# Android 8.0+ remains supported by minSdk, including the owner-required Android 9 TVs.
+patch(root/"app/build.gradle.kts","        minSdk = 24","        minSdk = 26")
 patch(root/"app/build.gradle.kts",'    implementation("androidx.media3:media3-exoplayer:1.11.1")',
     '    implementation("androidx.media3:media3-exoplayer:1.11.1")\n    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")')
 patch(src/"PlayerScreen.kt",
