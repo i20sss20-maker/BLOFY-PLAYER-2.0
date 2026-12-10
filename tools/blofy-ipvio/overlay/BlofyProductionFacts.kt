@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 /** On-demand, attributed TMDB facts for a matched title. No credentials or stream addresses are sent. */
 internal object BlofyProductionFacts {
-    data class Facts(val budget: Long?, val revenue: Long?, val studios: List<String>, val countries: List<String>)
+    data class Facts(val budget: Long?, val revenue: Long?, val studios: List<String>, val countries: List<String>, val collectionId: Int? = null)
     private data class Entry(val facts: Facts, val expires: Long)
     private val cache = object : LinkedHashMap<String,Entry>(16,.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Entry>?) = size > 48
@@ -49,7 +49,8 @@ internal object BlofyProductionFacts {
                     val o = JSONObject(source.readUtf8())
                     if (o.optInt("id") != meta.tmdbId) return@withContext null
                     val result = Facts(positive(o.optLong("budget")),positive(o.optLong("revenue")),
-                        names(o,"production_companies"), names(o,"production_countries"))
+                        names(o,"production_companies"), names(o,"production_countries"),
+                        if (meta.isTv) null else o.optJSONObject("belongs_to_collection")?.optInt("id")?.takeIf { it > 0 })
                     synchronized(cache) { cache[key] = Entry(result,SystemClock.elapsedRealtime()+900_000L) }
                     result
                 }
