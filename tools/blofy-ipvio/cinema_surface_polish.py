@@ -2641,3 +2641,149 @@ class BlofyLegacyProfilePlanTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROFILE_UPGRADE=STABLE_EIGHT_PROFILE_STAGING,LEGACY_PIN_VERIFICATION,EXTENDED_PIN_PAD_AVAILABLE,ACTIVATION_STILL_GATED")
+
+
+# Activate the adult-only legacy profile subset. A child/guest or global
+# parental credential needs a separate authorization contract and is NOT
+# silently translated to the upstream four-digit parental model.
+patch("BlofyLegacyProfilePlan.kt","    fun stage(c:Context){",'''    internal fun eligible(rows:List<Row>,globalPin:String?):Boolean=
+        rows.isNotEmpty()&&rows.size<=8&&rows.none{it.kids||it.guest}&&globalPin.isNullOrBlank()
+    fun activateAdult(c:Context){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return
+        val old=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        val raw=old.getString("profiles_v2",null)?:return
+        val result=plan(raw,old.getString("active_profile","main")?:"main",old.getString("pin_main",null),old.getString("pin_kids",null))
+        val global=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+        if(!eligible(result.rows,global))return
+        val target=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+        if(target.contains("ids"))return // never replace a populated profile registry
+        val a=JSONArray(raw)
+        val hashes=HashMap<String,String>()
+        for(i in 0 until a.length()){
+            val o=a.getJSONObject(i)
+            val h=o.optString("pinHash","")
+            if(h.isNotBlank()&&h!="null")hashes[o.getString("id").trim()]=h
+        }
+        // Prepare the complete protected preferences first. Registry commit
+        // is last, so a failed write does not activate a partial migration.
+        for(r in result.rows){
+            val h=hashes[r.oldId]?:continue
+            val general=c.getSharedPreferences(if(r.slot==0)"ipvio_general" else "ipvio_general_p"+r.slot,Context.MODE_PRIVATE)
+            val existing=general.getString("parental_hash",null)
+            if(existing!=null&&(existing!=h||general.getString("parental_salt",null)!="blofy-legacy-profile-v1"))return
+        }
+        for(r in result.rows){
+            val h=hashes[r.oldId]?:continue
+            val general=c.getSharedPreferences(if(r.slot==0)"ipvio_general" else "ipvio_general_p"+r.slot,Context.MODE_PRIVATE)
+            if(!general.edit().putString("parental_hash",h).putString("parental_salt","blofy-legacy-profile-v1")
+                .putBoolean("parental_hide",true).commit())return
+        }
+        val edit=target.edit().putString("ids",result.rows.joinToString(","){it.slot.toString()})
+            .putInt("active",result.active).putBoolean("ask",true)
+        for(r in result.rows)edit.putString("name_"+r.slot,r.name).putString("legacy_id_"+r.slot,r.oldId)
+        check(edit.putBoolean("legacy_adults_v1",true).commit())
+    }
+    fun stage(c:Context){''')
+patch("MainActivity.kt","        runCatching{BlofyLegacyProfilePlan.stage(this)}","        runCatching{BlofyLegacyProfilePlan.stage(this);BlofyLegacyProfilePlan.activateAdult(this)}")
+patch("Profiles.kt","    const val MAX = 5","    const val MAX = 8")
+# A PIN must protect the destination too, not merely leaving a child profile.
+patch("Parental.kt",'''        return p.getBoolean("parental_hide", false) && !p.getString("parental_hash", null).isNullOrEmpty()''','''        return !p.getString("parental_hash", null).isNullOrEmpty()''')
+patch("Parental.kt","    fun verifyFor(c: Context, profileId: Int, pin: String): Boolean {",'''    fun extendedPin(c:Context,profileId:Int):Boolean =
+        prefsOf(c,profileId).getString("parental_salt",null)=="blofy-legacy-profile-v1"
+    fun verifyFor(c: Context, profileId: Int, pin: String): Boolean {''')
+# Require the target profile PIN before any picker switch, and retain the
+# existing source PIN requirement. No profile is selected until both pass.
+p=src/"Profiles.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("    var pending by remember { mutableStateOf<Int?>(null) }",t.index("fun ProfilePicker("))
+end=t.index("    val first = remember { FocusRequester() }",start)
+t=t[:start]+'''    var pending by remember { mutableStateOf<Int?>(null) }
+    var unlockTarget by remember { mutableStateOf(false) }
+    var pinErr by remember { mutableStateOf<String?>(null) }
+    val pid=pending
+    if(pid!=null){
+        val checkId=if(unlockTarget)pid else Profiles.active
+        Box(Modifier.fillMaxSize().background(Bg),contentAlignment=Alignment.Center){
+            Box(Modifier.width(420.dp)){
+                PinPad(if(Lang.code()=="ar")"رمز حماية الملف الشخصي" else "Profile PIN",null,pinErr,
+                    { entered->
+                        if(Parental.verifyFor(ctx,checkId,entered)){
+                            pinErr=null
+                            if(!unlockTarget&&Parental.hasPinFor(ctx,pid)){unlockTarget=true}
+                            else{pending=null;onPick(pid)}
+                        }else pinErr=Parental.pinError()
+                    },
+                    {pending=null;pinErr=null;unlockTarget=false},
+                    extended=Parental.extendedPin(ctx,checkId))
+            }
+        }
+        return
+    }
+    val pick:(Int)->Unit={id->
+        if(id!=Profiles.active&&Parental.hasPinFor(ctx,Profiles.active)){
+            pending=id;unlockTarget=false;pinErr=null
+        }else if(id!=Profiles.active&&Parental.hasPinFor(ctx,id)){
+            pending=id;unlockTarget=true;pinErr=null
+        }else onPick(id)
+    }
+'''+t[end:]
+p.write_text(t,encoding="utf-8")
+# Settings already authenticate the current profile before showing its
+# management UI. Add target authentication before its switch action.
+patch("SettingsHub.kt",'''            { if (Parental.verifyFor(ctx, Profiles.active, it)) { unlocked = true; pinErr = null } else pinErr = Parental.pinError() },
+            { onExit() }
+        )''','''            { if (Parental.verifyFor(ctx, Profiles.active, it)) { unlocked = true; pinErr = null } else pinErr = Parental.pinError() },
+            { onExit() },extended=Parental.extendedPin(ctx,Profiles.active)
+        )''')
+patch("SettingsHub.kt","    var pinFor by remember { mutableIntStateOf(-1) }",'''    var switchFor by remember { mutableIntStateOf(-1) }
+    var switchError by remember { mutableStateOf<String?>(null) }
+    if(switchFor>=0){
+        PinPad(if(Lang.code()=="ar")"رمز الملف الشخصي" else "Profile PIN",null,switchError,
+            { entered->
+                if(Parental.verifyFor(ctx,switchFor,entered)){val id=switchFor;switchFor=-1;Profiles.switchTo(ctx,id)}
+                else switchError=Parental.pinError()
+            },{switchFor=-1;switchError=null},extended=Parental.extendedPin(ctx,switchFor))
+        return
+    }
+    var pinFor by remember { mutableIntStateOf(-1) }''')
+patch("SettingsHub.kt",'''                if (!isActive) SmallPill("Wechseln") { Profiles.switchTo(ctx, p.id) }''','''                if (!isActive) SmallPill("Wechseln") {
+                    if(Parental.hasPinFor(ctx,p.id)){switchFor=p.id;switchError=null}else Profiles.switchTo(ctx,p.id)
+                }''')
+patch("Profiles.kt","        if (id == 0 || id == active) return false","        if (id == 0 || id == active || Parental.hasPinFor(c,id)) return false")
+patch("SettingsHub.kt",'''                if (!isActive && p.id != 0) ConfirmPill("Löschen") { Profiles.remove(ctx, p.id) }''','''                if (!isActive && p.id != 0 && !Parental.hasPinFor(ctx,p.id)) ConfirmPill("Löschen") { Profiles.remove(ctx, p.id) }''')
+patch("SettingsHub.kt",'''            { pinFor = -1; pinMsg = null }
+        )''','''            { pinFor = -1; pinMsg = null },extended=pinStep==0&&Parental.extendedPin(ctx,pinFor)
+        )''')
+# All existing PIN verification steps accept the legacy length; creation
+# and replacement remain at the ordinary four-digit UI policy.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("private fun ParentalPage(")
+end=t.index("\n@Composable",start)
+block=t[start:end]
+for old,new in [
+    ('{ onExit() })','{ onExit() },extended=Parental.extendedPin(ctx,Profiles.active))'),
+    ('{ err = null; step = 0 })','{ err = null; step = 0 },extended=Parental.extendedPin(ctx,Profiles.active))')
+]:
+    assert block.count(old)>=1
+    block=block.replace(old,new)
+p.write_text(t[:start]+block+t[end:],encoding="utf-8")
+# An imported profile's original library namespace may differ from main.
+# Never use the legacy main library for a numeric profile 0 mapped elsewhere.
+patch("BlofyLegacyLibrary.kt","        val p=c.getSharedPreferences(\"blofy_profiles\",Context.MODE_PRIVATE)","        val mapped=c.getSharedPreferences(\"ipvio_profiles\",Context.MODE_PRIVATE).getString(\"legacy_id_0\",null)\n        if(mapped!=null&&mapped!=\"main\")return false\n        val p=c.getSharedPreferences(\"blofy_profiles\",Context.MODE_PRIVATE)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProfileEligibilityTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyProfileEligibilityTest{
+    @Test fun protectedAdultsEligibleButChildGuestAndGlobalProtectionStayGated(){
+        val adult=BlofyLegacyProfilePlan.Row("main",0,"Main",false,false,true)
+        assertTrue(BlofyLegacyProfilePlan.eligible(listOf(adult),null))
+        assertFalse(BlofyLegacyProfilePlan.eligible(listOf(adult.copy(kids=true)),null))
+        assertFalse(BlofyLegacyProfilePlan.eligible(listOf(adult.copy(guest=true)),null))
+        assertFalse(BlofyLegacyProfilePlan.eligible(listOf(adult),"configured"))
+        assertFalse(BlofyLegacyProfilePlan.eligible(emptyList(),null))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROFILE_ACCESS=ADULT_ONLY_REGISTRY_ACTIVATION,PROTECTED_DESTINATION_PIN,EXTENDED_LEGACY_VERIFICATION,RESTRICTED_PROFILE_GATE")
