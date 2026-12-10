@@ -559,3 +559,12 @@ patch("TrailerPreview.kt","            Spacer(modifier.onGloballyPositioned { lc
 with (Path(sys.argv[1])/"app/src/main/keepRules/reflection.keep").open("a",encoding="utf-8") as out:
     out.write("\n# VLC Java/JNI callback names must survive optimized ARM builds.\n-keep class org.videolan.libvlc.** { *; }\n")
 print("BLOFY_ARM_JNI=VLC_KEEP,PREVIEW_LATE_CALLBACK_GUARD")
+
+# Prevent a pending provider resolution or late surface attachment from
+# touching a preview player after foreground playback released it.
+patch("LivePreview.kt","        if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true",'''        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
+        if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true''')
+patch("LivePreview.kt","texture[0] = tv; player.setVideoTextureView(tv)","texture[0] = tv; if(LivePreviewHub.player===player&&!AppNav.playing)player.setVideoTextureView(tv)")
+# Muted live previews need no FFmpeg/audio-level renderer initialization.
+patch("LivePreview.kt","ExoPlayer.Builder(ctx, SoftAudio.factory(ctx))","ExoPlayer.Builder(ctx, androidx.media3.exoplayer.DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))")
+print("BLOFY_PREVIEW=STALE_RESOLUTION_GUARD,PLATFORM_RENDERERS")
