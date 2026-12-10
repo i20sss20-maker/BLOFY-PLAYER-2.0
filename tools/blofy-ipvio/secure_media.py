@@ -101,3 +101,9 @@ patch(src/"SoftAudio.kt",'            val c = Class.forName("androidx.media3.dec
 with (root/"BLOFY-NOTICE.md").open("a") as out:
     out.write("\\nPlayback dependencies: Media3 1.11.1, io.put FFmpeg decoder 1.11.1+2 (Apache-2.0/LGPL-2.1-or-later), VideoLAN LibVLC 3.7.6 (LGPL-2.1-or-later), Cronet via Google Play Services. Include corresponding licenses and sources before distribution.\\n")
 print("BLOFY_PLAYBACK_STAGE_B=VLC_EXTERNAL_VOD,CRONET_OPTIONAL,OKHTTP_HTTP_FALLBACK,FFMPEG_ALIGNED")
+
+# Recover no-first-frame VOD through the same gated compatibility route.
+patch(src/"PlayerScreen.kt",'                    if(!switchSource("Video frame not rendered")) {','''                    if(!switchSource("Video frame not rendered")) {
+                        if(onCompatibility(cur.copy(startMs=player.currentPosition.takeIf{it>0L}?:cur.startMs))){
+                            saveProgress();player.stop();return
+                        }''')
