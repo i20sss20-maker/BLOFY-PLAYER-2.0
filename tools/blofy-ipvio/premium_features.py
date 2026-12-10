@@ -363,3 +363,70 @@ patch("DetailScreen.kt", '                            DetailPill(if (descExpande
                             if (blofyTranslationError) Text("الترجمة غير متاحة الآن",color=Muted,fontSize=DS.TextHint,raw=true)
                         }''')
 print("BLOFY_TRANSLATION=STAGED_EXPLICIT_AND_SESSION_SCOPED")
+
+
+# Use the same poster cards and navigation as existing similar titles. No extra player,
+# external playback links or invented parts; the current subscription remains authoritative.
+patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && meta?.checked == true)
+                item(key = "blofy_collection") { BlofyCollectionSection(item,meta,all,onOpenItem) }
+            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
+                item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+@Composable
+private fun BlofyCollectionSectionInternal(title: String, parts: List<Item>, current: Item, onOpen: (Item) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text(title,Modifier.padding(horizontal=RowPadX),color=Color.White,fontSize=DS.TextSection,
+            fontWeight=FontWeight.Bold,raw=true)
+        Text(premiumText("الأجزاء المتوفرة في اشتراكك","Parts available in your subscription"),
+            Modifier.padding(horizontal=RowPadX),color=Muted,fontSize=DS.TextHint,raw=true)
+        LazyRow(contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            items(parts,key={it.id}) { i ->
+                Column {
+                    RowPosterCard(i,126.dp,Modifier,overlay=0) { if(i.id!=current.id) onOpen(i) }
+                    if(i.id==current.id) Text(premiumText("الجزء الحالي","Current film"),color=Muted,fontSize=DS.TextHint,raw=true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, onOpen: (Item) -> Unit) {
+    if(!BlofyCentralServices.ENABLED || item.kind!=Kind.MOVIE || meta==null || !meta.checked || meta.isTv || meta.tmdbId<=0) return
+    val dbKey=PlaylistStore.dbKey
+    val locale=Lang.tmdb()
+    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult) {
+        value=null
+        val collectionId=BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
+        val collection=BlofyCentralServices.collection(collectionId) ?: return@produceState
+        if(collection.parts.none { it.tmdbId==meta.tmdbId }) return@produceState
+        val parts=withContext(Dispatchers.IO) {
+            val shown=PlaylistStore.shownFilter()
+            val db=DbMatch.lookup()
+            val wanted=collection.parts.flatMap { listOfNotNull(it.title,it.alt) }.map(LibMatch::norm).toSet()
+            val mem=if(db==null && dbKey==null) all.asSequence().filter { it.kind==Kind.MOVIE &&
+                LibMatch.norm(it.title) in wanted }.groupBy { LibMatch.norm(it.title) } else emptyMap()
+            val seen=HashSet<String>()
+            collection.parts.mapNotNull { ref ->
+                val candidate=if(ref.tmdbId==meta.tmdbId) item else LibMatch.findWith(ref) { _,n ->
+                    val candidates=if(db!=null) db(false,n) else mem[n].orEmpty()
+                    PrivateCats.filter(candidates.filter { i ->
+                        val cached=MetaRepo.cached(i)
+                        val verified=cached?.takeIf { it.checked && it.tmdbId>0 }
+                        i.kind==Kind.MOVIE && shown(i) &&
+                            (if(verified!=null) verified.tmdbId==ref.tmdbId
+                             else if(i.tmdb>0) i.tmdb==ref.tmdbId
+                             else i.year!=null && i.year==ref.year?.toIntOrNull())
+                    })
+                }
+                candidate?.takeIf { shown(it) && seen.add(it.id) && PrivateCats.filter(listOf(it)).isNotEmpty() }
+            }
+        }
+        if(parts.size>1) value=(collection.name ?: premiumText("سلسلة الأفلام","Film collection")) to parts
+    }
+    result?.let { (title,parts) -> BlofyCollectionSectionInternal(title,parts,item,onOpen) }
+}
+''')
+print("BLOFY_COLLECTIONS=STAGED_MATCHED_SUBSCRIPTION_PARTS; CENTRAL_ENABLE_REQUIRED")
