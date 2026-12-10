@@ -1,8 +1,10 @@
-name: BLOFY STREAM isolated verification
+name: BLOFY STREAM internal release verification
 on:
   push:
     branches: [dev/blofy-stream-final]
-    paths: [.github/workflows/blofy-ipvio-native.yml]
+    paths:
+      - .github/workflows/blofy-ipvio-native.yml
+      - tools/blofy-ipvio/**
   workflow_dispatch:
     inputs:
       build_preview:
