@@ -1140,3 +1140,201 @@ class BlofyPaidImportTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_PAID_LIBRARY=SCOPED_DURABLE_IMPORT,PROTECTED_EPISODES,NO_ANONYMOUS_FALLBACK,ACTIVATION_GATE_RETAINED")
+
+
+# Native sign-in coordinator: one explicit redemption, then resume from the
+# saved identity without consuming another code. Keep the public release gate
+# closed until same-package/signer migration and device tests are certified.
+p=src/"BlofyAccountAdapter.kt"
+p.write_text('''package com.ipvio.stream
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+
+/** Only the original STREAM installation can own the original encrypted state.
+ * The separately installed internal verifier never redeems customer codes. */
+internal object BlofyAccountGate {
+    const val ORIGINAL_PACKAGE="tv.blofy.player.v2.stream"
+    private const val RELEASE_APPROVED=false
+    fun permits(packageName:String,approved:Boolean)=approved&&packageName==ORIGINAL_PACKAGE
+    fun install(c:Context){
+        if(permits(c.packageName,RELEASE_APPROVED))BlofyNativeBridge.adapter=BlofyAccountAdapter
+    }
+}
+
+internal object BlofyAccountAdapter:BlofyNativeBridge.Adapter {
+    private val lock=Mutex()
+    @Volatile private var verified:BlofyDeviceIdentity.Local.Saved?=null
+
+    override fun canResume(context:Context)=BlofyDeviceIdentity.hasAccountState(context)
+
+    override suspend fun activateAndLoad(context:Context,normalizedCode:String):Boolean {
+        val c=context.applicationContext
+        if(!lock.tryLock())return false
+        try{
+            if(PlaylistStore.loading||AppNav.playing)return false
+            // Never redeem a second code over saved or parked paid state.
+            // Recovery is a separate explicit action, not an implicit rebind.
+            if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)})return false
+            if(BlofyCodeInput.normalize(normalizedCode)!=normalizedCode)return false
+            // Persist a successful response before observing cancellation.
+            // This section is bounded by the transport's 40-second call timeout.
+            val url=withContext(Dispatchers.IO+NonCancellable){
+                val key=BlofyDeviceIdentity.installation(c)
+                when(val result=BlofyActivationTransport.redeem(normalizedCode,key)){
+                    is BlofyActivationTransport.Redeemed.Paid->{
+                        BlofyDeviceIdentity.save(c,result)
+                        BlofyPaidRoutes.playlist(result.bearer).toString()
+                    }
+                    is BlofyActivationTransport.Redeemed.External->{
+                        val external=PlaylistStore.xtreamUrl(result.origin,result.username,result.password)
+                            ?:error("Invalid external subscription")
+                        check(!BlofyPaidLibrary.reserved(external))
+                        BlofyDeviceIdentity.stageExternal(c,external)
+                        external
+                    }
+                }
+            }
+            return load(c,url)
+        }finally{lock.unlock()}
+    }
+
+    override suspend fun resumeAndLoad(context:Context):Boolean{
+        val c=context.applicationContext
+        if(!lock.tryLock())return false
+        try{
+            if(PlaylistStore.loading||AppNav.playing)return false
+            val url=withContext(Dispatchers.IO){
+                when(val local=BlofyDeviceIdentity.read(c)){
+                    is BlofyDeviceIdentity.Local.Saved->BlofyPaidRoutes.playlist(local.bearer).toString()
+                    BlofyDeviceIdentity.Local.Locked->null
+                    BlofyDeviceIdentity.Local.Missing->BlofyDeviceIdentity.pendingExternal(c)
+                }
+            }?:return false
+            return load(c,url)
+        }finally{lock.unlock()}
+    }
+
+    private suspend fun load(c:Context,url:String):Boolean{
+        val scope=Profiles.active
+        val paid=BlofyPaidLibrary.reserved(url)
+        val account=if(paid)withContext(Dispatchers.IO){BlofyPaidLibrary.forPlaylist(c,url)}?:return false else null
+        if(account!=null){
+            val status=BlofyActivationTransport.status(account.bearer)
+            if(status !is BlofyActivationTransport.Status.Active){verified=null;return false}
+        }
+        if(scope!=Profiles.active)return false
+        // The existing transactional importer retains the last successful
+        // catalogue and commits selection only on successful load.
+        val ok=PlaylistStore.load(c,url,save=true,skipNetworkWhenCached=false,ask=false)
+        if(!ok||scope!=Profiles.active||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return false
+        if(account!=null){
+            verified=account
+        }else{
+            withContext(Dispatchers.IO){BlofyDeviceIdentity.finishExternal(c,url)}
+        }
+        return true
+    }
+
+    override fun session(context:Context):BlofyNativeBridge.Session?{
+        val saved=PlaylistStore.savedUrl(context)?:return null
+        if(PlaylistStore.shownUrl!=saved||PlaylistStore.channels.isEmpty())return null
+        if(BlofyPaidLibrary.reserved(saved)){
+            val a=verified?:return null
+            val matches=BlofyPaidRoutes.playlist(a.bearer).toString()==saved
+            return if(matches&&BlofyDeviceIdentity.isWithinLocalValidity(context))BlofyNativeBridge.Session.Paid(a.bearer) else null
+        }
+        return BlofyNativeBridge.externalSession(context,saved)
+    }
+
+    override suspend fun ask(context:Context,question:String,language:String):BlofyNativeBridge.Answer =
+        BlofyNativeBridge.ask(context,question,language)?:error("Title assistant unavailable")
+}
+''',encoding="utf-8")
+# An external redemption is held only until the original encrypted playlist
+# store accepts it. Process death must not force another code redemption.
+p=src/"BlofyDeviceIdentity.kt"
+t=p.read_text(encoding="utf-8")
+at=t.index("    /** Accept the persisted epoch")
+t=t[:at]+'''    private const val PENDING_EXTERNAL="blofy_pending_external_v1"
+    fun hasAccountState(c:Context):Boolean{
+        val p=prefs(c)
+        return p.contains(ACTIVE)||p.contains("provider_id")||p.contains("parked_bearer_v1")||p.contains(PENDING_EXTERNAL)
+    }
+    @Synchronized fun stageExternal(c:Context,url:String){
+        check(!hasAccountState(c))
+        require(url.length in 1..4096&&PlaylistLogic.normalizeUrl(url)==url&&!BlofyPaidLibrary.reserved(url))
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,key(true))
+        require(cipher.iv.size==12)
+        val sealed=Base64.encodeToString(cipher.iv+cipher.doFinal(url.toByteArray(Charsets.UTF_8)),Base64.NO_WRAP)
+        check(prefs(c).edit().putString(PENDING_EXTERNAL,sealed).commit())
+    }
+    @Synchronized fun pendingExternal(c:Context):String?{
+        if(read(c)!is Local.Missing||prefs(c).contains("parked_bearer_v1"))return null
+        return try{
+            val encoded=prefs(c).getString(PENDING_EXTERNAL,null)?:return null
+            require(encoded.length<=24_000)
+            val bytes=Base64.decode(encoded,Base64.NO_WRAP)
+            require(bytes.size in 29..16_512)
+            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
+            val url=String(cipher.doFinal(bytes.copyOfRange(12,bytes.size)),Charsets.UTF_8)
+            url.takeIf{PlaylistLogic.normalizeUrl(it)==it&&!BlofyPaidLibrary.reserved(it)}
+        }catch(_:Exception){null}
+    }
+    @Synchronized fun finishExternal(c:Context,url:String){
+        if(pendingExternal(c)==url)check(prefs(c).edit().remove(PENDING_EXTERNAL).commit())
+    }
+'''+t[at:]
+t=t.replace('!p.contains(ACTIVE)&&!p.contains("parked_bearer_v1")&&!p.contains("provider_id")','!p.contains(ACTIVE)&&!p.contains("parked_bearer_v1")&&!p.contains("provider_id")&&!p.contains(PENDING_EXTERNAL)')
+p.write_text(t,encoding="utf-8")
+# A single reusable external-session check; protected identities cannot fall
+# through to the guest AI endpoint.
+patch("BlofyNativeFeatures.kt","        fun session(context: Context): Session? = null","        fun session(context: Context): Session? = null\n        fun canResume(context:Context):Boolean=false\n        suspend fun resumeAndLoad(context:Context):Boolean=false")
+patch("BlofyNativeFeatures.kt",'''        if(!(saved.startsWith("https://",true)||saved.startsWith("http://",true)||saved.startsWith("file:///")))return null''','''        return externalSession(context,saved)
+    }
+    internal fun externalSession(context:Context,saved:String):Session.External?{
+        if(BlofyPaidLibrary.reserved(saved))return null
+        if(!(saved.startsWith("https://",true)||saved.startsWith("http://",true)||saved.startsWith("file:///")))return null''')
+# Provide an explicit resume path without asking the owner to redeem again.
+patch("BlofyNativeFeatures.kt",'''            ListButton(btext("رجوع","Back"),Modifier.fillMaxWidth(),center=true) { if (!busy) onClose() }''','''            val restore=BlofyNativeBridge.adapter
+            if(restore?.canResume(ctx)==true){
+                ListButton(btext("استعادة الاشتراك المحفوظ","Restore saved subscription"),Modifier.fillMaxWidth(),center=true){
+                    if(!busy){
+                        busy=true;onBusyChange(true);error=""
+                        scope.launch{
+                            try{
+                                if(restore.resumeAndLoad(ctx)){onClose();onDone()}
+                                else error=btext("تعذر استعادة الاشتراك. بياناته محفوظة.","Could not restore subscription. Saved data retained.")
+                            }catch(e:CancellationException){throw e}
+                            catch(_:Exception){error=btext("تعذر استعادة الاشتراك.","Could not restore subscription.")}
+                            finally{busy=false;onBusyChange(false)}
+                        }
+                    }
+                }
+            }
+            ListButton(btext("رجوع","Back"),Modifier.fillMaxWidth(),center=true) { if (!busy) onClose() }''')
+patch("MainActivity.kt","        BlofyQuality.previousExit(this)","        BlofyQuality.previousExit(this)\n        BlofyAccountGate.install(this)")
+# Tests do not use real codes, real accounts, or the production API.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAccountGateTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAccountGateTest {
+    @Test fun isolatedVerifierCannotRedeemEvenWithApproval(){
+        assertFalse(BlofyAccountGate.permits("tv.blofy.player.ipvio.test",true))
+        assertFalse(BlofyAccountGate.permits("tv.blofy.player.ipvio",true))
+        assertFalse(BlofyAccountGate.permits("tv.blofy.player.v2",true))
+    }
+    @Test fun originalPackageAlsoRequiresExplicitApproval(){
+        assertFalse(BlofyAccountGate.permits("tv.blofy.player.v2.stream",false))
+        assertTrue(BlofyAccountGate.permits("tv.blofy.player.v2.stream",true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ACCOUNT=REDEEM_COORDINATOR,EXPLICIT_RESTORE,ENCRYPTED_PENDING_EXTERNAL,ORIGINAL_PACKAGE_GATE_CLOSED")
