@@ -14,14 +14,25 @@ import kotlinx.coroutines.delay
 
 /** Presentation-only changes. Never change catalog titles, IDs or playback URLs. */
 internal object BlofyCinemaTitle {
-    private val prefixes=Regex("^(?:(?:NF|SH|IS|OSN\\+?|NETFLIX|SHAHID|AMAZON|PRIME VIDEO|APPLE TV\\+?|DISNEY\\+?|4K|8K|FHD|UHD|HDR)\\s*[-:|–]\\s*)",RegexOption.IGNORE_CASE)
+    // Only known catalogue labels, separated from the title by an explicit
+    // provider delimiter. Do not remove arbitrary words, numbers or years.
+    private val tags=setOf("NF","SH","IS","SC","OSN","OSN+","AMZ","APTV","HBO","DSNP","DISNEY+",
+        "NETFLIX","SHAHID","AMAZON","PRIME VIDEO","APPLE TV+","APPLE TV","VOD","MOV","SERIES",
+        "4K","8K","UHD","FHD","HD","SD","2160P","4320P","1080P","HDR","HDR10","DV",
+        "AR","EN","DE","FR","ES","IT","PT","RU","TR","HI","JP","JA","KO","KR","CN","ZH","NL","PL","SE","NO","DK","FI","US","UK",
+        "MULTI","DUB","DUBBED","SUBS","ANM","ANIME")
+    private val prefix=Regex("""^(\[[^\[\]]{1,32}\]\s*|([^:|–—]{1,40}?)(?:\s+[-–—]\s+|\s*[:|]\s+))""")
     fun clean(raw:String):String {
-        var value=raw.trim()
-        repeat(4){
-            val next=prefixes.replaceFirst(value,"").trim()
-            if(next.isNotEmpty())value=next
+        var title=raw.trim()
+        repeat(6){
+            val m=prefix.find(title)?:return title.ifBlank{raw}
+            val candidate=(m.groups[2]?.value?:m.value.trim().removePrefix("[").removeSuffix("]")).trim().uppercase(java.util.Locale.ROOT)
+            if(candidate !in tags && !candidate.split(Regex("[-_]+")).all{it.trim() in tags})return title.ifBlank{raw}
+            val rest=title.substring(m.range.last+1).trim()
+            if(rest.isBlank())return title.ifBlank{raw}
+            title=rest
         }
-        return value.ifBlank{raw}
+        return title.ifBlank{raw}
     }
     fun display(item:Item):String=if(item.kind==Kind.LIVE)item.title else clean(item.title)
 }
