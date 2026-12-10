@@ -107,3 +107,35 @@ patch(src/"PlayerScreen.kt",'                    if(!switchSource("Video frame n
                         if(onCompatibility(cur.copy(startMs=player.currentPosition.takeIf{it>0L}?:cur.startMs))){
                             saveProgress();player.stop();return
                         }''')
+
+# Only select a real, device-supported lower rendition in the same Media3 stream.
+# A fixed 8K file cannot be converted to 4K by changing track parameters.
+patch(src/"PlayerScreen.kt",'    var audioFallbacks by remember { mutableIntStateOf(0) }','''    var audioFallbacks by remember { mutableIntStateOf(0) }
+    var videoFallbackUsed by remember { mutableStateOf(false) }
+    fun lowerVideoTrack(error:PlaybackException):Boolean {
+        if(videoFallbackUsed||cur.live||!PlaybackPrefs.autoFallback)return false
+        val format=(error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat?:player.videoFormat?:return false
+        if(format.sampleMimeType?.startsWith("video/")!=true||format.width<=0||format.height<=0)return false
+        val oldPixels=format.width.toLong()*format.height
+        val candidate=player.currentTracks.groups.filter{it.type==C.TRACK_TYPE_VIDEO}
+            .flatMap{group->(0 until group.length).mapNotNull{idx->
+                val f=group.getTrackFormat(idx)
+                if(group.isTrackSupported(idx)&&f.width>0&&f.height>0&&f.width.toLong()*f.height<oldPixels)
+                    Triple(group,idx,f.width.toLong()*f.height)
+                else null
+            }}.maxByOrNull{it.third}?:return false
+        videoFallbackUsed=true
+        val at=player.currentPosition.takeIf{it>0L}?:cur.startMs.coerceAtLeast(0L)
+        player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(candidate.first.mediaTrackGroup,candidate.second)).build()
+        player.seekTo(at);player.prepare();pError=false
+        notice=if(Lang.code()=="ar")"تم اختيار مسار فيديو أقل ومتوافق مع الجهاز" else "Selected a supported lower video rendition"
+        return true
+    }''')
+patch(src/"PlayerScreen.kt",'                if (decoder && audioFallback()) return','                if (decoder && audioFallback()) return\n                if (decoder && foreground && player.playWhenReady && lowerVideoTrack(e)) return')
+patch(src/"PlayerScreen.kt",'        blofyRecovery.reset()\n        readyOnce = false; stalls = emptyList()','''        blofyRecovery.reset()
+        if(videoFallbackUsed){
+            player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+            videoFallbackUsed=false
+        }
+        readyOnce = false; stalls = emptyList()''')
