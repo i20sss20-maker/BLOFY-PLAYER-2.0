@@ -105,7 +105,13 @@ private fun BlofyStudioLogo(studio: BlofyStudioHubs.Studio, modifier: Modifier =
         else -> null
     }
     if (logo == null) {
-        Text(studio.name, color=Color.White, fontSize=DS.TextLead, raw=true)
+        // No fabricated brand mark: a readable text tile until the official asset is approved.
+        Box(modifier.clip(RoundedCornerShape(10.dp)).background(Surf)
+            .border(1.dp,Color(studio.tint).copy(alpha=.55f),RoundedCornerShape(10.dp))
+            .padding(horizontal=8.dp,vertical=4.dp),contentAlignment=Alignment.Center) {
+            Text(studio.name,color=Color.White,fontSize=16.sp,fontWeight=FontWeight.Bold,
+                maxLines=2,raw=true)
+        }
         return
     }
     val light = studio.name in setOf("Apple TV+", "HBO", "Disney+", "Shahid", "OSN+")
