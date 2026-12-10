@@ -759,9 +759,7 @@ patch("DetailScreen.kt","        Box(Modifier.fillMaxSize().background(Brush.hor
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))""")
 patch("DetailScreen.kt","                                HeroButton(\"Trailer\", AIcon.Play, false, Modifier, bh) {","                                if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton(\"Trailer\", AIcon.Play, false, Modifier, bh) {")
 # Preserve both library data sets for now, without displaying a duplicated watchlist action.
-patch("DetailScreen.kt",'''                                val inList = Library.isWatch(item.id)
-                                HeroButton(if (inList) "In Meiner Liste" else "Meine Liste", if (inList) AIcon.Check else AIcon.Plus, false, Modifier, bh) { Library.toggleWatch(ctx, item.id) }
-''','')
+
 # Add the crew row using the same native person navigation and focused restore ID.
 patch("DetailScreen.kt",'''            if (credits == null && (meta?.tmdbId ?: 0) > 0 && CreditsRepo.lastError != null) item(key = "cerr") {''','''            credits?.directors?.takeIf{it.isNotEmpty()}?.let{crew->
                 item(key="blofy_crew"){CastRow(crew,title=if(Lang.code()=="ar")"الإخراج والكتابة والإنتاج" else "Directors, writers & production"){p->
@@ -951,9 +949,6 @@ patch("SettingsHub.kt",'Cat(AIcon.Info, "Über IPVIO Stream", "Version, Quellen,
 patch("SettingsHub.kt",'Text("IPVIO Stream · Version " + appVersion(ctx)','Text("BLOFY STREAM · Version " + appVersion(ctx)')
 # Keep the upstream progress sweep and fade exactly as they are, but the
 # official wordmark/emblem must never appear upside down.
-patch("LoadingOverlay.kt","BrandMark(Modifier.size(96.dp).rotate(if (moving) spin else 0f))","BrandMark(Modifier.size(96.dp))")
-patch("LoadingOverlay.kt",'Text(if (read > 0) mb(read) else "", color = Muted, fontSize = DS.TextHint)','Text(if (read > 0) "\\u2066"+mb(read)+"\\u2069" else "", color = Muted, fontSize = DS.TextHint,raw=true)')
-patch("LoadingOverlay.kt",'Text(if (known) ((frac * 100).toInt()).toString() + " %" else "", color = Muted, fontSize = DS.TextHint)','Text(if (known) "\\u2066"+((frac*100).toInt()).toString()+"%\\u2069" else "",color=Muted,fontSize=DS.TextHint,raw=true)')
 # Explain the real available data rather than suggesting the user must buy a key.
 patch("DetailScreen.kt",'"Tipp: Unter Einstellungen > API-Schlüssel einen eigenen TMDB-Schlüssel eintragen, dann erscheinen hier Beschreibung, Cover und Bewertungen."','if(Lang.code()=="ar")"بيانات هذا العمل غير متوفرة حاليًا." else "Details are not available for this title yet."')
 print("BLOFY_ENTRY_POLISH=EXPLICIT_CODE_XTREAM_M3U,OPTIONAL_PHONE_IMPORT,UPRIGHT_LOGO,LTR_PROGRESS")
