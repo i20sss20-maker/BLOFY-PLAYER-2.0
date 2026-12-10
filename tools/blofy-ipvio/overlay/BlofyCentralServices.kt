@@ -173,7 +173,7 @@ internal object BlofyCentralServices {
 
     /** Visible cards only: coalesce into cache-only server batches, at most 12
      * identities per request and one request at a time. No bulk provider refresh. */
-    suspend fun posterScores(item:Item,m:Meta?):PosterScores? {
+    private fun posterIdentity(item:Item,m:Meta?):PosterIdentity? {
         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return null
         val name=MatchLogic.searchTitle(item.title).trim().take(240)
         val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
@@ -182,8 +182,15 @@ internal object BlofyCentralServices {
         val year=item.year?:known?.year?.take(4)?.toIntOrNull()
         if(name.isBlank()||name.contains("://")||(year!=null&&year !in 1888..2100)||
             (year==null&&tmdb==null&&imdb==null))return null
-        val identity=PosterIdentity(if(item.kind==Kind.SERIES)"series" else "movie",name,year,
+        return PosterIdentity(if(item.kind==Kind.SERIES)"series" else "movie",name,year,
             tmdb,imdb,if(Lang.code()=="ar")"ar" else "en")
+    }
+    fun cachedPosterScores(item:Item,m:Meta?):PosterScores? {
+        val identity=posterIdentity(item,m)?:return null
+        return synchronized(posterLock){posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value}
+    }
+    suspend fun posterScores(item:Item,m:Meta?):PosterScores? {
+        val identity=posterIdentity(item,m)?:return null
         val deferred=synchronized(posterLock){
             posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.let{return it.value}
             posterPending[identity]?:run{
@@ -203,7 +210,7 @@ internal object BlofyCentralServices {
     }
     private suspend fun drainPosters(){
         while(true){
-            kotlinx.coroutines.delay(350)
+            kotlinx.coroutines.delay(120)
             val batch=synchronized(posterLock){
                 if(posterPending.isEmpty()){
                     workerRunning=false
@@ -240,7 +247,7 @@ internal object BlofyCentralServices {
             synchronized(posterLock){
                 val now=SystemClock.elapsedRealtime()
                 batch.forEach{(key,reply)->
-                    val entry=hits[key]?:posterCache[key]?.takeIf{it.value!=null&&it.until>now}?:PosterEntry(null,now+60_000L)
+                    val entry=hits[key]?:posterCache[key]?.takeIf{it.value!=null&&it.until>now}?:PosterEntry(null,now+12_000L)
                     posterCache[key]=entry
                     posterPending.remove(key)
                     reply.complete(entry.value)
@@ -250,12 +257,23 @@ internal object BlofyCentralServices {
     }
 
     data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null,val recommendedIds:List<Int> = emptyList())
-    private val detailLock=Mutex()
+    private val detailLocks=Array(8){Mutex()}
+    private val detailCacheGuard=Any()
     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,Detail>>?)=size>64
     }
     private fun score(o:JSONObject?)=o?.optDouble("rating")?.takeIf{it.isFinite()&&it>0&&it<=10}
     private fun votes(o:JSONObject?)=o?.optLong("votes")?.takeIf{it>0}
+    private fun detailKey(item:Item,native:Meta?):String {
+        val tv=item.kind==Kind.SERIES
+        val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0}
+        return listOf(if(tv)"series" else "movie",MatchLogic.searchTitle(item.title).trim().take(240),
+            item.year?:native?.year?.take(4)?.toIntOrNull(),known?.tmdbId?:item.tmdb.takeIf{it>0},
+            known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))},if(Lang.code()=="ar")"ar" else "en").joinToString("|")
+    }
+    fun cachedDetail(item:Item,native:Meta?):Detail?=synchronized(detailCacheGuard){
+        detailCache[detailKey(item,native)]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.second
+    }
     suspend fun detail(item:Item, native:Meta?,pauseInspection:Boolean=false):Detail? {
         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
         val tv=item.kind==Kind.SERIES
@@ -267,9 +285,9 @@ internal object BlofyCentralServices {
         val knownImdb=known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
         val kind=if(tv)"series" else "movie"
         val locale=if(Lang.code()=="ar")"ar" else "en"
-        val key=listOf(kind,name,year,trustedId,knownImdb,locale).joinToString("|")
-        return detailLock.withLock {
-            detailCache[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+        val key=detailKey(item,native)
+        return detailLocks[(key.hashCode() and Int.MAX_VALUE)%detailLocks.size].withLock {
+            cachedDetail(item,native)?.let{return@withLock it}
             val body=JSONObject().put("kind",kind).put("title",name).put("year",year).put("locale",locale)
             trustedId?.let{body.put("tmdbId",it)}
             knownImdb?.let{body.put("imdbId",it)}
@@ -343,7 +361,7 @@ internal object BlofyCentralServices {
                 overview=text(t,"overview",5500)?:base.overview,
                 year=(release?:year)?.toString()?:base.year,
                 rating=score(t)?:base.rating,
-                imdbRating=score(imdb)?.toString(),
+                imdbRating=score(imdb)?.toString()?:base.imdbRating,
                 rtRating=null,
                 votes=votes(t)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:base.votes,
                 runtime=t.optInt("runtimeMinutes").takeIf{it in 2..2000}?:base.runtime?.takeIf{it>1},
@@ -359,7 +377,14 @@ internal object BlofyCentralServices {
                     text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
                     text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
                     t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null,credits,recommendations)
-            detailCache[key]=(SystemClock.elapsedRealtime()+45_000L) to result
+            synchronized(detailCacheGuard){detailCache[key]=(SystemClock.elapsedRealtime()+45_000L) to result}
+            posterIdentity(item,native)?.let{identity->
+                synchronized(posterLock){
+                    val old=posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value
+                    val scores=PosterScores(score(imdb)?:old?.imdb,score(t)?:old?.tmdb,listOfNotNull(result.meta.poster).ifEmpty{old?.artwork.orEmpty()})
+                    if(scores.imdb!=null||scores.tmdb!=null||scores.artwork.isNotEmpty())posterCache[identity]=PosterEntry(scores,SystemClock.elapsedRealtime()+45_000L)
+                }
+            }
             result
         }
     }
