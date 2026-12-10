@@ -13,16 +13,16 @@ a="AddPlaylistScreen.kt"
 n="BlofyNativeFeatures.kt"
 # Keep mobile dialog, use the same form inline on TV instead of a separate pop-up.
 change(a,'    if (blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false }, onDone)\n','')
-change(a,'    val tv = sc == SizeClass.TV\n','    val tv = sc == SizeClass.TV\n    if (!tv && blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false }, onDone)\n')
+change(a,'    val tv = sc == SizeClass.TV\n','    val tv = sc == SizeClass.TV\n    var blofyCodeBusy by remember { mutableStateOf(false) }\n    if (!tv && blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false }, onDone)\n')
 change(a,'if (back == AddPlaylistStepLogic.Back.TO_STEP_ONE) manual = false else','if (back == AddPlaylistStepLogic.Back.TO_STEP_ONE) { manual = false; blofyCodeOpen = false } else')
 change(a,'{ blofyCodeOpen = true }\n                        BlofyEntryButton("Xtream"','{ blofyCodeOpen = true; stalker=false; blofyPhonePanel=false; manual=true }\n                        BlofyEntryButton("Xtream"')
 change(a,'{ xtream=true;stalker=false;manual=true }','{ blofyCodeOpen=false;xtream=true;stalker=false;blofyPhonePanel=false;manual=true }')
 change(a,'{ xtream=false;stalker=false;manual=true }','{ blofyCodeOpen=false;xtream=false;stalker=false;blofyPhonePanel=false;manual=true }')
 change(a,'                            ModeTab("BLOFY", false, Modifier.weight(1f)){blofyCodeOpen=true}\n                            ModeTab("M3U-Link", !xtream && !stalker, Modifier.weight(1f).focusRequester(manualFocus)) { xtream = false; stalker = false }\n                            ModeTab("Xtream-Login", xtream && !stalker, Modifier.weight(1f)) { xtream = true; stalker = false }',
 '''                            ModeTab("BLOFY", blofyCodeOpen, Modifier.weight(1f).then(if(blofyCodeOpen) Modifier.focusRequester(manualFocus) else Modifier)) { blofyCodeOpen=true; stalker=false }
-                            ModeTab("Xtream", !blofyCodeOpen && xtream && !stalker, Modifier.weight(1f).then(if(!blofyCodeOpen && xtream) Modifier.focusRequester(manualFocus) else Modifier)) { blofyCodeOpen=false; xtream=true; stalker=false }
-                            ModeTab("M3U", !blofyCodeOpen && !xtream && !stalker, Modifier.weight(1f).then(if(!blofyCodeOpen && !xtream) Modifier.focusRequester(manualFocus) else Modifier)) { blofyCodeOpen=false; xtream=false; stalker=false }''')
-change(a,'                        if (stalker) {\n                            Field(portal,','                        if (blofyCodeOpen) {\n                            BlofyCodeForm({ blofyCodeOpen=false; manual=false },onDone,focusOnEntry=false)\n                        } else {\n                        if (stalker) {\n                            Field(portal,')
+                            ModeTab("Xtream", !blofyCodeOpen && xtream && !stalker, Modifier.weight(1f).then(if(!blofyCodeOpen && xtream) Modifier.focusRequester(manualFocus) else Modifier)) { if(!blofyCodeBusy){ blofyCodeOpen=false; xtream=true; stalker=false } }
+                            ModeTab("M3U", !blofyCodeOpen && !xtream && !stalker, Modifier.weight(1f).then(if(!blofyCodeOpen && !xtream) Modifier.focusRequester(manualFocus) else Modifier)) { if(!blofyCodeBusy){ blofyCodeOpen=false; xtream=false; stalker=false } }''')
+change(a,'                        if (stalker) {\n                            Field(portal,','                        if (blofyCodeOpen) {\n                            BlofyCodeForm({ blofyCodeOpen=false; manual=false },onDone,focusOnEntry=false,onBusyChange={ blofyCodeBusy=it })\n                        } else {\n                        if (stalker) {\n                            Field(portal,')
 change(a,'                        if (tooBig && !PlaylistStore.loading) ListButton("Sprachen wählen", Modifier.fillMaxWidth(), center = true) { startLoad(true) }','                        if (tooBig && !PlaylistStore.loading) ListButton(entryText("اختيار اللغات","Choose languages"), Modifier.fillMaxWidth(), center = true) { startLoad(true) }\n                        }')
 change(a,'ListButton("Zurück", Modifier.weight(1f), center = true) { manual = false }','ListButton(entryText("رجوع","Back"), Modifier.weight(1f), center = true) { manual = false; blofyCodeOpen=false }')
 # Selected tab and D-pad focus are distinct: purple selected surface, luminous focus outline.
@@ -52,13 +52,14 @@ for old,new,count in [
     change(a,old,new,count)
 # Use one code form implementation for TV and the mobile dialog, retaining the activation gate.
 change(n,'internal fun BlofyCodeDialog(onClose: () -> Unit, onDone: () -> Unit) {\n    val ctx','''internal fun BlofyCodeDialog(onClose: () -> Unit, onDone: () -> Unit) {
-    BlofyNativeDialog(btext("الدخول بكود BLOFY","BLOFY code sign-in"), onClose) {
-        BlofyCodeForm(onClose,onDone,focusOnEntry=true)
+    var busy by remember { mutableStateOf(false) }
+    BlofyNativeDialog(btext("الدخول بكود BLOFY","BLOFY code sign-in"), { if(!busy) onClose() }) {
+        BlofyCodeForm(onClose,onDone,focusOnEntry=true,onBusyChange={ busy=it })
     }
 }
 
 @Composable
-internal fun BlofyCodeForm(onClose: () -> Unit,onDone: () -> Unit,focusOnEntry:Boolean) {
+internal fun BlofyCodeForm(onClose: () -> Unit,onDone: () -> Unit,focusOnEntry:Boolean,onBusyChange:(Boolean)->Unit={}) {
     val ctx''')
 change(n,'''    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     BlofyNativeDialog(btext("الدخول بكود BLOFY","BLOFY code sign-in"), { if (!busy) onClose() }) {
@@ -76,6 +77,15 @@ change(n,'''        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ListButton(if (busy) btext("جاري التفعيل…","Activating…") else btext("دخول","Sign in"), Modifier.fillMaxWidth().focusRequester(first), primary = true,center=true) {''')
 change(n,'            FocusButton(btext("رجوع","Back")) { if (!busy) onClose() }','            ListButton(btext("رجوع","Back"),Modifier.fillMaxWidth(),center=true) { if (!busy) onClose() }')
 change("SettingsHub.kt",'Hint("IPVIO Stream ist ein Player und liefert selbst keine Inhalte. Nutze nur Quellen, für die du eine Berechtigung hast.")','Hint(if(Lang.code()=="ar") "يدعم BLOFY STREAM الاشتراكات وقوائم التشغيل المصرح بها. استخدم فقط المصادر التي تملك حق الوصول إليها." else "BLOFY STREAM supports authorized subscriptions and playlists. Only use sources you have permission to access.")')
+
+# Busy state belongs to the same activation attempt; prevent switching forms mid-request.
+start=files[n].index("internal fun BlofyCodeForm(")
+end=files[n].index("internal fun BlofyAiDialog(",start)
+body=files[n][start:end]
+assert body.count("busy = true")==1 and body.count("finally { busy = false }")==1
+body=body.replace("busy = true","busy = true; onBusyChange(true)").replace("finally { busy = false }","finally { busy = false; onBusyChange(false) }")
+files[n]=files[n][:start]+body+files[n][end:]
+
 for name,s in files.items():
     (src/name).write_text(s,encoding="utf-8")
 print("BLOFY_ENTRY_POLISH=PASS")
