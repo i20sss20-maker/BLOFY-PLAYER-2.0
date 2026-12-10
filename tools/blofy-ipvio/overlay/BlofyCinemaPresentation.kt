@@ -341,7 +341,7 @@ internal fun BlofyEpisodeArt(still:String?,fallback:String?,episode:Int,mazeStil
  * The existing artwork and title contrast remain the authoritative layers. */
 @Composable
 internal fun BlofyCinemaBackdrop(url:String,modifier:Modifier=Modifier,alignment:Alignment=Alignment.Center){
-    if(DemoMode.active||DevicePerf.reduceVisuals||Look.motion==0){
+    if(DemoMode.active||DevicePerf.reduceVisuals||Look.motion==0||DevicePerf.profile.imageTier<2||Mem.previewPressure||Mem.heapTight(.70)){
         ArtImage(url,null,modifier,contentScale=ContentScale.Crop,alignment=alignment)
         return
     }
