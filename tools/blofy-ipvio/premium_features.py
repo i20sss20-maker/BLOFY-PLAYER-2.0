@@ -297,3 +297,36 @@ private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, db
 }
 ''')
 print("BLOFY_STUDIO_DESTINATION=FULL_PAGE_ALL_MOVIES_AND_SERIES; DB_SHELVES=BOUNDED_PAGED")
+
+
+# Verified production facts in the full movie/series details, never guessed trivia.
+patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions) item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (showActions && !embedded && item.kind != Kind.LIVE && !DemoMode.active && meta?.checked == true)
+                item(key = "blofy_production_facts") { BlofyProductionSection(meta) }
+            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
+                item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+/** Sourced title facts, distinct from editorial trivia. Missing fields stay hidden. */
+@Composable
+internal fun BlofyProductionSection(meta: Meta?) {
+    if(meta==null || !meta.checked || meta.tmdbId<=0) return
+    val locale=Lang.tmdb()
+    val facts by produceState<BlofyProductionFacts.Facts?>(null,meta.tmdbId,meta.isTv,locale) {
+        value=BlofyProductionFacts.get(meta)
+    }
+    val data=facts ?: return
+    if(data.budget==null && data.revenue==null && data.studios.isEmpty() && data.countries.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=10.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text(premiumText("حقائق عن العمل","Production facts"),color=Color.White,
+            fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+        data.budget?.let { Text(premiumText("ميزانية الإنتاج: ","Budget: ")+BlofyProductionFacts.money(it),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        data.revenue?.let { Text(premiumText("إيرادات شباك التذاكر: ","Box office: ")+BlofyProductionFacts.money(it),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
+        if(data.studios.isNotEmpty()) Text(premiumText("شركات الإنتاج: ","Production companies: ")+data.studios.joinToString(" · "),color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
+        if(data.countries.isNotEmpty()) Text(premiumText("بلدان الإنتاج: ","Production countries: ")+data.countries.joinToString(" · "),color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
+        Text("TMDB",color=Muted,fontSize=DS.TextHint,raw=true)
+    }
+}
+''')
+print("BLOFY_VERIFIED_FACTS=STAGED; EDITORIAL_TRIVIA=SOURCE_REQUIRED")
