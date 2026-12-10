@@ -28,6 +28,9 @@ internal object BlofyCinemaTitle {
             val m=prefix.find(title)?:return title.ifBlank{raw}
             val candidate=(m.groups[2]?.value?:m.value.trim().removePrefix("[").removeSuffix("]")).trim().uppercase(java.util.Locale.ROOT)
             if(candidate !in tags && !candidate.split(Regex("[-_]+")).all{it.trim() in tags})return title.ifBlank{raw}
+            // A bare IT: is also a genuine title (IT: Welcome to Derry).
+            // Require an explicit bracket or provider delimiter for this ambiguous label.
+            if(candidate=="IT" && !m.value.trimStart().startsWith("[") && m.value.trimEnd().endsWith(":"))return title
             val rest=title.substring(m.range.last+1).trim()
             if(rest.isBlank())return title.ifBlank{raw}
             title=rest
