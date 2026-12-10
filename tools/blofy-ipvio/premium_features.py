@@ -446,15 +446,15 @@ patch("DetailScreen.kt", "    val epMetas = epCache[metaSeason] ?: emptyList()",
             value=BlofyCentralServices.season(tmdbId,metaSeason)
     }
     val epMetas = epCache[metaSeason] ?: emptyList()''')
-patch("DetailScreen.kt", "        return epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null", '''        val local=epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null
+patch("DetailScreen.kt", "        return epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null", '''        val local=epMetas.firstOrNull { it.num == n }
         val extra=blofySeason?.episodes?.get(n)
         if(extra==null) return local
-        if(local==null) return extra
-        // Never attach a central episode to a local fallback with different numbering.
-        if(local.num!=n) return local
-        return local.copy(name=local.name?:extra.name,overview=local.overview?:extra.overview,
-            still=local.still?:extra.still,rating=local.rating?:extra.rating,
-            runtime=local.runtime?:extra.runtime,air=local.air?:extra.air)''')
+        if(local==null || local.num!=n) return extra
+        return local.copy(name=extra.name?.takeIf{it.isNotBlank()}?:local.name,
+            overview=extra.overview?.takeIf{it.isNotBlank()}?:local.overview,
+            still=extra.still?.takeIf{it.isNotBlank()}?:local.still,
+            rating=extra.rating?:local.rating,imdb=extra.imdb?:local.imdb,
+            runtime=extra.runtime?:local.runtime,air=extra.air?:local.air)''')
 patch("DetailScreen.kt", '                            if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }', '''                            blofySeason?.poster?.let { art ->
                                 AsyncImage(art,null,Modifier.width(dpx(30)).height(dpx(44)).clip(RoundedCornerShape(4.dp)),
                                     contentScale=ContentScale.Crop)
@@ -602,7 +602,7 @@ print("BLOFY_CINEMA_POLISH=DUAL_RATINGS_QUALITY_MARKERS_BRAND_STUDIO_LIGHT; NO_N
 
 
 # Source-only hardening: the X-Ray lookup may resolve after the dialog opens.
-patch("BlofyPremium.kt", "    LaunchedEffect(req.itemId) {\n        if (item != null)", "    LaunchedEffect(req.itemId,item?.id) {\n        if (item != null)")
+# X-Ray effect now lives in overlay/BlofyPremium.kt; keyed by title, season and episode.
 # Avoid retaining the entire memory window in category objects while using SQLite.
 patch("BlofyPremium.kt", "        for (item in all) {\n            if (item.kind == Kind.LIVE", "        if (PlaylistStore.dbKey == null) for (item in all) {\n            if (item.kind == Kind.LIVE")
 patch("BlofyPremium.kt", "                    val visible = PrivateCats.filter(groups[kind to name].orEmpty()).distinctBy { it.id }\n                    categories.add(Category(kind,name,count,visible.ifEmpty { listOf(CatPlaceholder.of(kind,name)) },true))", "                    categories.add(Category(kind,name,count,emptyList(),true))")
@@ -1461,3 +1461,8 @@ patch("BrowseScreen.kt","        2 -> BrowseDb.Pass(all, { MetaRepo.cached(it)?.
 patch("BrowseScreen.kt","    Locale.Builder().setRegion(code).build().getDisplayCountry(Lang.locale()).ifBlank { code }","    if(code.length==2&&code.all{it.isLetter()})runCatching{Locale.Builder().setRegion(code.uppercase(Locale.ROOT)).build().getDisplayCountry(Lang.locale())}.getOrDefault(code).ifBlank{code} else code")
 patch("BrowseScreen.kt","                        DropdownTile(\"Sortierung\", SORTS[state.sort], SORTS, state.sort,","                        val sortLabels=blofySortLabels()\n                        DropdownTile(if(Lang.code()==\"ar\")\"الترتيب\" else \"Sortierung\", sortLabels[state.sort], sortLabels, state.sort,")
 print("BLOFY_P03F=IMDB_TMDB_SORTS,MIN_RATING_SOURCE_MATCH,LOCALIZED_SORT_LABELS")
+
+# X-Ray remote keys and exact episode identity, including a normal ungrouped season.
+patch("DetailScreen.kt","        val g = group ?: return null\n        if (g.tmdbSeason < 0) return null\n        val n = EpisodeLogic.tmdbNum(g, ep.num)","        val g=group\n        if(g!=null&&g.tmdbSeason<0)return null\n        if(g==null&&ep.season!=metaSeason)return null\n        val n=if(g==null)ep.num else EpisodeLogic.tmdbNum(g,ep.num)")
+patch("PlayerScreen.kt","k == Key.MediaPause -> { player.pause(); true }","k == Key.MediaPause -> { player.pause(); if(!cur.live&&cur.archive==null&&BlofyUiAudio.autoXray)blofyXrayOpen=true; true }")
+patch("PlayerScreen.kt","k == Key.MediaPlay -> { player.play(); true }","k == Key.MediaPlay -> { blofyXrayOpen=false; player.play(); true }")
