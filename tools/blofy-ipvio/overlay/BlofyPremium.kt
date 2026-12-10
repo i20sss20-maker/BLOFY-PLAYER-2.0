@@ -282,13 +282,27 @@ internal fun BlofyXray(req: PlayReq, item: Item?, onDismiss: () -> Unit, onPerso
     var credits by remember(req.itemId) { mutableStateOf<Credits?>(null) }
     var finished by remember(req.itemId) { mutableStateOf(false) }
     var production by remember(req.itemId) { mutableStateOf<BlofyProductionFacts.Facts?>(null) }
-    LaunchedEffect(req.itemId) {
-        if (item != null) {
-            meta = MetaRepo.extended(ctx, item) ?: meta
-            credits = meta?.let { CreditsRepo.credits(ctx, it) }
-            production = meta?.let { BlofyProductionFacts.get(it) }
-        }
-        finished = true
+    var episodeMeta by remember(req.itemId,req.season,req.episode){mutableStateOf<EpMeta?>(null)}
+    LaunchedEffect(req.itemId,req.season,req.episode,item?.id,Lang.code()) {
+        finished=false
+        try{
+            if(item!=null){
+                val base=MetaRepo.cached(item)
+                meta=base
+                val central=BlofyCentralServices.detail(item,base,pauseInspection=true)
+                if(central!=null){
+                    meta=central.meta
+                    credits=central.credits
+                    production=central.facts
+                    // Only exact provider season/episode numbering. Do not guess anime offsets.
+                    if(item.kind==Kind.SERIES&&req.season>0&&req.episode>0)
+                        episodeMeta=BlofyCentralServices.season(central.meta.tmdbId,req.season,pauseInspection=true)?.episodes?.get(req.episode)
+                }else{
+                    meta=MetaRepo.extended(ctx,item)?:base
+                    credits=meta?.let{CreditsRepo.credits(ctx,it)}
+                }
+            }
+        }finally{finished=true}
     }
     Dialog(onDismissRequest=onDismiss, properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Box(Modifier.fillMaxSize(), contentAlignment=Alignment.CenterEnd) {
@@ -300,8 +314,18 @@ internal fun BlofyXray(req: PlayReq, item: Item?, onDismiss: () -> Unit, onPerso
                     FocusButton(premiumText("إغلاق","Close"), Modifier.focusRequester(first), compact=true, onClick=onDismiss)
                 }
                 LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-                Text(item?.title ?: req.title, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)
-                meta?.imdbRating?.let { Text("IMDb  $it / 10", color=DS.ImdbYellow, fontSize=DS.TextLead, raw=true) }
+                Text(item?.let{BlofyCinemaTitle.display(it)} ?: req.title, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)
+                meta?.takeIf{it.checked}?.let{m->
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        m.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{BlofyCinemaRating("IMDb",it,Color(0xFFF5C518),18)}
+                        m.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{BlofyCinemaRating("TMDB",it,Color(0xFF65D9C7),18)}
+                    }
+                }
+                if(req.season>0&&req.episode>0){
+                    Text(premiumText("الموسم ","Season ")+req.season+" · "+premiumText("الحلقة ","Episode ")+req.episode,color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
+                    episodeMeta?.name?.let{Text(it,color=Color.White,fontSize=DS.TextBody,raw=true)}
+                    BlofyEpisodeScores(episodeMeta)
+                }
                 val facts = listOfNotNull(meta?.year, meta?.runtime?.let { "$it " + premiumText("دقيقة","min") }, meta?.genres?.joinToString(" · ")?.takeIf { it.isNotBlank() })
                 if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), color=Tok.TextMid, fontSize=DS.TextBody, raw=true)
                 credits?.directors?.takeIf { it.isNotEmpty() }?.let { Text(premiumText("الإخراج: ","Directed by: ") + it.joinToString(", ") { p -> p.name }, color=Tok.TextMid, fontSize=DS.TextBody, raw=true) }
