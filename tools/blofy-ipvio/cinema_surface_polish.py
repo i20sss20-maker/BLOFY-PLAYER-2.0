@@ -1669,10 +1669,8 @@ patch("BlofyEngine.kt",'''    SelectRow(bt("محرك التشغيل","Playback e
     }''')
 # FFmpeg availability is a native library check, not a heavyweight trial
 # renderer. A forced audio-compatibility mode still falls back to hardware.
-patch("SoftAudio.kt",'''            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
-            true''','''            val lib=Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
-            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
-            lib.getMethod("isAvailable").invoke(null)==true''')
+# secure_media.py already declares and probes FfmpegLibrary. Retain its
+# single availability check; do not redeclare lib in this later patch.
 patch("SoftAudio.kt",'''            .setExtensionRendererMode(if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)''','''            .setExtensionRendererMode(BlofyAudioDecoderPolicy.extensionMode(BlofyEnginePrefs.audio(ctx),available(ctx)))''')
 (src/"BlofyAudioDecoderPolicy.kt").write_text('''package com.ipvio.stream
 import androidx.media3.exoplayer.DefaultRenderersFactory
