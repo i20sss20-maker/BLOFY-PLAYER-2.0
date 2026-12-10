@@ -2,10 +2,10 @@
 from pathlib import Path
 import sys
 src=Path(sys.argv[1])/"app/src/main/java/com/ipvio/stream"
-def patch(name,old,new):
+def patch(name,old,new,count=1):
     p=src/name
     t=p.read_text()
-    assert t.count(old)==1,(name,old,t.count(old))
+    assert t.count(old)==count,(name,old,t.count(old))
     p.write_text(t.replace(old,new))
 patch("LiveTab.kt","            .background(bgC)\n            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }\n            .menuKeys(onMenu = { menu = true }, onLong = { menu = true })","            .background(bgC)\n            .border(DS.Line,if(f)DS.FocusFill else DS.Hairline,shape)\n            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }\n            .menuKeys(onMenu = { menu = true }, onLong = { menu = true })")
 patch("LiveTab.kt","Box(Modifier.fillMaxWidth().height(DS.ProgressHeight)) {\n                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(ink.acc))","Box(Modifier.fillMaxWidth().height(DS.ProgressHeight).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(ink.mid.copy(alpha=.18f))) {\n                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(RoundedCornerShape(DS.RadiusPillPercent)).background(ink.acc))")
@@ -1641,3 +1641,106 @@ class BlofyOriginalPlayerTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_ORIGINAL_PLAYBACK=ORIGINAL_RECOVERY_POLICY,ACTIVE_LIVE_CLOCK,VOD_CHECKPOINT,DEVICE_BUFFER,VLC_OPTIONS,NO_TIMESHIFT")
+
+
+# Playback settings and runtime share the same persistent values. Keep
+# existing controls; new controls affect the next player, never restart an
+# active stream on a TV just because its settings were opened.
+patch("BlofyEngine.kt",'    fun setEngine(c:Context,v:Int){prefs(c).edit().putInt("engine",v.coerceIn(0,3)).apply()}', '''    fun audio(c:Context)=prefs(c).getInt("audio_decoder",0).coerceIn(0,2)
+    fun setAudio(c:Context,v:Int){prefs(c).edit().putInt("audio_decoder",v.coerceIn(0,2)).apply()}
+    fun reset(c:Context){prefs(c).edit().remove("engine").remove("network").remove("audio_decoder").apply()}
+    fun setEngine(c:Context,v:Int){prefs(c).edit().putInt("engine",v.coerceIn(0,3)).apply()}''')
+patch("BlofyEngine.kt",'    var n by remember{mutableIntStateOf(BlofyEnginePrefs.network(ctx))}', '''    var n by remember{mutableIntStateOf(BlofyEnginePrefs.network(ctx))}
+    var a by remember{mutableIntStateOf(BlofyEnginePrefs.audio(ctx))}
+    val audioChoices=if(Lang.code()=="ar")listOf("تلقائي","فك ترميز الجهاز","توافق صوتي")else listOf("Auto","Device decoder","Audio compatibility")''')
+patch("BlofyEngine.kt",'''    SelectRow(bt("محرك التشغيل","Playback engine"),engines[e],engines,e){e=it;BlofyEnginePrefs.setEngine(ctx,it)}
+    SelectRow(bt("محرك الاتصال","Network transport"),transports[n],transports,n){n=it;BlofyEnginePrefs.setNetwork(ctx,it)}''','''    SectionTitle(bt("منظومة BLOFY للتشغيل","BLOFY playback system"))
+    SelectRow(bt("محرك التشغيل","Playback engine"),engines[e],engines,e){e=it;BlofyEnginePrefs.setEngine(ctx,it)}
+    SelectRow(bt("محرك الاتصال","Network transport"),transports[n],transports,n){n=it;BlofyEnginePrefs.setNetwork(ctx,it)}
+    SelectRow(bt("فك ترميز الصوت","Audio decoder"),audioChoices[a],audioChoices,a){a=it;BlofyEnginePrefs.setAudio(ctx,it)}
+    val constrained=Mem.tier(ctx)<=1||android.os.Build.VERSION.SDK_INT<=28
+    val plan=BlofyOriginalBuffer.plan(constrained,false)
+    Hint(bt("ملف الجهاز: "+(if(constrained)"متوافق مع الأجهزة محدودة الموارد" else "متوازن")+" · الذاكرة المؤقتة الأساسية "+(plan[4]/1048576)+" MB",
+        "Device profile: "+(if(constrained)"constrained" else "balanced")+" · base buffer "+(plan[4]/1048576)+" MB"))
+    Hint(bt("التلقائي يختار الاتصال والمحرك المناسبين. التوافق الصوتي لا يغيّر دقة الفيديو. تُطبّق خيارات المحرك عند بدء التشغيل التالي.",
+        "Auto selects a compatible engine and transport. Audio compatibility does not change video resolution. Engine settings apply on the next playback."))
+    if(a==2&&!SoftAudio.available(ctx))Hint(bt("مكوّن التوافق الصوتي غير متاح على هذا الجهاز؛ سيُستخدم فك الترميز المدمج.","Audio compatibility is unavailable; the platform decoder will be used."))
+    ConfirmPill(bt("إعادة ضبط المحركات","Reset engines")){
+        BlofyEnginePrefs.reset(ctx);e=0;n=0;a=0
+    }''')
+# FFmpeg availability is a native library check, not a heavyweight trial
+# renderer. A forced audio-compatibility mode still falls back to hardware.
+patch("SoftAudio.kt",'''            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
+            true''','''            val lib=Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
+            lib.getMethod("isAvailable").invoke(null)==true''')
+patch("SoftAudio.kt",'''            .setExtensionRendererMode(if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)''','''            .setExtensionRendererMode(BlofyAudioDecoderPolicy.extensionMode(BlofyEnginePrefs.audio(ctx),available(ctx)))''')
+(src/"BlofyAudioDecoderPolicy.kt").write_text('''package com.ipvio.stream
+import androidx.media3.exoplayer.DefaultRenderersFactory
+
+internal object BlofyAudioDecoderPolicy {
+    fun extensionMode(choice:Int,available:Boolean):Int=when{
+        !available||choice==1->DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+        choice==2->DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+        else->DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+    }
+}
+''',encoding="utf-8")
+# Reset covers the new settings too, but does not touch playlists or history.
+patch("SettingsReset.kt","                PlaybackPrefs.setTunneling(ctx, false)","                PlaybackPrefs.setTunneling(ctx, false)\n                BlofyEnginePrefs.reset(ctx)")
+# Explain the actual same-quality policy, rather than promising a lower
+# rendition the engine deliberately does not choose automatically.
+patch("SettingsExtra.kt",'''        "Ruckelt ein Titel mehrmals oder lässt er sich nicht abspielen, nimmt die App eine andere (kleinere) Quelle desselben Titels – an derselben Stelle.",''','''        if(Lang.code()=="ar")"يحاول مصدرًا بديلًا بنفس الجودة عند فشل التشغيل، ويحافظ على موضع المشاهدة." else "Tries an alternate source at the same quality and retains playback position.",''')
+patch("SettingsExtra.kt",'''    if (PlaybackPrefs.learnedCap in 1..3) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Gelernt: 4K ruckelte hier mehrmals – Automatik nimmt höchstens Full HD.", color = DS.Warning, fontSize = 15.sp)
+        SmallPill("Zurücksetzen") { PlaybackPrefs.resetLearned(ctx) }
+    }''','''    if (PlaybackPrefs.learnedCap in 1..3) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if(Lang.code()=="ar")"سجل توافق سابق للجهاز. لا يغيّر الجودة التي اخترتها." else "Previous device compatibility record. Your selected quality is retained.",color=DS.Warning,fontSize=15.sp,raw=true)
+        SmallPill(if(Lang.code()=="ar")"مسح سجل التوافق" else "Reset compatibility record"){PlaybackPrefs.resetLearned(ctx)}
+    }''')
+# Local playback only. No additional connection, no TimeShift, no media URL
+# rewriting. Retry a failed VLC hardware session in software only when the
+# known rendition is below UHD and the device has resources to spare.
+patch("PlayerScreen.kt",'''    var usedVlc by remember(req){mutableStateOf(fallback!=null)}
+    val vlc=fallback
+    if(vlc!=null){
+        BlofyVlcScreen(vlc,mode==3,{at->native=at;fallback=null},onBack,autoReturnToNative=mode>=2)''','''    var usedVlc by remember(req){mutableStateOf(fallback!=null)}
+    var software by remember(req){mutableStateOf(mode==3)}
+    var softwareTried by remember(req){mutableStateOf(mode==3)}
+    val vlc=fallback
+    if(vlc!=null){
+        val rank=QualityLogic.rank(vlc.alts.firstOrNull{it.url==vlc.url}?.quality)
+        val canTrySoftware=mode==0&&!softwareTried&&rank in 1..3&&Mem.tier(ctx)>1&&!Mem.heapTight(.70)
+        androidx.compose.runtime.key(vlc,software){
+            BlofyVlcScreen(vlc,software,{at->native=at;fallback=null},onBack,autoReturnToNative=mode>=2,
+                onHardwareFailure=if(canTrySoftware){{at->softwareTried=true;software=true;fallback=at}}else null)
+        }''')
+patch("BlofyEngine.kt",'''internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Unit,onBack:()->Unit,autoReturnToNative:Boolean=false){''','''internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Unit,onBack:()->Unit,autoReturnToNative:Boolean=false,onHardwareFailure:((PlayReq)->Unit)?=null){''')
+patch("BlofyEngine.kt",'''        if(failed&&active==null&&autoReturnToNative){
+            Diag.note("BLOFY VLC failed; returning to Media3 once")
+            onNative(req.copy(startMs=position))
+        }''','''        if(failed&&active==null){
+            if(!software&&onHardwareFailure!=null){
+                Diag.note("BLOFY compatibility hardware failed; bounded software retry")
+                onHardwareFailure(req.copy(startMs=position))
+            }else if(autoReturnToNative){
+                Diag.note("BLOFY compatibility failed; returning to primary once")
+                onNative(req.copy(startMs=position))
+            }
+        }''')
+# Add a test for actual renderer-mode selection, not just the settings UI.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAudioDecoderPolicyTest.kt"
+p.write_text('''package com.ipvio.stream
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAudioDecoderPolicyTest{
+    @Test fun platformAndCompatibilityChoicesAreHonored(){
+        assertEquals(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,BlofyAudioDecoderPolicy.extensionMode(0,true))
+        assertEquals(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,BlofyAudioDecoderPolicy.extensionMode(1,true))
+        assertEquals(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,BlofyAudioDecoderPolicy.extensionMode(2,true))
+        for(mode in 0..2)assertEquals(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,BlofyAudioDecoderPolicy.extensionMode(mode,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PLAYER_SETTINGS=REAL_DECODER_SELECTION,ENGINE_RESET,DEVICE_BUFFER_STATUS,SAME_QUALITY_HELP,BOUNDED_SOFTWARE_COMPATIBILITY")
