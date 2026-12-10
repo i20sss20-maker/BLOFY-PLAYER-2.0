@@ -2,6 +2,7 @@ package com.ipvio.stream
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.util.JsonReader
 import android.util.JsonToken
 import kotlinx.coroutines.Dispatchers
@@ -144,5 +145,82 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
         if(total==0L)throw IOException("Empty catalogue")
         out.flush()
         return total
+    }
+
+    /** Fetch only the selected series. Never try anonymous Xtream credentials
+     * or treat a partially received response as a successful episode list. */
+    suspend fun episodes(localStub:String):List<Episode> = withContext(Dispatchers.IO){
+        val url=localStub.toHttpUrlOrNull()?:throw IOException("Invalid series identity")
+        val sid=BlofyPaidRoutes.seriesId(url,session.bearer)?:throw Rejected()
+        val request=BlofyPaidRoutes.catalog(BlofyPaidRoutes.Action.SERIES_INFO,session.bearer,sid)
+        val out=ArrayList<Episode>()
+        val seen=HashSet<Long>()
+        client.newCall(request).execute().use{response->
+            if(response.code==401||response.code==403)throw Rejected()
+            if(!response.isSuccessful)throw IOException("Series HTTP "+response.code)
+            val body=response.body?:throw IOException("Missing series")
+            JsonReader(body.charStream()).use{reader->
+                var found=false
+                fun array(defaultSeason:Int?){
+                    reader.beginArray()
+                    while(reader.hasNext()){
+                        if(reader.peek()!=JsonToken.BEGIN_OBJECT)throw IOException("Invalid episode")
+                        var id:String?=null
+                        var season:Int?=null
+                        var number:Int?=null
+                        var ext:String?=null
+                        reader.beginObject()
+                        while(reader.hasNext()){
+                            val k=reader.nextName()
+                            if(k in setOf("id","season","episode_num","container_extension")&&
+                                reader.peek() in setOf(JsonToken.STRING,JsonToken.NUMBER)){
+                                val v=reader.nextString()
+                                when(k){
+                                    "id"->id=v
+                                    "season"->season=v.toIntOrNull()
+                                    "episode_num"->number=v.toIntOrNull()
+                                    "container_extension"->ext=v
+                                }
+                            }else reader.skipValue()
+                        }
+                        reader.endObject()
+                        val se=season?:defaultSeason?:1
+                        val ep=number?:continue
+                        val mediaId=id?.takeIf{it.matches(Regex("[0-9]{1,20}"))}?:continue
+                        if(se !in 0..999||ep !in 0..9999)continue
+                        if(seen.add((se.toLong() shl 32) or ep.toLong())){
+                            if(out.size>=30_000)throw IOException("Series exceeds episode limit")
+                            val media=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.SERIES,mediaId,
+                                ext?.trim()?.trimStart('.')?.takeIf{it.isNotBlank()}?:"mp4",session.bearer)
+                            out.add(Episode(se,ep,EpTitles.of(ep),media.toString()))
+                        }
+                    }
+                    reader.endArray()
+                }
+                if(reader.peek()!=JsonToken.BEGIN_OBJECT)throw IOException("Invalid series response")
+                reader.beginObject()
+                while(reader.hasNext()){
+                    if(reader.nextName()!="episodes"){reader.skipValue();continue}
+                    if(found)throw IOException("Duplicate episode list")
+                    found=true
+                    when(reader.peek()){
+                        JsonToken.BEGIN_OBJECT->{
+                            reader.beginObject()
+                            while(reader.hasNext()){
+                                val se=reader.nextName().toIntOrNull()
+                                if(reader.peek()!=JsonToken.BEGIN_ARRAY)throw IOException("Invalid season")
+                                array(se)
+                            }
+                            reader.endObject()
+                        }
+                        JsonToken.BEGIN_ARRAY->array(null)
+                        else->throw IOException("Invalid episode list")
+                    }
+                }
+                reader.endObject()
+                if(!found||reader.peek()!=JsonToken.END_DOCUMENT)throw IOException("Incomplete series response")
+            }
+        }
+        out.sortedWith(compareBy({it.season},{it.num}))
     }
 }
