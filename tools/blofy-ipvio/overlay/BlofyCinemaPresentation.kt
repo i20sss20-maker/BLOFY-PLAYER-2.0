@@ -105,6 +105,6 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier)
         value=BlofyCentralServices.posterScores(item,base)
     }
     val url=entry?.artwork?.firstOrNull()?:return
-    coil3.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
+    coil.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
         contentScale=androidx.compose.ui.layout.ContentScale.Crop)
 }
