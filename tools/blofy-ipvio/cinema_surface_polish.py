@@ -3365,3 +3365,215 @@ patch("MainActivity.kt","Calm.await(); if (!DemoMode.active) Classifier.restart(
 # busy remote, during playback, or when the heap is already constrained.
 patch("PlaylistStore.kt","                if (primaryUrl != u || dbKey == null || loadLock.isLocked) return@launch","                if (primaryUrl != u || dbKey == null || !BlofyRefreshAdmission.canRunHeavy()) return@launch")
 print("BLOFY_FIELD_STABILITY=STARTUP_WAITS_FOR_CACHE_WRITER,NO_ACTIVE_SETTINGS_REINIT,IDLE_INDEX_ADMISSION,MAIN_REFRESH_COMMIT_BEFORE_EXTRAS")
+
+
+# Owner migration: exact original content access with a process-local
+# grant. Keep the global/child registry activation gate closed until
+# details, profile administration and physical-device tests also pass.
+(src/"BlofyOriginalContentLock.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.util.UUID
+import java.io.IOException
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal object BlofyOriginalContentLock {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    data class Identity(val kind:String,val remote:String)
+    enum class Decision { ALLOW, PIN, DENY }
+    private data class Record(val key:String,val title:String?,val genre:String?,val plot:String?,val locked:Boolean)
+    private data class Binding(val identity:Identity,val scope:String,val profile:Int,val credential:String,val key:String)
+    @Volatile private var grant:Binding?=null
+
+    internal fun identity(clean:HttpUrl):Identity?{
+        if(!BlofyPaidRoutes.isProtectedMedia(clean))return null
+        val p=clean.pathSegments
+        if(p.size!=6)return null
+        return Identity(p[4],p[5].substringBeforeLast('.'))
+    }
+    internal fun restricted(locked:Boolean,kids:Boolean,title:String?,genre:String?,plot:String?):Boolean=
+        locked||(kids&&BlofyOriginalKidsPolicy.isBlocked(title,genre,plot))
+    internal fun decide(known:Boolean,locked:Boolean,kids:Boolean,adultMarked:Boolean,hasPin:Boolean):Decision=
+        when {
+            !known&&(kids||hasPin)->Decision.DENY
+            kids&&(locked||adultMarked)->Decision.DENY
+            locked&&hasPin->Decision.PIN
+            locked->Decision.DENY
+            else->Decision.ALLOW
+        }
+    fun applies(c:Context,raw:String):Boolean=
+        c.packageName==BlofyAccountGate.ORIGINAL_PACKAGE&&BlofyDeviceIdentity.legacySession(c)&&
+            raw.toHttpUrlOrNull()?.let(BlofyPaidRoutes::isReserved)==true&&!BlofyLegacyOffline.isRoute(raw)
+    private fun credential(c:Context):String? =
+        c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)?.takeIf{it.isNotBlank()}
+    private fun profile(c:Context):Int=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE).getInt("active",0)
+    private fun kids(c:Context,id:Int):Boolean=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+        .getBoolean("legacy_kids_"+id,false)
+    private fun record(c:Context,i:Identity):Record?{
+        val file=c.getDatabasePath("blofy-player-2.db")
+        if(!file.isFile)return null
+        return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            val active=db.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+                q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+            }
+            if(!active)throw IOException("Original provider identity unavailable")
+            val columns="s.key,s.name,s.genre,s.plot,s.locked"
+            val query=if(i.kind=="series")
+                "SELECT "+columns+" FROM episodes e JOIN streams s ON s.providerId=e.providerId AND s.remoteId=e.seriesId AND s.kind='series' WHERE e.providerId=? AND e.remoteId=? LIMIT 2"
+                else "SELECT "+columns+" FROM streams s WHERE s.providerId=? AND s.remoteId=? AND s.kind=? LIMIT 2"
+            val args=if(i.kind=="series")arrayOf(provider,i.remote)else arrayOf(provider,i.remote,i.kind)
+            db.rawQuery(query,args).use{q->
+                if(!q.moveToFirst())return@use null
+                val row=Record(q.getString(0),q.getString(1),q.getString(2),q.getString(3),q.getInt(4)!=0)
+                if(q.moveToNext())throw IOException("Ambiguous original content identity")
+                row
+            }
+        }
+    }
+    private fun binding(c:Context,i:Identity,r:Record,secret:String,id:Int):Binding?{
+        val a=BlofyPaidLibrary.session(c)?:return null
+        val scope=BlofyPaidRoutes.playlist(a.bearer).toString()
+        if(PlaylistStore.savedUrl(c)!=scope||PlaylistStore.shownUrl!=scope)return null
+        return Binding(i,scope,id,secret,r.key)
+    }
+    private fun evaluate(c:Context,clean:HttpUrl):Decision{
+        val i=identity(clean)?:return Decision.DENY
+        val id=profile(c)
+        val child=kids(c,id)
+        val secret=credential(c)
+        if(secret!=null&&!BlofyLegacyProtectedData.validHash(secret))return Decision.DENY
+        val r=record(c,i)
+        val d=decide(r!=null,r?.locked==true,child,
+            r!=null&&BlofyOriginalKidsPolicy.isBlocked(r.title,r.genre,r.plot),secret!=null)
+        if(d!=Decision.PIN)return d
+        if(r==null||secret==null)return Decision.DENY
+        val expected=binding(c,i,r,secret,id)?:return Decision.DENY
+        return if(grant==expected)Decision.ALLOW else Decision.PIN
+    }
+    fun status(c:Context,raw:String):Decision=runCatching{
+        if(!applies(c,raw))return Decision.ALLOW
+        val saved=BlofyPaidLibrary.session(c)?:return Decision.DENY
+        val u=raw.toHttpUrlOrNull()?:return Decision.DENY
+        val clean=BlofyPaidRoutes.cleanScopedMedia(u,saved.bearer)?:return Decision.DENY
+        evaluate(c,clean)
+    }.getOrDefault(Decision.DENY)
+
+    // Run PBKDF2 and original DB reads off the UI thread. Bind the grant to
+    // the exact media, current account, profile and unchanged credential.
+    @Synchronized fun authorize(c:Context,raw:String,pin:String):Boolean=runCatching{
+        if(!applies(c,raw)||status(c,raw)!=Decision.PIN)return false
+        val saved=BlofyPaidLibrary.session(c)?:return false
+        val clean=raw.toHttpUrlOrNull()?.let{BlofyPaidRoutes.cleanScopedMedia(it,saved.bearer)}?:return false
+        val i=identity(clean)?:return false
+        val id=profile(c)
+        if(kids(c,id))return false
+        val secret=credential(c)?:return false
+        val r=record(c,i)?.takeIf{it.locked}?:return false
+        val expected=binding(c,i,r,secret,id)?:return false
+        if(!BlofyLegacyProtectedData.verifyOriginalContentPin(c,pin))return false
+        if(profile(c)!=id||credential(c)!=secret||binding(c,i,r,secret,id)!=expected)return false
+        grant=expected
+        true
+    }.getOrDefault(false)
+    @Synchronized fun revoke(){grant=null}
+
+    // Applies outside both the media cache and network factory: cached
+    // bytes, background prefetch and alternate player entry points cannot
+    // acquire a grant or substitute a different protected media ID.
+    fun requireAllowed(c:Context,clean:HttpUrl){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyDeviceIdentity.legacySession(c))return
+        val allowed=runCatching{evaluate(c,clean)==Decision.ALLOW}.getOrDefault(false)
+        if(!allowed)throw IOException("Original content restriction")
+    }
+}
+''',encoding="utf-8")
+# Dedicated asynchronous access dialog. The current profile/account must
+# remain unchanged across the prompt. Cancellation never starts playback.
+(src/"BlofyOriginalAccessPrompt.kt").write_text('''package com.ipvio.stream
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.text.InputType
+import android.widget.EditText
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+
+internal object BlofyOriginalAccessPrompt {
+    suspend fun check(c:Activity,raw:String):Boolean{
+        val status=withContext(Dispatchers.IO){BlofyOriginalContentLock.status(c,raw)}
+        if(c.isFinishing||c.isDestroyed)return false
+        if(status==BlofyOriginalContentLock.Decision.ALLOW)return true
+        val ar=Lang.code()=="ar"
+        if(status!=BlofyOriginalContentLock.Decision.PIN){
+            Toast.makeText(c,if(ar)"تعذر التحقق من حماية المحتوى" else "Content protection unavailable",Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val pin=suspendCancellableCoroutine<String?>{continuation->
+            val input=EditText(c).apply{
+                hint="PIN";inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                isSingleLine=true
+                filters=arrayOf(android.text.InputFilter.LengthFilter(8))
+            }
+            val dialog=AlertDialog.Builder(c)
+                .setTitle(if(ar)"رمز حماية المحتوى" else "Content PIN")
+                .setView(input)
+                .setNegativeButton(if(ar)"إلغاء" else "Cancel"){_,_->if(continuation.isActive)continuation.resume(null)}
+                .setPositiveButton(if(ar)"فتح" else "Unlock"){_,_->if(continuation.isActive)continuation.resume(input.text.toString())}
+                .setOnDismissListener{if(continuation.isActive)continuation.resume(null)}
+                .create()
+            continuation.invokeOnCancellation{c.runOnUiThread{dialog.dismiss()}}
+            if(continuation.isActive)dialog.show()
+        }?:return false
+        val ok=withContext(Dispatchers.IO){BlofyOriginalContentLock.authorize(c,raw,pin)}
+        if(!ok&&!c.isFinishing&&!c.isDestroyed)
+            Toast.makeText(c,if(ar)"رمز الحماية غير صحيح أو محاولات كثيرة" else "Incorrect PIN or too many attempts",Toast.LENGTH_SHORT).show()
+        return ok&&!c.isFinishing&&!c.isDestroyed
+    }
+}
+''',encoding="utf-8")
+patch("MainActivity.kt","import kotlinx.coroutines.Dispatchers","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.launch")
+patch("MainActivity.kt","    fun start(item: Item, title: String, url: String, startMs: Long = 0L) {","""    val accessScope=rememberCoroutineScope()
+    var accessJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    DisposableEffect(Unit){onDispose{accessJob?.cancel();BlofyOriginalContentLock.revoke()}}
+    LaunchedEffect(playing){if(playing==null)BlofyOriginalContentLock.revoke()}
+    fun startApproved(item: Item, title: String, url: String, startMs: Long = 0L) {""")
+patch("MainActivity.kt","        if (item.kind == Kind.MOVIE && !item.id.startsWith(\"rec:\")) {","        if (item.kind == Kind.MOVIE && !item.id.startsWith(\"rec:\") && !BlofyOriginalContentLock.applies(ctx,url)) {")
+patch("MainActivity.kt","    /** EPG (sidebar/tile): start the last watched channel (otherwise the first) and show the TV guide right away. */","""    fun start(item:Item,title:String,url:String,startMs:Long=0L){
+        accessJob?.cancel()
+        BlofyOriginalContentLock.revoke()
+        if(!BlofyOriginalContentLock.applies(ctx,url)){startApproved(item,title,url,startMs);return}
+        val owner=ctx as? android.app.Activity?:return
+        val profile=Profiles.active
+        val shown=PlaylistStore.shownUrl
+        accessJob=accessScope.launch{
+            if(BlofyOriginalAccessPrompt.check(owner,url)&&Profiles.active==profile&&PlaylistStore.shownUrl==shown)
+                startApproved(item,title,url,startMs)
+            else BlofyOriginalContentLock.revoke()
+        }
+    }
+
+    /** EPG (sidebar/tile): start the last watched channel (otherwise the first) and show the TV guide right away. */""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalContentLockTest.kt"
+t=p.read_text(encoding="utf-8")
+t=t.replace("    @Test fun exactMediaIdentityOnly(){",'''    @Test fun legacyAccessDecisionsFailClosedForProtectedUnknowns(){
+        val d=BlofyOriginalContentLock.Decision
+    }
+    @Test fun exactMediaIdentityOnly(){''') if False else t
+t=t.replace("    @Test fun exactMediaIdentityOnly(){",'''    @Test fun legacyAccessDecisionsFailClosedForProtectedUnknowns(){
+        fun check(known:Boolean,locked:Boolean,kids:Boolean,adult:Boolean,pin:Boolean)=
+            BlofyOriginalContentLock.decide(known,locked,kids,adult,pin)
+        assertEquals(BlofyOriginalContentLock.Decision.DENY,check(false,false,false,false,true))
+        assertEquals(BlofyOriginalContentLock.Decision.DENY,check(false,false,true,false,false))
+        assertEquals(BlofyOriginalContentLock.Decision.DENY,check(true,true,true,false,true))
+        assertEquals(BlofyOriginalContentLock.Decision.DENY,check(true,false,true,true,false))
+        assertEquals(BlofyOriginalContentLock.Decision.PIN,check(true,true,false,false,true))
+        assertEquals(BlofyOriginalContentLock.Decision.ALLOW,check(true,false,false,false,true))
+    }
+    @Test fun exactMediaIdentityOnly(){''')
+p.write_text(t,encoding="utf-8")
+print("BLOFY_LEGACY_CONTENT_ACCESS=EXACT_ORIGINAL_RECORD,PIN_PROMPT_OFF_MAIN,ACCOUNT_PROFILE_CREDENTIAL_BOUND_GRANT,NO_PUBLIC_RELEASE")
