@@ -20,11 +20,12 @@ import java.util.concurrent.TimeUnit
  * No keys, provider credentials or playback addresses are sent to metadata/AI.
  */
 internal object BlofyCentralServices {
-    private const val ORIGIN = "https://blofyplayer.com"
+    private const val AI_ORIGIN = "https://api.blofyplayer.com"
     private const val METADATA_ORIGIN = "https://api.blofyplayer.com"
-    // Existing metadata and the deployed awards endpoint are verified. Account and AI remain isolated.
+    // Existing first-party services only. AI is explicit and session-scoped;
+    // no guest fallback from a paid account and no background prompt generation.
     const val ENABLED = true
-    const val AI_ENABLED = false
+    const val AI_ENABLED = true
     private val json = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS)
         .readTimeout(23,TimeUnit.SECONDS).callTimeout(26,TimeUnit.SECONDS)
@@ -70,11 +71,16 @@ internal object BlofyCentralServices {
     private suspend fun post(path:String,body:JSONObject,token:String?=null):JSONObject? = withContext(Dispatchers.IO) {
         val isMetadata=path=="/api/metadata/v1/resolve"
         if(isMetadata) {
-            if(!ENABLED||!metadataReady()||token!=null)return@withContext null
-        }else if(!AI_ENABLED||!path.startsWith("/api/ai/"))return@withContext null
+            if(!ENABLED||AppNav.playing||PlaylistStore.loading||!metadataReady()||token!=null)return@withContext null
+        }else{
+            if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading)return@withContext null
+            val guest=path in setOf("/api/ai/v1/guest/search/interpret","/api/ai/v1/guest/translate")
+            val paid=path in setOf("/api/ai/v1/search/interpret","/api/ai/v1/translate")
+            if((guest&&token!=null)||(paid&&!validBearer(token))||(!guest&&!paid))return@withContext null
+        }
         if(token!=null&&!validBearer(token))return@withContext null
         try {
-            val request=Request.Builder().url((if(isMetadata)METADATA_ORIGIN else ORIGIN)+path)
+            val request=Request.Builder().url((if(isMetadata)METADATA_ORIGIN else AI_ORIGIN)+path)
                 .header("Accept","application/json").header("Cache-Control","no-store")
                 .apply{if(token!=null)header("Authorization","Bearer "+token)}
                 .post(body.toString().toRequestBody(json)).build()
@@ -378,7 +384,7 @@ internal object BlofyCentralServices {
     /** Guest path only for external M3U/Xtream sessions; paid path requires a genuine activation bearer. */
     suspend fun ask(question:String,language:String,token:String?,external:Boolean):BlofyNativeBridge.Answer? {
         val q=question.trim().take(160)
-        if(!AI_ENABLED||q.length<3||(!external&&!validBearer(token)))return null
+        if(!AI_ENABLED||q.length<3||AppNav.playing||PlaylistStore.loading||(!external&&!validBearer(token)))return null
         return aiLock.withLock{
             if(SystemClock.elapsedRealtime()<rateLimitUntil)return@withLock null
             val path=if(external)"/api/ai/v1/guest/search/interpret" else "/api/ai/v1/search/interpret"
@@ -393,7 +399,7 @@ internal object BlofyCentralServices {
     }
     /** Explicit action only; never translate a whole catalogue or overwrite the source on error. */
     suspend fun translate(title:String,overview:String,token:String?,external:Boolean):Translation? {
-        if(!AI_ENABLED||(!external&&!validBearer(token)))return null
+        if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading||(!external&&!validBearer(token)))return null
         val t=title.trim().take(250);val d=overview.trim().take(3500)
         if(t.isBlank()&&d.isBlank())return null
         return aiLock.withLock{
