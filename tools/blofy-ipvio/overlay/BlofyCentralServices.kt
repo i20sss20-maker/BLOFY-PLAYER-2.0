@@ -77,6 +77,39 @@ internal object BlofyCentralServices {
             results
         }
     }
+    data class Season(val number:Int,val poster:String?,val name:String?,val episodes:Map<Int,EpMeta>)
+    private val seasonLock=Mutex()
+    private val seasons=object:LinkedHashMap<Pair<Int,Int>,Pair<Long,Season>>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,Int>,Pair<Long,Season>>?)=size>24
+    }
+    private fun tmdbImage(o:JSONObject,key:String):String? {
+        val url=text(o,key,500)?:return null
+        val u=runCatching { java.net.URI(url) }.getOrNull()?:return null
+        return url.takeIf { u.scheme=="https" && u.host=="image.tmdb.org" && u.userInfo==null &&
+            u.port==-1 && u.path.startsWith("/t/p/") && u.query==null && u.fragment==null }
+    }
+    suspend fun season(id:Int,number:Int):Season? {
+        if(!ENABLED||id<=0||number !in 0..500)return null
+        val key=id to number
+        return seasonLock.withLock {
+            seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number))?:return@withLock null
+            if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
+            val d=root.optJSONObject("data")?.takeIf{it.optInt("tmdbId")==id&&it.optInt("season",-1)==number}?:return@withLock null
+            val rows=d.optJSONArray("episodes")
+            val episodes=(0 until minOf(rows?.length()?:0,200)).mapNotNull { index ->
+                val e=rows?.optJSONObject(index)?:return@mapNotNull null
+                val n=e.optInt("episode").takeIf{it>0}?:return@mapNotNull null
+                n to EpMeta(n,text(e,"title",200),text(e,"overview",700),tmdbImage(e,"stillUrl"),
+                    e.optDouble("rating").takeIf{it.isFinite()&&it>0.0&&it<=10.0},null,
+                    e.optInt("runtimeMinutes").takeIf{it in 1..2000},text(e,"airDate",20))
+            }.toMap()
+            Season(number,tmdbImage(d,"posterUrl"),text(d,"name",120),episodes).also{
+                if(episodes.isNotEmpty())seasons[key]=(SystemClock.elapsedRealtime()+45_000L) to it
+            }
+        }
+    }
+
     data class Collection(val name: String?, val parts: List<Ref>)
     private val collectionLock=Mutex()
     private val collections=object:LinkedHashMap<Int,Pair<Long,Collection>>(16,.75f,true) {
