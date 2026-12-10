@@ -141,6 +141,15 @@ jobs:
         if: ${{ inputs.build_preview }}
         working-directory: ipvio
         run: ./gradlew --no-daemon assembleFasttest
+      - name: Verify ARM native playback libraries
+        if: ${{ inputs.build_preview }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/fasttest/*.apk)
+          test "${#apks[@]}" -eq 1
+          python blofy/tools/blofy-ipvio/verify_arm_apk.py "${apks[0]}"
       - if: ${{ inputs.build_preview }}
         uses: actions/upload-artifact@v7
         with:
