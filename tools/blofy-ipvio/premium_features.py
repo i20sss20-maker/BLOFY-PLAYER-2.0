@@ -330,3 +330,36 @@ internal fun BlofyProductionSection(meta: Meta?) {
 }
 ''')
 print("BLOFY_VERIFIED_FACTS=STAGED; EDITORIAL_TRIVIA=SOURCE_REQUIRED")
+
+
+# Translation is explicitly requested, and never replaces original provider data.
+patch("DetailScreen.kt", "    var descExpanded by remember(item.id) { mutableStateOf(false) }", '''    var descExpanded by remember(item.id) { mutableStateOf(false) }
+    var blofyTranslation by remember(item.id, meta?.overview, Lang.code()) { mutableStateOf<BlofyCentralServices.Translation?>(null) }
+    var blofyTranslationBusy by remember(item.id, meta?.overview, Lang.code()) { mutableStateOf(false) }
+    var blofyTranslationError by remember(item.id, meta?.overview, Lang.code()) { mutableStateOf(false) }
+    val blofyTranslationScope = rememberCoroutineScope()''')
+patch("DetailScreen.kt", '                            text = meta?.overview ?: if (MetaRepo.usable(item))', '                            text = blofyTranslation?.overview ?: meta?.overview ?: if (MetaRepo.usable(item))')
+patch("DetailScreen.kt", "meta?.overview?.length ?: 0", "(blofyTranslation?.overview ?: meta?.overview)?.length ?: 0", 3)
+patch("DetailScreen.kt", '                            DetailPill(if (descExpanded) "Weniger" else "Mehr lesen", Modifier.onFocusChanged { topMoreFocused = it.isFocused }, trailing = if (descExpanded) AIcon.Up else AIcon.Down) { descExpanded = !descExpanded }\n                        }', '''                            DetailPill(if (descExpanded) "Weniger" else "Mehr lesen", Modifier.onFocusChanged { topMoreFocused = it.isFocused }, trailing = if (descExpanded) AIcon.Up else AIcon.Down) { descExpanded = !descExpanded }
+                        }
+                        val sourceOverview=meta?.overview
+                        if (BlofyCentralServices.ENABLED && BlofyNativeBridge.adapter != null && showActions &&
+                            !embedded && !DemoMode.active && Lang.code()=="ar" && !sourceOverview.isNullOrBlank()) {
+                            DetailPill(if (blofyTranslationBusy) "جاري الترجمة…" else if (blofyTranslation!=null) "عرض النص الأصلي" else "ترجمة الوصف إلى العربية") {
+                                if (!blofyTranslationBusy) {
+                                    if (blofyTranslation!=null) blofyTranslation=null
+                                    else {
+                                        blofyTranslationBusy=true
+                                        blofyTranslationError=false
+                                        blofyTranslationScope.launch {
+                                            try {
+                                                blofyTranslation=BlofyNativeBridge.translate(ctx,item.title,sourceOverview)
+                                                blofyTranslationError=blofyTranslation==null
+                                            } finally { blofyTranslationBusy=false }
+                                        }
+                                    }
+                                }
+                            }
+                            if (blofyTranslationError) Text("الترجمة غير متاحة الآن",color=Muted,fontSize=DS.TextHint,raw=true)
+                        }''')
+print("BLOFY_TRANSLATION=STAGED_EXPLICIT_AND_SESSION_SCOPED")
