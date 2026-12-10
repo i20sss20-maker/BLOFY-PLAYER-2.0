@@ -48,9 +48,43 @@ logo_sources = [
     ("disney", "Disney+ 2024 (Print).svg", "f8ec6f6a79d3974154a955d3b96a2c97d73ff2e1"),
     ("marvel", "Marvel Studios 2016 logo.svg", None),
 ]
-if not shutil.which("rsvg-convert"):
+# Windows uses the upstream portable resvg release, with a pinned archive digest.
+# No administrator access, package manager, or global PATH modification is needed.
+import os, platform, io, zipfile, tempfile
+rsvg = shutil.which("rsvg-convert")
+resvg = None
+if not rsvg and os.name == "nt":
+    arch = platform.machine().lower()
+    assets = {
+        "amd64": ("x86_64", "a8cf69ee6452141d1014db2474de27bdcbcc7c2c3f0985c30006282bce580762"),
+        "x86_64": ("x86_64", "a8cf69ee6452141d1014db2474de27bdcbcc7c2c3f0985c30006282bce580762"),
+        "arm64": ("aarch64", "78814927982412274e0f26367a29c7e725cdf2c8c7da67dfb969bc8208172a41"),
+        "aarch64": ("aarch64", "78814927982412274e0f26367a29c7e725cdf2c8c7da67dfb969bc8208172a41"),
+    }
+    if arch not in assets:
+        raise RuntimeError("Unsupported Windows architecture for portable SVG renderer: "+arch)
+    asset, expected = assets[arch]
+    release = "https://github.com/linebender/resvg/releases/download/v0.51.0/resvg-win-"+asset+".zip"
+    with urllib.request.urlopen(urllib.request.Request(release, headers={"User-Agent":"BLOFYBuild/1.0"}), timeout=60) as response:
+        archive = response.read(8*1024*1024+1)
+    if len(archive)>8*1024*1024 or hashlib.sha256(archive).hexdigest()!=expected:
+        raise RuntimeError("Portable resvg archive digest mismatch")
+    renderer_dir = tempfile.TemporaryDirectory(prefix="blofy-resvg-")
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        entries = [i for i in z.infolist() if i.filename.replace(chr(92),"/").split("/")[-1].lower()=="resvg.exe" and not i.is_dir()]
+        if len(entries)!=1 or entries[0].file_size>16*1024*1024:
+            raise RuntimeError("Unexpected portable resvg archive structure")
+        resvg = str(Path(renderer_dir.name)/"resvg.exe")
+        Path(resvg).write_bytes(z.read(entries[0]))
+    subprocess.run([resvg,"--version"],check=True,timeout=15)
+elif not rsvg:
+    if sys.platform!="linux" or not shutil.which("apt-get") or not shutil.which("sudo"):
+        raise RuntimeError("Install rsvg-convert on this build host")
     subprocess.run(["sudo", "apt-get", "update"], check=True)
     subprocess.run(["sudo", "apt-get", "install", "-y", "librsvg2-bin"], check=True)
+    rsvg = shutil.which("rsvg-convert")
+    if not rsvg:
+        raise RuntimeError("rsvg-convert installation failed")
 originals = root / "blofy-studio-logo-sources"
 originals.mkdir(exist_ok=True)
 drawables = root / "app/src/main/res/drawable-nodpi"
@@ -82,7 +116,10 @@ for key, title, expected_sha1 in logo_sources:
     svg = originals / (key + ".svg")
     svg.write_bytes(raw)
     png = drawables / ("blofy_studio_" + key + ".png")
-    subprocess.run(["rsvg-convert", "--keep-aspect-ratio", "--width", "480", "--height", "240", "--output", str(png), str(svg)], check=True)
+    if resvg:
+        subprocess.run([resvg, "--width", "480", "--height", "240", str(svg), str(png)], check=True, timeout=30)
+    else:
+        subprocess.run([rsvg, "--keep-aspect-ratio", "--width", "480", "--height", "240", "--output", str(png), str(svg)], check=True, timeout=30)
     if not png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Invalid rendered studio logo: " + key)
     manifest.append({"key": key, "source": url, "description": "https://commons.wikimedia.org/wiki/File:" + urllib.parse.quote(filename, safe=""), "sha256": hashlib.sha256(raw).hexdigest(), "reviewed_sha1": expected_sha1})
