@@ -9,6 +9,10 @@ def inspect(apk):
     libs = {}
     failures = []
     with ZipFile(apk) as z:
+        print("APK_BYTES="+str(apk.stat().st_size))
+        profile="assets/dexopt/baseline.prof"
+        print("BASELINE_PROFILE_PACKAGED="+("YES" if profile in z.namelist() and z.getinfo(profile).file_size>0 else "NO"))
+        print("DEX_FILES="+str(sum(1 for n in z.namelist() if n.startswith("classes") and n.endswith(".dex") and "/" not in n)))
         for name in z.namelist():
             parts = name.split("/")
             if len(parts) != 3 or parts[0] != "lib" or not name.endswith(".so"):
