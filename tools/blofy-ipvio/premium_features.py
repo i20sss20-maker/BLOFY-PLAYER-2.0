@@ -1233,3 +1233,25 @@ patch("DetailScreen.kt",'''        // T-080: no dark gradients while the trailer
 patch("DetailScreen.kt",'''!embedded && !DemoMode.active && Lang.code()=="ar" && !sourceOverview.isNullOrBlank()) {''','''!embedded && !DemoMode.active && Lang.code()=="ar" && !sourceOverview.isNullOrBlank() &&
                             (blofyTranslation!=null || sourceOverview.count{it in '\\u0600'..'\\u06ff'} < sourceOverview.count{it.isLetter()}/3)) {''')
 print("BLOFY_RECOVERY=ATOMIC_CACHE_REPLACE,DURABLE_SUBSCRIPTION,TRAILER_RENDERER_RECOVERY")
+
+# Keep focus and the action row in place when the preview starts.
+# The trailer is a moving backdrop, not a separate screen.
+patch("DetailScreen.kt",'''                                if (trailerVisible) HeroButton(if (trailerPaused) "Trailer weiter" else "Trailer stoppen", if (trailerPaused) AIcon.Play else AIcon.Close, false, Modifier, bh) { trailerPaused = !trailerPaused }
+''','')
+patch("DetailScreen.kt","if (!trailerVisible) Row(horizontalArrangement = Arrangement.spacedBy(dpx(12))) {","Row(horizontalArrangement = Arrangement.spacedBy(dpx(12))) {",2)
+patch("DetailScreen.kt",'''                                if (trailerOk) HeroButton(if (trailerPaused) "Trailer weiter" else "Trailer stoppen", if (trailerPaused) AIcon.Play else AIcon.Close, false, Modifier, bh) { trailerPaused = !trailerPaused }
+                                if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton("Trailer", AIcon.Play, false, Modifier, bh) {
+                                    // T-032: with the automatic trailer on, YouTube opens at once; otherwise the user chooses (T-080)
+                                    if (General.trailerPreview) openTrailer(ctx, meta?.trailerKey, item.title) else trailerMenu = true
+                                }''','''                                if (trailerOk) HeroButton(
+                                    if(Lang.code()=="ar") { if(trailerPaused)"المعاينة" else "إيقاف المعاينة" }
+                                    else if(trailerPaused)"Preview" else "Stop preview",
+                                    if(trailerPaused) AIcon.Play else AIcon.Close,false,Modifier,bh){trailerPaused=!trailerPaused}
+                                else if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton("Trailer",AIcon.Play,false,Modifier,bh){trailerMenu=true}''')
+patch("DetailScreen.kt",'DetailPill(if (showOptions) "Optionen ausblenden" else "Wiedergabe-Optionen")',
+    'DetailPill(if(Lang.code()=="ar") { if(showOptions)"إخفاء خيارات التشغيل" else "خيارات التشغيل" } else if(showOptions)"Hide playback options" else "Playback options")')
+# Preview must wait until the initial library is ready; honor the actual
+# user's trailer switch even on an emulator when a single preview is safe.
+patch("TrailerPreview.kt","val run = active && resumed && windowFocused && !DevicePerf.reduceVisuals",
+    "val run = active && resumed && windowFocused && !PlaylistStore.loading && !AppNav.playing")
+print("BLOFY_DETAIL_STABILITY=STABLE_ACTIONS,ONE_INLINE_PREVIEW_CONTROL,ARABIC_PLAYBACK_OPTIONS")
