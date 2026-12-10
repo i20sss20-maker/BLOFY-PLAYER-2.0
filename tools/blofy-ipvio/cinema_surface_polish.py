@@ -176,7 +176,7 @@ patch("XtreamLogic.kt",'return Series(id, n, attr(f["cover"]).takeIf { it.starts
             listOf("year","releaseDate","releasedate","release_date","first_air_date").firstNotNullOfOrNull{k->f[k]?.trim()?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}},
             (f["tmdb"]?:f["tmdb_id"])?.trim()?.toIntOrNull()?.takeIf{it>0}?:0,
             (f["added"]?:f["last_modified"])?.trim()?.toLongOrNull()?.takeIf{it>0}?:0L)''')
-patch("XtreamLogic.kt",'''        sb.append(',').append(s.name).append(" S01E01")''','''        s.year?.let{sb.append(" blofy-year=\"").append(it).append('"')}
+patch("XtreamLogic.kt",'''        sb.append(',').append(s.name).append(" S01E01")''',r'''        s.year?.let{sb.append(" blofy-year=\"").append(it).append('"')}
         if(s.tmdb>0)sb.append(" tmdb=\"").append(s.tmdb).append('"')
         if(s.added>0)sb.append(" added=\"").append(s.added).append('"')
         sb.append(',').append(s.name).append(" S01E01")''')
@@ -429,7 +429,7 @@ for old,new in [
     if old not in t:raise RuntimeError("search anchor: "+old)
     t=t.replace(old,new)
 # Only one alphabet on screen. Default follows app language; switch explicitly.
-t=t.replace('private val KB_LETTERS =','private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكط","ذئءؤرزةوىظ")\nprivate val KB_LETTERS =',1)
+t=t.replace('private val KB_LETTERS =','private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكطة","ذئءؤرزوىظ")\nprivate val KB_LETTERS =',1)
 assert t.count('var special by remember { mutableStateOf(false) }')==2
 t=t.replace('var special by remember { mutableStateOf(false) }','var arabic by remember(Lang.code()) { mutableStateOf(Lang.code()=="ar") }')
 t=t.replace('if (symbols) KB_SYMBOLS else if (special) KB_SPECIAL else KB_LETTERS','if(symbols) KB_SYMBOLS else if(arabic) KB_ARABIC else KB_LETTERS')
@@ -565,7 +565,6 @@ print("BLOFY_ARM_JNI=VLC_KEEP,PREVIEW_LATE_CALLBACK_GUARD")
 patch("LivePreview.kt","        if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true",'''        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
         if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true''')
 patch("LivePreview.kt","texture[0] = tv; player.setVideoTextureView(tv)","texture[0] = tv")
-patch("LivePreview.kt","        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect","        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect")
 patch("LivePreview.kt","    LaunchedEffect(player, shown, failed, BlofyUiAudio.previewAudio) {","    LaunchedEffect(player, shown, failed, BlofyUiAudio.previewAudio) {\n        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect")
 patch("LivePreview.kt","    LaunchedEffect(item.id, shown) {","    LaunchedEffect(player) {\n        androidx.compose.runtime.withFrameNanos { }\n        if(LivePreviewHub.player===player&&!AppNav.playing)texture[0]?.let{player.setVideoTextureView(it)}\n    }\n    LaunchedEffect(item.id, shown) {")
 # Muted live previews need no FFmpeg/audio-level renderer initialization.
