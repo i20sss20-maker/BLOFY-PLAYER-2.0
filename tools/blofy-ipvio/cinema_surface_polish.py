@@ -287,3 +287,73 @@ class BlofySeriesImportTest {
 }
 ''')
 print("BLOFY_REGRESSION=SERIES_IDENTITY_FIXTURE_AND_SESSION_TRANSLATION_CACHE")
+
+# Balanced automatic mode on 1–3 GB devices: retain the cinematic UI, but
+# reserve CPU/heap for remote input and foreground playback.
+patch("DevicePerfLogic.kt",'''                val low = tier == 0
+                Profile(
+                    reduceVisuals = false, smallImages = false, searchOnDemand = false,
+                    searchDelayMs = if (low) SEARCH_DELAY_LIGHT_MS else StartupLogic.SEARCH_INDEX_DELAY_MS,
+                    keepHome = true, genreDelayMs = if (low) GENRE_DELAY_LIGHT_MS else GENRE_DELAY_MS,
+                    imageTier = tier, decoders = if (tier >= 2) 4 else 2
+                )''','''                val constrained = tier <= 1
+                Profile(
+                    reduceVisuals = false, smallImages = constrained, searchOnDemand = constrained,
+                    searchDelayMs = if (constrained) SEARCH_DELAY_LIGHT_MS else StartupLogic.SEARCH_INDEX_DELAY_MS,
+                    keepHome = !constrained, genreDelayMs = if (constrained) GENRE_DELAY_LIGHT_MS else GENRE_DELAY_MS,
+                    imageTier = if(constrained)0 else tier, decoders = if(constrained)1 else 4
+                )''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/DevicePerfLogicTest.kt"
+t=p.read_text()
+old='''    @Test
+    fun automaticOnMediumAndHighMemoryIsAsBefore()'''
+start=t.index(old)
+end=t.index('    @Test\n    fun weakDeviceSwitchesEverythingOff()',start)
+t=t[:start]+'''    @Test
+    fun automaticPreservesCinemaButLimitsBackgroundWorkOnConstrainedDevices() {
+        for (tier in 0..1) {
+            val p=DevicePerfLogic.profile(DevicePerfLogic.AUTO,tier)
+            assertFalse(p.reduceVisuals)
+            assertTrue(p.smallImages)
+            assertTrue(p.searchOnDemand)
+            assertFalse(p.keepHome)
+            assertEquals(DevicePerfLogic.SEARCH_DELAY_LIGHT_MS,p.searchDelayMs)
+            assertEquals(DevicePerfLogic.GENRE_DELAY_LIGHT_MS,p.genreDelayMs)
+            assertEquals(0,p.imageTier)
+            assertEquals(1,p.decoders)
+        }
+    }
+    @Test
+    fun automaticHighMemoryRetainsFullProfile() {
+        val p=DevicePerfLogic.profile(DevicePerfLogic.AUTO,2)
+        assertFalse(p.reduceVisuals)
+        assertFalse(p.smallImages)
+        assertFalse(p.searchOnDemand)
+        assertTrue(p.keepHome)
+        assertEquals(StartupLogic.SEARCH_INDEX_DELAY_MS,p.searchDelayMs)
+        assertEquals(8_000L,p.genreDelayMs)
+        assertEquals(2,p.imageTier)
+        assertEquals(4,p.decoders)
+    }
+
+'''+t[end:]
+p.write_text(t)
+# UI_HIDDEN alone is not an actual low-memory signal. Avoid clearing all caches
+# repeatedly while a player or an external activity is taking focus.
+patch("MainActivity.kt",'''        if(level in low..15 || level>=80 || Mem.heapTight(.80)){
+            Mem.protectPreviews()
+            Mem.trim(this)
+        }else if(level>=20) Mem.trim(this)''','''        if(level in low..15 || level>=80 || Mem.heapTight(.80)){
+            Mem.protectPreviews()
+            Mem.trim(this)
+        }''')
+patch("Mem.kt","    fun trim(ctx: Context) {\n        trimTick++",'''    private var lastTrimMs=0L
+    fun trim(ctx: Context) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(lastTrimMs!=0L&&now-lastTrimMs<10_000L&&!heapTight(.90))return
+        lastTrimMs=now
+        trimTick++''')
+# Default HTTP avoids starting an additional Cronet engine on a small TV;
+# explicit Cronet/OkHttp choices and the protected transport remain intact.
+patch("BlofyEngine.kt","                val mode=BlofyEnginePrefs.network(ctx)","                val mode=BlofyEnginePrefs.network(ctx)\n                if(mode==0&&Mem.tier(ctx)<=1)return openWith(fallback,s)")
+print("BLOFY_TV_BALANCED=SMALL_IMAGES,ON_DEMAND_SEARCH,SINGLE_DECODER,TRIM_THROTTLE,DEFAULT_HTTP")
