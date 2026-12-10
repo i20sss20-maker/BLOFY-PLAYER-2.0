@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 /** Per-open authorization for protected media. External streams use the
  * unchanged native factory. The account check is also placed outside the
  * local download cache so a different account cannot open cached bytes. */
+@androidx.media3.common.util.UnstableApi
 internal object BlofyScopedPlayback {
     private val strict=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS)
         .readTimeout(30,TimeUnit.SECONDS).followRedirects(false)
@@ -26,6 +27,7 @@ internal object BlofyScopedPlayback {
         val url=uri.toString().toHttpUrlOrNull()?:throw IOException("Invalid protected media URL")
         val saved=BlofyDeviceIdentity.read(context) as? BlofyDeviceIdentity.Local.Saved
             ?:throw IOException("Subscription unavailable")
+        if(!BlofyDeviceIdentity.isWithinLocalValidity(context))throw IOException("Subscription unavailable")
         val clean=BlofyPaidRoutes.cleanScopedMedia(url,saved.bearer)
             ?:throw IOException("Subscription does not match media")
         return clean to saved.bearer
@@ -68,18 +70,21 @@ internal object BlofyScopedPlayback {
                 source=normal.createDataSource()
                 spec=dataSpec
             }
+            protectedUri=if(protected)dataSpec.uri else null
             active=source
             listeners.forEach(source::addTransferListener)
             return try{source.open(spec)}catch(e:Exception){
                 try{source.close()}catch(_:Exception){}
                 active=null
+                protectedUri=null
                 throw e
             }
         }
         override fun read(buffer:ByteArray,offset:Int,length:Int):Int =
             checkNotNull(active).read(buffer,offset,length)
-        override fun getUri():Uri?=active?.uri
+        private var protectedUri:Uri?=null
+        override fun getUri():Uri?=protectedUri?:active?.uri
         override fun getResponseHeaders():Map<String,List<String>> = active?.responseHeaders?:emptyMap()
-        override fun close(){val old=active;active=null;old?.close()}
+        override fun close(){val old=active;active=null;protectedUri=null;old?.close()}
     }
 }
