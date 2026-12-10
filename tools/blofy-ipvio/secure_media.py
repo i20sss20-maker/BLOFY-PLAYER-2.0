@@ -64,3 +64,40 @@ patch(src/"LivePreview.kt","    val run = active && resumed && !DevicePerf.reduc
 print("BLOFY_PLAYBACK_STAGE_A=LIVE_VOD_BUFFERS,BOUNDED_RECOVERY,8K_RANK,NO_LOCAL_TIMESHIFT,SCOPED_TRANSPORT")
 
 (root/"app/src/test/java/com/ipvio/stream/BlofyPlaybackRecoveryTest.kt").write_text("package com.ipvio.stream\n\nimport org.junit.Assert.*\nimport org.junit.Test\n\nclass BlofyPlaybackRecoveryTest {\n    @Test fun liveAndVodHaveBoundedBudgets(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){assertNotNull(r.admit(false))}\n        assertNull(r.admit(false))\n        r.reset()\n        repeat(6){assertNotNull(r.admit(true))}\n        assertNull(r.admit(true))\n    }\n    @Test fun pendingRecoveryCannotBeDuplicatedOrSurviveSourceChange(){\n        val r=BlofyPlaybackRecovery()\n        val ticket=r.admit(true)\n        r.pending=true\n        assertNull(r.admit(true))\n        r.reset()\n        assertFalse(r.pending)\n        assertNotEquals(ticket,r.generation)\n    }\n    @Test fun onlyContinuousPlayingResetsBudget(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){r.admit(false)}\n        r.playing(true,1000)\n        assertFalse(r.stable(60999))\n        r.playing(false,61000)\n        assertFalse(r.stable(120000))\n        assertNull(r.admit(false))\n        r.playing(true,121000)\n        assertTrue(r.stable(181000))\n        assertNotNull(r.admit(false))\n    }\n    @Test fun knownEightKCanFallBackToFourK(){\n        assertEquals(5,QualityLogic.rank(\"8K\"))\n        assertEquals(1,QualityLogic.fallback(listOf(\"8K\",\"4K\",\"FHD\"),0,setOf(0)))\n    }\n}\n")
+
+# Stage B: optional compatibility engine and network transport. Source changes only.
+patch(root/"app/build.gradle.kts",'    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")','    implementation("io.put:media3-ffmpeg-decoder:1.11.1+2")\n    implementation("org.videolan.android:libvlc-all:3.7.6")\n    implementation("androidx.media3:media3-datasource-cronet:1.11.1")\n    implementation("com.google.android.gms:play-services-cronet:18.1.0")')
+shutil.copyfile(Path(__file__).parent/"overlay/BlofyEngine.kt",src/"BlofyEngine.kt")
+patch(src/"PlayerScreen.kt",'fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesItem: Item? = null, onXrayPerson: (PersonRef) -> Unit = {}, onBack: () -> Unit) {','''fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesItem: Item? = null, onXrayPerson: (PersonRef) -> Unit = {}, onBack: () -> Unit) {
+    val ctx=LocalContext.current
+    val mode=remember(req){BlofyEnginePrefs.engine(ctx)}
+    var native by remember(req){mutableStateOf(req)}
+    var fallback by remember(req){mutableStateOf(req.takeIf{mode>=2&&BlofyEnginePrefs.vlcAllowed(it)})}
+    var usedVlc by remember(req){mutableStateOf(fallback!=null)}
+    val vlc=fallback
+    if(vlc!=null){
+        BlofyVlcScreen(vlc,mode==3,{at->native=at;fallback=null},onBack)
+    }else{
+        androidx.compose.runtime.key(native){
+            BlofyMedia3Screen(native,zapList,liveAll,seriesItem,onXrayPerson,{candidate->
+                if(mode==0&&!usedVlc&&BlofyEnginePrefs.vlcAllowed(candidate)){
+                    usedVlc=true;fallback=candidate;true
+                }else false
+            },onBack)
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>,seriesItem:Item?,onXrayPerson:(PersonRef)->Unit,onCompatibility:(PlayReq)->Boolean,onBack:()->Unit) {''')
+patch(src/"PlayerScreen.kt",'BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(DefaultDataSource.Factory(ctx,http)))','BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http)))')
+patch(src/"PlayerScreen.kt",'                    if (switchSource(if (decoder) "Format nicht abspielbar" else "Quelle gestört", sameFirst = !decoder)) { pError = false; msg = null }','''                    if (switchSource(if (decoder) "Format nicht abspielbar" else "Quelle gestört", sameFirst = !decoder)) { pError = false; msg = null }
+                    else if(decoder && foreground && onCompatibility(cur.copy(startMs=player.currentPosition.takeIf{it>0L}?:cur.startMs))) { saveProgress(); player.stop(); return }''')
+patch(src/"SettingsHub.kt",'    val steps = listOf(5, 10, 15, 30, 60)','    BlofyEngineSettings(ctx)\n    val steps = listOf(5, 10, 15, 30, 60)')
+patch(src/"SoftAudio.kt",'            val c = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")','''            val lib=Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+            check(lib.getMethod("isAvailable").invoke(null)==true)
+            val c = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")''')
+with (root/"BLOFY-NOTICE.md").open("a") as out:
+    out.write("\\nPlayback dependencies: Media3 1.11.1, io.put FFmpeg decoder 1.11.1+2 (Apache-2.0/LGPL-2.1-or-later), VideoLAN LibVLC 3.7.6 (LGPL-2.1-or-later), Cronet via Google Play Services. Include corresponding licenses and sources before distribution.\\n")
+print("BLOFY_PLAYBACK_STAGE_B=VLC_EXTERNAL_VOD,CRONET_OPTIONAL,OKHTTP_HTTP_FALLBACK,FFMPEG_ALIGNED")
