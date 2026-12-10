@@ -2011,3 +2011,209 @@ class BlofyLegacyLibraryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY_LIBRARY=EXACT_PAID_MOVIE_LIVE_IDS,MERGED_FAVORITES_WATCHLIST_MOVIE_RESUME,ORIGINAL_STORES_RETAINED,OTHER_PROFILES_DEFERRED")
+
+
+# Existing data belongs to the restored subscription, not to a newly redeemed
+# code. Never migrate legacy library state after a fresh redemption.
+patch("BlofyAccountAdapter.kt","            return load(c,url)", "            return load(c,url,restoreLegacy=false)",2)
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("    override suspend fun resumeAndLoad(")
+end=t.index("    private suspend fun load(",start)
+assert t[start:end].count("return load(c,url,restoreLegacy=false)")==1
+t=t[:start]+t[start:end].replace("return load(c,url,restoreLegacy=false)","return load(c,url,restoreLegacy=true)")+t[end:]
+p.write_text(t,encoding="utf-8")
+patch("BlofyAccountAdapter.kt","private suspend fun load(c:Context,url:String):Boolean{","private suspend fun load(c:Context,url:String,restoreLegacy:Boolean):Boolean{")
+patch("BlofyAccountAdapter.kt","            try{BlofyLegacyLibrary.importVerified(c,url,account)}","            try{if(restoreLegacy){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account)}}")
+# Only existing, matching original session state may authorize later lazy
+# episode recovery. The marker contains the local non-secret account scope.
+patch("BlofyLegacyLibrary.kt","    private fun mainProfile(c:Context):Boolean{","    internal fun mainProfile(c:Context):Boolean{")
+patch("BlofyLegacyLibrary.kt"," WHERE s.providerId=? AND (s.favorite=1 OR w.contentKey IS NOT NULL) LIMIT "," WHERE s.providerId=? AND s.locked=0 AND (s.favorite=1 OR w.contentKey IS NOT NULL) LIMIT ")
+patch("BlofyLegacyLibrary.kt"," WHERE s.providerId=? AND s.key IN ("," WHERE s.providerId=? AND s.locked=0 AND s.key IN (")
+
+# Stream only series rows in bounded batches; no network requests for the
+# thousands of old series. Decode the current catalog stub to verify the
+# exact remote ID (including the current account digest).
+patch("Catalog.kt","    fun cards(rowids: IntArray): List<Item> {",'''    internal fun legacySeriesParts():Sequence<List<Item>> = sequence {
+        var after=0L
+        while(true){
+            val ids=query("SELECT rowid FROM item WHERE kind=2 AND rowid>? ORDER BY rowid LIMIT 96",arrayOf(after.toString())){it.getLong(0)}
+            if(ids.isEmpty())break
+            yield(cards(ids.map{it.toInt()}.toIntArray()))
+            after=ids.last()
+        }
+    }
+
+    fun cards(rowids: IntArray): List<Item> {''')
+(src/"BlofyLegacySeries.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import java.util.UUID
+
+internal object BlofyLegacySeries {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    private data class Ref(val favorite:Boolean,val watch:Boolean)
+    private data class Mark(val remote:String,val season:Int,val episode:Int,val position:Long,val duration:Long,val complete:Boolean)
+    private fun db(c:Context)=c.getDatabasePath("blofy-player-2.db").takeIf{it.isFile}
+    private fun prefs(c:Context)=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)
+    private fun scope(url:String)=url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}
+    private fun valid(c:Context,url:String,a:BlofyDeviceIdentity.Local.Saved):Boolean=
+        Profiles.active==0&&BlofyAccountGate.originalSigner(c)&&BlofyLegacyLibrary.mainProfile(c)&&
+            PlaylistStore.savedUrl(c)==url&&PlaylistStore.shownUrl==url&&BlofyPaidLibrary.forPlaylist(c,url)?.bearer==a.bearer
+    private fun seriesIds(i:Item,a:BlofyDeviceIdentity.Local.Saved):Set<String>{
+        if(i.kind!=Kind.SERIES)return emptySet()
+        return BlofyPaidLibrary.stubs(i).mapNotNull{(raw,_,_)->
+            raw.toHttpUrlOrNull()?.let{BlofyPaidRoutes.seriesId(it,a.bearer)}
+        }.toSet()
+    }
+    private fun activeOriginal(db:SQLiteDatabase):Boolean =
+        db.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+            q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+        }
+    private fun references(c:Context):Map<String,Ref>{
+        val file=db(c)?:return emptyMap()
+        val keys=HashSet<String>()
+        val raw=c.getSharedPreferences("blofy_profile_library_v1",Context.MODE_PRIVATE).getString("main:watchlist",null)
+        if(raw!=null){
+            val a=JSONArray(raw)
+            require(a.length()<=5000)
+            for(i in 0 until a.length())keys.add(a.getString(i))
+        }
+        return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+            if(!activeOriginal(d))return@use emptyMap()
+            val out=LinkedHashMap<String,Ref>()
+            d.rawQuery("SELECT key,remoteId,favorite FROM streams WHERE providerId=? AND kind='series' AND locked=0",arrayOf(provider)).use{q->
+                while(q.moveToNext()){
+                    val key=q.getString(0);val remote=q.getString(1)
+                    val favorite=q.getInt(2)!=0
+                    if(favorite||key in keys)out[remote]=Ref(favorite,key in keys)
+                    require(out.size<=5000)
+                }
+            }
+            out
+        }
+    }
+    suspend fun importReferences(c:Context,url:String,a:BlofyDeviceIdentity.Local.Saved){
+        if(!valid(c,url,a))return
+        val scope=scope(url)?:return
+        val marker=prefs(c)
+        if(marker.getBoolean("series_refs_v1:"+scope,false))return
+        val window=PlaylistStore.channels
+        val cat=PlaylistStore.catalog(c)
+        val result=withContext(Dispatchers.IO){
+            val refs=references(c)
+            val matches=LinkedHashMap<String,Pair<Item,Ref>>()
+            if(refs.isNotEmpty()){
+                fun collect(items:List<Item>){
+                    for(i in items){
+                        val id=seriesIds(i,a).singleOrNull()?:continue
+                        val ref=refs[id]?:continue
+                        if(!matches.containsKey(id))matches[id]=i to ref
+                        else if(matches[id]?.first?.id!=i.id)matches.remove(id)
+                    }
+                }
+                collect(window)
+                if(cat!=null)for(part in cat.legacySeriesParts()){
+                    currentCoroutineContext().ensureActive()
+                    if(Mem.heapTight(.85))return@withContext null
+                    collect(part)
+                }
+            }
+            matches.values.toList()
+        }?:return
+        if(!valid(c,url,a))return
+        val safe=result.filterNot{PrivateCats.isPrivateId(it.first.id)}
+        val lib=Profiles.sp(c,"ipvio_lib")
+        val favs=BlofyLegacyLibrary.mergeIds(Library.favs.toList(),safe.filter{it.second.favorite}.map{it.first.id})
+        val watch=BlofyLegacyLibrary.mergeIds(Library.watch.toList(),safe.filter{it.second.watch}.map{it.first.id})
+        if(!lib.edit().putString("favs",favs.joinToString("\\n")).putString("watch",watch.joinToString("\\n")).commit())return
+        Library.reload(c);PlaylistStore.syncRefs(c)
+        marker.edit().putBoolean("series_refs_v1:"+scope,true).putBoolean("episode_restore_allowed:"+scope,true).commit()
+        Diag.note("BLOFY legacy series references matched="+safe.size)
+    }
+
+    // Called after an authenticated episode list has been obtained for an
+    // opened series. No extra API fetch. Verify the old episode remote ID
+    // against the actual protected URI before assigning any progress.
+    internal fun episodeRemote(raw:String,a:BlofyDeviceIdentity.Local.Saved):String?{
+        val u=raw.toHttpUrlOrNull()?:return null
+        val clean=BlofyPaidRoutes.cleanScopedMedia(u,a.bearer)?:return null
+        val parts=clean.pathSegments
+        if(parts.size!=6||parts[4]!="series")return null
+        return parts.last().substringBeforeLast('.').takeIf{it.matches(Regex("[0-9]{1,20}"))}
+    }
+    suspend fun restoreEpisodes(c:Context,stub:Item,loaded:Item,a:BlofyDeviceIdentity.Local.Saved){
+        val url=BlofyPaidRoutes.playlist(a.bearer).toString()
+        val scope=scope(url)?:return
+        if(!withContext(Dispatchers.Main){valid(c,url,a)&&prefs(c).getBoolean("episode_restore_allowed:"+scope,false)})return
+        val id=seriesIds(stub,a).singleOrNull()?:return
+        val marker="episode_v1:"+scope+":"+id
+        if(prefs(c).getBoolean(marker,false))return
+        val marks=withContext(Dispatchers.IO){
+            val file=db(c)?:return@withContext emptyList()
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+                if(!activeOriginal(d))return@use emptyList()
+                val sql="SELECT e.remoteId,e.season,e.episode,w.positionMs,w.durationMs,w.completed FROM episodes e JOIN watch_state w ON w.contentKey=e.key AND w.providerId=e.providerId WHERE e.providerId=? AND e.seriesId=? AND w.kind='episode' AND EXISTS(SELECT 1 FROM streams s WHERE s.providerId=e.providerId AND s.kind='series' AND s.remoteId=e.seriesId AND s.locked=0) LIMIT 5001"
+                d.rawQuery(sql,arrayOf(provider,id)).use{q->
+                    buildList{
+                        while(q.moveToNext()){
+                            add(Mark(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3),q.getLong(4),q.getInt(5)!=0))
+                            require(size<=5000)
+                        }
+                    }
+                }
+            }
+        }
+        withContext(Dispatchers.Main){
+            if(!valid(c,url,a)||PrivateCats.isPrivateId(loaded.id)||prefs(c).getBoolean(marker,false))return@withContext
+            if(EpProgress.count(c)>=EpProgress.capacity()&&EpProgress.of(c,loaded.id).isEmpty())return@withContext
+            val index=loaded.episodes.groupBy{it.season to it.num}
+            var restored=0
+            for(m in marks){
+                val e=index[m.season to m.episode]?.singleOrNull()?:continue
+                val uris=listOf(e.url)+e.variants.map{it.url}
+                if(uris.none{episodeRemote(it,a)==m.remote})continue
+                val key=ResumeLogic.key(m.season,m.episode)
+                if(EpProgress.of(c,loaded.id).containsKey(key))continue
+                if(m.complete)EpProgress.addWatched(c,loaded.id,listOf(key))
+                else if(m.duration>0&&m.position in 1 until m.duration)EpProgress.put(c,loaded.id,m.season,m.episode,m.position,m.duration)
+                else continue
+                restored++
+            }
+            prefs(c).edit().putBoolean(marker,true).commit()
+            Diag.note("BLOFY legacy episode progress matched="+restored)
+        }
+    }
+}
+''',encoding="utf-8")
+# The protected media endpoint path segments are api/v1/stream/media/series/id.ext.
+patch("BlofyPaidLibrary.kt","        return i.copy(episodes=result)","""        val loaded=i.copy(episodes=result)
+        try{BlofyLegacySeries.restoreEpisodes(c,i,loaded,saved)}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY legacy episode progress retained")}
+        return loaded""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacySeriesTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacySeriesTest {
+    @Test fun episodeRecoveryAcceptsOnlyExactProtectedEpisodeScope(){
+        val a=BlofyDeviceIdentity.Local.Saved("v1.00000000-0000-0000-0000-000000000000."+"a".repeat(43))
+        val b=BlofyDeviceIdentity.Local.Saved("v1.00000000-0000-0000-0000-000000000000."+"b".repeat(43))
+        val u=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.SERIES,"123","mp4",a.bearer).toString()
+        assertEquals("123",BlofyLegacySeries.episodeRemote(u,a))
+        assertNull(BlofyLegacySeries.episodeRemote(u,b))
+        val movie=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.MOVIE,"123","mp4",a.bearer).toString()
+        assertNull(BlofyLegacySeries.episodeRemote(movie,a))
+        assertNull(BlofyLegacySeries.episodeRemote("https://example.org/series/123.mp4",a))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY_SERIES=VERIFIED_STUB_REFERENCES,LAZY_EXACT_EPISODE_PROGRESS,NO_FRESH_REDEMPTION_MIGRATION")
