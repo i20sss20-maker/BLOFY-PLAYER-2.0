@@ -1305,3 +1305,34 @@ patch("HomeScreen.kt",'''        Box(Modifier.fillMaxSize().background(Brush.hor
             else listOf(Bg.copy(alpha=.92f),Bg.copy(alpha=.47f),Color.Transparent,Color.Transparent)
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))''')
 print("BLOFY_CINEMA_TRAILER=MANUAL_DIALOG_EXPLICIT_EXTERNAL,AUTOMATIC_BACKGROUND,RTL_HERO")
+
+# Preserve the featured title until its trailer has had a genuine chance
+# to start. A missing or blocked official trailer must never pin the slideshow.
+patch("HomeScreen.kt",'''    LaunchedEffect(featured.size, General.heroSec) {
+        while (featured.size > 1 && General.heroSec > 0) {
+            delay(General.heroSec * 1000L)
+            if (!Billboard.active && !heroActionsFocused && TrailerHole.rect==null) idx = (idx + 1) % featured.size
+        }
+    }''','')
+patch("HomeScreen.kt",'''    val mainVideo=mainPreview&&TrailerHole.rect!=null
+    androidx.activity.compose.BackHandler(enabled=mainVideo){stopped=true}''','''    val mainVideo=mainPreview&&TrailerHole.rect!=null
+    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused){
+        if(featured.size<=1||General.heroSec<=0||heroActionsFocused||mainVideo)return@LaunchedEffect
+        val dwell=if(mainPreview)maxOf(35_000L,General.heroSec*1000L) else General.heroSec*1000L
+        delay(dwell)
+        if(!Billboard.active&&TrailerHole.rect==null&&!heroActionsFocused)
+            idx=(idx+1)%featured.size
+    }
+    androidx.activity.compose.BackHandler(enabled=mainVideo){stopped=true}''')
+# When a preview ends or fails, notify its owner so the main slideshow can
+# rotate and the still background stays in place. No change to video engines.
+patch("TrailerPreview.kt","fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier, trailerLang: String? = null) {",
+    "fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier, trailerLang: String? = null, onFinished:()->Unit={}) {")
+patch("TrailerPreview.kt","    if (!run || !started || done) return",
+    "    val finishCallback=androidx.compose.runtime.rememberUpdatedState(onFinished)\n    LaunchedEffect(done){if(done)finishCallback.value()}\n    if (!run || !started || done) return")
+patch("HomeScreen.kt","modifier=Modifier.fillMaxSize(),trailerLang=previewMeta?.trailerLang)",
+    "modifier=Modifier.fillMaxSize(),trailerLang=previewMeta?.trailerLang,onFinished={stopped=true})")
+# Stable disclosure for manual playback; the external action is always explicit.
+patch("TrailerDialog.kt","LaunchedEffect(key, attempt) {\n            delay(ATTEMPT_MS)",
+    "LaunchedEffect(key,attempt,failed) {\n            if(failed)return@LaunchedEffect\n            delay(ATTEMPT_MS)")
+print("BLOFY_TRAILER_DWELL=BOUNDED_STARTUP,STILL_IMAGE_FALLBACK,NO_FORCED_EXTERNAL_LAUNCH")
