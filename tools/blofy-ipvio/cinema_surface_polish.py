@@ -3649,3 +3649,149 @@ class BlofyAccessEpochTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_ACCESS_NONBLOCKING=SHORT_REVOCATION_LOCK,STALE_PIN_RESULT_REJECTED,ACTIVITY_CONTEXT_RESOLVED")
+
+
+# Owner cannot use ADB: expose a bounded, local, numeric report directly
+# on the TV. No source URLs, titles, subscription values or raw crash logs
+# are included in the shareable diagnostics. No additional network calls.
+(src/"BlofyHealth.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicLong
+
+internal object BlofyHealth {
+    private val started=SystemClock.elapsedRealtime()
+    private val counters=Array(17){AtomicLong()}
+    private const val CATALOG_LOAD=0
+    private const val CATALOG_OK=1
+    private const val CATALOG_FAILED=2
+    private const val CACHE_HIT=3
+    private const val NETWORK_LOAD=4
+    private const val REFRESH_DEFERRED=5
+    private const val UI_STALL=6
+    private const val UI_MAX_LAG=7
+    private const val FRAME=8
+    private const val LATE=9
+    private const val FROZEN=10
+    private const val REBUFFER=11
+    private const val REBUFFER_MS=12
+    private const val FIRST_FRAME=13
+    private const val DROPPED=14
+    private const val MEDIA_ERROR=15
+    private const val AUDIO_UNDERRUN=16
+    private val priorExit=AtomicLong(-1L)
+    private val lastMediaError=AtomicLong(-1L)
+    private val calls=AtomicLong()
+    private val failedCalls=AtomicLong()
+    private val lastCatalogMs=AtomicLong()
+    private fun count(i:Int,n:Long=1){if(n>0)counters[i].addAndGet(n)}
+    fun loadStarted(){count(CATALOG_LOAD)}
+    fun loadFinished(ok:Boolean,ms:Long){count(if(ok)CATALOG_OK else CATALOG_FAILED);lastCatalogMs.set(ms.coerceAtLeast(0))}
+    fun cacheHit(){count(CACHE_HIT)}
+    fun networkLoad(){count(NETWORK_LOAD)}
+    fun refreshDeferred(){count(REFRESH_DEFERRED)}
+    fun stall(ms:Long){
+        count(UI_STALL)
+        val target=counters[UI_MAX_LAG]
+        while(true){
+            val old=target.get()
+            if(ms<=old||target.compareAndSet(old,ms))break
+        }
+    }
+    fun frame(duration:Long,deadline:Long){count(FRAME);if(duration>deadline)count(LATE);if(duration>=700_000_000L)count(FROZEN)}
+    fun rebuffer(ms:Long){count(REBUFFER);count(REBUFFER_MS,ms)}
+    fun firstFrame(ms:Long){counters[FIRST_FRAME].set(ms.coerceAtLeast(0))}
+    fun dropped(n:Int){count(DROPPED,n.toLong())}
+    fun mediaError(code:Int){count(MEDIA_ERROR);lastMediaError.set(code.toLong())}
+    fun audioUnderrun(){count(AUDIO_UNDERRUN)}
+    fun network(failed:Boolean){calls.incrementAndGet();if(failed)failedCalls.incrementAndGet()}
+    fun previousExit(reason:Int){priorExit.set(reason.toLong())}
+    internal fun safeCount(v:Long)=v.coerceAtLeast(0L).toString()
+    fun report(c:Context):String{
+        val r=Runtime.getRuntime()
+        val ar=Lang.code()=="ar"
+        val version=runCatching{c.packageManager.getPackageInfo(c.packageName,0).versionName}
+            .getOrNull()?.take(40)?.replace(Regex("[^A-Za-z0-9._-]"),"")?:"?"
+        val n=counters.map{safeCount(it.get())}
+        val exit=priorExit.get()
+        val exitText=when(exit){
+            6L->"ANR"
+            3L->"LOW_MEMORY"
+            4L->"JAVA_CRASH"
+            5L->"NATIVE_CRASH"
+            -1L->"UNKNOWN"
+            else->"OTHER_"+exit
+        }
+        val rows=listOf(
+            "BLOFY HEALTH V1",
+            "version="+version+" sdk="+Build.VERSION.SDK_INT,
+            "uptimeSec="+((SystemClock.elapsedRealtime()-started).coerceAtLeast(0)/1000),
+            "heapMiB="+((r.totalMemory()-r.freeMemory())/1048576)+" / "+(r.maxMemory()/1048576),
+            "ramMiB="+Mem.totalMb(c),
+            "catalogLoaded="+PlaylistStore.hasData+" busy="+PlaylistStore.catalogBusy,
+            "catalogLoads="+n[CATALOG_LOAD]+" ok="+n[CATALOG_OK]+" failedOrCancelled="+n[CATALOG_FAILED],
+            "cacheHits="+n[CACHE_HIT]+" networkLoads="+n[NETWORK_LOAD]+" deferred="+n[REFRESH_DEFERRED],
+            "lastCatalogMs="+lastCatalogMs.get(),
+            "uiStalls="+n[UI_STALL]+" maxUiLagMs="+n[UI_MAX_LAG],
+            "frames="+n[FRAME]+" late="+n[LATE]+" frozen="+n[FROZEN],
+            "firstFrameMs="+n[FIRST_FRAME]+" rebuffer="+n[REBUFFER]+" rebufferMs="+n[REBUFFER_MS],
+            "droppedFrames="+n[DROPPED]+" audioUnderrun="+n[AUDIO_UNDERRUN],
+            "mediaErrors="+n[MEDIA_ERROR]+" lastCode="+lastMediaError.get(),
+            "httpCalls="+calls.get()+" failed="+failedCalls.get(),
+            "previousExit="+exitText,
+            if(ar)"القياسات منذ تشغيل العملية الحالية؛ الصفر لا يثبت خلو التطبيق من المشاكل."
+            else "Counters since current process start; zero does not establish absence of problems."
+        )
+        return rows.joinToString("\\n")
+    }
+}
+''',encoding="utf-8")
+
+patch("BlofyQuality.kt","            requests.incrementAndGet()","            requests.incrementAndGet()\n            BlofyHealth.network(failed)")
+patch("BlofyQuality.kt","                if(lag>=500L){blocked++;maxBlock=maxOf(maxBlock,lag)}","                if(lag>=500L){blocked++;maxBlock=maxOf(maxBlock,lag);BlofyHealth.stall(lag)}")
+patch("BlofyQuality.kt","                    frames.incrementAndGet()","                    frames.incrementAndGet()\n                    BlofyHealth.frame(duration,deadline)")
+patch("BlofyQuality.kt","                Diag.note(\"BLOFY previous exit: reason=\"+hit.reason+\" pssKiB=\"+hit.pss+\" rssKiB=\"+hit.rss)","                BlofyHealth.previousExit(hit.reason)\n                Diag.note(\"BLOFY previous exit: reason=\"+hit.reason+\" pssKiB=\"+hit.pss+\" rssKiB=\"+hit.rss)")
+patch("BlofyQuality.kt","                    if(first&&duration>=1000L)Diag.note(\"BLOFY playback rebufferMs=\"+duration)","                    if(first&&duration>=1000L){BlofyHealth.rebuffer(duration);Diag.note(\"BLOFY playback rebufferMs=\"+duration)}")
+patch("BlofyQuality.kt","                    if(started>0L)Diag.note(\"BLOFY firstFrameMs=\"+(SystemClock.elapsedRealtime()-started).coerceAtLeast(0L))","                    if(started>0L){val ms=(SystemClock.elapsedRealtime()-started).coerceAtLeast(0L);BlofyHealth.firstFrame(ms);Diag.note(\"BLOFY firstFrameMs=\"+ms)}")
+patch("BlofyQuality.kt","                dropped+=droppedFrames","                dropped+=droppedFrames\n                BlofyHealth.dropped(droppedFrames)")
+patch("BlofyQuality.kt","            override fun onPlayerError(eventTime:AnalyticsListener.EventTime,error:PlaybackException){","""            override fun onAudioUnderrun(eventTime:AnalyticsListener.EventTime,bufferSize:Int,bufferSizeMs:Long,elapsedSinceLastFeedMs:Long){
+                BlofyHealth.audioUnderrun()
+            }
+            override fun onPlayerError(eventTime:AnalyticsListener.EventTime,error:PlaybackException){
+                BlofyHealth.mediaError(error.errorCode)""")
+patch("PlaylistStore.kt","            preserveVisibleCatalog=!save&&!ask\n            return loadInner(c, url, save, skipNetworkWhenCached, ask, resumed, startup)","""            preserveVisibleCatalog=!save&&!ask
+            val at=android.os.SystemClock.elapsedRealtime()
+            BlofyHealth.loadStarted()
+            var success=false
+            try{
+                success=loadInner(c,url,save,skipNetworkWhenCached,ask,resumed,startup)
+                return success
+            }finally{
+                BlofyHealth.loadFinished(success,android.os.SystemClock.elapsedRealtime()-at)
+            }""")
+patch("PlaylistStore.kt","        if(usedCache&&skipNetworkWhenCached)return true","        if(usedCache&&skipNetworkWhenCached){BlofyHealth.cacheHit();return true}")
+patch("PlaylistStore.kt","        if (usedCache && skipNetworkWhenCached) {","        if (usedCache && skipNetworkWhenCached) {\n            BlofyHealth.cacheHit()")
+patch("PlaylistStore.kt","                val (src, cs) = if (xt != null) downloadAsking(c, u, xt) else downloadWithRetry(c, u)","                BlofyHealth.networkLoad()\n                val (src, cs) = if (xt != null) downloadAsking(c, u, xt) else downloadWithRetry(c, u)")
+patch("BlofyRefreshAdmission.kt","        if(!canRunHeavy()||!admissible(now,p.getLong(k,0L),AppNav.playing,PlaylistStore.catalogBusy,Mem.heapTight(.78)))return false","        if(!canRunHeavy()||!admissible(now,p.getLong(k,0L),AppNav.playing,PlaylistStore.catalogBusy,Mem.heapTight(.78))){BlofyHealth.refreshDeferred();return false}")
+# Explicit snapshot, never auto-refresh a full diagnostics layout every
+# second. Keep advanced local diagnostics behind a separate deliberate
+# toggle; share/copy the numeric report only.
+patch("SettingsHub.kt","    val lines = diagReportLines(ctx)","""    var detailed by remember{mutableStateOf(false)}
+    var health by remember{mutableStateOf(BlofyHealth.report(ctx))}
+    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        PillButton(if(Lang.code()=="ar")"تحديث تقرير الأداء" else "Refresh health report"){health=BlofyHealth.report(ctx)}
+        PillButton(if(detailed)(if(Lang.code()=="ar")"إخفاء التفاصيل" else "Hide details") else (if(Lang.code()=="ar")"التفاصيل المحلية" else "Local details"),light=true){detailed=!detailed}
+    }
+    val lines=if(detailed)listOf("BLOFY HEALTH" to health)+diagReportLines(ctx) else listOf("BLOFY HEALTH" to health)""")
+patch("SettingsHub.kt","            val text = shown.joinToString(\"\\n\") { it.first + \": \" + it.second }","            val text=BlofyHealth.report(ctx)")
+# Existing phone report is explicitly started by the user. Do not export
+# crash text or arbitrary log strings to it.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("internal fun phoneDiagReport(ctx: Context): String {")
+end=t.index("\n}\n",start)+2
+t=t[:start]+"internal fun phoneDiagReport(ctx: Context): String = BlofyHealth.report(ctx)"+t[end:]
+p.write_text(t,encoding="utf-8")
+print("BLOFY_OWNER_NO_ADB=LOCAL_NUMERIC_HEALTH_REPORT,MANUAL_SNAPSHOT,SAFE_CLIPBOARD_PHONE_REPORT")
