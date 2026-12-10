@@ -322,14 +322,14 @@ internal fun BlofyProductionSection(meta: Meta?, central: BlofyProductionFacts.F
         value=central ?: BlofyProductionFacts.get(meta)
     }
     val data=facts ?: return
-    if(data.budget==null && data.revenue==null && data.studios.isEmpty() && data.countries.isEmpty()) return
+    if(data.budget==null && data.revenue==null && data.studios.isEmpty() && data.countries.isEmpty() && data.companyBrands.isEmpty() && data.networkBrands.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=10.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text(premiumText("حقائق عن العمل","Production facts"),color=Color.White,
             fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
         data.budget?.let { Text(premiumText("ميزانية الإنتاج: ","Budget: ")+BlofyProductionFacts.money(it),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
         data.revenue?.let { Text(premiumText("إيرادات شباك التذاكر: ","Box office: ")+BlofyProductionFacts.money(it),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
-        if(data.studios.isNotEmpty()) Text(premiumText("شركات الإنتاج: ","Production companies: ")+data.studios.joinToString(" · "),color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
+        BlofyProductionBrands(data)
         if(data.countries.isNotEmpty()) Text(premiumText("بلدان الإنتاج: ","Production countries: ")+data.countries.joinToString(" · "),color=Tok.TextMid,fontSize=DS.TextBody,raw=true)
         Text("TMDB",color=Muted,fontSize=DS.TextHint,raw=true)
     }
@@ -762,10 +762,21 @@ patch("DetailScreen.kt","                                HeroButton(\"Trailer\",
 
 # Add the crew row using the same native person navigation and focused restore ID.
 patch("DetailScreen.kt",'''            if (credits == null && (meta?.tmdbId ?: 0) > 0 && CreditsRepo.lastError != null) item(key = "cerr") {''','''            credits?.directors?.takeIf{it.isNotEmpty()}?.let{crew->
-                item(key="blofy_crew"){CastRow(crew,title=if(Lang.code()=="ar")"الإخراج والكتابة والإنتاج" else "Directors, writers & production"){p->
-                    DetailFocus.last[item.id]="c:"+p.id
-                    onPerson(PersonRef(p.id,p.name,p.photo,item.id))
-                }}
+                val ar=Lang.code()=="ar"
+                val directors=crew.filter{it.role=="Director"}
+                val writers=crew.filter{it.role!="Director"}
+                if(directors.isNotEmpty())item(key="blofy_directors"){
+                    CastRow(directors,title=if(ar)"الإخراج" else "Directors"){p->
+                        DetailFocus.last[item.id]="c:"+p.id
+                        onPerson(PersonRef(p.id,p.name,p.photo,item.id))
+                    }
+                }
+                if(writers.isNotEmpty())item(key="blofy_creators"){
+                    CastRow(writers,title=if(ar)"الكتابة وصُنّاع العمل" else "Writers & creators"){p->
+                        DetailFocus.last[item.id]="c:"+p.id
+                        onPerson(PersonRef(p.id,p.name,p.photo,item.id))
+                    }
+                }
             }
             if (credits == null && (meta?.tmdbId ?: 0) > 0 && CreditsRepo.lastError != null) item(key = "cerr") {''')
 patch("CastUi.kt","modifier.width(116.dp).graphicsLayer","modifier.width(132.dp).graphicsLayer")
@@ -1433,3 +1444,7 @@ patch("DetailScreen.kt","Modifier.width(dpx(300)).height(dpx(169)).clip(RoundedC
 patch("DetailScreen.kt","fontSize = spx(if (f) 26 else 24), fontWeight = FontWeight.Bold","fontSize = spx(if (f) 22 else 20), fontWeight = FontWeight.Bold")
 patch("CastUi.kt","Text(title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,raw=true)","Text(title+\" · \"+cast.distinctBy{it.id}.size, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,raw=true)")
 print("BLOFY_P03C=COMPACT_DETAIL_ACTIONS,EPISODE_ART_SCORES,CAST_COUNTS")
+
+# Phase 03D: preserve current UI, add separate production/network shelves and readable crew roles.
+patch("CastUi.kt","p.role?.let { Text(raw = true, text = it, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }","p.role?.let { Text(raw = true, text = if(Lang.code()!=\"ar\")it else when(it){\"Director\"->\"مخرج\";\"Creator\",\"Created By\",\"Series Creator\"->\"مبتكر العمل\";\"Writer\",\"Screenplay\",\"Teleplay\"->\"كاتب\";\"Producer\",\"Co-Producer\"->\"منتج\";\"Executive Producer\"->\"منتج تنفيذي\";\"Story\",\"Original Story\",\"Screenstory\"->\"القصة\";\"Novel\"->\"الرواية\";else->it}, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }")
+print("BLOFY_P03D=COMPANY_NETWORK_ARTWORK,SEPARATE_CREATOR_DIRECTOR_ROWS,LOCALIZED_ROLES")
