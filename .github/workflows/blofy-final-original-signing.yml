@@ -1,0 +1,133 @@
+name: BLOFY original-signature owner candidate
+on:
+  workflow_dispatch:
+    inputs:
+      verified_run_id:
+        description: Successful BLOFY internal verification run ID
+        required: true
+        type: string
+      verified_commit:
+        description: Exact 40-character commit from the successful run
+        required: true
+        type: string
+      previous_version_code:
+        description: Actual highest versionCode already deployed to customers
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-owner-original-signing
+  cancel-in-progress: false
+jobs:
+  owner-candidate:
+    if: github.ref == 'refs/heads/dev/blofy-stream-final'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: blofy
+      - name: Require an exact successful internal build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$VERIFIED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PREVIOUS_VERSION" =~ ^[0-9]{1,9}$ ]]
+          gh run view "$VERIFIED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,headBranch,conclusion,status,workflowName > "$RUNNER_TEMP/blofy-ci-evidence.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          r=json.loads((Path(os.environ["RUNNER_TEMP"])/"blofy-ci-evidence.json").read_text())
+          assert r["headSha"] == os.environ["VERIFIED_COMMIT"]
+          assert r["headBranch"] == "dev/blofy-stream-final"
+          assert r["workflowName"] == "BLOFY STREAM internal release verification"
+          assert r["status"] == "completed" and r["conclusion"] == "success"
+          assert int(os.environ["PREVIOUS_VERSION"]) >= 2000142
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: BLOFY-IPVIO-corresponding-source
+          run-id: ${{ inputs.verified_run_id }}
+          github-token: ${{ github.token }}
+          path: verified-source
+      - name: Prepare exact corresponding source and require all static gates
+        env:
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ipvio
+          tar -xzf verified-source/BLOFY-IPVIO-preview-source.tar.gz -C ipvio
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path("ipvio/app/build.gradle.kts")
+          t=p.read_text()
+          def exact(old,new):
+              global t
+              assert t.count(old)==1, "Unexpected source identity"
+              t=t.replace(old,new)
+          exact('applicationId = "tv.blofy.player.ipvio"','applicationId = "tv.blofy.player.v2.stream"')
+          exact("versionCode = 22","versionCode = "+str(int(os.environ["PREVIOUS_VERSION"])+1))
+          exact('versionName = "1.5.6"','versionName = "59.0.0-STREAM"')
+          t=t.replace('manifestPlaceholders["appLabel"] = "BLOFY STREAM Preview"','manifestPlaceholders["appLabel"] = "BLOFY STREAM"')
+          p.write_text(t)
+          PY
+          # NEVER rewrite RELEASE_APPROVED, remove a migration blocker, or bypass
+          # any test in this workflow. The checked-in code must satisfy the gate.
+          python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Re-test and build original-package unsigned APK
+        working-directory: ipvio
+        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest assembleRelease
+      - name: Verify original signer and sign privately
+        env:
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$BLOFY_KEYSTORE_BASE64" && test -n "$BLOFY_STORE_PASS" && test -n "$BLOFY_KEY_ALIAS" && test -n "$BLOFY_KEY_PASS"
+          work="$(mktemp -d "$RUNNER_TEMP/blofy-sign.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$BLOFY_KEYSTORE_BASE64" | base64 -d > "$work/original.jks"
+          actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env BLOFY_STORE_PASS -alias "$BLOFY_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$actual" = C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*-unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$work/aligned.apk"
+          mkdir -p owner-delivery
+          "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --out "$work/candidate.apk" "$work/aligned.apk"
+          "$tools/zipalign" -c -P 16 4 "$work/candidate.apk"
+          python blofy/scripts/blofy-final-release-audit.py --apk "$work/candidate.apk" --source-root ipvio --build-tools "$tools" --previous-version-code "$PREVIOUS_VERSION"
+          python blofy/tools/blofy-ipvio/verify_arm_apk.py "$work/candidate.apk"
+          cp "$work/candidate.apk" owner-delivery/BLOFY-STREAM-OWNER-VERIFY.apk
+          (cd owner-delivery && sha256sum BLOFY-STREAM-OWNER-VERIFY.apk > SHA256SUMS)
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf owner-delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          printf '%s\n' 'OWNER_ONLY=YES' 'PUBLICATION=NO' 'PHYSICAL_DEVICE_ACCEPTANCE=NOT_EVALUATED' 'PRODUCTION_SUBSCRIPTION_ACCEPTANCE=NOT_EVALUATED'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-STREAM-owner-only-signed-verification
+          path: owner-delivery/
+          if-no-files-found: error
+          retention-days: 7
