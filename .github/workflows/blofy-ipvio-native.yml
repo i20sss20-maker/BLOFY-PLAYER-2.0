@@ -1,6 +1,12 @@
 name: BLOFY STREAM consolidated development (manual build only)
 on:
   workflow_dispatch:
+    inputs:
+      build_preview:
+        description: 'Build isolated preview APK (false = source preparation only)'
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,11 +27,15 @@ jobs:
           ref: 70ff690b26bbd95a46053cb278cafcf5eee2efc9
           persist-credentials: false
           path: ipvio
-      - uses: actions/setup-java@v6
+      - if: ${{ inputs.build_preview }}
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v6
+      - if: ${{ inputs.build_preview }}
+        uses: gradle/actions/setup-gradle@v6
+      - name: Check patch script syntax
+        run: python -m py_compile blofy/tools/blofy-ipvio/*.py
       - name: Change brand and palette only, preserve upstream layouts
         shell: bash
         run: |
@@ -124,12 +134,15 @@ jobs:
           name: BLOFY-IPVIO-corresponding-source
           path: delivery/BLOFY-IPVIO-preview-source.tar.gz
       - name: Upstream unit tests
+        if: ${{ inputs.build_preview }}
         working-directory: ipvio
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
       - name: Build optimized standalone preview
+        if: ${{ inputs.build_preview }}
         working-directory: ipvio
         run: ./gradlew --no-daemon assembleFasttest
-      - uses: actions/upload-artifact@v7
+      - if: ${{ inputs.build_preview }}
+        uses: actions/upload-artifact@v7
         with:
           name: BLOFY-IPVIO-premium-preview
           path: ipvio/app/build/outputs/apk/fasttest/*.apk
