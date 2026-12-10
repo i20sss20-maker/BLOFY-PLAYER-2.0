@@ -168,3 +168,61 @@ idx=t.index(anchor,start)
 t=t[:idx]+facts+t[idx:]
 p.write_text(t)
 print("BLOFY_DETAILS=ADAPTIVE_ACTION_ROW,QUICK_CAST,CAST_BEFORE_PRODUCTION_FACTS")
+
+# Series import was discarding provider metadata before the catalogue even
+# reached the UI. Carry optional identity fields independently of series IDs.
+patch("XtreamLogic.kt","data class Series(val id: String, val name: String, val cover: String?, val group: String)","data class Series(val id: String, val name: String, val cover: String?, val group: String,val year:Int?=null,val tmdb:Int=0,val added:Long=0L)")
+patch("XtreamLogic.kt",'return Series(id, n, attr(f["cover"]).takeIf { it.startsWith("http") }, group(f, cats))','''return Series(id,n,attr(f["cover"]).takeIf{it.startsWith("http")},group(f,cats),
+            listOf("year","releaseDate","releasedate","release_date","first_air_date").firstNotNullOfOrNull{k->f[k]?.trim()?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}},
+            (f["tmdb"]?:f["tmdb_id"])?.trim()?.toIntOrNull()?.takeIf{it>0}?:0,
+            (f["added"]?:f["last_modified"])?.trim()?.toLongOrNull()?.takeIf{it>0}?:0L)''')
+patch("XtreamLogic.kt",'''        sb.append(',').append(s.name).append(" S01E01")''','''        s.year?.let{sb.append(" blofy-year=\"").append(it).append('"')}
+        if(s.tmdb>0)sb.append(" tmdb=\"").append(s.tmdb).append('"')
+        if(s.added>0)sb.append(" added=\"").append(s.added).append('"')
+        sb.append(',').append(s.name).append(" S01E01")''')
+patch("Models.kt","        var split = false\n        var n = 0",'''        var split = false
+        var providerYear:Int?=null
+        var providerTmdb=0
+        var providerAdded=0L
+        var identityConflict=false
+        fun metadata(year:Int?,tmdb:Int,added:Long){
+            if(providerYear!=null&&year!=null&&providerYear!=year||providerTmdb>0&&tmdb>0&&providerTmdb!=tmdb)identityConflict=true
+            if(providerYear==null)providerYear=year
+            if(providerTmdb==0)providerTmdb=tmdb
+            providerAdded=maxOf(providerAdded,added)
+        }
+        var n = 0''')
+patch("Models.kt","                    if (acc.done) return@entries\n                    val num =","""                    if (acc.done) return@entries
+                    if(ph)acc.metadata(attr(e.info,"blofy-year")?.toIntOrNull()?.takeIf{it in 1888..2100},
+                        attr(e.info,"tmdb")?.toIntOrNull()?.takeIf{it>0}?:0,
+                        attr(e.info,"added")?.toLongOrNull()?.takeIf{it>0}?:0L)
+                    val num =""")
+patch("Models.kt","            emit(Item(\"s_$key\", Kind.SERIES, title, year, \"\", acc.logo, acc.group, EpisodeTable.of(eps, pool), acc.q, lang = acc.lang))","""            val verifiedYear=year?:acc.providerYear?.takeUnless{acc.identityConflict}
+            emit(Item("s_$key",Kind.SERIES,title,verifiedYear,"",acc.logo,acc.group,EpisodeTable.of(eps,pool),acc.q,
+                lang=acc.lang,added=acc.providerAdded,tmdb=acc.providerTmdb.takeUnless{acc.identityConflict}?:0))""")
+# The provider's own year is useful when older imported lists lack identity.
+# Do not promote the provider's unverified rating to IMDb or TMDB.
+patch("ProviderInfo.kt","        val acct = ProviderLogic.seriesAcct(i) ?: return null",'''        XtreamLogic.lazyParts(i).firstOrNull()?.first?.let{url->
+            XtreamLogic.parseLazy(url)?.let{(account,id)->
+                val body=get(XtreamLogic.api(account,"get_series_info","&series_id=$id"))?.use{r->
+                    if(!r.isSuccessful)return@use null
+                    val source=r.body?.source()?:return@use null
+                    if(source.request(4_194_305L))null else source.readUtf8()
+                }
+                val info=body?.let{runCatching{JSONObject(it).optJSONObject("info")}.getOrNull()}
+                if(info!=null){
+                    val fields=HashMap<String,String>()
+                    for(k in info.keys()){
+                        val value=info.opt(k)
+                        if(value is String||value is Number)fields[k]=value.toString()
+                    }
+                    val back=info.optJSONArray("backdrop_path")?.let{a->(0 until minOf(a.length(),20)).map{a.optString(it)}.firstOrNull{it.startsWith("http")}}
+                    val result=ProviderLogic.infoOf(fields,back,listOf("cover","cover_big"))
+                    if(!result.isEmpty()||result.year!=null)return toMeta(result,true,i.year)
+                }
+                return null
+            }
+        }
+        val acct = ProviderLogic.seriesAcct(i) ?: return null''')
+patch("ProviderLogic.kt","Kind.SERIES -> seriesAcct(i) != null","Kind.SERIES -> seriesAcct(i) != null || XtreamLogic.lazyParts(i).isNotEmpty()")
+print("BLOFY_SERIES_IDENTITY=PROVIDER_YEAR_TMDB_ADDED,STABLE_SERIES_IDS,BOUNDED_STUB_INFO")
