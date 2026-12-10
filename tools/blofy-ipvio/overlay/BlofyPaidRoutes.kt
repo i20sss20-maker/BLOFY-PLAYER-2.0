@@ -51,6 +51,27 @@ internal object BlofyPaidRoutes {
         return root.newBuilder().addPathSegments("api/v1/stream/media")
             .addPathSegment(kind.wire).addPathSegment("$safe.$ext").build()
     }
+    private const val LOCAL_SCOPE="blofy_local_scope"
+    // Cache keys must differ across subscriptions, even if the stream ID is identical.
+    // Only a one-way local digest is placed in the stored media URI; it is stripped
+    // before HTTP and never grants server access.
+    private fun scope(bearer:String):String {
+        require(format.matches(bearer))
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("blofy-media-v1:"+bearer).toByteArray(Charsets.UTF_8))
+            .take(16).joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+    }
+    fun scopedMedia(kind:Media,identifier:String,extension:String,bearer:String):HttpUrl =
+        media(kind,identifier,extension).newBuilder().addQueryParameter(LOCAL_SCOPE,scope(bearer)).build()
+    fun isReserved(url:HttpUrl):Boolean =
+        url.queryParameterNames.contains(LOCAL_SCOPE) ||
+            (url.host==root.host && url.encodedPath.startsWith("/api/v1/stream/media/"))
+    fun cleanScopedMedia(url:HttpUrl,bearer:String):HttpUrl? {
+        if(url.queryParameterNames!=setOf(LOCAL_SCOPE) || url.queryParameterValues(LOCAL_SCOPE).size!=1 ||
+            url.queryParameter(LOCAL_SCOPE)!=scope(bearer))return null
+        return url.newBuilder().query(null).build().takeIf(::isProtectedMedia)
+    }
+
     /** No authorization on artwork, third-party URLs, other ports, or other API paths. */
     fun isProtectedMedia(url:HttpUrl):Boolean =
         url.scheme=="https"&&url.host==root.host&&url.port==443&&url.username.isEmpty()&&url.password.isEmpty()&&
