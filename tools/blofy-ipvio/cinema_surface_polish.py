@@ -357,3 +357,87 @@ patch("Mem.kt","    fun trim(ctx: Context) {\n        trimTick++",'''    private
 # explicit Cronet/OkHttp choices and the protected transport remain intact.
 patch("BlofyEngine.kt","                val mode=BlofyEnginePrefs.network(ctx)","                val mode=BlofyEnginePrefs.network(ctx)\n                if(mode==0&&Mem.tier(ctx)<=1)return openWith(fallback,s)")
 print("BLOFY_TV_BALANCED=SMALL_IMAGES,ON_DEMAND_SEARCH,SINGLE_DECODER,TRIM_THROTTLE,DEFAULT_HTTP")
+
+# Movies and series use a vertical, lazy directory. No second hero, moving
+# background or nested horizontal poster rows on these two navigation tabs.
+p=src/"HomeScreen.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("                        1, 2 -> {")
+end=t.index("                        MenuLogic.FAVS -> {",start)
+t=t[:start]+'''                        1, 2 -> {
+                            val kind=if(tab==1)Kind.MOVIE else Kind.SERIES
+                            val noun=if(Lang.code()=="ar"){if(tab==1)"الأفلام" else "المسلسلات"}else if(tab==1)"Movies" else "Series"
+                            val base=if(tab==1)movies else series
+                            item(key="directoryHeader$tab"){header(Modifier)}
+                            item(key="directoryAll$tab"){
+                                Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                                    Text(noun,color=Tok.TextHi,fontSize=spx(34),fontWeight=FontWeight.Bold,raw=true)
+                                    ListButton(if(Lang.code()=="ar")"عرض الكل" else "View all",Modifier.fillMaxWidth().focusRequester(ContentFocus.req)){
+                                        onBrowse(BrowseReq(noun,base,SORT_NEW,db=if(shelfDbKey!=null)BrowseDbReq(kind,null)else null))
+                                    }
+                                }
+                            }
+                            items(count=shelfRows.size,key={index->"directory$tab:"+shelfRows[index].key}){index->
+                                val(g,l)=shelfRows[index]
+                                val db=if(!shelfGenres&&shelfDbKey!=null)BrowseDbReq(kind,g)else null
+                                val visible=remember(l){l.filterNot{CatPlaceholder.isPlaceholder(it)}}
+                                Box(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=5.dp)){
+                                    ListButton(g,Modifier.fillMaxWidth()){
+                                        onBrowse(BrowseReq(g,visible,SORT_NEW,category=if(shelfGenres)null else g,db=db))
+                                    }
+                                }
+                            }
+                        }
+'''+t[end:]
+p.write_text(t,encoding="utf-8")
+patch("HomeScreen.kt","val bbTab = tab in 0..2 && !DevicePerf.reduceVisuals && !HomeEdit.active","val bbTab = tab==0 && !DevicePerf.reduceVisuals && !HomeEdit.active")
+# Default category results use the existing paged grid with stable poster sizes.
+patch("BrowseScreen.kt","    var detail by mutableStateOf(true)","    var detail by mutableStateOf(false)")
+patch("BrowseScreen.kt",'detail = Profiles.sp(c, "ipvio_browse").getBoolean("detail2", true)','detail = Profiles.sp(c, "ipvio_browse").getBoolean("blofy_detail3", false)')
+patch("BrowseScreen.kt",'.putBoolean("detail2", v)','.putBoolean("blofy_detail3", v)')
+patch("BrowseScreen.kt","overlay = if (idx % ncols >= ncols / 2) 2 else 1","overlay = 0, expand = false")
+# Keep the homepage slideshow independent of the metadata/preview state. Give
+# focused buttons a longer quiet interval, never rotate an active video.
+patch("HomeScreen.kt",'''    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused){
+        if(featured.size<=1||General.heroSec<=0||heroActionsFocused||mainVideo)return@LaunchedEffect
+        val dwell=if(mainPreview)maxOf(35_000L,General.heroSec*1000L) else General.heroSec*1000L
+        delay(dwell)
+        if(!Billboard.active&&TrailerHole.rect==null&&!heroActionsFocused)
+            idx=(idx+1)%featured.size
+    }''','''    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused){
+        if(featured.size<=1||General.heroSec<=0||mainVideo)return@LaunchedEffect
+        val dwell=if(mainPreview)maxOf(15_000L,General.heroSec*1000L)else General.heroSec*1000L
+        delay(dwell)
+        while(Billboard.active||TrailerHole.rect!=null||!Calm.isCalm(if(heroActionsFocused)5000L else 1000L))delay(500)
+        idx=(idx+1)%featured.size
+    }''')
+patch("HomeScreen.kt","val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),previewAllowed)","val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),true)")
+# First-character local results are bounded suggestions. Full results remain
+# available after a longer query; no network people/EPG lookup for one letter.
+patch("SearchLogic.kt","Kind.MOVIE -> m.add(it); Kind.SERIES -> s.add(it); Kind.LIVE -> l.add(it)","Kind.MOVIE -> if(n.length>2||m.size<120)m.add(it); Kind.SERIES -> if(n.length>2||s.size<120)s.add(it); Kind.LIVE -> if(n.length>2||l.size<120)l.add(it)")
+patch("SearchKeysLogic.kt","for (s in keys.sections) exact[s.kind] = LongList().also { l -> eachChunk(s) { buf, base, from, to -> exact(s, buf, base, from, to, qb, l) } }","for (s in keys.sections) exact[s.kind] = LongList().also { l -> eachChunk(s) { buf, base, from, to -> if(n.length>2||l.size<120)exact(s, buf, base, from, to, qb, l,if(n.length<=2)120 else Int.MAX_VALUE) } }")
+patch("SearchKeysLogic.kt","q: ByteArray, out: LongList) {","q: ByteArray, out: LongList, limit:Int) {")
+patch("SearchKeysLogic.kt","                    out.add(s.rowid(row).toLong())","                    out.add(s.rowid(row).toLong())\n                    if(out.size>=limit)return")
+p=src/"SearchScreen.kt"
+t=p.read_text(encoding="utf-8")
+for old,new in [
+    ('if (q.length < 2) { value = q to none; return@produceState }','if (q.isEmpty()) { value = q to none; return@produceState }'),
+    ('val searching = q.length >= 2 && found.first != q','val searching = q.isNotEmpty() && found.first != q'),
+    ('if (q.length < 2 || searching)','if (q.isEmpty() || searching)'),
+    ('if (q.length < 2) {\n                    val hm','if (q.isEmpty()) {\n                    val hm'),
+    ('delay(250)\n        // Also the de-duplication','delay(if(q.length<=2)120L else 180L)\n        // Also the de-duplication')]:
+    if old not in t:raise RuntimeError("search anchor: "+old)
+    t=t.replace(old,new)
+# Only one alphabet on screen. Default follows app language; switch explicitly.
+t=t.replace('private val KB_LETTERS =','private val KB_ARABIC = listOf("ضصثقفغعهخحج","شسيبلاتنمكط","ئءؤرلاىةوزظ")\nprivate val KB_LETTERS =',1)
+assert t.count('var special by remember { mutableStateOf(false) }')==2
+t=t.replace('var special by remember { mutableStateOf(false) }','var arabic by remember(Lang.code()) { mutableStateOf(Lang.code()=="ar") }')
+t=t.replace('if (symbols) KB_SYMBOLS else if (special) KB_SPECIAL else KB_LETTERS','if(symbols) KB_SYMBOLS else if(arabic) KB_ARABIC else KB_LETTERS')
+t=t.replace('if (symbols) "ABC" else "#+="','if(symbols){if(arabic)"أ ب" else "ABC"}else "#+="')
+t=t.replace('symbols = !symbols; special = false','symbols = !symbols')
+t=t.replace('if (special) "abc" else "äöü"','if(arabic)"EN" else "عربي"')
+t=t.replace('special = !special; symbols = false','arabic = !arabic; symbols = false')
+# Place a visible explanation on short-query results, not a fake total count.
+t=t.replace('                if (q.isEmpty()) {\n                    val hm','                if(q.length in 1..2) item(key="shortQueryHint"){Text(if(Lang.code()=="ar")"نتائج أولية · اكتب المزيد لتضييق البحث" else "Quick matches · type more to narrow results",color=Muted,fontSize=DS.TextHint,raw=true)}\n                if (q.isEmpty()) {\n                    val hm')
+p.write_text(t,encoding="utf-8")
+print("BLOFY_DIRECTORY_SEARCH=VERTICAL_CATEGORIES,STABLE_GRID,SINGLE_ALPHABET,FIRST_CHARACTER_RESULTS")
