@@ -33,3 +33,98 @@ shutil.copyfile(Path(__file__).parent/"overlay/BlofyCentralServices.kt",src/"Blo
 shutil.copyfile(Path(__file__).parent/"overlay/BlofyAwardsSection.kt",src/"BlofyAwardsSection.kt")
 patch("DetailScreen.kt","            credits?.let { c ->\n                if (c.cast.isNotEmpty())","            if (BlofyCentralServices.ENABLED && showActions) item(key = \"blofy_awards\") { BlofyAwardsSection(meta) }\n            credits?.let { c ->\n                if (c.cast.isNotEmpty())")
 patch("BlofyPremium.kt",'                Text(premiumText("الممثلون","Cast"),','                BlofyAwardsSection(meta)\n                Text(premiumText("الممثلون","Cast"),')
+
+
+# Studio wordmarks are built into the APK. No logo URL is requested by a TV.
+# The source bundle retains the original SVGs, origin URLs and the downloaded hashes.
+import hashlib, json, subprocess, time, urllib.request, urllib.parse, xml.etree.ElementTree as ET
+logo_sources = [
+    ("netflix", "Netflix 2015 logo.svg", "1d3f5d21a4252e6bee31360b15a6e3659edd58be"),
+    ("osn", "OSN+ purple.svg", None),
+    ("apple", "Apple TV Plus Logo.svg", "15156b3ef18d33361fa789beb0b2d858c5d38234"),
+    ("prime", "Amazon Prime Video logo (2024).svg", "10f0537fef900ab880c4fb8ef16e239c55a41d3a"),
+    ("shahid", "Mbc Shahid logo.svg", "0c6db1d84ff5909c44c6e8e5397cf2b7459fc098"),
+    ("hbo", "HBO logo.svg", "56ee640db1c85246e61d9b5568a26bb08716afe6"),
+    ("disney", "Disney+ 2024 (Print).svg", "f8ec6f6a79d3974154a955d3b96a2c97d73ff2e1"),
+    ("marvel", "Marvel Studios 2016 logo.svg", None),
+]
+if not shutil.which("rsvg-convert"):
+    subprocess.run(["sudo", "apt-get", "update"], check=True)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "librsvg2-bin"], check=True)
+originals = root / "blofy-studio-logo-sources"
+originals.mkdir(exist_ok=True)
+drawables = root / "app/src/main/res/drawable-nodpi"
+drawables.mkdir(parents=True, exist_ok=True)
+manifest = []
+for key, title, expected_sha1 in logo_sources:
+    filename = title.replace(" ", "_")
+    digest = hashlib.md5(filename.encode("utf-8")).hexdigest()
+    url = "https://upload.wikimedia.org/wikipedia/commons/" + digest[0] + "/" + digest[:2] + "/" + urllib.parse.quote(filename, safe="")
+    req = urllib.request.Request(url, headers={"User-Agent": "BLOFYStudioAssetBuild/1.0 (https://github.com/i20sss20-maker/BLOFY-PLAYER-2.0)"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=25) as response:
+                if urllib.parse.urlsplit(response.geturl()).hostname != "upload.wikimedia.org":
+                    raise ValueError("Unexpected asset host")
+                raw = response.read(512 * 1024 + 1)
+            if len(raw) > 512 * 1024:
+                raise ValueError("Oversized logo")
+            sha1 = hashlib.sha1(raw).hexdigest()
+            if expected_sha1 and sha1 != expected_sha1:
+                raise ValueError("Studio logo source changed: " + key)
+            if ET.fromstring(raw).tag != "{http://www.w3.org/2000/svg}svg":
+                raise ValueError("Invalid SVG: " + key)
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    svg = originals / (key + ".svg")
+    svg.write_bytes(raw)
+    png = drawables / ("blofy_studio_" + key + ".png")
+    subprocess.run(["rsvg-convert", "--keep-aspect-ratio", "--width", "480", "--height", "240", "--output", str(png), str(svg)], check=True)
+    if not png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid rendered studio logo: " + key)
+    manifest.append({"key": key, "source": url, "description": "https://commons.wikimedia.org/wiki/File:" + urllib.parse.quote(filename, safe=""), "sha256": hashlib.sha256(raw).hexdigest(), "reviewed_sha1": expected_sha1})
+(originals / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+with (root / "BLOFY-NOTICE.md").open("a") as notice:
+    notice.write("\nStudio logos identify existing subscription categories only. Marks belong to their respective owners; no affiliation or endorsement is implied. Sources and hashes are recorded in blofy-studio-logo-sources/manifest.json. Trademark permissions must be confirmed before public distribution.\n")
+
+patch("BlofyPremium.kt", "import androidx.compose.foundation.background", "import androidx.compose.foundation.Image\nimport androidx.compose.ui.res.painterResource\nimport androidx.compose.ui.layout.ContentScale\nimport androidx.compose.foundation.background")
+patch("BlofyPremium.kt", "@Composable\nprivate fun BlofyStudioCategories", '''@Composable
+private fun BlofyStudioLogo(studio: BlofyStudioHubs.Studio, modifier: Modifier = Modifier) {
+    val logo = when (studio.name) {
+        "Netflix" -> R.drawable.blofy_studio_netflix
+        "OSN+" -> R.drawable.blofy_studio_osn
+        "Apple TV+" -> R.drawable.blofy_studio_apple
+        "Prime Video" -> R.drawable.blofy_studio_prime
+        "Shahid" -> R.drawable.blofy_studio_shahid
+        "HBO" -> R.drawable.blofy_studio_hbo
+        "Disney+" -> R.drawable.blofy_studio_disney
+        "Marvel" -> R.drawable.blofy_studio_marvel
+        else -> null
+    }
+    if (logo == null) {
+        Text(studio.name, color=Color.White, fontSize=DS.TextLead, raw=true)
+        return
+    }
+    val light = studio.name in setOf("Apple TV+", "HBO", "Disney+", "Shahid", "OSN+")
+    Box(modifier.clip(RoundedCornerShape(10.dp))
+        .background(if (light) Color(0xFFF5F5F7) else Color(0xFF101018))
+        .padding(horizontal=12.dp, vertical=7.dp), contentAlignment=Alignment.Center) {
+        Image(painter=painterResource(logo), contentDescription=studio.name,
+            modifier=Modifier.fillMaxSize(), contentScale=ContentScale.Fit)
+    }
+}
+
+@Composable
+private fun BlofyStudioCategories''')
+patch("BlofyPremium.kt", '            Text(hub.studio.name, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)', '''            BlofyStudioLogo(hub.studio, Modifier.width(200.dp).height(76.dp))
+            Text(hub.studio.name, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)
+            Text(hub.entries.toString() + " " + premiumText("عنوانًا", "titles"), color=Tok.TextMid, fontSize=DS.TextBody, raw=true)''')
+patch("BlofyPremium.kt", "remember(all,version,dbKey) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }", "remember(all,version,dbKey,noAdult) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }")
+patch("BlofyPremium.kt", "Modifier.width(182.dp).height(92.dp)", "Modifier.width(192.dp).height(126.dp)")
+patch("BlofyPremium.kt", '                    Text(studio.name,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold,raw=true)\n                    Text(hub.categories.size.toString() + " " + premiumText("فئة","categories"),color=Tok.TextMid,fontSize=DS.TextHint,raw=true)', '''                    BlofyStudioLogo(studio, Modifier.fillMaxWidth().height(58.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text(hub.categories.size.toString() + " " + premiumText("فئة","categories") + " · " + hub.entries + " " + premiumText("عنوانًا","titles"),color=Tok.TextMid,fontSize=DS.TextHint,raw=true)''')
+print("BLOFY_STUDIO_LOGOS=8_BUNDLED_WITH_SOURCE_MANIFEST")
