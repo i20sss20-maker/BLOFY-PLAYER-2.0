@@ -1094,8 +1094,8 @@ patch("HomeScreen.kt","    val allRaw = PlaylistStore.channels",'''    val visib
     val dbScope=PlaylistStore.dbKey
     val shownAccount=PlaylistStore.shownUrl
     val refreshActive=PlaylistStore.loading
-    val missingKinds=remember(visibleWindow,dbScope){
-        if(dbScope==null)emptyList() else listOf(Kind.MOVIE,Kind.SERIES).filter{kind->
+    val missingKinds=remember(visibleWindow,dbScope,shownAccount,PlaylistMode.version){
+        if(dbScope==null||shownAccount==null||PlaylistMode.get(ctx,shownAccount)==PlaylistMode.LIVE_ONLY)emptyList() else listOf(Kind.MOVIE,Kind.SERIES).filter{kind->
             visibleWindow.asSequence().filter{it.kind==kind}.take(32).count()<32
         }
     }
@@ -1105,23 +1105,29 @@ patch("HomeScreen.kt","    val allRaw = PlaylistStore.channels",'''    val visib
             if(dbScope==null||shownAccount==null||missingKinds.isEmpty()||DemoMode.active)return@produceState
             val allowed=PlaylistStore.shownFilter()
             repeat(3){attempt->
-                val extra=withContext(BgWork.io){
+                val extra=try{withContext(BgWork.io){
                     val cat=PlaylistStore.catalogNow()?:return@withContext emptyList()
+                    val cut=ContentChoiceStore.get(ctx,shownAccount)?.let{CutSet(it)}
+                    val hidden=PlaylistStore.hiddenNow
                     val out=ArrayList<Item>(96)
                     for(kind in missingKinds){
                         var after:Long?=null
                         val shelf=ArrayList<Item>(48)
+                        var more=true
                         repeat(3){
-                            if(shelf.size<48){
+                            if(shelf.size<48&&more){
                                 val page=cat.page(kind,null,CatalogLogic.Sort.NEW,false,after)
-                                shelf.addAll(PrivateCats.filter(page.rows.filter(allowed)).take(48-shelf.size))
+                                shelf.addAll(PrivateCats.filter(page.rows.filter{
+                                    allowed(it)&&!LangTagLogic.hides(hidden,it.lang,it.kind)&&cut?.contains(it.group)!=true
+                                }).take(48-shelf.size))
                                 after=page.last
+                                more=page.more&&after!=null
                             }
                         }
                         out.addAll(shelf)
                     }
                     out.distinctBy{it.id}
-                }
+                }}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}
                 if(PlaylistStore.dbKey!=dbScope||PlaylistStore.shownUrl!=shownAccount)return@produceState
                 if(extra.isNotEmpty()){value=extra;return@produceState}
                 if(!refreshActive)return@produceState
@@ -1131,7 +1137,11 @@ patch("HomeScreen.kt","    val allRaw = PlaylistStore.channels",'''    val visib
     }
     val allRaw=remember(visibleWindow,supplemental){
         if(supplemental.isEmpty())visibleWindow
-        else (visibleWindow+supplemental).distinctBy{it.id}
+        else {
+            val ids=supplemental.mapTo(HashSet()){it.id}
+            visibleWindow.forEach{ids.remove(it.id)}
+            visibleWindow+supplemental.filter{it.id in ids}
+        }
     }''')
 # Keep tests synchronized with the change to user-controlled ordering.
 p=root/"app/src/test/java/com/ipvio/stream/BillboardLogicTest.kt"
