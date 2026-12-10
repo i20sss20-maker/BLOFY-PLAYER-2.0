@@ -78,15 +78,24 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
 /** Bounded on-focus request; the cache-only poster path does not request full metadata. */
 @Composable
 internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
-    val details by key(item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled) {
-        produceState(BlofyCentralServices.cachedDetail(item,base)) {
+    val ctx=LocalContext.current
+    val resolved by key(item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled) {
+        produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base) {
             if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active){
-                if(value==null)delay(120)
-                BlofyCentralServices.detail(item,base)?.let{value=it}
+                val initial=BlofyCentralServices.cachedDetail(item,base)
+                if(initial!=null){value=initial.meta;return@produceState}
+                delay(120)
+                val needsIdentity=item.kind==Kind.SERIES&&item.year==null&&item.tmdb<=0&&base?.year.isNullOrBlank()&&(base?.tmdbId?:0)<=0
+                val identity=if(needsIdentity&&!PlaylistStore.loading&&!Mem.heapTight(.72)&&!AppNav.playing&&XtreamLogic.isLazy(item)){
+                    // A focused legacy Xtream series may not yet have imported its year.
+                    MetaRepo.providerMeta(ctx,item)?:base
+                }else base
+                if(identity!=null&&value==null)value=identity
+                BlofyCentralServices.detail(item,identity)?.let{value=it.meta}
             }
         }
     }
-    return details?.meta?:base
+    return resolved?:base
 }
 
 /** A category-sourced logo is shown only when the category matches one studio,
