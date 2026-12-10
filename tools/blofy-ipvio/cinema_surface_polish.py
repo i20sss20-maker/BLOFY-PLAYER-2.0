@@ -2930,3 +2930,90 @@ patch("Profiles.kt","                    extended=Parental.extendedPin(ctx,check
 # a different original identity when the migrated main slot is not main.
 patch("BlofyLegacySettings.kt","        val legacy=c.getSharedPreferences(\"blofy_player_settings\",Context.MODE_PRIVATE)","        val meta=c.getSharedPreferences(\"ipvio_profiles\",Context.MODE_PRIVATE)\n        val main=meta.getString(\"legacy_id_0\",null)\n        if(main!=null&&main!=\"main\")return\n        val legacy=c.getSharedPreferences(\"blofy_player_settings\",Context.MODE_PRIVATE)")
 print("BLOFY_PROFILE_LIBRARY=EXACT_PER_PROFILE_WATCHLIST,SHARED_HISTORY_NOT_DUPLICATED,PROTECTED_COLD_START_PIN")
+
+
+# Guest was an independent local namespace in the original ProfileStore.
+# Retain its flag and own watchlist, never the shared main history.
+# Children and the global content PIN still need their separate policy.
+patch("BlofyLegacyProfilePlan.kt","rows.none{it.kids||it.guest}","rows.none{it.kids}")
+patch("BlofyLegacyProfilePlan.kt",'''        for(r in result.rows)edit.putString("name_"+r.slot,r.name).putString("legacy_id_"+r.slot,r.oldId)''','''        for(r in result.rows)edit.putString("name_"+r.slot,r.name).putString("legacy_id_"+r.slot,r.oldId)
+            .putBoolean("legacy_guest_"+r.slot,r.guest)
+        edit.putInt("next_profile_id",result.rows.size)''')
+patch("BlofyLegacyProfileLibrary.kt",'''        if(p.optBoolean("kids")||p.optBoolean("guest"))return null''','''        if(p.optBoolean("kids"))return null''')
+patch("Profiles.kt","    fun activeName(): String = list.firstOrNull { it.id == active }?.name ?: defaultName(0)",'''    fun activeName(): String = list.firstOrNull { it.id == active }?.name ?: defaultName(0)
+    fun isLegacyGuest(c:Context,id:Int):Boolean=meta(c).getBoolean("legacy_guest_"+id,false)
+    fun legacyMapped(c:Context,id:Int):Boolean=meta(c).contains("legacy_id_"+id)
+    internal fun nextId(existing:List<Int>,next:Int):Int?{
+        val maximum=existing.maxOrNull()?:0
+        if(maximum<0||maximum==Int.MAX_VALUE||next==Int.MAX_VALUE)return null
+        return maxOf(maximum+1,next.coerceAtLeast(1))
+    }''')
+# Never reuse a numeric profile namespace after deleting the highest slot.
+# The monotonic allocator commits before exposing a new profile. Imported
+# profiles cannot be removed through the new UI until their data is reconciled.
+patch("Profiles.kt",'''        val id = (list.maxOfOrNull { it.id } ?: 0) + 1
+        list.add(Profile(id, defaultName(id)))''','''        val m=meta(c)
+        val id=nextId(list.map{it.id},m.getInt("next_profile_id",1))?:return false
+        if(!m.edit().putInt("next_profile_id",id+1).commit())return false
+        list.add(Profile(id, defaultName(id)))''')
+patch("Profiles.kt",'''        if (id == 0 || id == active || Parental.hasPinFor(c,id)) return false''','''        if (id == 0 || id == active || Parental.hasPinFor(c,id) || legacyMapped(c,id)) return false
+        val m=meta(c)
+        val floor=nextId(list.map{it.id},m.getInt("next_profile_id",1))?:return false
+        if(!m.edit().putInt("next_profile_id",floor).commit())return false''')
+patch("SettingsHub.kt",'''                if (!isActive && p.id != 0 && !Parental.hasPinFor(ctx,p.id)) ConfirmPill("Löschen") { Profiles.remove(ctx, p.id) }''','''                if (!isActive && p.id != 0 && !Parental.hasPinFor(ctx,p.id) && !Profiles.legacyMapped(ctx,p.id)) ConfirmPill("Löschen") { Profiles.remove(ctx, p.id) }''')
+patch("SettingsHub.kt",'''                    Profiles.displayName(p) + if (isActive) "  ·  " + Lang.tr("aktiv") else "",''','''                    Profiles.displayName(p)+(if(Profiles.isLegacyGuest(ctx,p.id)) (if(Lang.code()=="ar")" · ضيف" else " · Guest") else "")+(if (isActive) "  ·  " + Lang.tr("aktiv") else ""),''')
+# Preserve the ORIGINAL global parental verifier separately from a profile
+# verifier. The legacy SHA256 schemes differ ("BLOFY|" prefix), while PBKDF2
+# records share the format. Do not confuse the two or copy the PIN itself.
+patch("BlofyLegacyProtectedData.kt",'''    data class ProfileAudit''','''    internal fun verifyContentPin(stored:String,pin:String):Boolean=runCatching{
+        val clean=pin.trim()
+        if(!validHash(stored)||clean.length !in 4..8||!clean.all(Char::isDigit))return false
+        if(stored.startsWith("v2$"))return verifyProfilePin(stored,clean)
+        MessageDigest.isEqual(hex(stored),MessageDigest.getInstance("SHA-256").digest(("BLOFY|"+clean).toByteArray(Charsets.UTF_8)))
+    }.getOrDefault(false)
+
+    data class ProfileAudit''')
+# Persistent lockout parity for legacy content PIN checks. This method
+# is not yet wired to playback: keeping the release gate closed avoids
+# suggesting that the old content-lock feature has been fully migrated.
+patch("BlofyLegacyProtectedData.kt","    fun inventory(c:Context):String{",'''    @Synchronized fun verifyOriginalContentPin(c:Context,pin:String):Boolean{
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return false
+        val p=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE)
+        val stored=p.getString("pin_hash",null)?:return false
+        val now=System.currentTimeMillis()
+        if(p.getLong("locked_until",0L)>now)return false
+        if(verifyContentPin(stored,pin)){
+            return p.edit().remove("failed_attempts").remove("locked_until").commit()
+        }
+        val n=(p.getInt("failed_attempts",0).coerceIn(0,1000)+1).coerceAtMost(1000)
+        val e=p.edit().putInt("failed_attempts",n)
+        if(n>=5)e.putLong("locked_until",now+minOf(300_000L,30_000L shl ((n-5)/5).coerceAtMost(3)))
+        e.commit()
+        return false
+    }
+    fun inventory(c:Context):String{''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProfileEligibilityTest.kt"
+t=p.read_text(encoding="utf-8")
+t=t.replace('assertFalse(BlofyLegacyProfilePlan.eligible(listOf(adult.copy(guest=true)),null))','assertTrue(BlofyLegacyProfilePlan.eligible(listOf(adult.copy(guest=true)),null))')
+p.write_text(t,encoding="utf-8")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyProfileIsolationTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyProfileIsolationTest{
+    @Test fun numericSlotsAreNeverReusedAfterHighestDeletion(){
+        assertEquals(8,Profiles.nextId(listOf(0,1,2),8))
+        assertEquals(8,Profiles.nextId(listOf(0,7),1))
+        assertNull(Profiles.nextId(listOf(0,Int.MAX_VALUE),1))
+    }
+    @Test fun profileAndContentPinLegacyHashesCannotBeConfused(){
+        val pin="123456"
+        fun hash(s:String)=java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+            .joinToString(""){"%02x".format(it)}
+        assertTrue(BlofyLegacyProtectedData.verifyContentPin(hash("BLOFY|"+pin),pin))
+        assertFalse(BlofyLegacyProtectedData.verifyContentPin(hash(pin),pin))
+        assertFalse(BlofyLegacyProtectedData.verifyProfilePin(hash("BLOFY|"+pin),pin))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROFILE_ISOLATION=GUEST_NAMESPACE_AND_WATCHLIST,MONOTONIC_PROFILE_IDS,IMPORTED_PROFILE_DELETE_GUARD,SEPARATE_ORIGINAL_CONTENT_PIN_VERIFIER")
