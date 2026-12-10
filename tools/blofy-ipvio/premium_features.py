@@ -445,16 +445,21 @@ patch("DetailScreen.kt", "    val epMetas = epCache[metaSeason] ?: emptyList()",
             item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0)
             value=BlofyCentralServices.season(tmdbId,metaSeason)
     }
+    val mazeSeason by produceState<BlofyCentralServices.MazeSeason?>(null,item.id,imdbId,metaSeason,meta?.checked) {
+        value=null
+        if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded && item.kind==Kind.SERIES && isTv && meta?.checked==true && metaSeason>0)
+            value=BlofyCentralServices.mazeSeason(imdbId,metaSeason)
+    }
     val epMetas = epCache[metaSeason] ?: emptyList()''')
 patch("DetailScreen.kt", "        return epMetas.firstOrNull { it.num == n } ?: if (g.offset > 0) epMetas.firstOrNull { it.num == ep.num } else null", '''        val local=epMetas.firstOrNull { it.num == n }
         val extra=blofySeason?.episodes?.get(n)
-        if(extra==null) return local
-        if(local==null || local.num!=n) return extra
-        return local.copy(name=extra.name?.takeIf{it.isNotBlank()}?:local.name,
+        val merged=if(extra==null)local else if(local==null||local.num!=n)extra else
+            local.copy(name=extra.name?.takeIf{it.isNotBlank()}?:local.name,
             overview=extra.overview?.takeIf{it.isNotBlank()}?:local.overview,
             still=extra.still?.takeIf{it.isNotBlank()}?:local.still,
             rating=extra.rating?:local.rating,imdb=extra.imdb?:local.imdb,
-            runtime=extra.runtime?:local.runtime,air=extra.air?:local.air)''')
+            runtime=extra.runtime?:local.runtime,air=extra.air?:local.air)
+        return BlofyCentralServices.mergeMaze(merged,mazeSeason?.episodes?.get(n),mazeSeason?.sourceUrl)''')
 patch("DetailScreen.kt", '                            if (item.episodes.size > EpisodeLogic.LONG) DetailPill("Zu Folge springen", icon = AIcon.Down) { jumpOpen = !jumpOpen }', '''                            blofySeason?.poster?.let { art ->
                                 AsyncImage(art,null,Modifier.width(dpx(30)).height(dpx(44)).clip(RoundedCornerShape(4.dp)),
                                     contentScale=ContentScale.Crop)
@@ -1470,7 +1475,7 @@ patch("PlayerScreen.kt","k == Key.MediaPlay -> { player.play(); true }","k == Ke
 # Episode artwork fallback and per-episode engine alternative isolation.
 patch("DetailScreen.kt","private fun EpisodeRow(ep: Episode, em: EpMeta?, v: Variant, prog: ResumeLogic.EpPos?, modifier: Modifier, onFocus: () -> Unit, onToggleSeen: () -> Unit, dlState: Int? = null, onMenu: (() -> Unit)? = null, onClick: () -> Unit) {","private fun EpisodeRow(ep: Episode, em: EpMeta?, v: Variant, prog: ResumeLogic.EpPos?, modifier: Modifier, onFocus: () -> Unit, onToggleSeen: () -> Unit, dlState: Int? = null, onMenu: (() -> Unit)? = null, fallbackArt:String?=null, onClick: () -> Unit) {")
 patch("DetailScreen.kt","                                    , dlState = DownloadStore.progress[DownloadLogic.keyFor(episodeDownloadItem(item, ep))],","                                    , fallbackArt=blofySeason?.poster?:meta?.backdrop?:meta?.poster, dlState = DownloadStore.progress[DownloadLogic.keyFor(episodeDownloadItem(item, ep))],")
-patch("DetailScreen.kt","            if (em?.still != null) AsyncImage(em.still, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)\n            else Text(\"E${ep.num}\", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)","            BlofyEpisodeArt(em?.still,fallbackArt,ep.num)")
+patch("DetailScreen.kt","            if (em?.still != null) AsyncImage(em.still, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)\n            else Text(\"E${ep.num}\", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)","            BlofyEpisodeArt(em?.still,fallbackArt,ep.num,em?.blofyMazeStill)")
 patch("PlayerScreen.kt","    LaunchedEffect(cur.itemId) {\n        triedUrls.clear()\n        applyTrackPrefs()\n    }","    LaunchedEffect(cur.itemId,cur.season,cur.episode) {\n        triedUrls.clear()\n        applyTrackPrefs()\n    }")
 patch("PlayerScreen.kt","        cur = PlayReq(si.title + \" S\" + ep.season + \"E\" + ep.num, v.url, si.id, false, 0L, cur.tmdbId, ep.season, ep.num)","        triedUrls.clear()\n        cur = PlayReq(si.title + \" S\" + ep.season + \"E\" + ep.num, v.url, si.id, false, 0L, cur.tmdbId, ep.season, ep.num,alts=ep.variants.distinctBy{it.url})")
 
@@ -1551,3 +1556,6 @@ patch("AddPlaylistScreen.kt","            Row(horizontalArrangement = Arrangemen
 print("BLOFY_P03J=ARTWORK_AMBIENT,RTL_PANELS,STABLE_CARD_SLOTS,RESPONSIVE_CONTROLS")
 
 patch("HomeParts.kt","if (rowF && !f) 0.5f else 1f","if (rowF && !f) .78f else 1f",3)
+
+# Phase 03L: independent TVmaze episode data; central gateway remains the only API origin.
+patch("Meta.kt","    val rating: Double?, val imdb: String?, val runtime: Int?, val air: String?\n)","    val rating: Double?, val imdb: String?, val runtime: Int?, val air: String?,\n    val blofyMazeRating:Double?=null,val blofyMazeSource:String?=null,val blofyMazeStill:String?=null\n)")
