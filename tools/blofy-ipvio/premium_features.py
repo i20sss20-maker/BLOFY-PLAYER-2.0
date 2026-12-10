@@ -1627,3 +1627,22 @@ patch("HomeScreen.kt","                            groups.entries.take(12).forEa
 patch("Nav.kt","    private val m = HashMap<String, LazyListState>()\n    fun get(k: String): LazyListState = m.getOrPut(k) { LazyListState() }","    // Keep recent horizontal scroll positions without retaining every visited shelf forever.\n    private val m = object:LinkedHashMap<String,LazyListState>(32,.75f,true){\n        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,LazyListState>?)=size>160\n    }\n    fun get(k: String): LazyListState = m.getOrPut(k) { LazyListState() }")
 patch("HomeParts.kt","    CenterFollow(state, cur)\n    val shownList = remember(list) { list.take(60) }","    val shownList = remember(list) { list.take(60) }")
 patch("HomeParts.kt","        var rowFocused by remember { mutableStateOf(false) }\n        Box(Modifier.onFocusChanged { rowFocused = it.hasFocus }) {","        var rowFocused by remember { mutableStateOf(false) }\n        CenterFollow(state,if(rowFocused)cur else -1)\n        Box(Modifier.onFocusChanged { rowFocused = it.hasFocus }) {")
+
+# Closeout: preserve cinema-only home in both layouts and stable technical numbers
+# under all device locales. Keep the assertions, update only intentional UX changes.
+def closeout_patch(path,old,new):
+    s=path.read_text(encoding="utf-8")
+    assert s.count(old)==1,(str(path),old,s.count(old))
+    path.write_text(s.replace(old,new),encoding="utf-8")
+tests=root/"app/src/test/java/com/ipvio/stream"
+closeout_patch(tests/"BillboardLogicTest.kt",'assertTrue(BillboardLogic.liveInPreview(false))','assertFalse(BillboardLogic.liveInPreview(false))')
+closeout_patch(tests/"BillboardLogicTest.kt",'assertEquals(order, BillboardLogic.homeOrder(order, classic = true))','assertEquals(listOf("hero", "resume", "newm"), BillboardLogic.homeOrder(order, classic = true))')
+closeout_patch(tests/"BillboardLogicTest.kt",'assertEquals(listOf("hero", "chnow"), BillboardLogic.homeOrder(listOf("hero", "chnow", "tiles"), false))','assertEquals(listOf("hero"), BillboardLogic.homeOrder(listOf("hero", "chnow", "tiles"), false))\n        assertEquals(listOf("hero", "newm"), BillboardLogic.homeOrder(listOf("hero", "favch", "histlive", "clock", "newm"), true))')
+closeout_patch(tests/"CoreLogicTest.kt",'assertEquals(0x0B0F19, Look.BGS[0].bg)','assertEquals(0x08070D, Look.BGS[0].bg)')
+closeout_patch(src/"RemoteLogic.kt",'String.format("%d:%02d:%02d", h, m, r) else String.format("%d:%02d", m, r)','String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, r) else String.format(java.util.Locale.ROOT, "%d:%02d", m, r)')
+closeout_patch(src/"Round17Logic.kt",'"%.1f Mbit/s".format(bps / 1_000_000.0)','"%.1f Mbit/s".format(java.util.Locale.ROOT, bps / 1_000_000.0)')
+closeout_patch(src/"Round17Logic.kt",'"%.3f".format(f)','"%.3f".format(java.util.Locale.ROOT, f)')
+closeout_patch(src/"Round17Logic.kt",'"%.1f s".format(ms.coerceAtLeast(0L) / 1000.0)','"%.1f s".format(java.util.Locale.ROOT, ms.coerceAtLeast(0L) / 1000.0)')
+closeout_patch(src/"SubSearchLogic.kt",'"%d.%dk".format(n / 1000, n % 1000 / 100)','"%d.%dk".format(java.util.Locale.ROOT, n / 1000, n % 1000 / 100)')
+closeout_patch(src/"SubSearchLogic.kt",'"%d.%dM".format(n / 1_000_000, n % 1_000_000 / 100_000)','"%d.%dM".format(java.util.Locale.ROOT, n / 1_000_000, n % 1_000_000 / 100_000)')
+print("BLOFY_CLOSEOUT=HOME_RULES_PALETTE_LOCALE")
