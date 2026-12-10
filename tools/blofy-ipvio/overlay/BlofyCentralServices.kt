@@ -195,7 +195,7 @@ internal object BlofyCentralServices {
         }
     }
 
-    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null)
+    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null,val recommendedIds:List<Int> = emptyList())
     private val detailLock=Mutex()
     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,Detail>>?)=size>64
@@ -255,8 +255,8 @@ internal object BlofyCentralServices {
             val credits=if(cast.isEmpty()&&crew.isEmpty())null else Credits(cast,crew,emptyList())
             fun trailer(o:JSONObject?):String? {
                 if(o==null)return null
-                val direct=text(o,"trailerKey",32)
-                if(TrailerLogic.validKey(direct))return direct
+                val direct=text(o,"officialTrailerKey",32)
+                if(direct?.matches(Regex("[A-Za-z0-9_-]{11}"))==true)return direct
                 val u=runCatching{java.net.URI(text(o,"trailerUrl",500)?:return null)}.getOrNull()?:return null
                 if(u.scheme!="https"||u.userInfo!=null||u.port!=-1)return null
                 val k=when(u.host){
@@ -266,6 +266,10 @@ internal object BlofyCentralServices {
                 }
                 return k?.takeIf{TrailerLogic.validKey(it)}
             }
+            val ids=t.optJSONArray("recommendedTmdbIds")
+            val recommendations=(0 until minOf(ids?.length()?:0,40)).mapNotNull{
+                ids?.optInt(it)?.takeIf{v->v>0&&v!=id}
+            }.distinct()
             val base=known?:Meta(id,tv,null,null,null,null,year.toString(),checked=true)
             val result=Detail(base.copy(
                 poster=tmdbImage(t,"posterUrl")?:base.poster,
@@ -285,19 +289,31 @@ internal object BlofyCentralServices {
                 if(tv) SeriesFacts(text(t,"status",80),
                     text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
                     text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
-                    t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null,credits)
+                    t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null,credits,recommendations)
             detailCache[key]=(SystemClock.elapsedRealtime()+45_000L) to result
             result
         }
     }
 
+    private val personLock=Mutex()
+    private val persons=object:LinkedHashMap<Pair<Int,String>,Pair<Long,PersonInfo>>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,String>,Pair<Long,PersonInfo>>?)=size>64
+    }
     suspend fun person(id:Int):PersonInfo? {
-        if(!ENABLED||id<=0)return null
-        val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return null
-        if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return null
-        val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return null
-        return PersonInfo(id,text(d,"name",120)?:return null,text(d,"biography",5000),
-            tmdbImage(d,"profileUrl"),text(d,"birthday",20),text(d,"placeOfBirth",200),null,emptyList())
+        if(!ENABLED||id<=0||DemoMode.active)return null
+        return personLock.withLock{
+            val locale=if(Lang.code()=="ar")"ar" else "en"
+            val key=id to locale
+            persons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return@withLock null
+            if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
+            val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return@withLock null
+            val name=text(d,"name",120)?:return@withLock null
+            PersonInfo(id,name,text(d,"biography",5000),tmdbImage(d,"profileUrl"),
+                text(d,"birthday",20),text(d,"placeOfBirth",200),null,emptyList()).also{
+                persons[key]=(SystemClock.elapsedRealtime()+300_000L) to it
+            }
+        }
     }
 
     data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)
