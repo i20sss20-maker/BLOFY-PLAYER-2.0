@@ -776,14 +776,14 @@ setting('                SettingsNav.RESET_ALL -> ResetAllPage(ctx)\n           
 setting('                    SettingsReset.page(ctx, page)\n                    settingsToast','                    SettingsReset.page(ctx, page)\n                    resetEpoch++\n                    settingsToast')
 # Page 11 is read-only central metadata, not a reset of hidden API keys.
 setting('if (SettingsResetLogic.hasReset(page)) {','if (page!=11 && SettingsResetLogic.hasReset(page)) {')
-setting('Text(if (checked) "An" else "Aus", color = if (f)','Text(if(Lang.code()=="ar"){if(checked)"مفعّل" else "متوقف"}else Lang.tr(if(checked)"An" else "Aus"), raw=true, color = if (f)')
-setting('modifier = Modifier.width(30.dp))','modifier = Modifier.width(58.dp))')
+setting('Text(if(Lang.code()=="ar") {if(checked)"مفعّل" else "متوقف"} else if(checked)"An" else "Aus", color = if (f)', 'Text(if(Lang.code()=="ar"){if(checked)"مفعّل" else "متوقف"}else Lang.tr(if(checked)"An" else "Aus"), raw=true, color = if (f)')
+setting('modifier = Modifier.widthIn(min=42.dp))','modifier = Modifier.widthIn(min=58.dp))')
 setting('PillButton(if (armed) "Wirklich? OK zum Bestätigen" else label','PillButton(if (armed) {if(Lang.code()=="ar")"اضغط للتأكيد" else "Press OK to confirm"} else label')
 setting('modifier = Modifier.weight(1f), maxLines = 1)\n            Text(value,','modifier = Modifier.weight(1f), maxLines = 2)\n            Text(value,')
 setting('fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 380.dp))','fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp*0.38f).dp.coerceIn(100.dp,380.dp)))')
 setting('val perfNames = listOf("Automatisch", "Schwaches Gerät", "Starkes Gerät")','val perfNames = if(Lang.code()=="ar")listOf("تلقائي موصى به","اقتصادي","سينمائي كامل") else listOf("Auto (recommended)","Economy","Full cinema")')
 setting('Hint("Schwaches Gerät: keine Animationen, kein Hintergrundbild, keine Vorschau, kleinere Bilder und weniger Arbeit im Hintergrund – für Sticks und Boxen, die ruckeln. Starkes Gerät: alles an, auch bei wenig Arbeitsspeicher. Automatisch: spart bei wenig Arbeitsspeicher nur, was man nicht sieht.")','Hint(if(Lang.code()=="ar")"تلقائي: يوازن الأداء والجمال بحسب ذاكرة الجهاز. اقتصادي: يقلل الحركة والمعاينات والعمليات الخلفية. سينمائي كامل: يفعّل المؤثرات وقد يزيد استهلاك الذاكرة." else "Auto balances memory and visuals. Economy reduces animation, previews and background work. Full cinema enables effects and may increase memory use.")')
-setting('Auf der Detailseite startet der Trailer nach 2 Sekunden hinter dem Titel, solange die Knöpfe oben ausgewählt sind. Braucht einen TMDB-Schlüssel.','Plays an available official trailer in the background while the title is in focus.')
+setting('else "Automatic cinematic preview",null,General.trailerPreview','else "Automatic cinematic preview",if(Lang.code()=="ar")"تشغيل الإعلان الرسمي المتاح في الخلفية" else "Plays an available official trailer in the background",General.trailerPreview')
 setting('Auf der Startseite startet der Trailer des ausgewählten Titels nach 2 Sekunden hinter dem großen Bild. Braucht einen TMDB-Schlüssel.','Plays an available official trailer on the home screen.')
 # Do not advertise an upstream updater which is intentionally disabled.
 setting('    SettingHit("Update-Prüfung", 19, "update version"),','    SettingHit("BLOFY version", 19, "version إصدار النسخة التراخيص"),')
