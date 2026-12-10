@@ -749,7 +749,7 @@ def setting(old,new):
     assert t.count(old)==1,("settings polish",old,t.count(old))
     t=t.replace(old,new)
 setting('    var page by remember { mutableIntStateOf(-1) }','    var page by remember { mutableIntStateOf(-1) }\n    var resetEpoch by remember { mutableIntStateOf(0) }')
-setting('    var query by remember { mutableStateOf("") }','    var query by remember { mutableStateOf("") }\n    val settingsWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp\n    val columns=when{settingsWidth<600->1;settingsWidth<1000->2;settingsWidth<1400->3;else->4}')
+setting('    var query by remember { mutableStateOf("") }\n    LaunchedEffect(SettingsNav.openPage)', '    var query by remember { mutableStateOf("") }\n    val settingsWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp\n    val columns=when{settingsWidth<600->1;settingsWidth<1000->2;settingsWidth<1400->3;else->4}\n    LaunchedEffect(SettingsNav.openPage)')
 setting('indices.chunked(4).forEach { row ->','indices.chunked(columns).forEach { row ->')
 setting('repeat(4 - row.size)','repeat(columns - row.size)')
 setting('Text("Einstellungen", color = Color.White, fontSize = spx(38)','Text(if(Lang.code()=="ar")"إعدادات BLOFY" else "BLOFY Settings", raw=true, color = Color.White, fontSize = spx(38)')
