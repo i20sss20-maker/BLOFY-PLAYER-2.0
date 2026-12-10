@@ -13,7 +13,9 @@ import java.util.concurrent.TimeUnit
 
 /** On-demand, attributed TMDB facts for a matched title. No credentials or stream addresses are sent. */
 internal object BlofyProductionFacts {
-    data class Facts(val budget: Long?, val revenue: Long?, val studios: List<String>, val countries: List<String>, val collectionId: Int? = null)
+    data class Brand(val name:String,val logoUrl:String?=null)
+    data class Facts(val budget: Long?, val revenue: Long?, val studios: List<String>, val countries: List<String>, val collectionId: Int? = null,
+        val companyBrands:List<Brand> = emptyList(),val networkBrands:List<Brand> = emptyList())
     private data class Entry(val facts: Facts, val expires: Long)
     private val cache = object : LinkedHashMap<String,Entry>(16,.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Entry>?) = size > 48
