@@ -120,3 +120,6 @@ patch(src/"PlaybackLogic.kt","HIGHEST -> 4","HIGHEST -> 5")
 
 patch(src/"PlayerScreen.kt","        val tried = alts.indices.filter { alts[it].url in triedUrls }.toSet()","        val chosenLanguage=alts[curI].lang\n        val tried=alts.indices.filter{alts[it].url in triedUrls || alts[it].lang!=chosenLanguage}.toSet()")
 patch(root/"app/src/test/java/com/ipvio/stream/PlaybackLogicTest.kt","assertEquals(4, QualityLogic.cap(QualityLogic.HIGHEST, 2))","assertEquals(5, QualityLogic.cap(QualityLogic.HIGHEST, 2))")
+
+# Failed download initialization must not leave the offline cache locked. Never remove cached files.
+patch(src/"DownloadStore.kt","        val m = DownloadManager(app, db, cache, BlofyScopedPlayback.network(app, DefaultDataSource.Factory(app, http)), Executors.newFixedThreadPool(2))","        val executor=Executors.newFixedThreadPool(2)\n        val m=try{\n            DownloadManager(app,db,cache,BlofyScopedPlayback.network(app,DefaultDataSource.Factory(app,http)),executor)\n        }catch(e:Exception){\n            // A failed manager must not leave the directory locked on subsequent attempts.\n            executor.shutdownNow()\n            runCatching{cache.release()}\n            store=null\n            throw e\n        }")
