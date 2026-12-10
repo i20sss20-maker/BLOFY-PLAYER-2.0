@@ -63,7 +63,7 @@ patch(src/"LivePreview.kt","    val run = active && resumed && !DevicePerf.reduc
 (src/"BlofyPlaybackRecovery.kt").write_text("package com.ipvio.stream\n\n/** Shared retry budget for watchdog, network errors and clean live EOF. All calls on player looper. */\ninternal class BlofyPlaybackRecovery {\n    var generation=0L\n        private set\n    var pending=false\n    private var attempts=0\n    private var playingSince:Long?=null\n    fun available(live:Boolean)=attempts < (if(live)6 else 3)\n    fun admit(live:Boolean):Long? {\n        if(pending || !available(live))return null\n        attempts++\n        return generation\n    }\n    fun cancelPending(){generation++;pending=false}\n    fun reset(){cancelPending();attempts=0;playingSince=null}\n    fun playing(value:Boolean,now:Long){if(value){if(playingSince==null)playingSince=now}else playingSince=null}\n    fun stable(now:Long):Boolean{\n        val start=playingSince?:return false\n        if(now-start<60_000L)return false\n        attempts=0\n        return true\n    }\n}\n")
 print("BLOFY_PLAYBACK_STAGE_A=LIVE_VOD_BUFFERS,BOUNDED_RECOVERY,8K_RANK,NO_LOCAL_TIMESHIFT,SCOPED_TRANSPORT")
 
-(root/"app/src/test/java/com/ipvio/stream/BlofyPlaybackRecoveryTest.kt").write_text("package com.ipvio.stream\n\nimport org.junit.Assert.*\nimport org.junit.Test\n\nclass BlofyPlaybackRecoveryTest {\n    @Test fun liveAndVodHaveBoundedBudgets(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){assertNotNull(r.admit(false))}\n        assertNull(r.admit(false))\n        r.reset()\n        repeat(6){assertNotNull(r.admit(true))}\n        assertNull(r.admit(true))\n    }\n    @Test fun pendingRecoveryCannotBeDuplicatedOrSurviveSourceChange(){\n        val r=BlofyPlaybackRecovery()\n        val ticket=r.admit(true)\n        r.pending=true\n        assertNull(r.admit(true))\n        r.reset()\n        assertFalse(r.pending)\n        assertNotEquals(ticket,r.generation)\n    }\n    @Test fun onlyContinuousPlayingResetsBudget(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){r.admit(false)}\n        r.playing(true,1000)\n        assertFalse(r.stable(60999))\n        r.playing(false,61000)\n        assertFalse(r.stable(120000))\n        assertNull(r.admit(false))\n        r.playing(true,121000)\n        assertTrue(r.stable(181000))\n        assertNotNull(r.admit(false))\n    }\n    @Test fun knownEightKCanFallBackToFourK(){\n        assertEquals(5,QualityLogic.rank(\"8K\"))\n        assertEquals(1,QualityLogic.fallback(listOf(\"8K\",\"4K\",\"FHD\"),0,setOf(0)))\n    }\n}\n")
+(root/"app/src/test/java/com/ipvio/stream/BlofyPlaybackRecoveryTest.kt").write_text("package com.ipvio.stream\n\nimport org.junit.Assert.*\nimport org.junit.Test\n\nclass BlofyPlaybackRecoveryTest {\n    @Test fun liveAndVodHaveBoundedBudgets(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){assertNotNull(r.admit(false))}\n        assertNull(r.admit(false))\n        r.reset()\n        repeat(6){assertNotNull(r.admit(true))}\n        assertNull(r.admit(true))\n    }\n    @Test fun pendingRecoveryCannotBeDuplicatedOrSurviveSourceChange(){\n        val r=BlofyPlaybackRecovery()\n        val ticket=r.admit(true)\n        r.pending=true\n        assertNull(r.admit(true))\n        r.reset()\n        assertFalse(r.pending)\n        assertNotEquals(ticket,r.generation)\n    }\n    @Test fun onlyContinuousPlayingResetsBudget(){\n        val r=BlofyPlaybackRecovery()\n        repeat(3){r.admit(false)}\n        r.playing(true,1000)\n        assertFalse(r.stable(60999))\n        r.playing(false,61000)\n        assertFalse(r.stable(120000))\n        assertNull(r.admit(false))\n        r.playing(true,121000)\n        assertTrue(r.stable(181000))\n        assertNotNull(r.admit(false))\n    }\n    @Test fun selectedQualityIsPreserved(){\n        assertEquals(5,QualityLogic.rank(\"8K\"))\n        assertNull(QualityLogic.sameQuality(listOf(\"8K\",\"4K\",\"FHD\"),0,setOf(0)))\n        assertEquals(1,QualityLogic.sameQuality(listOf(\"8K\",\"4320P\",\"4K\"),0,setOf(0)))\n        assertNull(QualityLogic.sameQuality(listOf(\"2K\",\"FHD\"),0,setOf(0)))\n    }\n}\n")
 
 # Stage B: optional compatibility engine and network transport. Source changes only.
 patch(root/"app/build.gradle.kts",'    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")','    implementation("io.put:media3-ffmpeg-decoder:1.11.1+2")\n    implementation("org.videolan.android:libvlc-all:3.7.6")\n    implementation("androidx.media3:media3-datasource-cronet:1.11.1")\n    implementation("com.google.android.gms:play-services-cronet:18.1.0")')
@@ -108,34 +108,8 @@ patch(src/"PlayerScreen.kt",'                    if(!switchSource("Video frame n
                             saveProgress();player.stop();return
                         }''')
 
-# Only select a real, device-supported lower rendition in the same Media3 stream.
-# A fixed 8K file cannot be converted to 4K by changing track parameters.
-patch(src/"PlayerScreen.kt",'    var audioFallbacks by remember { mutableIntStateOf(0) }','''    var audioFallbacks by remember { mutableIntStateOf(0) }
-    var videoFallbackUsed by remember { mutableStateOf(false) }
-    fun lowerVideoTrack(error:PlaybackException):Boolean {
-        if(videoFallbackUsed||cur.live||!PlaybackPrefs.autoFallback)return false
-        val format=(error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat?:player.videoFormat?:return false
-        if(format.sampleMimeType?.startsWith("video/")!=true||format.width<=0||format.height<=0)return false
-        val oldPixels=format.width.toLong()*format.height
-        val candidate=player.currentTracks.groups.filter{it.type==C.TRACK_TYPE_VIDEO}
-            .flatMap{group->(0 until group.length).mapNotNull{idx->
-                val f=group.getTrackFormat(idx)
-                if(group.isTrackSupported(idx)&&f.width>0&&f.height>0&&f.width.toLong()*f.height<oldPixels)
-                    Triple(group,idx,f.width.toLong()*f.height)
-                else null
-            }}.maxByOrNull{it.third}?:return false
-        videoFallbackUsed=true
-        val at=player.currentPosition.takeIf{it>0L}?:cur.startMs.coerceAtLeast(0L)
-        player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
-            .setOverrideForType(TrackSelectionOverride(candidate.first.mediaTrackGroup,candidate.second)).build()
-        player.seekTo(at);player.prepare();pError=false
-        notice=if(Lang.code()=="ar")"تم اختيار مسار فيديو أقل ومتوافق مع الجهاز" else "Selected a supported lower video rendition"
-        return true
-    }''')
-patch(src/"PlayerScreen.kt",'                if (decoder && audioFallback()) return','                if (decoder && audioFallback()) return\n                if (decoder && foreground && player.playWhenReady && lowerVideoTrack(e)) return')
-patch(src/"PlayerScreen.kt",'        blofyRecovery.reset()\n        readyOnce = false; stalls = emptyList()','''        blofyRecovery.reset()
-        if(videoFallbackUsed){
-            player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
-            videoFallbackUsed=false
-        }
-        readyOnce = false; stalls = emptyList()''')
+patch(src/"PlaybackLogic.kt","    fun fallback(qs: List<String?>, current: Int, tried: Set<Int>, sameFirst: Boolean = false): Int? {","    // Recovery must never silently replace the chosen VOD edition with a lower quality.\n    fun sameQuality(qs:List<String?>,current:Int,tried:Set<Int>):Int? {\n        fun canonical(q:String?):String?=when(q?.trim()?.uppercase(java.util.Locale.ROOT)){\n            \"8K\",\"4320P\"->\"8K\"\n            \"4K\",\"2160P\",\"UHD\"->\"4K\"\n            \"2K\",\"1440P\",\"QHD\"->\"2K\"\n            \"FHD\",\"1080P\"->\"FHD\"\n            \"HD\",\"720P\"->\"HD\"\n            \"SD\",\"480P\"->\"SD\"\n            else->null\n        }\n        val chosen=canonical(qs.getOrNull(current))?:return null\n        return qs.indices.firstOrNull{it!=current&&it !in tried&&canonical(qs[it])==chosen}\n    }\n    fun fallback(qs: List<String?>, current: Int, tried: Set<Int>, sameFirst: Boolean = false): Int? {")
+patch(src/"PlayerScreen.kt","        val ni = QualityLogic.fallback(alts.map { it.quality }, curI, tried, sameFirst) ?: return false\n        // 4K had to give way because of stutter/decoder: counts for the learned device limit (a dead link does not)\n        if (!sameFirst && QualityLogic.rank(alts[curI].quality) >= 4 && QualityLogic.rank(alts[ni].quality) < 4) PlaybackPrefs.note4kTrouble(ctx)","        val ni = QualityLogic.sameQuality(alts.map { it.quality },curI,tried) ?: return false")
+patch(src/"SettingsExtra.kt","        \"Bei Störung automatisch wechseln\",\n        \"Ruckelt ein Titel mehrmals oder lässt er sich nicht abspielen, nimmt die App eine andere (kleinere) Quelle desselben Titels – an derselben Stelle.\",","        if(Lang.code()==\"ar\")\"استعادة التشغيل بنفس الجودة\" else \"Recover at the same quality\",\n        if(Lang.code()==\"ar\")\"يُحافظ على الجودة المختارة. تغيير الجودة يدوي فقط.\" else \"Keep the selected source quality. Change quality manually.\",")
+
+print("BLOFY_VOD_QUALITY_LOCK=NO_AUTOMATIC_LOWER_EDITION_OR_RENDITION_RECOVERY")
