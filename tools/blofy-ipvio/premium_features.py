@@ -477,8 +477,8 @@ patch("DetailScreen.kt", '''        MetaRepo.extended(ctx, item, needAge = needA
 patch("DetailScreen.kt", '            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)\n                item(key = "blofy_awards") { BlofyAwardsSection(meta) }', '''            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE) {
                 if (blofyCentralDetail != null)
                     item(key = "blofy_rating_sources") { BlofyRatingSources(blofyCentralDetail) }
-                if (item.kind == Kind.SERIES && meta?.checked == true)
-                    item(key = "blofy_series_facts") { BlofySeriesFactsSection(meta) }
+                if (item.kind == Kind.SERIES && blofyCentralDetail?.series != null)
+                    item(key = "blofy_series_facts") { BlofySeriesFactsSection(blofyCentralDetail?.series) }
             }
             if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active)
                 item(key = "blofy_awards") { BlofyAwardsSection(meta) }''')
@@ -504,18 +504,17 @@ internal fun BlofyRatingSources(detail: BlofyCentralServices.Detail?) {
 }
 
 @Composable
-internal fun BlofySeriesFactsSection(meta:Meta?) {
-    if(meta==null || !meta.checked || !meta.isTv) return
-    val ctx=LocalContext.current
-    val facts by produceState<BlofyCentralServices.SeriesFacts?>(null,meta.imdbId) {
-        value=BlofyCentralServices.seriesFacts(meta)
-    }
-    val data=facts?:return
+internal fun BlofySeriesFactsSection(data:BlofyCentralServices.SeriesFacts?) {
+    if(data==null) return
     val status=when(data.status) {
-        "Running" -> premiumText("مستمر","Running")
+        "Returning Series", "Running" -> premiumText("مستمر","Returning series")
         "Ended" -> premiumText("منتهٍ","Ended")
         "To Be Determined" -> premiumText("لم يُحدد","To be determined")
         "In Development" -> premiumText("قيد التطوير","In development")
+        "Canceled", "Cancelled" -> premiumText("ملغى","Canceled")
+        "Planned" -> premiumText("مخطط له","Planned")
+        "In Production" -> premiumText("قيد الإنتاج","In production")
+        "Pilot" -> premiumText("حلقة تجريبية","Pilot")
         else -> null
     }
     if(status==null && data.premiered==null && data.ended==null && data.runtime==null) return
@@ -527,9 +526,7 @@ internal fun BlofySeriesFactsSection(meta:Meta?) {
         data.premiered?.let { Text(premiumText("بداية العرض: ","Premiered: ")+it,color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
         data.ended?.let { Text(premiumText("نهاية العرض: ","Ended: ")+it,color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
         data.runtime?.let { Text(premiumText("مدة الحلقة المعتادة: ","Typical episode runtime: ")+it+" "+premiumText("دقيقة","min"),color=Tok.TextMid,fontSize=DS.TextBody,raw=true) }
-        FocusButton("TVmaze · CC BY-SA 4.0",compact=true) {
-            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(data.source))) }
-        }
+        Text("TMDB",color=Muted,fontSize=DS.TextHint,raw=true)
     }
 }
 ''')
