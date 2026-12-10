@@ -1497,3 +1497,147 @@ class BlofyLegacyRecoveryTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY=ORIGINAL_ENCRYPTION_READERS,ACTIVE_XTREAM_M3U_RECOVERY,READ_ONLY_DB_INVENTORY,NO_SECOND_REDEMPTION")
+
+
+# Restore the proven BLOFY STREAM playback policies from our own original
+# Android application, not a third-party renderer rewrite. Keep the existing
+# protected transport, no TimeShift, and the viewer's selected quality.
+legacy=Path(__file__).resolve().parents[2]/"app/src/main/java/tv/blofy/player/core/playback/PlaybackRecoveryPolicy.kt"
+original=legacy.read_text(encoding="utf-8")
+assert original.count("package tv.blofy.player.core.playback")==1
+original=original.replace("package tv.blofy.player.core.playback","package com.ipvio.stream")
+# This native frontend has no Retrofit dependency; Media3 HTTP causes use
+# the same original policy. All timing and checkpoint rules remain unchanged.
+original=original.replace("import retrofit2.HttpException\n","").replace("                is HttpException -> cause.code()\n","")
+(src/"BlofyOriginalRecovery.kt").write_text(original,encoding="utf-8")
+
+# Original STREAM's constrained/normal buffer profiles, with a smaller
+# foreground live budget and an explicit Java-heap ceiling for 1–2 GB TVs.
+(src/"BlofyOriginalBuffer.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyOriginalBuffer {
+    fun plan(constrained:Boolean,live:Boolean):IntArray {
+        val bytes=(if(constrained)16 else 32)*1024*1024
+        return if(live){
+            intArrayOf(if(constrained)8_000 else 12_000,if(constrained)28_000 else 35_000,1_000,3_000,bytes)
+        }else{
+            intArrayOf(if(constrained)8_000 else 15_000,if(constrained)28_000 else 50_000,1_500,3_000,bytes)
+        }
+    }
+}
+''',encoding="utf-8")
+patch("Mem.kt",'''        val tier=tier(ctx)
+        val base=bufferPlan(tier)
+        if(live){ base[0]=if(tier==0) 6_000 else 9_000; base[1]=if(tier==0) 18_000 else 25_000; base[2]=1_000; base[3]=3_000 }
+        val p = BufferLogic.scale(base, BufferLogic.level(AppSettings.bufferMode, AppSettings.bufferLearned))''','''        val constrained=tier(ctx)<=1||android.os.Build.VERSION.SDK_INT<=28||heapTight(.70)
+        val base=BlofyOriginalBuffer.plan(constrained,live)
+        val p=BufferLogic.scale(base,BufferLogic.level(AppSettings.bufferMode,AppSettings.bufferLearned))''')
+
+# One monotonic active-playback clock. READY is not proof of continuous
+# viewing: a paused or buffering channel must not refill the retry budget.
+patch("PlayerScreen.kt","    val blofyRecovery=remember { BlofyPlaybackRecovery() }",'''    val blofyRecovery=remember { BlofyPlaybackRecovery() }
+    val originalLiveClock=remember{LiveActivePlaybackClock()}
+    var originalErrorWindow=remember{LongArray(2)}
+    var originalCheckpoint=remember{longArrayOf(req.startMs.coerceAtLeast(0L))}
+    var originalQuickEnds=remember{intArrayOf(0)}''')
+patch("PlayerScreen.kt","        val at = player.currentPosition.coerceAtLeast(0L)\n        val t = alts[ni]","        val at = PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])\n        val t = alts[ni]")
+patch("PlayerScreen.kt","        val at = player.currentPosition\n        player.trackSelectionParameters","        val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])\n        player.trackSelectionParameters")
+patch("PlayerScreen.kt","        val p = player.currentPosition\n        if (p <= 0) return","        val p=player.currentPosition\n        if(p<=0)return\n        originalCheckpoint[0]=p")
+patch("PlayerScreen.kt","            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying; blofyRecovery.playing(isPlaying,android.os.SystemClock.elapsedRealtime()) }",'''            override fun onIsPlayingChanged(isPlaying:Boolean){
+                playing=isPlaying
+                val now=android.os.SystemClock.elapsedRealtime()
+                blofyRecovery.playing(isPlaying,now)
+                originalLiveClock.update(isPlaying,now)
+            }''')
+patch("PlayerScreen.kt","                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) lastSeekT = System.currentTimeMillis()",'''                if(reason==Player.DISCONTINUITY_REASON_SEEK||reason==Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT){
+                    lastSeekT=System.currentTimeMillis()
+                    if(!cur.live)originalCheckpoint[0]=newPosition.positionMs.coerceAtLeast(0L)
+                }''')
+patch("PlayerScreen.kt","        blofyRecovery.reset()\n        readyOnce = false; stalls = emptyList()",'''        blofyRecovery.reset()
+        originalLiveClock.reset()
+        originalQuickEnds[0]=0
+        originalErrorWindow.fill(0)
+        originalCheckpoint[0]=cur.startMs.coerceAtLeast(0L)
+        readyOnce = false; stalls = emptyList()''')
+patch("PlayerScreen.kt",'''                if (retries < (if (liveNow) 6 else 3) && !isPermanentHttp(status) && (status !in 400..499 || status==408) && !decoder && foreground && player.playWhenReady && blofyRecovery.available(liveNow)) {''','''                val now=android.os.SystemClock.elapsedRealtime()
+                val (window,failures)=PlaybackRecoveryPolicy.failureWindowCount(now,originalErrorWindow[0],originalErrorWindow[1].toInt())
+                originalErrorWindow[0]=window;originalErrorWindow[1]=failures.toLong()
+                val retryDelay=PlaybackRecoveryPolicy.delayForSameUrlRetry(e.errorCode,status.takeIf{it>0},retries,failures)
+                if(retryDelay!=null&&!decoder&&foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)){''')
+patch("PlayerScreen.kt",'''                    recoverLater(LiveRecoverLogic.retryDelayMs(liveNow,retries,e.errorCode),liveNow) {
+                        if(liveNow)LiveTimeshift.reconnect(player) else player.prepare()
+                    }''','''                    recoverLater(retryDelay,liveNow){
+                        if(liveNow)LiveTimeshift.reconnect(player)
+                        else{
+                            val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                            player.prepare()
+                            if(at>0L)player.seekTo(at)
+                        }
+                    }''')
+# Both decoder and no-first-frame fallbacks preserve the last real position.
+patch("PlayerScreen.kt","player.currentPosition.takeIf{it>0L}?:cur.startMs","PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])",2)
+p=src/"PlayerScreen.kt"
+t=p.read_text(encoding="utf-8")
+start=t.index("                    if (cur.live && cur.archive == null) liveEnds = LiveRecoverLogic.nextEnds")
+end=t.index("                    } else onEnded()",start)+len("                    } else onEnded()")
+t=t[:start]+'''                    if(cur.live&&cur.archive==null){
+                        val plan=LiveCleanEndRecoveryPolicy.next(originalLiveClock.elapsed(android.os.SystemClock.elapsedRealtime()),originalQuickEnds[0])
+                        readySince=0L
+                        if(plan!=null){
+                            originalQuickEnds[0]=plan.quickEnds
+                            if(!recoverLater(plan.delayMs,true){
+                                originalLiveClock.reset()
+                                LiveTimeshift.reconnect(player)
+                            }&&!blofyRecovery.pending){
+                                buffering=false;pError=true
+                                msg=if(Lang.code()=="ar")"انتهى البث وتعذرت استعادته." else "Live stream ended; recovery unavailable."
+                            }
+                        }else{
+                            buffering=false;pError=true
+                            msg=if(Lang.code()=="ar")"المصدر يقطع الاتصال بشكل متكرر. أعد المحاولة." else "Source repeatedly closed. Please retry."
+                        }
+                    }else onEnded()'''+t[end:]
+p.write_text(t,encoding="utf-8")
+
+# Restore the original VLC initialization options. Software decoding is a
+# deliberate fallback, never forced for ordinary video or protected media.
+patch("BlofyEngine.kt",'arrayListOf("--network-caching=2000")','arrayListOf("--no-video-title-show","--network-caching=1500")')
+patch("BlofyEngine.kt","m.setHWDecoderEnabled(!software,false);p.media=m","m.setHWDecoderEnabled(!software,!software);m.addOption(\":network-caching=1500\");p.media=m")
+# Match the original device-specific timeouts for the external HTTP fallback.
+# Protected account routing remains strict and separate.
+patch("BlofyEngine.kt","connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS)","connectTimeout(15,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalPlayerTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import androidx.media3.common.PlaybackException
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyOriginalPlayerTest {
+    @Test fun originalTransientRetryAndAuthorizationStop(){
+        val code=PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        assertEquals(550L,PlaybackRecoveryPolicy.delayForSameUrlRetry(code,408,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(code,401,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(code,403,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(code,404,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(code,503,2,3))
+    }
+    @Test fun originalLiveClockCountsPlayingOnly(){
+        val clock=LiveActivePlaybackClock()
+        clock.update(true,1000);clock.update(false,2000)
+        assertEquals(1000L,clock.elapsed(20000))
+        assertEquals(2000L,LiveCleanEndRecoveryPolicy.next(clock.elapsed(20000),1)?.delayMs)
+        assertNull(LiveCleanEndRecoveryPolicy.next(clock.elapsed(20000),3))
+        clock.update(true,20000)
+        assertEquals(0,LiveCleanEndRecoveryPolicy.next(clock.elapsed(35000),3)?.quickEnds)
+    }
+    @Test fun originalResumeAndBufferLimits(){
+        assertEquals(9000L,PlaybackPositionRecovery.choose(0,9000))
+        assertEquals(1000L,PlaybackPositionRecovery.choose(1000,9000))
+        assertEquals(16*1024*1024,BlofyOriginalBuffer.plan(true,false)[4])
+        assertEquals(32*1024*1024,BlofyOriginalBuffer.plan(false,false)[4])
+        assertTrue(BlofyOriginalBuffer.plan(false,true)[1]<BlofyOriginalBuffer.plan(false,false)[1])
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ORIGINAL_PLAYBACK=ORIGINAL_RECOVERY_POLICY,ACTIVE_LIVE_CLOCK,VOD_CHECKPOINT,DEVICE_BUFFER,VLC_OPTIONS,NO_TIMESHIFT")
