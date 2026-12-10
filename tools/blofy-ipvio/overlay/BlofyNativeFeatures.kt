@@ -63,13 +63,35 @@ internal object BlofyNativeBridge {
         }
         return result.takeIf{same(session,activeSession(context))}
     }
+    private data class TranslationHit(val until:Long,val value:BlofyCentralServices.Translation)
+    private val translations=object:LinkedHashMap<String,TranslationHit>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,TranslationHit>?)=size>64
+    }
+    private fun translationKey(session:Session,title:String,overview:String):String{
+        val scope=when(session){is Session.Paid->"paid:"+session.bearer;is Session.External->"external:"+session.localAccountId}
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        for(part in listOf(scope,title,overview)){
+            val bytes=part.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+    }
+    fun cachedTranslation(context:Context,title:String,overview:String):BlofyCentralServices.Translation?{
+        val session=activeSession(context)?:return null
+        val key=translationKey(session,title,overview)
+        return synchronized(translations){translations[key]?.takeIf{it.until>android.os.SystemClock.elapsedRealtime()}?.value}
+    }
     suspend fun translate(context:Context,title:String,overview:String):BlofyCentralServices.Translation?{
         val session=activeSession(context)?:return null
+        val key=translationKey(session,title,overview)
+        synchronized(translations){translations[key]?.takeIf{it.until>android.os.SystemClock.elapsedRealtime()}?.let{return it.value}}
         val result=when(session){
             is Session.Paid -> BlofyCentralServices.translate(title,overview,session.bearer,false)
             is Session.External -> BlofyCentralServices.translate(title,overview,null,true)
-        }
-        return result.takeIf{same(session,activeSession(context))}
+        }?.takeIf{same(session,activeSession(context))}?:return null
+        synchronized(translations){translations[key]=TranslationHit(android.os.SystemClock.elapsedRealtime()+300_000L,result)}
+        return result
     }
     data class Answer(val reply: String, val titles: List<String>)
     @Volatile var adapter: Adapter? = null
