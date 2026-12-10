@@ -62,3 +62,55 @@ patch("BlofyPremium.kt",'                Text(item?.let{BlofyCinemaTitle.display
 # Use the same card focus treatment for the icon actions, with no disappearing caption.
 patch("BlofyCinemaPresentation.kt","        Text(caption,color=if(focused)Tok.TextHi else Color.Transparent,fontSize=spx(12),","        Text(caption,color=if(focused)Tok.TextHi else Muted,fontSize=spx(12),")
 print("BLOFY_FIELD_POLISH=REMOTE_PREVIEW,ARTWORK_FALLBACK,CACHED_DETAIL,DOWNLOAD_LOCALIZATION,TITLE_INSPECTION")
+
+# Cache actual episodes, not provider stubs. Scope in-flight work to the current
+# catalogue generation and coalesce a focused warm-up with a later open.
+patch("LazySeries.kt","import java.util.concurrent.ConcurrentHashMap","import kotlinx.coroutines.sync.Mutex\nimport kotlinx.coroutines.sync.withLock")
+patch("LazySeries.kt","    private val done = ConcurrentHashMap<String, Hit>()",'''    private val done = object:LinkedHashMap<String,Hit>(24,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Hit>?)=size>24
+    }
+    private val seriesLocks=Array(16){Mutex()}
+    private val warmLock=Mutex()
+    @Volatile private var generation=0L
+    private fun rememberLoaded(id:String,item:Item,stamp:Long){
+        synchronized(done){if(generation==stamp)done[id]=Hit(item,System.currentTimeMillis())}
+    }''')
+patch("LazySeries.kt","        val h = done[i.id] ?: return i","        val h = synchronized(done){done[i.id]} ?: return i")
+patch("LazySeries.kt","    fun clear() = done.clear()","    fun clear(){synchronized(done){generation++;done.clear()}}")
+patch("LazySeries.kt","    suspend fun load(ctx: Context, i: Item): Item? {\n        val have = full(i)",'''    suspend fun warm(ctx:Context,i:Item){
+        if(!isStub(i)||loaded(i)||PlaylistStore.loading||AppNav.playing||!warmLock.tryLock())return
+        try{load(ctx,i)}finally{warmLock.unlock()}
+    }
+    suspend fun load(ctx: Context, i: Item): Item? {
+        val stamp=generation
+        return seriesLocks[(i.id.hashCode() and Int.MAX_VALUE)%seriesLocks.size].withLock{
+            if(generation!=stamp)return@withLock null
+            val result=loadInternal(ctx,i,stamp)
+            result.takeIf{generation==stamp}
+        }
+    }
+    private suspend fun loadInternal(ctx:Context,i:Item,stamp:Long):Item? {
+        if(generation!=stamp)return null
+        val have = full(i)''')
+patch("LazySeries.kt","return load(ctx, r)?.also { done[i.id] = Hit(it, System.currentTimeMillis()) }","return loadInternal(ctx,r,stamp)?.also{rememberLoaded(i.id,it,stamp)}")
+p=src/"LazySeries.kt"
+t=p.read_text()
+old="done[i.id] = Hit(r, System.currentTimeMillis())"
+assert t.count(old)==3
+p.write_text(t.replace(old,"rememberLoaded(i.id,r,stamp)"))
+patch("HomeScreen.kt","    val bbAnim = remember { androidx.compose.animation.core.Animatable(0f) }",'''    // Warm only a series the viewer actually rests on; the independent
+    // collector never delays the foreground focus or image transition.
+    LaunchedEffect(Unit) {
+        snapshotFlow{Billboard.focused}.collectLatest { selected ->
+            if(selected?.kind==Kind.SERIES){
+                delay(1000)
+                if(!PlaylistStore.loading&&!AppNav.playing&&!Mem.heapTight(.70))
+                    try{LazySeries.warm(ctx,selected)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}
+            }
+        }
+    }
+    val bbAnim = remember { androidx.compose.animation.core.Animatable(0f) }''')
+# Always show the episode count when episodes already exist; enrichment of stills
+# and scores must not imply that the subscription's episodes are downloading.
+patch("DetailScreen.kt",'if (epLoading) Lang.tr("lade Infos …") else "${eps.size} " + Lang.tr("Episoden")','if(Lang.code()=="ar") "${eps.size} حلقة" else "${eps.size} episodes"')
+print("BLOFY_SERIES=BOUNDED_FOCUS_WARMUP,GENERATION_SCOPED_CACHE,REAL_EPISODE_COUNT")
