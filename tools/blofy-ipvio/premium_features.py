@@ -683,6 +683,7 @@ print("BLOFY_VOD_FIRST_FRAME_GUARD=STAGED_BOUNDED_NATIVE_RECOVERY")
 
 # CINEMATIC EXPERIENCE: preserve the tested catalogue loader and all playback engines.
 shutil.copyfile(Path(__file__).parent/"overlay/BlofyCinemaPresentation.kt",src/"BlofyCinemaPresentation.kt")
+shutil.copyfile(Path(__file__).parent/"overlay/BlofyCinemaTitleTest.kt",root/"app/src/test/java/com/ipvio/stream/BlofyCinemaTitleTest.kt")
 patch("MatchLogic.kt",'var t = title.trim().replace(COUNTRY_END, "").ifEmpty { title.trim() }','var t = BlofyCinemaTitle.clean(title).replace(COUNTRY_END, "").ifEmpty { title.trim() }')
 # Only presentation strings change; original IDs, titles, categories and provider URLs are retained.
 patch("HomeScreen.kt","text = c.title, color = Tok.TextHi","text = BlofyCinemaTitle.display(c), color = Tok.TextHi")
@@ -968,3 +969,6 @@ patch("DetailScreen.kt",'''                em?.imdb?.let { Badge("IMDb $it", DS.
                 em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
                     ?.let{BlofyCinemaRating("TMDB",it,Color(0xFF65D9C7),13)}''')
 print("BLOFY_CINEMA_AI_AND_EPISODES=ACTIVE_EXTERNAL_SESSION,EXPLICIT_TRANSLATION,DUAL_EPISODE_SCORES")
+
+# Preserve an ambiguous real title through the legacy language-prefix matcher.
+patch("MatchLogic.kt","        repeat(2) {\n            val m = LEAD.find(t) ?: return@repeat","        if(t.startsWith(\"IT:\",ignoreCase=true))return t\n        repeat(2) {\n            val m = LEAD.find(t) ?: return@repeat")
