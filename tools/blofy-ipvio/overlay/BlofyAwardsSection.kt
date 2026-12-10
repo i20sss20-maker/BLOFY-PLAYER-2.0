@@ -15,7 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The verified Wikidata records, not synthetic awards. The horizontal
+/** The verified IMDb records, not synthetic awards. The horizontal
  * shelves avoid a 40-row wall of text while retaining every returned record. */
 @Composable
 internal fun BlofyAwardsSection(meta:Meta?) {
@@ -59,7 +59,7 @@ internal fun BlofyAwardsSection(meta:Meta?) {
                 if(pair.size==1)Spacer(Modifier.weight(1f))
             }
         }
-        Text("Wikidata",color=Muted,fontSize=DS.TextHint,raw=true)
+        Text("IMDb",color=Muted,fontSize=DS.TextHint,raw=true)
     }
 }
 @Composable
