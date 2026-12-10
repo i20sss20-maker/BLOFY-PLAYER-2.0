@@ -1414,3 +1414,10 @@ test=p.read_text()
 test=test.replace('assertEquals(listOf("hero", "resume", "chnow", "newm"), BillboardLogic.homeOrder(order, classic = false))','assertEquals(listOf("hero", "resume", "newm"), BillboardLogic.homeOrder(order, classic = false))')
 p.write_text(test)
 print("BLOFY_P03A=VOD_ONLY_HOME,BALANCED_HERO,VERIFIED_TITLE_ART,NO_EXTERNAL_VOD_ACTION")
+
+# Phase 03B: use the expanded header for both kinds; ratings/vote counts stay together.
+patch("DetailScreen.kt","                        HeroMetaLine(item, meta, dots = false)","                        BlofyDetailHeaderFacts(item,meta,blofyCentralDetail)")
+patch("DetailScreen.kt",'''                if (blofyCentralDetail != null)
+                    item(key = "blofy_rating_sources") { BlofyRatingSources(blofyCentralDetail) }
+''','')
+print("BLOFY_P03B=TITLE_ARTWORK,WRAPPED_HEADER_FACTS,INLINE_VOTE_COUNTS")
