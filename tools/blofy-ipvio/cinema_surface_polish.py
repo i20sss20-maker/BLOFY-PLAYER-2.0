@@ -1348,7 +1348,6 @@ p.write_text('''package com.ipvio.stream
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
 import java.security.KeyStore
@@ -1690,7 +1689,7 @@ internal object BlofyAudioDecoderPolicy {
 patch("SettingsReset.kt","                PlaybackPrefs.setTunneling(ctx, false)","                PlaybackPrefs.setTunneling(ctx, false)\n                BlofyEnginePrefs.reset(ctx)")
 # Explain the actual same-quality policy, rather than promising a lower
 # rendition the engine deliberately does not choose automatically.
-patch("SettingsExtra.kt",'''        "Ruckelt ein Titel mehrmals oder lässt er sich nicht abspielen, nimmt die App eine andere (kleinere) Quelle desselben Titels – an derselben Stelle.",''','''        if(Lang.code()=="ar")"يحاول مصدرًا بديلًا بنفس الجودة عند فشل التشغيل، ويحافظ على موضع المشاهدة." else "Tries an alternate source at the same quality and retains playback position.",''')
+patch("SettingsExtra.kt",'''        if(Lang.code()=="ar")"يُحافظ على الجودة المختارة. تغيير الجودة يدوي فقط." else "Keep the selected source quality. Change quality manually.",''','''        if(Lang.code()=="ar")"يحاول مصدرًا بديلًا بنفس الجودة عند فشل التشغيل، ويحافظ على موضع المشاهدة." else "Tries an alternate source at the same quality and retains playback position.",''')
 patch("SettingsExtra.kt",'''    if (PlaybackPrefs.learnedCap in 1..3) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Gelernt: 4K ruckelte hier mehrmals – Automatik nimmt höchstens Full HD.", color = DS.Warning, fontSize = 15.sp)
         SmallPill("Zurücksetzen") { PlaybackPrefs.resetLearned(ctx) }
