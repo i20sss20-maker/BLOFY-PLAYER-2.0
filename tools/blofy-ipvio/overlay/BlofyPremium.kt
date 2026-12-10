@@ -82,19 +82,69 @@ internal object BlofyUiAudio {
     }
 }
 
-/** Only provider-labelled categories count. Never infer availability from an external streaming service. */
+/** Provider categories are authoritative. Names are normalized, not guessed from movie titles. */
 internal object BlofyStudioHubs {
     data class Studio(val name: String, val tint: Long, val pattern: Regex)
-    val studios = listOf(
-        Studio("Netflix", 0xFFE50914, Regex("(?<![a-z0-9])netflix(?![a-z0-9])", RegexOption.IGNORE_CASE)),
-        Studio("Apple TV+", 0xFF8D99AF, Regex("(?<![a-z0-9])apple[ ._-]*tv(?:\\+|[ ._-]*plus)?(?![a-z0-9])", RegexOption.IGNORE_CASE)),
-        Studio("HBO", 0xFF8054CC, Regex("(?<![a-z0-9])hbo(?:[ ._-]*max)?(?![a-z0-9])", RegexOption.IGNORE_CASE)),
-        Studio("Disney+", 0xFF3078F4, Regex("(?<![a-z0-9])disney(?:\\+|[ ._-]*plus)?(?![a-z0-9])", RegexOption.IGNORE_CASE)),
-        Studio("Shahid", 0xFF16B88A, Regex("(?<![a-z0-9])shahid(?![a-z0-9])|شاهد", RegexOption.IGNORE_CASE)),
-        Studio("Marvel", 0xFFCB263B, Regex("(?<![a-z0-9])marvel(?![a-z0-9])", RegexOption.IGNORE_CASE))
+    private fun alias(english: String, arabic: String = "") = Regex(
+        "(?<![a-z0-9])(?:" + english + ")(?![a-z0-9])" +
+            if (arabic.isBlank()) "" else "|(?<!\\p{L})(?:" + arabic + ")(?!\\p{L})",
+        RegexOption.IGNORE_CASE
     )
-    fun matches(studio: Studio, group: String) = studio.pattern.containsMatchIn(group)
-    fun tint(title: String) = studios.firstOrNull { it.name == title }?.let { Color(it.tint) }
+    val studios = listOf(
+        Studio("Netflix", 0xFFE50914, alias("netflix|net[ ._-]*flix","نت[ ._-]*فلكس|نت[ ._-]*فليكس|نيتفليكس")),
+        Studio("OSN+", 0xFF7734D8, alias("osn(?:[ ._-]*plus|\\+)?","او[ ._-]*اس[ ._-]*ان|اوسن")),
+        Studio("Apple TV+", 0xFF8D99AF, alias("apple(?:[ ._-]*tv)?(?:\\+|[ ._-]*plus)?","ابل(?:[ ._-]*تي[ ._-]*في)?")),
+        Studio("Prime Video", 0xFF00A8E1, alias("amazon(?:[ ._-]*prime)?|prime[ ._-]*video|prime[ ._-]*amazon|amzn","امازون|برايم(?:[ ._-]*فيديو)?")),
+        Studio("Shahid", 0xFF16B88A, alias("shahid(?:[ ._-]*vip)?","شاهد")),
+        Studio("HBO", 0xFF8054CC, alias("hbo(?:[ ._-]*max)?","اتش[ ._-]*بي[ ._-]*او")),
+        Studio("Disney+", 0xFF3078F4, alias("disney(?:\\+|[ ._-]*plus)?","ديزني")),
+        Studio("Marvel", 0xFFCB263B, alias("marvel","مارفل|مارڤل"))
+    )
+    fun normalized(group: String): String =
+        java.text.Normalizer.normalize(group, java.text.Normalizer.Form.NFKC)
+            .replace(Regex("[\\u064B-\\u065F\\u0670\\u0640]"), "")
+            .replace(Regex("[أإآ]"), "ا")
+            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]"), "")
+    fun matches(studio: Studio, group: String) = studio.pattern.containsMatchIn(normalized(group))
+    fun tint(title: String) = studios.firstOrNull { title == it.name || title.startsWith(it.name + " · ") }?.let { Color(it.tint) }
+    data class Category(val kind: Kind, val name: String, val count: Int, val items: List<Item>, val db: Boolean)
+    data class Hub(val studio: Studio, val categories: List<Category>) {
+        val entries: Long get() = categories.sumOf { it.count.toLong() }
+    }
+
+    /** Use the full category index when SQLite mode retains only a window of titles in RAM. */
+    fun discover(ctx: Context, all: List<Item>, noAdult: Boolean): List<Hub> {
+        val groups = linkedMapOf<Pair<Kind,String>,MutableList<Item>>()
+        for (item in all) {
+            if (item.kind == Kind.LIVE || CatPlaceholder.isPlaceholder(item)) continue
+            if (noAdult && ParentalLogic.isAdult(item.group,item.title)) continue
+            if (studios.none { matches(it,item.group) }) continue
+            groups.getOrPut(item.kind to item.group) { ArrayList() }.add(item)
+        }
+        val categories = ArrayList<Category>()
+        if (PlaylistStore.dbKey != null) {
+            val catalog = PlaylistStore.catalog(ctx) ?: return emptyList()
+            for (kind in listOf(Kind.MOVIE,Kind.SERIES)) {
+                for ((category,count) in DbCats.shown(ctx,catalog,kind)) {
+                    val name=category.name
+                    if (PrivateCats.isPrivate(kind,name) || (noAdult && ParentalLogic.isAdult(name,""))) continue
+                    if (studios.none { matches(it,name) }) continue
+                    val visible = PrivateCats.filter(groups[kind to name].orEmpty()).distinctBy { it.id }
+                    categories.add(Category(kind,name,count,visible.ifEmpty { listOf(CatPlaceholder.of(kind,name)) },true))
+                }
+            }
+        } else {
+            for ((key,items) in groups) {
+                if (PrivateCats.isPrivate(key.first,key.second)) continue
+                val visible=PrivateCats.filter(items).distinctBy { it.id }
+                if (visible.isNotEmpty()) categories.add(Category(key.first,key.second,visible.size,visible,false))
+            }
+        }
+        return studios.mapNotNull { studio ->
+            val matching=categories.filter { matches(studio,it.name) }
+            if (matching.isEmpty()) null else Hub(studio,matching)
+        }
+    }
 }
 
 internal fun Modifier.blofyStudioTint(title: String): Modifier {
@@ -103,36 +153,59 @@ internal fun Modifier.blofyStudioTint(title: String): Modifier {
 }
 
 @Composable
-internal fun BlofyStudioRow(movies: List<Item>, series: List<Item>, version: Int, noAdult: Boolean, onBrowse: (BrowseReq) -> Unit) {
-    val hubs by produceState(emptyList<Pair<BlofyStudioHubs.Studio, List<Item>>>(), movies, series, version, noAdult) {
-        value = withContext(Dispatchers.Default) {
-            val rows = BlofyStudioHubs.studios.map { it to ArrayList<Item>() }
-            for (list in listOf(movies, series)) for (item in list) {
-                if (noAdult && ParentalLogic.isAdult(item.group, item.title)) continue
-                for ((studio, titles) in rows) if (BlofyStudioHubs.matches(studio, item.group.orEmpty())) titles.add(item)
-            }
-            rows.mapNotNull { (studio, titles) ->
-                val visible = PrivateCats.filter(titles).distinctBy { it.id }
-                if (visible.isEmpty()) null else studio to visible
+private fun BlofyStudioCategories(hub: BlofyStudioHubs.Hub, onClose: () -> Unit, onBrowse: (BrowseReq) -> Unit) {
+    val focus = remember { FocusRequester() }
+    Dialog(onDismissRequest=onClose, properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        val shape=RoundedCornerShape(DS.RadiusPanel)
+        Column(Modifier.widthIn(max=740.dp).fillMaxWidth(.9f).heightIn(max=590.dp)
+            .clip(shape).background(Bg).background(Brush.verticalGradient(listOf(Color(hub.studio.tint).copy(alpha=.24f),Color.Transparent)))
+            .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Text(hub.studio.name, color=Color.White, fontSize=DS.TextSection, fontWeight=FontWeight.Bold, raw=true)
+            Text(premiumText("اختر قسمًا من اشتراكك","Choose a category from your subscription"), color=Muted, fontSize=DS.TextBody, raw=true)
+            FocusButton(premiumText("رجوع","Back"), Modifier.focusRequester(focus), compact=true, onClick=onClose)
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            for (kind in listOf(Kind.MOVIE,Kind.SERIES)) {
+                val categories=hub.categories.filter { it.kind==kind }
+                if (categories.isEmpty()) continue
+                Text(if(kind==Kind.MOVIE) premiumText("الأفلام","Movies") else premiumText("المسلسلات","Series"), color=Color.White,fontSize=DS.TextLead,raw=true)
+                categories.forEach { cat ->
+                    ListButton(cat.name + " · " + cat.count, Modifier.fillMaxWidth()) {
+                        onClose()
+                        onBrowse(BrowseReq(hub.studio.name + " · " + cat.name, cat.items,
+                            db=if(cat.db) BrowseDbReq(cat.kind,cat.name) else null))
+                    }
+                }
             }
         }
     }
-    if (hubs.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(premiumText("المنصات والاستوديوهات","Studios & platforms"), Modifier.padding(start = RowPadX), color = Color.White, fontSize = DS.TextSection, fontWeight = FontWeight.Bold, raw = true)
-        LazyRow(contentPadding = PaddingValues(horizontal = RowPadX, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(hubs, key = { it.first.name }) { (studio, titles) ->
+}
+
+@Composable
+internal fun BlofyStudioRow(all: List<Item>, version: Int, noAdult: Boolean, onBrowse: (BrowseReq) -> Unit) {
+    val ctx=LocalContext.current
+    val dbKey=PlaylistStore.dbKey
+    val hubs by produceState(emptyList<BlofyStudioHubs.Hub>(), all, version, noAdult,dbKey) {
+        value=withContext(Dispatchers.Default) { BlofyStudioHubs.discover(ctx,all,noAdult) }
+    }
+    var selected by remember(all,version,dbKey) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }
+    selected?.let { BlofyStudioCategories(it,{selected=null},onBrowse) }
+    if(hubs.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(top=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Text(premiumText("المنصات والاستوديوهات","Studios & platforms"),Modifier.padding(start=RowPadX),color=Color.White,fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+        LazyRow(contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            items(hubs,key={it.studio.name}) { hub ->
+                val studio=hub.studio
                 var focused by remember { mutableStateOf(false) }
-                val scale by animateFloatAsState(if (focused) focusScale(1.04f) else 1f, label = "studio")
-                val tint = Color(studio.tint)
-                val shape = RoundedCornerShape(DS.RadiusCard)
-                Column(Modifier.width(182.dp).height(92.dp).graphicsLayer { scaleX=scale; scaleY=scale }
-                    .clip(shape).background(Brush.verticalGradient(listOf(tint.copy(alpha=.32f), Surf)))
-                    .border(if (focused) DS.PictureFocusBorder else DS.Line, if (focused) DS.FocusFill else DS.Hairline, shape)
-                    .onFocusChanged { focused = it.isFocused }.clickable { onBrowse(BrowseReq(studio.name, titles)) }
-                    .padding(14.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(studio.name, color=Color.White, fontSize=20.sp, fontWeight=FontWeight.ExtraBold, raw=true)
-                    Text(titles.size.toString() + " " + premiumText("عنوان","titles"), color=Tok.TextMid, fontSize=DS.TextHint, raw=true)
+                val scale by animateFloatAsState(if(focused) focusScale(1.04f) else 1f,label="studio")
+                val tint=Color(studio.tint)
+                val shape=RoundedCornerShape(DS.RadiusCard)
+                Column(Modifier.width(182.dp).height(92.dp).graphicsLayer { scaleX=scale;scaleY=scale }
+                    .clip(shape).background(Brush.verticalGradient(listOf(tint.copy(alpha=.32f),Surf)))
+                    .border(if(focused) DS.PictureFocusBorder else DS.Line,if(focused) DS.FocusFill else DS.Hairline,shape)
+                    .onFocusChanged { focused=it.isFocused }.clickable { selected=hub }.padding(14.dp),
+                    verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
+                    Text(studio.name,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold,raw=true)
+                    Text(hub.categories.size.toString() + " " + premiumText("فئة","categories"),color=Tok.TextMid,fontSize=DS.TextHint,raw=true)
                 }
             }
         }
