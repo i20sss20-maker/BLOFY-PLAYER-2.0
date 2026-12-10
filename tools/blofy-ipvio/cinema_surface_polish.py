@@ -429,7 +429,7 @@ for old,new in [
     if old not in t:raise RuntimeError("search anchor: "+old)
     t=t.replace(old,new)
 # Only one alphabet on screen. Default follows app language; switch explicitly.
-t=t.replace('private val KB_LETTERS =','private val KB_ARABIC = listOf("ضصثقفغعهخحج","شسيبلاتنمكط","ئءؤرلاىةوزظ")\nprivate val KB_LETTERS =',1)
+t=t.replace('private val KB_LETTERS =','private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكط","ذئءؤرزةوىظ")\nprivate val KB_LETTERS =',1)
 assert t.count('var special by remember { mutableStateOf(false) }')==2
 t=t.replace('var special by remember { mutableStateOf(false) }','var arabic by remember(Lang.code()) { mutableStateOf(Lang.code()=="ar") }')
 t=t.replace('if (symbols) KB_SYMBOLS else if (special) KB_SPECIAL else KB_LETTERS','if(symbols) KB_SYMBOLS else if(arabic) KB_ARABIC else KB_LETTERS')
@@ -441,3 +441,54 @@ t=t.replace('special = !special; symbols = false','arabic = !arabic; symbols = f
 t=t.replace('                if (q.isEmpty()) {\n                    val hm','                if(q.length in 1..2) item(key="shortQueryHint"){Text(if(Lang.code()=="ar")"نتائج أولية · اكتب المزيد لتضييق البحث" else "Quick matches · type more to narrow results",color=Muted,fontSize=DS.TextHint,raw=true)}\n                if (q.isEmpty()) {\n                    val hm')
 p.write_text(t,encoding="utf-8")
 print("BLOFY_DIRECTORY_SEARCH=VERTICAL_CATEGORIES,STABLE_GRID,SINGLE_ALPHABET,FIRST_CHARACTER_RESULTS")
+
+# Settings hub: preserve all existing page indexes and handlers; translate
+# the 22 category titles/subtitles and the group headings as a single system.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+at=t.index("/** Settings search (B-140)")
+t=t[:at]+'''private val blofySettingsArabic=listOf(
+    "عام" to "بدء التشغيل والإغلاق",
+    "اللغة والمنطقة" to "اللغة والوقت والمنطقة الزمنية",
+    "العرض" to "البطاقات والقائمة والشبكة",
+    "التصميم والألوان" to "الألوان والخط والحركة",
+    "القائمة" to "ترتيب عناصر التنقل",
+    "المشغل" to "الجودة والتقديم وخيارات التشغيل",
+    "الصوت والترجمة" to "اللغات والترجمة والتنسيق",
+    "الأنواع والفئات" to "تنظيم فئات المحتوى",
+    "البث المباشر والدليل" to "القنوات والبرامج والتنبيهات",
+    "الاشتراكات" to "إدارة قوائم التشغيل وتحديثها",
+    "الملفات الشخصية" to "السجل والمفضلة والرقابة",
+    "مصادر البيانات" to "IMDb وTMDB وTVmaze",
+    "الرقابة الأبوية" to "رمز الحماية وتصنيف المحتوى",
+    "التخزين" to "الذاكرة المؤقتة والسجل",
+    "التشخيص" to "الحالة واستكشاف الأخطاء",
+    "استيراد القوائم" to "خدمات القوائم الخارجية",
+    "الوضع المبسط" to "عناصر كبيرة وسهلة التنقل",
+    "تخصيص الرئيسية" to "اختيار الأقسام وترتيبها",
+    "الرياضة" to "البطولات والتنبيهات والأقسام",
+    "حول BLOFY STREAM" to "الإصدار والمصادر والتحديثات",
+    "إعادة ضبط الإعدادات" to "استعادة الإعدادات الافتراضية",
+    "الدعم" to "دعم المشروع"
+)
+private fun blofySettingTitle(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].first else Lang.tr(CATS[idx].title)
+private fun blofySettingSub(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].second else Lang.tr(CATS[idx].sub)
+private fun blofySettingGroup(s:String)=if(Lang.code()=="ar")when(s){
+    "Aussehen"->"المظهر";"Wiedergabe"->"التشغيل";"Inhalte"->"المحتوى";"Konto"->"الحساب";"System"->"النظام";else->Lang.tr(s)
+}else Lang.tr(s)
+
+'''+t[at:]
+for old,new in [
+    ('Text(cat.title, color = ink','Text(blofySettingTitle(idx), raw=true, color = ink'),
+    ('Text(cat.sub, color = if (f)','Text(blofySettingSub(idx), raw=true, color = if (f)'),
+    ('Text(CATS[page].title, color = Color.White','Text(blofySettingTitle(page), raw=true, color = Color.White'),
+    ('SectionTitle(heading)','SectionTitle(blofySettingGroup(heading))'),
+    ('CATS[it].title.contains(q, ignoreCase = true) || CATS[it].sub.contains(q, ignoreCase = true)','blofySettingTitle(it).contains(q,true)||blofySettingSub(it).contains(q,true)||CATS[it].title.contains(q,true)||CATS[it].sub.contains(q,true)'),
+    ('it.label.contains(q, ignoreCase = true) || it.words.contains(q, ignoreCase = true)','Lang.tr(it.label).contains(q,true)||it.label.contains(q,true)||it.words.contains(q,true)'),
+    ('Lang.tr(CATS[h.page].title)','blofySettingTitle(h.page)'),
+    ('modifier.height(dpx(84)).graphicsLayer','modifier.height(dpx(100)).graphicsLayer'),
+    ('Text(blofySettingTitle(idx), raw=true, color = ink, fontSize = spx(20), fontWeight = FontWeight.Bold, maxLines = 1','Text(blofySettingTitle(idx), raw=true, color = ink, fontSize = spx(20), fontWeight = FontWeight.Bold, maxLines = 2')]:
+    if t.count(old)!=1:raise RuntimeError("settings anchor: "+old)
+    t=t.replace(old,new)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_SETTINGS=LOCALIZED_22_PAGES_AND_SEARCH,EXISTING_HANDLERS_RETAINED")
