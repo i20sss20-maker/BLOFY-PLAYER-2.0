@@ -1,4 +1,4 @@
-name: BLOFY IPVIO premium TV features
+name: BLOFY cinematic recovery preview
 on:
   workflow_dispatch:
   push:
