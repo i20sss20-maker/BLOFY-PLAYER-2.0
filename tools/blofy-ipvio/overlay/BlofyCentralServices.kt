@@ -112,7 +112,7 @@ internal object BlofyCentralServices {
     /** Detail-only enrichment, independently adapted to IPVIO's Item/Meta types.
      * The gateway never receives provider IDs, playback URLs or credentials.
      * The native cache remains untouched; licensed response fields are transient. */
-    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null)
+    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null)
     private val detailLock=Mutex()
     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,Detail>>?)=size>64
@@ -156,17 +156,45 @@ internal object BlofyCentralServices {
                     }
                 }.distinct()
             }
+            fun people(key:String,roleKey:String):List<Person> {
+                val arr=t.optJSONArray(key)?:return emptyList()
+                return (0 until minOf(arr.length(),32)).mapNotNull{ index->
+                    val p=arr.optJSONObject(index)?:return@mapNotNull null
+                    val pid=p.optInt("id").takeIf{it>0}?:return@mapNotNull null
+                    val label=text(p,"name",120)?:return@mapNotNull null
+                    val role=text(p,roleKey,120)
+                    if(key=="crew"&&role !in setOf("Director","Writer","Screenplay","Creator","Story","Executive Producer"))return@mapNotNull null
+                    Person(pid,label,role,tmdbImage(p,"profileUrl"))
+                }.distinctBy{it.id}
+            }
+            val cast=people("cast","character")
+            val crew=people("crew","job")
+            val credits=if(cast.isEmpty()&&crew.isEmpty())null else Credits(cast,crew,emptyList())
+            fun trailer(o:JSONObject?):String? {
+                if(o==null)return null
+                val direct=text(o,"trailerKey",32)
+                if(TrailerLogic.validKey(direct))return direct
+                val u=runCatching{java.net.URI(text(o,"trailerUrl",500)?:return null)}.getOrNull()?:return null
+                if(u.scheme!="https"||u.userInfo!=null||u.port!=-1)return null
+                val k=when(u.host){
+                    "www.youtube.com","youtube.com" -> if(u.path=="/watch")u.rawQuery?.split('&')?.firstOrNull{it.startsWith("v=")}?.substring(2) else null
+                    "youtu.be" -> u.path.trim('/')
+                    else -> null
+                }
+                return k?.takeIf{TrailerLogic.validKey(it)}
+            }
             val base=known?:Meta(id,tv,null,null,null,null,year.toString(),checked=true)
             val result=Detail(base.copy(
-                poster=base.poster?:tmdbImage(t,"posterUrl"),
-                backdrop=base.backdrop?:tmdbImage(t,"backdropUrl"),
-                overview=base.overview?:text(t,"overview",5500),
+                poster=tmdbImage(t,"posterUrl")?:base.poster,
+                backdrop=tmdbImage(t,"backdropUrl")?:base.backdrop,
+                overview=text(t,"overview",5500)?:base.overview,
                 rating=score(t)?:base.rating,
                 imdbRating=score(imdb)?.toString()?:base.imdbRating,
                 votes=votes(t)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:base.votes,
-                runtime=base.runtime?:t.optInt("runtimeMinutes").takeIf{it in 1..2000},
-                genres=base.genres.ifEmpty{names(t,"genres")},
-                age=base.age?:text(t,"certification",32),
+                runtime=t.optInt("runtimeMinutes").takeIf{it in 2..2000}?:base.runtime?.takeIf{it>1},
+                genres=names(t,"genres").ifEmpty{base.genres},
+                age=null,
+                trailerKey=trailer(t)?:trailer(imdb)?:base.trailerKey,
                 imdbId=knownImdb?:text(t,"imdbId",16)?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
             ),votes(imdb),votes(t),BlofyProductionFacts.Facts(
                 t.optLong("budgetUsd").takeIf{it>0},t.optLong("revenueUsd").takeIf{it>0},
@@ -174,10 +202,19 @@ internal object BlofyCentralServices {
                 if(tv) SeriesFacts(text(t,"status",80),
                     text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
                     text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
-                    t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null)
+                    t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null,credits)
             detailCache[key]=(SystemClock.elapsedRealtime()+45_000L) to result
             result
         }
+    }
+
+    suspend fun person(id:Int):PersonInfo? {
+        if(!ENABLED||id<=0)return null
+        val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return null
+        if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return null
+        val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return null
+        return PersonInfo(id,text(d,"name",120)?:return null,text(d,"biography",5000),
+            tmdbImage(d,"profileUrl"),text(d,"birthday",20),text(d,"placeOfBirth",200),null,emptyList())
     }
 
     data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)
