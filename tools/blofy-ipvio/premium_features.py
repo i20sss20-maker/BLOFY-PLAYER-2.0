@@ -915,3 +915,44 @@ patch("TrailerPreview.kt",'''    LaunchedEffect(playing) {
         done=true
     }''')
 print("BLOFY_PREVIEW_LIFECYCLE=FOREGROUND_ONLY,BOUNDED_DURATION,LOW_DEVICE_GUARD")
+
+# Preserve native login forms, remove the QR panel from primary navigation and
+# expose it only by explicit request. Keep legacy transfer/import functionality.
+patch("AddPlaylistScreen.kt","    var phoneHelp by remember { mutableStateOf<PhoneHelp?>(null) }","    var phoneHelp by remember { mutableStateOf<PhoneHelp?>(null) }\n    var blofyPhonePanel by remember { mutableStateOf(false) }")
+patch("AddPlaylistScreen.kt",'''                        ListButton("BLOFY", Modifier.fillMaxWidth()) { blofyCodeOpen = true }
+                        ListButton("Manuell eingeben", Modifier.fillMaxWidth().focusRequester(hubFocus), primary = true) { manual = true }''','''                        ListButton(if(Lang.code()=="ar")"كود BLOFY" else "BLOFY code", Modifier.fillMaxWidth()) { blofyCodeOpen = true }
+                        ListButton("Xtream", Modifier.fillMaxWidth().focusRequester(hubFocus), primary = true) { xtream=true;stalker=false;manual=true }
+                        ListButton("M3U", Modifier.fillMaxWidth()) { xtream=false;stalker=false;manual=true }
+                        ListButton(if(Lang.code()=="ar")"طرق أخرى" else "More options",Modifier.fillMaxWidth()) { manual=true;stalker=true;xtream=false }
+                        ListButton(if(Lang.code()=="ar")"الاستيراد من الجوال (اختياري)" else "Phone import (optional)", Modifier.fillMaxWidth()) { blofyPhonePanel=!blofyPhonePanel }''')
+patch("AddPlaylistScreen.kt",'''                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModeTab("M3U-Link", !xtream && !stalker, Modifier.weight(1f).focusRequester(manualFocus))''','''                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModeTab("BLOFY", false, Modifier.weight(1f)){blofyCodeOpen=true}
+                            ModeTab("M3U-Link", !xtream && !stalker, Modifier.weight(1f).focusRequester(manualFocus))''')
+patch("AddPlaylistScreen.kt","                PhoneCardTv(Modifier.weight(0.85f).padding(vertical = 12.dp), phoneAddress, receiver.code)",'''                if(blofyPhonePanel) PhoneCardTv(Modifier.weight(0.85f).padding(vertical=12.dp),phoneAddress,receiver.code)
+                else Column(Modifier.weight(.85f).fillMaxHeight().padding(18.dp),
+                    verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+                    BrandMark(Modifier.size(104.dp))
+                    Spacer(Modifier.height(18.dp))
+                    BrandWordmark(Modifier.height(34.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(if(Lang.code()=="ar")"عالمك السينمائي" else "Your cinematic world",color=Accent2,
+                        fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
+                    Text(if(Lang.code()=="ar")"اختر طريقة تسجيل الدخول المناسبة لاشتراكك" else "Choose how to connect your subscription",
+                        color=Muted,fontSize=DS.TextLead,raw=true,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }''')
+# Keep upstream license and third-party credits; change product-facing labels
+# only. Never rewrite protocol user-agents or third-party identifiers.
+patch("AddPlaylistScreen.kt","IPVIO Stream ist nur ein Abspielgerät. Die App liefert selbst keine Sender, Filme, Serien und keine Playlist. Den Link oder die Zugangsdaten bekommst du von deinem IPTV-Anbieter oder aus deiner eigenen Quelle. Wir können dir keinen Link nennen.",
+    "BLOFY STREAM unterstützt autorisierte Abonnements und eigene Wiedergabelisten. Verwende nur Quellen, für die du eine Berechtigung hast.",2)
+patch("AddPlaylistScreen.kt","Schon ein anderes Gerät mit IPVIO Stream? Spiele die Sicherung ein: Playlists, Zugangsdaten, Verlauf, Favoriten und Einstellungen sind danach sofort da.","BLOFY STREAM: Spiele eine kompatible Sicherung ein, um deine gespeicherten Einstellungen zu übernehmen.")
+patch("SettingsHub.kt",'Cat(AIcon.Info, "Über IPVIO Stream", "Version, Quellen, Updates")','Cat(AIcon.Info, if(Lang.code()=="ar")"حول BLOFY STREAM" else "About BLOFY STREAM", "Version, Quellen, Updates")')
+patch("SettingsHub.kt",'Text("IPVIO Stream · Version " + appVersion(ctx)','Text("BLOFY STREAM · Version " + appVersion(ctx)')
+# Keep the upstream progress sweep and fade exactly as they are, but the
+# official wordmark/emblem must never appear upside down.
+patch("LoadingOverlay.kt","BrandMark(Modifier.size(96.dp).rotate(if (moving) spin else 0f))","BrandMark(Modifier.size(96.dp))")
+patch("LoadingOverlay.kt",'Text(if (read > 0) mb(read) else "", color = Muted, fontSize = DS.TextHint)','Text(if (read > 0) "\\u2066"+mb(read)+"\\u2069" else "", color = Muted, fontSize = DS.TextHint,raw=true)')
+patch("LoadingOverlay.kt",'Text(if (known) ((frac * 100).toInt()).toString() + " %" else "", color = Muted, fontSize = DS.TextHint)','Text(if (known) "\\u2066"+((frac*100).toInt()).toString()+"%\\u2069" else "",color=Muted,fontSize=DS.TextHint,raw=true)')
+# Explain the real available data rather than suggesting the user must buy a key.
+patch("DetailScreen.kt",'"Tipp: Unter Einstellungen > API-Schlüssel einen eigenen TMDB-Schlüssel eintragen, dann erscheinen hier Beschreibung, Cover und Bewertungen."','if(Lang.code()=="ar")"بيانات هذا العمل غير متوفرة حاليًا." else "Details are not available for this title yet."')
+print("BLOFY_ENTRY_POLISH=EXPLICIT_CODE_XTREAM_M3U,OPTIONAL_PHONE_IMPORT,UPRIGHT_LOGO,LTR_PROGRESS")
