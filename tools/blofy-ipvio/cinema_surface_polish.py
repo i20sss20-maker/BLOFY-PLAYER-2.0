@@ -1743,3 +1743,100 @@ class BlofyAudioDecoderPolicyTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PLAYER_SETTINGS=REAL_DECODER_SELECTION,ENGINE_RESET,DEVICE_BUFFER_STATUS,SAME_QUALITY_HELP,BOUNDED_SOFTWARE_COMPATIBILITY")
+
+
+# Owner package migration preparation: use the exact certificate recorded
+# in the original STREAM owner-signed workflow, not merely the package name.
+patch("BlofyAccountAdapter.kt",'''    fun install(c:Context){
+        if(permits(c.packageName,RELEASE_APPROVED))BlofyNativeBridge.adapter=BlofyAccountAdapter
+    }''','''    private const val ORIGINAL_CERT="C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E"
+    internal fun acceptsSigner(digests:List<String>):Boolean=
+        digests.size==1&&digests.single().equals(ORIGINAL_CERT,ignoreCase=true)
+    @Suppress("DEPRECATION")
+    fun originalSigner(c:Context):Boolean=runCatching{
+        val pm=c.packageManager
+        val signatures=if(android.os.Build.VERSION.SDK_INT>=28){
+            pm.getPackageInfo(c.packageName,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners
+        }else{
+            pm.getPackageInfo(c.packageName,android.content.pm.PackageManager.GET_SIGNATURES).signatures
+        }?:return false
+        acceptsSigner(signatures.map{signature->
+            java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                .joinToString(""){"%02X".format(java.util.Locale.ROOT,it.toInt() and 255)}
+        })
+    }.getOrDefault(false)
+    fun install(c:Context){
+        if(permits(c.packageName,RELEASE_APPROVED)&&originalSigner(c))BlofyNativeBridge.adapter=BlofyAccountAdapter
+    }''')
+
+# Preserve explicit, equivalent settings from the old native STREAM
+# RuntimeSettings store; never override values already chosen in the new UI.
+# Do not guess per-profile preferences, PINs, or unsupported setting values.
+(src/"BlofyLegacySettings.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+
+internal object BlofyLegacySettings {
+    internal fun aspect(value:String?):Int?=when(value){
+        "fit"->0
+        "zoom"->1
+        "fill"->2
+        else->null
+    }
+    internal fun next(value:String?):Boolean?=when(value){
+        "on"->true
+        "off","ask"->false
+        else->null
+    }
+    internal fun subtitles(value:String?):Pair<Int,String>?=when(value){
+        "off"->0 to ""
+        "ar"->1 to "ar"
+        "auto"->null // different semantics: leave original data untouched
+        else->null
+    }
+    fun importEquivalent(c:Context){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return
+        val legacy=c.getSharedPreferences("blofy_player_settings",Context.MODE_PRIVATE)
+        val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)
+        if(marker.getBoolean("settings_v1",false))return
+        val general=c.getSharedPreferences("ipvio_general",Context.MODE_PRIVATE)
+        val player=c.getSharedPreferences("ipvio_settings",Context.MODE_PRIVATE)
+        val g=general.edit()
+        val p=player.edit()
+        if(!general.contains("aspect"))aspect(legacy.getString("aspect_mode",null))?.let{g.putInt("aspect",it)}
+        if(!player.contains("auto_next"))next(legacy.getString("auto_next_episode",null))?.let{p.putBoolean("auto_next",it)}
+        if(!player.contains("sub_mode")&&!player.contains("sub_lang")){
+            subtitles(legacy.getString("subtitle_language",null))?.let{(mode,lang)->p.putInt("sub_mode",mode).putString("sub_lang",lang)}
+        }
+        if(g.commit()&&p.commit())marker.edit().putBoolean("settings_v1",true).commit()
+    }
+}
+''',encoding="utf-8")
+# Run before the new preference stores are initialized; original data
+# remains intact. Any unusual legacy preference type must not crash launch.
+patch("MainActivity.kt","        BlofyAccountGate.install(this)","        BlofyAccountGate.install(this)\n        runCatching{BlofyLegacySettings.importEquivalent(this)}")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacySettingsTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacySettingsTest{
+    @Test fun ownerCertificateIsNotGuessed(){
+        assertTrue(BlofyAccountGate.acceptsSigner(listOf("C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E")))
+        assertFalse(BlofyAccountGate.acceptsSigner(listOf("wrong")))
+        assertFalse(BlofyAccountGate.acceptsSigner(emptyList()))
+        assertFalse(BlofyAccountGate.acceptsSigner(listOf("C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E","wrong")))
+    }
+    @Test fun onlyExplicitEquivalentSettingsAreMapped(){
+        assertEquals(0,BlofyLegacySettings.aspect("fit"))
+        assertEquals(1,BlofyLegacySettings.aspect("zoom"))
+        assertEquals(2,BlofyLegacySettings.aspect("fill"))
+        assertNull(BlofyLegacySettings.aspect("unknown"))
+        assertEquals(true,BlofyLegacySettings.next("on"))
+        assertEquals(false,BlofyLegacySettings.next("ask"))
+        assertEquals(1 to "ar",BlofyLegacySettings.subtitles("ar"))
+        assertNull(BlofyLegacySettings.subtitles("auto"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_UPGRADE=EXACT_ORIGINAL_SIGNER_GATE,NONDESTRUCTIVE_EQUIVALENT_SETTINGS,NO_PROFILE_OR_PIN_GUESSES")
