@@ -3102,3 +3102,81 @@ for generated in src.glob("*.kt"):
         if line.lstrip().startswith("import ") and ("\\nimport " in line or "\\rimport " in line):
             raise RuntimeError("Malformed generated Kotlin import in "+generated.name)
 print("BLOFY_GENERATED_IMPORTS=PASS")
+
+
+# Reuse the original KidsPolicy, not a guessed replacement. Keep the
+# original restricted-installation gate closed until all UI/catalog paths
+# can enforce this policy. The protected media transport itself must also
+# reject old locked rows, even if a stale cached URL bypasses the UI.
+legacyRoot=Path(__file__).resolve().parents[2]/"app/src/main/java/tv/blofy/player"
+original=(legacyRoot/"core/profile/KidsContentGuard.kt").read_text(encoding="utf-8")
+start=original.index("object KidsPolicy {")
+(src/"BlofyOriginalKidsPolicy.kt").write_text("package com.ipvio.stream\n\n"+original[start:].replace("object KidsPolicy {","internal object BlofyOriginalKidsPolicy {",1),encoding="utf-8")
+(src/"BlofyOriginalContentLock.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.util.UUID
+import java.io.IOException
+import okhttp3.HttpUrl
+
+internal object BlofyOriginalContentLock {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    data class Identity(val kind:String,val remote:String)
+    internal fun identity(clean:HttpUrl):Identity?{
+        if(!BlofyPaidRoutes.isProtectedMedia(clean))return null
+        val p=clean.pathSegments
+        if(p.size!=6)return null
+        return Identity(p[4],p[5].substringBeforeLast('.'))
+    }
+    internal fun restricted(locked:Boolean,kids:Boolean,title:String?,genre:String?,plot:String?):Boolean=
+        locked||(kids&&BlofyOriginalKidsPolicy.isBlocked(title,genre,plot))
+
+    // Read only the exact original provider's locked state. Do not guess
+    // matches from titles, URLs, or identifiers belonging to another provider.
+    fun requireAllowed(c:Context,clean:HttpUrl){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyDeviceIdentity.legacySession(c))return
+        val i=identity(clean)?:throw IOException("Protected identity unavailable")
+        val file=c.getDatabasePath("blofy-player-2.db")
+        if(!file.isFile)return
+        val blocked=try{
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+                val active=db.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+                    q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+                }
+                if(!active)return@use true
+                val query=if(i.kind=="series")
+                    "SELECT count(*) FROM episodes e JOIN streams s ON s.providerId=e.providerId AND s.remoteId=e.seriesId AND s.kind='series' WHERE e.providerId=? AND e.remoteId=? AND s.locked=1"
+                else
+                    "SELECT count(*) FROM streams WHERE providerId=? AND remoteId=? AND locked=1 AND kind=?"
+                val args=if(i.kind=="series")arrayOf(provider,i.remote)else arrayOf(provider,i.remote,i.kind)
+                db.rawQuery(query,args).use{q->!q.moveToFirst()||q.getLong(0)>0L}
+            }
+        }catch(_:Exception){true}
+        if(blocked)throw IOException("Original content restriction")
+    }
+}
+''',encoding="utf-8")
+patch("BlofyScopedPlayback.kt",'''        return clean to saved.bearer''','''        BlofyOriginalContentLock.requireAllowed(context,clean)
+        return clean to saved.bearer''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalContentLockTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+import okhttp3.HttpUrl.Companion.toHttpUrl
+class BlofyOriginalContentLockTest{
+    @Test fun exactMediaIdentityOnly(){
+        val u=BlofyPaidRoutes.media(BlofyPaidRoutes.Media.MOVIE,"123","mp4")
+        assertEquals(BlofyOriginalContentLock.Identity("movie","123"),BlofyOriginalContentLock.identity(u))
+        assertNull(BlofyOriginalContentLock.identity("https://example.org/api/v1/stream/media/movie/123.mp4".toHttpUrl()))
+        assertNull(BlofyOriginalContentLock.identity(u.newBuilder().addQueryParameter("extra","1").build()))
+    }
+    @Test fun originalChildPolicyAndExplicitLocksRemainIndependent(){
+        assertTrue(BlofyOriginalContentLock.restricted(true,false,"Family",null,null))
+        assertTrue(BlofyOriginalContentLock.restricted(false,true,"للكبار",null,null))
+        assertFalse(BlofyOriginalContentLock.restricted(false,true,"Essex",null,null))
+        assertFalse(BlofyOriginalContentLock.restricted(false,false,"Adult",null,null))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ORIGINAL_CONTENT_LOCK=EXACT_LEGACY_MEDIA_LOCK_CHECK,ORIGINAL_CHILD_POLICY_PORTED,RESTRICTED_UPGRADE_GATE_RETAINED")
