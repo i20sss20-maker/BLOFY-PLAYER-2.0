@@ -3078,7 +3078,7 @@ patch("MainActivity.kt","        // Load settings early so colors and size are r
 # Do not let a persisted one-shot restart flag skip a protected cold start.
 patch("Profiles.kt","        return !skip&&(Parental.hasPinFor(c,active)||(list.size>1&&askAtStart))","        return Parental.hasPinFor(c,active)||(!skip&&list.size>1&&askAtStart)")
 # Eight profiles exceed TV width with a single non-scrolling row.
-patch("Profiles.kt","import androidx.compose.foundation.background","import androidx.compose.foundation.background\\nimport androidx.compose.foundation.horizontalScroll\\nimport androidx.compose.foundation.rememberScrollState")
+patch("Profiles.kt","import androidx.compose.foundation.background","import androidx.compose.foundation.background\nimport androidx.compose.foundation.horizontalScroll\nimport androidx.compose.foundation.rememberScrollState")
 patch("Profiles.kt","            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {","            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(28.dp)) {")
 p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalUpgradeGuardTest.kt"
 p.write_text('''package com.ipvio.stream
@@ -3094,3 +3094,11 @@ class BlofyOriginalUpgradeGuardTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_UPGRADE_FAIL_CLOSED=UNSUPPORTED_PROTECTED_INSTALLATIONS_BLOCKED,PROTECTED_COLD_START_NO_SKIP,EIGHT_PROFILE_HORIZONTAL_SCROLL")
+
+# Prevent escaped newline text from entering generated Kotlin import lists.
+# This catches Python-to-Kotlin generator escaping bugs before Gradle runs.
+for generated in src.glob("*.kt"):
+    for line in generated.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("import ") and ("\\nimport " in line or "\\rimport " in line):
+            raise RuntimeError("Malformed generated Kotlin import in "+generated.name)
+print("BLOFY_GENERATED_IMPORTS=PASS")
