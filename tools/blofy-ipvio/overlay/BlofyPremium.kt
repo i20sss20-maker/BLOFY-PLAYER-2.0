@@ -91,21 +91,82 @@ internal object BlofyStudioHubs {
         RegexOption.IGNORE_CASE
     )
     val studios = listOf(
-        Studio("Netflix", 0xFFE50914, alias("netflix|net[ ._-]*flix","نت[ ._-]*فلكس|نت[ ._-]*فليكس|نيتفليكس")),
-        Studio("OSN+", 0xFF7734D8, alias("osn(?:[ ._-]*plus|\\+)?","او[ ._-]*اس[ ._-]*ان|اوسن")),
-        Studio("Apple TV+", 0xFF8D99AF, alias("apple(?:[ ._-]*tv)?(?:\\+|[ ._-]*plus)?","ابل(?:[ ._-]*تي[ ._-]*في)?")),
-        Studio("Prime Video", 0xFF00A8E1, alias("amazon(?:[ ._-]*prime)?|prime[ ._-]*video|prime[ ._-]*amazon|amzn","امازون|برايم(?:[ ._-]*فيديو)?")),
-        Studio("Shahid", 0xFF16B88A, alias("shahid(?:[ ._-]*vip)?","شاهد")),
-        Studio("HBO", 0xFF8054CC, alias("hbo(?:[ ._-]*max)?","اتش[ ._-]*بي[ ._-]*او")),
-        Studio("Disney+", 0xFF3078F4, alias("disney(?:\\+|[ ._-]*plus)?","ديزني")),
-        Studio("Marvel", 0xFFCB263B, alias("marvel","مارفل|مارڤل"))
+        Studio("Netflix", 0xFFE50914, alias("netflix|net[ ._-]*flix", "نت[ ._-]*فلكس|نت[ ._-]*فليكس|نيتفليكس|נטפליקס")),
+        Studio("OSN+", 0xFF7734D8, alias("osn(?:[ ._-]*plus|\\+)?", "او[ ._-]*اس[ ._-]*ان|اوسن")),
+        Studio("Apple TV+", 0xFF8D99AF, alias("apple(?:[ ._-]*tv)?(?:\\+|[ ._-]*plus)?", "ابل(?:[ ._-]*تي[ ._-]*في)?")),
+        Studio("Prime Video", 0xFF00A8E1, alias("amazon(?:e|[ ._-]*prime)?|prime[ ._-]*video|prime[ ._-]*amazon|amzn|(?:es[ ._-]+|germany[ ._-]+)prime", "امازون|برايم(?:[ ._-]*فيديو)?")),
+        Studio("Shahid", 0xFF16B88A, alias("shahid(?:[ ._-]*vip)?", "شاهد")),
+        Studio("HBO", 0xFF8054CC, alias("hbo(?:[ ._-]*max)?", "اتش[ ._-]*بي[ ._-]*او")),
+        Studio("Disney+", 0xFF3078F4, alias("disney(?:\\+|[ ._-]*plus)?", "ديزني|דיסני")),
+        Studio("Marvel", 0xFFCB263B, alias("marvel", "مارفل|مارڤل")),
+        Studio("Paramount+", 0xFF2465E6, alias("paramount")),
+        Studio("Discovery+", 0xFF2866B0, alias("discovery", "ديسكفري")),
+        Studio("Watch IT", 0xFF217BDB, alias("watch[ ._-]*it", "واتش[ ._-]*ات")),
+        Studio("TOD", 0xFF9145EB, alias("tod", "تود")),
+        Studio("Viu", 0xFFF1B822, alias("viu", "فيو")),
+        Studio("Crunchyroll", 0xFFED791F, alias("crunchyroll")),
+        Studio("Hulu", 0xFF1DBE80, alias("hulu")),
+        Studio("Viaplay", 0xFFE72C60, alias("viaplay")),
+        Studio("SkyShowtime", 0xFF6678D9, alias("sky[ ._-]*showtime")),
+        Studio("Showtime", 0xFFCA2334, alias("showtime")),
+        Studio("DreamWorks", 0xFF639BE8, alias("dreamworks")),
+        Studio("Studio Ghibli", 0xFF3AAAD0, alias("studio[ ._-]*ghibli")),
+        Studio("Universal", 0xFF799FC9, alias("^universal$")),
+        Studio("Nickelodeon", 0xFFF08221, alias("nickelodeon")),
+        Studio("Star Wars", 0xFFC6A53C, alias("star[ ._-]*wars")),
+        Studio("Adult Swim", 0xFF8491A4, alias("adult[ ._-]*swim")),
+        Studio("FIFA+", 0xFF376DDE, alias("fifa\\+")),
+        Studio("Videoland", 0xFFD83139, alias("videoland")),
+        Studio("NPO+", 0xFFE78D25, alias("npo\\+")),
+        Studio("Voyo", 0xFF8044C4, alias("voyo")),
+        Studio("Globoplay", 0xFFED4862, alias("globoplay")),
+        Studio("ViX", 0xFFF07832, alias("vix(?:[ ._-]*premium)?")),
+        Studio("Movistar", 0xFF1A9CE7, alias("movistar")),
+        Studio("Atresplayer / STARZ / RTVE", 0xFFB14C68, alias("atresplayer[ ._-]+starz[ ._-]+rtve")),
+        Studio("Joyn", 0xFF27AA91, alias("joyn")),
+        Studio("RTL+", 0xFF9D54CF, alias("rtl\\+")),
+        Studio("ZDF", 0xFFEE8132, alias("zdf[ ._-]*mediathek")),
+        Studio("FOX+", 0xFFC34A52, alias("fox\\+")),
+        Studio("Sky", 0xFF507DE0, alias("^sky$")),
+        Studio("TV2 Play", 0xFF358FE0, alias("tv2[ ._-]*play")),
+        Studio("NRK", 0xFF5087B5, alias("nrk")),
+        Studio("VGTV", 0xFFD14454, alias("vgtv")),
+        Studio("MTV Katsomo", 0xFF558EB4, alias("mtv[ ._-]*katsomo")),
+        Studio("Ruutu", 0xFF8762CD, alias("ruutu")),
+        Studio("Yle Areena", 0xFF2EAAAE, alias("yle[ ._-]*areena")),
+        Studio("TV4 Play", 0xFFCE3D4A, alias("tv4[ ._-]*play")),
+        Studio("BluTV", 0xFF467DDA, alias("blutv")),
+        Studio("Exxen", 0xFFF3C845, alias("exxen")),
+        Studio("GAIN", 0xFFCA3869, alias("gain[ ._-]*orijinal")),
+        Studio("tabii", 0xFF1BAFA7, alias("tabii")),
+        Studio("ATV", 0xFFE99138, alias("turkish[ ._-]*atv")),
+        Studio("Kanal D", 0xFF3D83D2, alias("kanal[ ._-]*d")),
+        Studio("NOW", 0xFFCA405A, alias("turkish[ ._-]*now[ ._-]*tv")),
+        Studio("Show TV", 0xFFB45DAC, alias("show[ ._-]*tv")),
+        Studio("TV8", 0xFFCE4B48, alias("turkish[ ._-]*tv8")),
+        Studio("Cinaf TV", 0xFF3CA882, alias("cinaf[ ._-]*tv")),
+        Studio("Ibaka TV", 0xFFC06592, alias("ibaka[ ._-]*tv")),
+        Studio("Iroko TV", 0xFF4A9DC9, alias("iroko[ ._-]*tv")),
+        Studio("National Geographic", 0xFFCBAF39, alias("national[ ._-]*geographic", "ناشيونال[ ._-]*جيوغرافيك")),
+        Studio("Al Jazeera", 0xFFC3A160, alias("al[ ._-]*jazeera", "الجزيرة[ ._-]*(?:360|الوثائقية)")),
+        Studio("Al Mashhad", 0xFF3282C7, alias("al[ ._-]*mashhad", "برامج[ ._-]*المشهد")),
+        Studio("Green TV", 0xFF39B183, alias("green[ ._-]*tv")),
+        Studio("HUM TV", 0xFF457ACF, alias("hum[ ._-]*tv")),
+        Studio("Kan Box", 0xFF397BBE, alias("kan[ ._-]*box")),
+        Studio("Mako+", 0xFF8055CE, alias("mako[ ._-]*\\+")),
+        Studio("FreeTV", 0xFF31A7BF, alias("free[ ._-]*tv")),
+        Studio("MTV Studios", 0xFF9B8A51, alias("mtv[ ._-]*studios"))
     )
     fun normalized(group: String): String =
         java.text.Normalizer.normalize(group, java.text.Normalizer.Form.NFKC)
             .replace(Regex("[\\u064B-\\u065F\\u0670\\u0640]"), "")
             .replace(Regex("[أإآ]"), "ا")
             .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]"), "")
-    fun matches(studio: Studio, group: String) = studio.pattern.containsMatchIn(normalized(group))
+    fun matches(studio: Studio, group: String): Boolean {
+        val name=normalized(group)
+        if(studio.name=="Showtime" && Regex("sky[ ._-]*showtime",RegexOption.IGNORE_CASE).containsMatchIn(name)) return false
+        return studio.pattern.containsMatchIn(name)
+    }
     fun tint(title: String) = studios.firstOrNull { title == it.name || title.startsWith(it.name + " · ") }?.let { Color(it.tint) }
     data class Category(val kind: Kind, val name: String, val count: Int, val items: List<Item>, val db: Boolean)
     data class Hub(val studio: Studio, val categories: List<Category>) {
