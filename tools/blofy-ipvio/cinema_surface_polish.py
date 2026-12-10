@@ -1838,3 +1838,176 @@ class BlofyLegacySettingsTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_UPGRADE=EXACT_ORIGINAL_SIGNER_GATE,NONDESTRUCTIVE_EQUIVALENT_SETTINGS,NO_PROFILE_OR_PIN_GUESSES")
+
+
+# Legacy library migration: migrate only entries with exact original
+# provider/type/remote ID and verified new media URI, never a fuzzy title.
+# The original SQLite database and all original preference files stay intact.
+# Scope to the original paid account and unrestricted main profile; do not
+# flatten child/PIN/guest profiles or import external account history.
+(src/"BlofyLegacyLibrary.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+internal object BlofyLegacyLibrary {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    private const val MAX_ROWS=5000
+    private data class Saved(val kind:String,val remote:String,val ext:String,val favorite:Boolean,
+        val watchlist:Boolean,val pos:Long,val duration:Long,val timestamp:Long,val completed:Boolean)
+    private data class Match(val row:Saved,val item:Item)
+    private data class Plan(val matches:List<Match>,val missing:Int,val series:Int)
+
+    private fun mainProfile(c:Context):Boolean{
+        val p=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        if(p.getString("active_profile","main")!="main"||!p.getString("pin_main",null).isNullOrBlank())return false
+        val raw=p.getString("profiles_v2",null)?:return true
+        val a=JSONArray(raw)
+        for(i in 0 until a.length()){
+            val o=a.getJSONObject(i)
+            if(o.optString("id")=="main"){
+                val pin=o.optString("pinHash","")
+                return !o.optBoolean("kids")&&!o.optBoolean("guest")&&(pin.isBlank()||pin=="null")
+            }
+        }
+        return false
+    }
+    private fun read(c:Context):Pair<List<Saved>,Int>?{
+        if(!mainProfile(c))return null
+        val file=c.getDatabasePath("blofy-player-2.db")
+        if(!file.isFile)return null
+        val list=LinkedHashSet<String>()
+        val raw=c.getSharedPreferences("blofy_profile_library_v1",Context.MODE_PRIVATE).getString("main:watchlist",null)
+        if(raw!=null){
+            val a=JSONArray(raw)
+            require(a.length()<=MAX_ROWS)
+            for(i in 0 until a.length()){
+                val key=a.getString(i)
+                if(key.startsWith(provider+":"))list.add(key)
+            }
+        }
+        return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            val active=db.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+                buildList{while(q.moveToNext())add(q.getString(0))}
+            }
+            if(active!=listOf(provider))return@use null
+            val rows=LinkedHashMap<String,Saved>()
+            var series=0
+            // No provider URL, password, or old media URL is read.
+            val columns="s.key,s.kind,s.remoteId,COALESCE(s.extension,''),s.favorite,"+
+                "COALESCE(w.positionMs,0),COALESCE(w.durationMs,0),COALESCE(w.updatedAt,0),COALESCE(w.completed,0)"
+            fun collect(q:android.database.Cursor){
+                while(q.moveToNext()){
+                    val key=q.getString(0)
+                    val kind=q.getString(1)
+                    if(kind=="series"){series++;continue}
+                    if(kind!="movie"&&kind!="live")continue
+                    val row=Saved(kind,q.getString(2),q.getString(3),q.getInt(4)!=0,key in list,
+                        q.getLong(5),q.getLong(6),q.getLong(7),q.getInt(8)!=0)
+                    rows[key]=row
+                    require(rows.size<=MAX_ROWS)
+                }
+            }
+            val join=" FROM streams s LEFT JOIN watch_state w ON w.contentKey=s.key AND w.providerId=s.providerId"
+            db.rawQuery("SELECT "+columns+join+" WHERE s.providerId=? AND (s.favorite=1 OR w.contentKey IS NOT NULL) LIMIT "+(MAX_ROWS+1),arrayOf(provider)).use(::collect)
+            for(keys in list.chunked(200)){
+                val placeholders=keys.joinToString(","){"?"}
+                db.rawQuery("SELECT "+columns+join+" WHERE s.providerId=? AND s.key IN ("+placeholders+")",(listOf(provider)+keys).toTypedArray()).use(::collect)
+            }
+            // Episode/series history is retained separately in the original DB.
+            series+=db.rawQuery("SELECT count(*) FROM watch_state WHERE providerId=? AND kind='episode'",arrayOf(provider)).use{q->if(q.moveToFirst())q.getInt(0)else 0}
+            rows.values.toList() to series
+        }
+    }
+    internal fun mergeIds(existing:List<String>,incoming:List<String>):List<String> =
+        (existing+incoming).filter{it.isNotBlank()}.distinct()
+
+    private fun expected(row:Saved,bearer:String):String?=runCatching{
+        val kind=if(row.kind=="live")BlofyPaidRoutes.Media.LIVE else BlofyPaidRoutes.Media.MOVIE
+        val ext=if(row.kind=="live")"ts" else row.ext.trim().trimStart('.').ifBlank{"mp4"}
+        BlofyPaidRoutes.scopedMedia(kind,row.remote,ext,bearer).toString()
+    }.getOrNull()
+
+    suspend fun importVerified(c:Context,url:String,account:BlofyDeviceIdentity.Local.Saved){
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c)||Profiles.active!=0)return
+        if(PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return
+        val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)
+        val scope=url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return
+        val done="paid_library_v1:"+scope
+        if(marker.getBoolean(done,false))return
+        val window=PlaylistStore.channels
+        val catalog=PlaylistStore.catalog(c)
+        val result=withContext(Dispatchers.IO){
+            val (rows,series)=read(c)?:return@withContext null
+            val matches=ArrayList<Match>()
+            val needed=rows.mapNotNull{row->expected(row,account.bearer)?.let{it.hashCode().toString()}}.toHashSet()
+            val visible=window.filter{it.id in needed}.groupBy{it.id}
+            for(row in rows){
+                currentCoroutineContext().ensureActive()
+                val uri=expected(row,account.bearer)?:continue
+                val id=uri.hashCode().toString()
+                val kind=if(row.kind=="live")Kind.LIVE else Kind.MOVIE
+                val item=visible[id]?.firstOrNull{it.kind==kind&&it.url==uri}
+                    ?:catalog?.byId(id)?.takeIf{it.kind==kind&&it.url==uri}
+                if(item!=null)matches.add(Match(row,item))
+            }
+            Plan(matches,rows.size-matches.size,series)
+        }?:return
+        // No account/profile switch, refresh, or new selection may inherit
+        // an earlier account's migration result.
+        if(Profiles.active!=0||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||
+            BlofyPaidLibrary.forPlaylist(c,url)?.bearer!=account.bearer)return
+        val safe=result.matches.filterNot{PrivateCats.isPrivateId(it.item.id)}
+        val lib=Profiles.sp(c,"ipvio_lib")
+        val watch=Profiles.sp(c,"ipvio_watch")
+        val favs=mergeIds(Library.favs.toList(),safe.filter{it.row.favorite}.map{it.item.id})
+        val list=mergeIds(Library.watch.toList(),safe.filter{it.row.watchlist}.map{it.item.id})
+        // Keep the user's newer resume entries first. Only exact unfinished
+        // movie checkpoints enter the existing 30-card resume shelf.
+        val entries=WatchStore.entries.toMutableList()
+        val known=entries.mapTo(HashSet()){it.itemId}
+        for(m in safe.sortedByDescending{it.row.timestamp}){
+            val r=m.row
+            if(entries.size>=30)break
+            if(r.kind!="movie"||r.completed||r.pos<=0||r.timestamp<=0||!known.add(m.item.id))continue
+            if(r.duration>0&&r.pos>=r.duration)continue
+            entries.add(Entry(m.item.id,m.item.title,m.item.url,r.pos,r.duration.coerceAtLeast(0L),r.timestamp))
+        }
+        val a=JSONArray()
+        for(e in entries)a.put(JSONObject().put("i",e.itemId).put("t",e.title).put("u",e.url)
+            .put("p",e.pos).put("d",e.dur).put("ts",e.ts).put("s",e.season).put("e",e.ep).put("n",e.next))
+        if(!lib.edit().putString("favs",favs.joinToString("\\n")).putString("watch",list.joinToString("\\n")).commit())return
+        if(!watch.edit().putString("e",a.toString()).commit())return
+        Library.reload(c);WatchStore.reload(c);PlaylistStore.syncRefs(c)
+        // Record that this one-time non-destructive subset was applied.
+        // Series, protected profiles, offline downloads and unmatched rows
+        // remain in the original stores and are not claimed as migrated.
+        marker.edit().putBoolean(done,true).commit()
+        Diag.note("BLOFY legacy library: matched="+safe.size+" unmatched="+(result.missing+result.matches.size-safe.size)+" deferredSeries="+result.series)
+    }
+}
+''',encoding="utf-8")
+patch("BlofyAccountAdapter.kt","            verified=account\n        }else{","""            verified=account
+            try{BlofyLegacyLibrary.importVerified(c,url,account)}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){Diag.note("BLOFY legacy library retained; migration not applied")}
+        }else{""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyLibraryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLegacyLibraryTest{
+    @Test fun preservesExistingOrderAndAvoidsDuplicateReferences(){
+        assertEquals(listOf("current","shared","old"),BlofyLegacyLibrary.mergeIds(listOf("current","shared"),listOf("shared","old","")))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY_LIBRARY=EXACT_PAID_MOVIE_LIVE_IDS,MERGED_FAVORITES_WATCHLIST_MOVIE_RESUME,ORIGINAL_STORES_RETAINED,OTHER_PROFILES_DEFERRED")
