@@ -292,6 +292,7 @@ internal object BlofyCentralServices {
             val base=known?:Meta(id,tv,null,null,null,null,(release?:year)?.toString(),checked=true)
             val result=Detail(base.copy(
                 poster=tmdbImage(t,"posterUrl")?:base.poster,
+                blofyTitleLogo=tmdbImage(t,"logoUrl"),
                 backdrop=tmdbImage(t,"backdropUrl")?:base.backdrop,
                 overview=text(t,"overview",5500)?:base.overview,
                 year=(release?:year)?.toString()?:base.year,
