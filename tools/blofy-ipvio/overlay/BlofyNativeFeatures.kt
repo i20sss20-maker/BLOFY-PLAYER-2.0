@@ -28,6 +28,30 @@ internal object BlofyNativeBridge {
     interface Adapter {
         suspend fun activateAndLoad(context: Context, normalizedCode: String): Boolean
         suspend fun ask(context: Context, question: String, language: String): Answer
+        /** Implement only after the account adapter has validated and loaded the selected subscription. */
+        fun session(context: Context): Session? = null
+    }
+    sealed interface Session {
+        // Not a data class: never include the bearer in generated toString().
+        class Paid(val bearer: String) : Session
+        class External(val localAccountId: String) : Session
+    }
+    suspend fun translate(context: Context, title: String, overview: String): BlofyCentralServices.Translation? {
+        val a=adapter ?: return null
+        val session=a.session(context) ?: return null
+        val result=when(session) {
+            is Session.Paid -> BlofyCentralServices.translate(title,overview,session.bearer,false)
+            is Session.External -> BlofyCentralServices.translate(title,overview,null,true)
+        }
+        // Never apply a stale result after an account switch or logout.
+        if(adapter !== a) return null
+        val current=a.session(context)
+        return result.takeIf {
+            when(session) {
+                is Session.Paid -> current is Session.Paid && current.bearer == session.bearer
+                is Session.External -> current is Session.External && current.localAccountId == session.localAccountId
+            }
+        }
     }
     data class Answer(val reply: String, val titles: List<String>)
     @Volatile var adapter: Adapter? = null
