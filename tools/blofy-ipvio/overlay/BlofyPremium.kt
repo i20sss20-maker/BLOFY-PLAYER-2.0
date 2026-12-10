@@ -296,7 +296,12 @@ internal fun BlofyXray(req: PlayReq, item: Item?, onDismiss: () -> Unit, onPerso
                     production=central.facts
                     // Only exact provider season/episode numbering. Do not guess anime offsets.
                     if(item.kind==Kind.SERIES&&req.season>0&&req.episode>0)
-                        episodeMeta=BlofyCentralServices.season(central.meta.tmdbId,req.season,pauseInspection=true)?.episodes?.get(req.episode)
+                        {
+                            val baseEpisode=BlofyCentralServices.season(central.meta.tmdbId,req.season,pauseInspection=true)?.episodes?.get(req.episode)
+                            episodeMeta=baseEpisode
+                            val maze=BlofyCentralServices.mazeSeason(central.meta.imdbId,req.season,pauseInspection=true)
+                            episodeMeta=BlofyCentralServices.mergeMaze(baseEpisode,maze?.episodes?.get(req.episode),maze?.sourceUrl)
+                        }
                 }else{
                     meta=MetaRepo.extended(ctx,item)?:base
                     credits=meta?.let{CreditsRepo.credits(ctx,it)}
