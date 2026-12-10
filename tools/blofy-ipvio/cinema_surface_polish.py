@@ -915,7 +915,7 @@ internal class BlofyAdaptive(context:Context) {
 # Reuse the existing settings and runtime profile; do not persist the temporary
 # pressure override or replace the active decoder. Only reconfigure image
 # caches when an effective profile changes.
-patch("DevicePerf.kt","    private var tier = 1","    private var tier = 1\n    private var pressure = 0")
+patch("DevicePerf.kt","    private var tier = 1","    private var tier = 1\n    private var pressure by mutableIntStateOf(0)\n    val automaticPreviewAllowed:Boolean get()=pressure==0")
 patch("DevicePerf.kt","        profile = DevicePerfLogic.profile(mode, tier)","        profile = effectiveProfile()")
 patch("DevicePerf.kt","        profile = DevicePerfLogic.profile(v, tier)","        profile = effectiveProfile()")
 patch("DevicePerf.kt","    /** The app's image loader for the current [profile] (also used at start, see MainActivity). */",'''    private fun effectiveProfile():DevicePerfLogic.Profile{
@@ -996,4 +996,8 @@ class BlofyPressurePolicyTest {
     }
 }
 ''',encoding="utf-8")
+# Suspend only background previews while resources or measured bandwidth are
+# constrained; preserve the title artwork and explicit full playback.
+patch("TrailerPreview.kt","!Mem.previewPressure && !Mem.heapTight(.78)","!Mem.previewPressure && !Mem.heapTight(.78) && DevicePerf.automaticPreviewAllowed")
+patch("LivePreview.kt","val run = active && resumed && !DevicePerf.reduceVisuals","val run = active && resumed && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed")
 print("BLOFY_ADAPTIVE=FOREGROUND_RAM_CPU_THERMAL_NETWORK,PASSIVE_BANDWIDTH,HYSTERESIS,USER_PREFERENCES_RETAINED")
