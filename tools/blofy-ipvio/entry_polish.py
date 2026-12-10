@@ -86,6 +86,110 @@ assert body.count("busy = true")==1 and body.count("finally { busy = false }")==
 body=body.replace("busy = true","busy = true; onBusyChange(true)").replace("finally { busy = false }","finally { busy = false; onBusyChange(false) }")
 files[n]=files[n][:start]+body+files[n][end:]
 
+
+# Phone linking remains local-only. Keep the QR payload untouched, and center all
+# scan instructions so RTL never pushes the image to the edge of its card.
+s=files[a]
+start=s.index("private fun PhoneCardTv(")
+end=s.index("private fun ModeTab(",start)
+qr=s[start:end]
+old='Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {'
+assert qr.count(old)==1
+qr=qr.replace(old,'Column(Modifier.fillMaxWidth(), horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {')
+old='Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {'
+assert qr.count(old)==1
+qr=qr.replace(old,'Column(Modifier.fillMaxWidth(), horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {')
+qr=qr.replace('QrImage(address, 180.dp)','QrImage(address, 180.dp)')
+qr=qr.replace('Text("OK = groß", color = Muted, fontSize = DS.TextHint)','Text(entryText("اضغط OK للتكبير","Press OK to enlarge"), color = Muted, fontSize = DS.TextHint,raw=true)')
+qr=qr.replace('Text("Einfacher mit dem Handy", color = Accent2, fontSize = DS.TextSection, fontWeight = FontWeight.Bold)','Text(entryText("ربط الجوال محليًا","Local phone pairing"), color = Accent2, fontSize = DS.TextSection, fontWeight = FontWeight.Bold,raw=true)')
+qr=qr.replace('"Die Übertragung vom Handy ist gerade nicht verfügbar. Das Gerät muss mit dem WLAN verbunden sein."','entryText("اتصل بشبكة Wi-Fi خاصة لربط الجوال.","Connect to a private Wi-Fi network to pair your phone.")')
+old='Text("Oder Adresse im Browser eintippen:", color = Muted, fontSize = DS.TextHint)'
+assert qr.count(old)==1
+qr=qr.replace(old,'Text(entryText("أو افتح العنوان في متصفح الجوال","Or open the address on your phone"), color = Muted, fontSize = DS.TextHint,raw=true)')
+old='Text(address, color = Accent2, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, raw = true)\n                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {\n                        Text("Code", color = Muted, fontSize = DS.TextLead)\n                        Text(code, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp)\n                    }'
+assert qr.count(old)==1
+qr=qr.replace(old,'''CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr){
+                        Text(address, color=Accent2,fontSize=19.sp,fontWeight=FontWeight.Bold,raw=true,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    Text(entryText("رمز الربط","Pairing code"),color=Muted,fontSize=DS.TextHint,raw=true)
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr){
+                        Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF261B36)).padding(horizontal=24.dp,vertical=8.dp)){
+                            Text(code,color=Color.White,fontSize=30.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=6.sp,raw=true)
+                        }
+                    }
+                    if(address.startsWith("http://10.0.2.15:")) Text(entryText("عنوان المحاكي محلي وقد لا يصل إليه الجوال.","This emulator address may not be reachable from your phone."),color=DS.Warning,fontSize=14.sp,raw=true,textAlign=androidx.compose.ui.text.style.TextAlign.Center)''')
+# The private-network warning must remain visible in the QR card.
+qr=qr.replace('fontSize = DS.TextHint, lineHeight = 21.sp,raw=true)','fontSize = DS.TextHint, lineHeight = 21.sp,raw=true,textAlign=androidx.compose.ui.text.style.TextAlign.Center)')
+files[a]=s[:start]+qr+s[end:]
+# A single animation clock serves both the mark and the loading line.
+# Read the animated state in the drawing/layer phases, not the whole form composition.
+change(a,'    val phase=PlaylistStore.phase\n    Box(Modifier.fillMaxSize()','''    val phase=PlaylistStore.phase
+    val animateEntry=Look.motion>0 && !DevicePerf.reduceVisuals
+    val turn=remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(animateEntry) {
+        if(animateEntry) {
+            while(true) {
+                turn.snapTo(0f)
+                turn.animateTo(1f,androidx.compose.animation.core.tween(2400,easing=androidx.compose.animation.core.LinearEasing))
+            }
+        } else turn.snapTo(0f)
+    }
+    Box(Modifier.fillMaxSize()''')
+change(a,'            BrandMark(Modifier.size(76.dp))\n            BrandWordmark(Modifier.height(31.dp))','''            Box(Modifier.size(104.dp),contentAlignment=Alignment.Center){
+                Box(Modifier.fillMaxSize().graphicsLayer { rotationZ=if(animateEntry)turn.value*360f else 0f }
+                    .drawBehind {
+                        val stroke=2.5.dp.toPx()
+                        val inset=stroke/2
+                        val diameter=(size.minDimension-stroke).coerceAtLeast(0f)
+                        drawArc(Brush.sweepGradient(listOf(Color.Transparent,Color(0xFF8E38E6),Color(0xFFE4C6FF),Color.Transparent)),
+                            startAngle=0f,sweepAngle=320f,useCenter=false,
+                            topLeft=androidx.compose.ui.geometry.Offset(inset,inset),
+                            size=androidx.compose.ui.geometry.Size(diameter,diameter),
+                            style=androidx.compose.ui.graphics.drawscope.Stroke(stroke,cap=androidx.compose.ui.graphics.StrokeCap.Round))
+                    })
+                BrandMark(Modifier.size(80.dp).graphicsLayer { rotationZ=if(animateEntry)turn.value*360f else 0f })
+            }
+            BrandWordmark(Modifier.height(31.dp))''')
+change(a,'''            if(known) {
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(Color(0xFF30233E))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(Brush.horizontalGradient(listOf(Color(0xFF8545DA),Color(0xFFCE9DFF)))))
+                    }
+                }
+                Text(entryText("تنزيل البيانات","Downloading data")+" · "+(progress*100).toInt()+"%",color=Accent2,fontSize=16.sp,raw=true)
+            } else {
+                Text(if(downloaded) entryText("جاري معالجة البيانات وحفظها…","Processing and saving data…")
+                    else entryText("جاري التحميل · الحجم غير محدد","Loading · total size unavailable"),
+                    color=Accent2,fontSize=16.sp,raw=true)
+            }
+            if(read>0L) Text(String.format(java.util.Locale.ROOT,"%.1f MB",read/1048576.0),color=Color(0xFFB8ACC9),fontSize=15.sp,raw=true)''','''            CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                Box(Modifier.fillMaxWidth(.86f).height(7.dp).clip(RoundedCornerShape(50))
+                    .background(Color(0xFF30233E)).drawBehind {
+                        val width=size.width
+                        val h=size.height
+                        if(known) {
+                            val filled=width*frac.coerceIn(0f,1f)
+                            if(filled>0f) drawRect(Brush.horizontalGradient(listOf(Color(0xFF7723D9),Color(0xFFCE9DFF)),0f,filled),size=androidx.compose.ui.geometry.Size(filled,h))
+                            if(animateEntry && filled>0f) {
+                                val beam=filled*.30f
+                                val x=(filled+beam)*turn.value-beam
+                                drawRect(Brush.horizontalGradient(listOf(Color.Transparent,Color(0x99FFFFFF),Color.Transparent),x,x+beam),
+                                    topLeft=androidx.compose.ui.geometry.Offset(x.coerceAtLeast(0f),0f),
+                                    size=androidx.compose.ui.geometry.Size((minOf(filled,x+beam)-x.coerceAtLeast(0f)).coerceAtLeast(0f),h))
+                            }
+                        } else {
+                            val beam=width*.28f
+                            val x=if(animateEntry)(width+beam)*turn.value-beam else (width-beam)/2
+                            drawRect(Brush.horizontalGradient(listOf(Color.Transparent,Color(0xFF943CED),Color(0xFFE3BFFF),Color.Transparent),x,x+beam),
+                                topLeft=androidx.compose.ui.geometry.Offset(x.coerceAtLeast(0f),0f),
+                                size=androidx.compose.ui.geometry.Size((minOf(width,x+beam)-x.coerceAtLeast(0f)).coerceAtLeast(0f),h))
+                        }
+                    })
+                if(known) Text((progress*100).toInt().toString()+"%",color=Accent2,fontSize=20.sp,fontWeight=FontWeight.Bold,raw=true)
+                if(read>0L) Text(String.format(java.util.Locale.ROOT,"%.1f MB",read/1048576.0),color=Color(0xFFB8ACC9),fontSize=15.sp,raw=true)
+            }
+            if(!known && downloaded) Text(entryText("معالجة البيانات وحفظها…","Processing and saving data…"),color=Accent2,fontSize=16.sp,raw=true)''')
+
 for name,s in files.items():
     (src/name).write_text(s,encoding="utf-8")
 print("BLOFY_ENTRY_POLISH=PASS")
