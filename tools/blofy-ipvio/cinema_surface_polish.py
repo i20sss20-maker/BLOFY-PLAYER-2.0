@@ -2787,3 +2787,146 @@ class BlofyLegacyProfileEligibilityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROFILE_ACCESS=ADULT_ONLY_REGISTRY_ACTIVATION,PROTECTED_DESTINATION_PIN,EXTENDED_LEGACY_VERIFICATION,RESTRICTED_PROFILE_GATE")
+
+
+# Restore each migrated adult profile's own watchlist by exact provider
+# identity. The original shared favorites and watch_state tables must NOT
+# be duplicated into all individual profiles.
+(src/"BlofyLegacyProfileLibrary.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import java.util.UUID
+
+internal object BlofyLegacyProfileLibrary {
+    private val provider=UUID.nameUUIDFromBytes("blofy-stream-code-provider-v1".toByteArray(Charsets.UTF_8)).toString()
+    private data class Row(val kind:String,val remote:String,val extension:String)
+    private data class Selection(val slot:Int,val oldId:String,val accountScope:String)
+    private fun selection(c:Context,url:String,a:BlofyDeviceIdentity.Local.Saved):Selection?{
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c)||
+            !BlofyDeviceIdentity.legacySession(c)||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||
+            BlofyPaidLibrary.forPlaylist(c,url)?.bearer!=a.bearer)return null
+        val slot=Profiles.active
+        val meta=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+        if(!meta.getBoolean("legacy_adults_v1",false))return null
+        val oldId=meta.getString("legacy_id_"+slot,null)?:return null
+        val scope=url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return null
+        return Selection(slot,oldId,scope)
+    }
+    private fun rows(c:Context,oldId:String):List<Row>?{
+        val profile=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        val raw=profile.getString("profiles_v2",null)?:return null
+        val a=JSONArray(raw)
+        val matches=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("id").trim()==oldId}
+        val p=matches.singleOrNull()?:return null
+        if(p.optBoolean("kids")||p.optBoolean("guest"))return null
+        val keys=c.getSharedPreferences("blofy_profile_library_v1",Context.MODE_PRIVATE)
+            .getString(oldId+":watchlist",null)?:return emptyList()
+        val arr=JSONArray(keys)
+        require(arr.length()<=5000)
+        val ordered=LinkedHashSet<String>()
+        for(i in 0 until arr.length()){
+            val k=arr.getString(i)
+            if(k.startsWith(provider+":"))ordered.add(k)
+        }
+        if(ordered.isEmpty())return emptyList()
+        val file=c.getDatabasePath("blofy-player-2.db")
+        if(!file.isFile)return null
+        return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+            val active=d.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+                q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+            }
+            if(!active)return@use null
+            val byKey=HashMap<String,Row>()
+            for(batch in ordered.chunked(200)){
+                val placeholders=batch.joinToString(","){"?"}
+                val sql="SELECT key,kind,remoteId,COALESCE(extension,'') FROM streams WHERE providerId=? AND locked=0 AND kind IN ('movie','live','series') AND key IN ("+placeholders+")"
+                d.rawQuery(sql,(listOf(provider)+batch).toTypedArray()).use{q->
+                    while(q.moveToNext())byKey[q.getString(0)]=Row(q.getString(1),q.getString(2),q.getString(3))
+                }
+            }
+            ordered.mapNotNull{byKey[it]}
+        }
+    }
+    private fun uri(r:Row,bearer:String):String?=runCatching{
+        val kind=when(r.kind){"movie"->BlofyPaidRoutes.Media.MOVIE;"live"->BlofyPaidRoutes.Media.LIVE;else->return null}
+        val ext=if(r.kind=="live")"ts" else r.extension.trim().trimStart('.').ifBlank{"mp4"}
+        BlofyPaidRoutes.scopedMedia(kind,r.remote,ext,bearer).toString()
+    }.getOrNull()
+    suspend fun restore(c:Context,url:String,a:BlofyDeviceIdentity.Local.Saved){
+        val initial=selection(c,url,a)?:return
+        val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)
+        val done="profile_watchlist_v1:"+initial.accountScope+":"+initial.oldId
+        if(marker.getBoolean(done,false))return
+        val window=PlaylistStore.channels
+        val cat=PlaylistStore.catalog(c)
+        val resolved=withContext(Dispatchers.IO){
+            val rows=rows(c,initial.oldId)?:return@withContext null
+            val urls=rows.filter{it.kind!="series"}.mapNotNull{uri(it,a.bearer)}.toHashSet()
+            val wanted=rows.filter{it.kind=="series"}.map{it.remote}.toHashSet()
+            val byUri=HashMap<String,String>()
+            val bySeries=HashMap<String,String>()
+            val ambiguous=HashSet<String>()
+            fun collect(items:List<Item>){
+                for(i in items){
+                    if(i.kind!=Kind.SERIES){
+                        if(i.url in urls)byUri[i.url]=i.id
+                        continue
+                    }
+                    if(wanted.isEmpty())continue
+                    val remote=BlofyPaidLibrary.stubs(i).mapNotNull{(raw,_,_)->
+                        raw.toHttpUrlOrNull()?.let{BlofyPaidRoutes.seriesId(it,a.bearer)}
+                    }.toSet().singleOrNull()?:continue
+                    if(remote !in wanted||remote in ambiguous)continue
+                    val previous=bySeries[remote]
+                    if(previous!=null&&previous!=i.id){ambiguous.add(remote);bySeries.remove(remote)}
+                    else bySeries[remote]=i.id
+                }
+            }
+            collect(window)
+            if(cat!=null){
+                for(raw in urls){
+                    currentCoroutineContext().ensureActive()
+                    val id=raw.hashCode().toString()
+                    val i=cat.byId(id)
+                    if(i!=null&&i.url==raw&&i.kind!=Kind.SERIES)byUri[raw]=i.id
+                }
+                if(wanted.isNotEmpty())for(part in cat.legacySeriesParts()){
+                    currentCoroutineContext().ensureActive()
+                    if(Mem.heapTight(.85))return@withContext null
+                    collect(part)
+                }
+            }
+            rows.mapNotNull{r->if(r.kind=="series")bySeries[r.remote] else uri(r,a.bearer)?.let{byUri[it]}}.distinct()
+        }?:return
+        if(selection(c,url,a)!=initial||marker.getBoolean(done,false))return
+        val safe=resolved.filterNot{PrivateCats.isPrivateId(it)}
+        val prefs=Profiles.sp(c,"ipvio_lib")
+        val merged=BlofyLegacyLibrary.mergeIds(Library.watch.toList(),safe)
+        if(!prefs.edit().putString("watch",merged.joinToString("\\n")).commit())return
+        Library.reload(c);PlaylistStore.syncRefs(c)
+        marker.edit().putBoolean(done,true).commit()
+        Diag.note("BLOFY legacy profile watchlist matched="+safe.size)
+    }
+}
+''',encoding="utf-8")
+patch("BlofyAccountAdapter.kt","BlofyLegacySeries.importReferences(c,url,account)}}","BlofyLegacySeries.importReferences(c,url,account);BlofyLegacyProfileLibrary.restore(c,url,account)}}")
+
+# The last-active protected profile must also require its PIN on a cold
+# start. A user must not bypass it by picking the already selected card.
+patch("Profiles.kt","        return list.size > 1 && askAtStart && !skip","        return !skip&&(Parental.hasPinFor(c,active)||(list.size>1&&askAtStart))")
+patch("Profiles.kt","        }else if(id!=Profiles.active&&Parental.hasPinFor(ctx,id)){","        }else if(Parental.hasPinFor(ctx,id)){")
+# The active PIN entry mode changes with the selected credential; reset
+# digits and focus when switching to the target challenge.
+patch("Profiles.kt","                PinPad(if(Lang.code()==\"ar\")\"رمز حماية الملف الشخصي\" else \"Profile PIN\",null,pinErr,","                androidx.compose.runtime.key(checkId){PinPad(if(Lang.code()==\"ar\")\"رمز حماية الملف الشخصي\" else \"Profile PIN\",null,pinErr,")
+patch("Profiles.kt","                    extended=Parental.extendedPin(ctx,checkId))","                    extended=Parental.extendedPin(ctx,checkId))}")
+# Legacy global runtime settings should not accidentally be assigned to
+# a different original identity when the migrated main slot is not main.
+patch("BlofyLegacySettings.kt","        val legacy=c.getSharedPreferences(\"blofy_player_settings\",Context.MODE_PRIVATE)","        val meta=c.getSharedPreferences(\"ipvio_profiles\",Context.MODE_PRIVATE)\n        val main=meta.getString(\"legacy_id_0\",null)\n        if(main!=null&&main!=\"main\")return\n        val legacy=c.getSharedPreferences(\"blofy_player_settings\",Context.MODE_PRIVATE)")
+print("BLOFY_PROFILE_LIBRARY=EXACT_PER_PROFILE_WATCHLIST,SHARED_HISTORY_NOT_DUPLICATED,PROTECTED_COLD_START_PIN")
