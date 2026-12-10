@@ -15,17 +15,22 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Existing BLOFY gateway contract, independently implemented from the previous
- * client's wire schema. Preview deliberately does not enable the connection.
+ * client's wire schema. Metadata uses the verified existing first-party service.
  * No keys, provider credentials or playback addresses are sent to metadata/AI.
  */
 internal object BlofyCentralServices {
     private const val ORIGIN = "https://blofyplayer.com"
-    // Production integration must enable only after session/catalog migration and owner approval.
-    const val ENABLED = false
+    private const val METADATA_ORIGIN = "https://api.blofyplayer.com"
+    // Existing metadata and the deployed awards endpoint are verified. Account and AI remain isolated.
+    const val ENABLED = true
+    const val AI_ENABLED = false
     private val json = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS)
         .readTimeout(23,TimeUnit.SECONDS).callTimeout(26,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    private val configLock=Mutex()
+    private var metadataAllowed=false
+    private var configUntil=0L
     private val awardsLock=Mutex()
     private val aiLock=Mutex()
     private var rateLimitUntil=0L
@@ -37,11 +42,38 @@ internal object BlofyCentralServices {
     }
     private fun text(o:JSONObject,key:String,max:Int)=o.optString(key).trim().take(max).takeIf{it.isNotBlank()&&it!="null"}
     private fun validBearer(token:String?)=token?.matches(Regex("v1\\.[0-9a-f-]{36}\\.[A-Za-z0-9_-]{43}"))==true
+    // Fail closed when the public configuration cannot confirm both existing licensed sources.
+    private suspend fun metadataReady():Boolean=withContext(Dispatchers.IO) {
+        configLock.withLock {
+            val now=SystemClock.elapsedRealtime()
+            if(now<configUntil)return@withLock metadataAllowed
+            metadataAllowed=false
+            try {
+                val req=Request.Builder().url(METADATA_ORIGIN+"/api/metadata/v1/config")
+                    .header("Accept","application/json").header("Cache-Control","no-store").get().build()
+                httpConfig(req)?.let { o ->
+                    val p=o.optJSONObject("providers")
+                    metadataAllowed=o.optBoolean("enabled") && p?.optBoolean("tmdb")==true && p?.optBoolean("imdb")==true
+                }
+            } catch(e:CancellationException){throw e}catch(_:Exception){}
+            configUntil=SystemClock.elapsedRealtime()+if(metadataAllowed)45_000L else 15_000L
+            metadataAllowed
+        }
+    }
+    private fun httpConfig(req:Request):JSONObject?=client.newCall(req).execute().use{r->
+        if(!r.isSuccessful)return@use null
+        val src=r.body?.source()?:return@use null
+        if(src.request(16385L))return@use null
+        JSONObject(src.readUtf8())
+    }
     private suspend fun post(path:String,body:JSONObject,token:String?=null):JSONObject? = withContext(Dispatchers.IO) {
-        if(!ENABLED) return@withContext null
+        val isMetadata=path=="/api/metadata/v1/resolve"
+        if(isMetadata) {
+            if(!ENABLED||!metadataReady()||token!=null)return@withContext null
+        }else if(!AI_ENABLED||!path.startsWith("/api/ai/"))return@withContext null
         if(token!=null&&!validBearer(token))return@withContext null
         try {
-            val request=Request.Builder().url(ORIGIN+path)
+            val request=Request.Builder().url((if(isMetadata)METADATA_ORIGIN else ORIGIN)+path)
                 .header("Accept","application/json").header("Cache-Control","no-store")
                 .apply{if(token!=null)header("Authorization","Bearer "+token)}
                 .post(body.toString().toRequestBody(json)).build()
@@ -90,7 +122,7 @@ internal object BlofyCentralServices {
     suspend fun detail(item:Item, native:Meta?):Detail? {
         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
         val tv=item.kind==Kind.SERIES
-        val name=item.title.trim().take(240)
+        val name=MatchLogic.searchTitle(item.title).trim().take(240)
         val year=item.year?:native?.year?.take(4)?.toIntOrNull()
         if(name.isBlank()||year==null||year !in 1888..2100||name.contains("://"))return null
         val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0}
@@ -210,7 +242,7 @@ internal object BlofyCentralServices {
     /** Guest path only for external M3U/Xtream sessions; paid path requires a genuine activation bearer. */
     suspend fun ask(question:String,language:String,token:String?,external:Boolean):BlofyNativeBridge.Answer? {
         val q=question.trim().take(160)
-        if(!ENABLED||q.length<3||(!external&&!validBearer(token)))return null
+        if(!AI_ENABLED||q.length<3||(!external&&!validBearer(token)))return null
         return aiLock.withLock{
             if(SystemClock.elapsedRealtime()<rateLimitUntil)return@withLock null
             val path=if(external)"/api/ai/v1/guest/search/interpret" else "/api/ai/v1/search/interpret"
@@ -225,7 +257,7 @@ internal object BlofyCentralServices {
     }
     /** Explicit action only; never translate a whole catalogue or overwrite the source on error. */
     suspend fun translate(title:String,overview:String,token:String?,external:Boolean):Translation? {
-        if(!ENABLED||(!external&&!validBearer(token)))return null
+        if(!AI_ENABLED||(!external&&!validBearer(token)))return null
         val t=title.trim().take(250);val d=overview.trim().take(3500)
         if(t.isBlank()&&d.isBlank())return null
         return aiLock.withLock{
