@@ -2,13 +2,13 @@
 Reviewed 2026-12-10. Applies to new native IPVIO integration, not changes to existing production services.
 
 ## Owner-approved existing rating integrations
-- IMDb and TMDB are the selected rating sources. Reuse the existing BLOFY server integrations; do not buy new licenses, create new paid accounts or use a third provider as an automatic substitute. Owner confirms existing arrangements; verify their scope before distribution, without changing production.
+- IMDb and TMDB remain the primary title rating sources. Owner subsequently approved TVmaze as a separately labelled supplemental series/episode source. Reuse the existing BLOFY server integrations; do not buy new licenses or create new paid accounts. Owner confirms existing arrangements; verify their scope before distribution, without changing production.
 - TMDB is also the preferred existing source for artwork, collections, seasons, episode information, series status, broadcast dates when provided, cast and production facts.
 - Wikidata is the selected source for awards and verifiable facts. Do not invent editorial trivia.
 
 ## Eligible within documented scope
 - Wikidata structured data CC0: https://www.wikidata.org/wiki/Wikidata:Licensing
-- TVmaze excluded by owner: redundant with existing IMDb/TMDB integrations; no new adapter or calls in the IPVIO integration.
+- TVmaze approved as supplemental public series data, episode ratings and images: https://www.tvmaze.com/api — CC BY-SA, explicit attribution and separate source-labelled fields. No personal API key, paid upgrade or sharing personal watch history. Central gateway deployment and compliance verification required before enabling live responses.
 - Trakt Standard: https://developer.trakt.tv/docs/api-use-policy — optional user-authorized watch synchronization, comply with branding, usage and catalog restrictions, no Premium.
 - KinoCheck: https://api.kinocheck.com/ — free documented official promotional material access, obey playback and asset rights and quota; no paid upgrade.
 - Local features and existing authorized catalog: no new API costs. Preserve applicable open-source notices and source obligations.
