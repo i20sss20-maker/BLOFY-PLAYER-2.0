@@ -12,6 +12,8 @@ shutil.copyfile(overlay/"BlofyNativeFeatures.kt",src/"BlofyNativeFeatures.kt")
 shutil.copyfile(overlay/"BlofyActivationTransport.kt",src/"BlofyActivationTransport.kt")
 shutil.copyfile(overlay/"BlofyDeviceIdentity.kt",src/"BlofyDeviceIdentity.kt")
 shutil.copyfile(overlay/"BlofyPaidRoutes.kt",src/"BlofyPaidRoutes.kt")
+shutil.copyfile(overlay/"BlofyPaidCatalog.kt",src/"BlofyPaidCatalog.kt")
+shutil.copyfile(overlay/"BlofyPaidRoutesTest.kt",tests/"BlofyPaidRoutesTest.kt")
 shutil.copyfile(overlay/"BlofyCodeInputTest.kt",tests/"BlofyCodeInputTest.kt")
 p=src/"AddPlaylistScreen.kt"
 patch(p,"    val scope = rememberCoroutineScope()\n","    val scope = rememberCoroutineScope()\n    var blofyCodeOpen by remember { mutableStateOf(false) }\n    if (blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false }, onDone)\n")
