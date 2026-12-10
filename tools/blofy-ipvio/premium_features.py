@@ -850,3 +850,37 @@ patch("TrailerPreview.kt",'lang = TrailerLogic.langParams(ui, TrailerLogic.wantC
 # Recreate the isolated WebView if its audio preference changes.
 patch("TrailerPreview.kt","androidx.compose.runtime.key(attempt) {","androidx.compose.runtime.key(attempt,BlofyUiAudio.trailerSound) {")
 print("BLOFY_CINEMATIC_POLISH=NEW_MARKERS,EXISTING_BRAND_ASSETS,LOW_DEVICE_GLOW,ARABIC_FALLBACK,EPISODE_LOADING,TRAILER_SOUND")
+
+# Verified original BLOFY recommendation contract: only exact IDs already in
+# the selected catalogue. One bounded background query, no external search.
+patch("Catalog.kt", "    /** Episodes of the series with [id] as [EpisodeTable]; empty when it has none. */", '''    internal fun blofyByTmdb(kind:Kind, ids:List<Int>):List<Item> {
+        val wanted=ids.filter{it>0}.distinct().take(40)
+        if(wanted.isEmpty()||kind==Kind.LIVE)return emptyList()
+        val args=(listOf(CatalogLogic.kindCode(kind).toString())+wanted.map{it.toString()}).toTypedArray()
+        val sql="SELECT "+CatalogLogic.COLS+" FROM item WHERE kind=? AND tmdb IN ("+
+            wanted.joinToString(","){"?"}+") ORDER BY rowid LIMIT 1600"
+        return query(sql,args,::rowOf).mapNotNull{item(it)}
+    }
+
+    /** Episodes of the series with [id] as [EpisodeTable]; empty when it has none. */''')
+patch("DetailScreen.kt",'''    val similar by produceState(emptyList<Item>(), credits, all) {
+        val c = credits ?: return@produceState
+        // T-108 (E20): database mode: matched against the whole database
+        value = withContext(Dispatchers.Default) { (DbMatch.matches(c.similar, 30) ?: LibMatch.matches(all, c.similar, 30)).filter { s -> s.id != item.id } }
+    }''','''    val similar by produceState(emptyList<Item>(),item.id,credits,blofyCentralDetail?.recommendedIds,all,PlaylistStore.dbKey) {
+        value=emptyList()
+        val ids=blofyCentralDetail?.recommendedIds.orEmpty()
+        val refs=credits?.similar.orEmpty()
+        if(ids.isEmpty()&&refs.isEmpty())return@produceState
+        value=withContext(Dispatchers.IO){
+            val shown=PlaylistStore.shownFilter()
+            val known=if(ids.isEmpty())emptyList() else if(PlaylistStore.dbKey!=null)
+                PlaylistStore.catalogNow()?.blofyByTmdb(item.kind,ids).orEmpty()
+            else all.filter{it.kind==item.kind&&it.tmdb in ids}
+            val visible=PrivateCats.filter(known.filter(shown)).groupBy{it.tmdb}
+            val exact=ids.mapNotNull{visible[it]?.firstOrNull()}
+            val native=if(refs.isEmpty())emptyList() else DbMatch.matches(refs,30)?:LibMatch.matches(all,refs,30)
+            PrivateCats.filter((exact+native).filter{it.id!=item.id&&shown(it)}).distinctBy{it.id}.take(30)
+        }
+    }''')
+print("BLOFY_CINEMA_RECOMMENDATIONS=EXACT_LOCAL_TMDB_IDENTITIES")
