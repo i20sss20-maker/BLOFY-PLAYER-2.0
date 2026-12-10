@@ -1001,3 +1001,142 @@ class BlofyPressurePolicyTest {
 patch("TrailerPreview.kt","!Mem.previewPressure && !Mem.heapTight(.78)","!Mem.previewPressure && !Mem.heapTight(.78) && DevicePerf.automaticPreviewAllowed")
 patch("LivePreview.kt","val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals","val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed")
 print("BLOFY_ADAPTIVE=FOREGROUND_RAM_CPU_THERMAL_NETWORK,PASSIVE_BANDWIDTH,HYSTERESIS,USER_PREFERENCES_RETAINED")
+
+
+# Paid catalog integration uses the original durable importer instead of a
+# separate in-memory library. The adapter remains uninstalled until owner
+# migration and protected playback have been verified on real devices.
+p=src/"BlofyPaidLibrary.kt"
+p.write_text('''package com.ipvio.stream
+
+import android.content.Context
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
+
+internal object BlofyPaidLibrary {
+    fun reserved(raw:String):Boolean=raw.toHttpUrlOrNull()?.let(BlofyPaidRoutes::isReserved)==true
+    fun session(c:Context):BlofyDeviceIdentity.Local.Saved? {
+        val saved=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved ?:return null
+        return saved.takeIf{BlofyDeviceIdentity.isWithinLocalValidity(c)}
+    }
+    fun forPlaylist(c:Context,raw:String):BlofyDeviceIdentity.Local.Saved? {
+        val url=raw.toHttpUrlOrNull()?:return null
+        val saved=session(c)?:return null
+        return saved.takeIf{BlofyPaidRoutes.matchesPlaylist(url,it.bearer)}
+    }
+    fun requirePlaylist(c:Context,raw:String):BlofyDeviceIdentity.Local.Saved =
+        forPlaylist(c,raw)?:throw IOException("Subscription unavailable")
+    fun stub(raw:String):Boolean{
+        val url=raw.toHttpUrlOrNull()?:return false
+        return BlofyPaidRoutes.isLocal(url)&&url.encodedPath.startsWith("/__blofy_local_v1/series/")&&raw.endsWith(".xtser")
+    }
+    fun stubs(i:Item):List<Triple<String,String,Int>>{
+        if(i.kind!=Kind.SERIES||i.episodes.isEmpty())return emptyList()
+        val first=i.episodes.first()
+        if(!stub(first.variants.firstOrNull()?.url?:first.url))return emptyList()
+        val out=ArrayList<Triple<String,String,Int>>()
+        for(e in i.episodes){
+            val variants=e.variants.ifEmpty{listOf(Variant(e.url,"",e.quality,null))}
+            if(variants.any{!stub(it.url)})return emptyList()
+            for(v in variants)out.add(Triple(v.url,v.label,e.season))
+        }
+        return out
+    }
+    suspend fun episodes(c:Context,i:Item):Item?{
+        val parts=stubs(i)
+        if(parts.isEmpty())return null
+        val saved=session(c)?:return null
+        val catalog=BlofyPaidCatalog(saved)
+        var merged:List<Episode>?=null
+        for((raw,label,season) in parts){
+            val url=raw.toHttpUrlOrNull()?:return null
+            if(BlofyPaidRoutes.seriesId(url,saved.bearer)==null)return null
+            val list=SeasonMergeLogic.remap(catalog.episodes(raw),season)
+            merged=if(merged==null)list else MultiLogic.mergeEpisodes(merged,list,label.ifBlank{"2"})
+        }
+        val result=merged?.takeIf{it.isNotEmpty()}?:return null
+        if(session(c)?.bearer!=saved.bearer)return null
+        return i.copy(episodes=result)
+    }
+}
+''',encoding="utf-8")
+patch("PlaylistStore.kt","    private suspend fun downloadWithRetry(c: Context, u: String): Pair<File, Charset> {\n        var last: IOException? = null",'''    private suspend fun downloadWithRetry(c: Context, u: String): Pair<File, Charset> {
+        if(BlofyPaidLibrary.reserved(u)){
+            val saved=BlofyPaidLibrary.requirePlaylist(c,u)
+            val raw=rawFile(c,u)
+            val part=partFile(c,u)
+            bytesRead=0L;totalBytes=-1L;downloadDone=false
+            try{
+                val counter=CountingOut(FileOutputStream(part)){k->bytesRead=k}
+                val count=OutputStreamWriter(BufferedOutputStream(counter,1 shl 16),Charsets.UTF_8).use{writer->
+                    BlofyPaidCatalog(saved).writePlaylist(writer,phase={phase=it},check={
+                        if(cancelled())throw CancellationException("abgebrochen")
+                    })
+                }
+                check(count>0)
+                if(BlofyPaidLibrary.forPlaylist(c,u)?.bearer!=saved.bearer)throw IOException("Subscription changed")
+                if(!part.renameTo(raw))throw IOException("Catalog replacement failed")
+                return raw to Charsets.UTF_8
+            }finally{part.delete()}
+        }
+        var last: IOException? = null''')
+# Prevent a forged local catalog address from falling through to anonymous
+# HTTP or selecting a cached account. No existing files are removed on denial.
+patch("PlaylistStore.kt","        // Restore the saved sublist for this playlist so the filter is applied while loading.",'''        if(BlofyPaidLibrary.reserved(u)&&withContext(Dispatchers.IO){BlofyPaidLibrary.forPlaylist(c,u)}==null){
+            error=if(Lang.code()=="ar")"الاشتراك غير متاح. لم تتغير المكتبة المحفوظة." else "Subscription unavailable. Saved library retained."
+            return false
+        }
+        // Restore the saved sublist for this playlist so the filter is applied while loading.''')
+patch("PlaylistStore.kt","    private suspend fun loadExtra(c: Context, u: String, network: Boolean): Extra? {\n        val hidden",'''    private suspend fun loadExtra(c: Context, u: String, network: Boolean): Extra? {
+        if(BlofyPaidLibrary.reserved(u)&&BlofyPaidLibrary.forPlaylist(c,u)==null)return null
+        val hidden''')
+# Protected provider series do not pretend to be Xtream usernames/passwords.
+patch("LazySeries.kt","fun isStub(i: Item): Boolean = XtreamLogic.isLazy(i) || StalkerLogic.isLazy(i) || fromDb(i)","fun isStub(i: Item): Boolean = XtreamLogic.isLazy(i) || StalkerLogic.isLazy(i) || BlofyPaidLibrary.stubs(i).isNotEmpty() || fromDb(i)")
+patch("LazySeries.kt","if (XtreamLogic.isLazy(r) || StalkerLogic.isLazy(r)) return loadInternal(ctx,r,stamp)?.also{rememberLoaded(i.id,it,stamp)}","if (XtreamLogic.isLazy(r) || StalkerLogic.isLazy(r) || BlofyPaidLibrary.stubs(r).isNotEmpty()) return loadInternal(ctx,r,stamp)?.also{rememberLoaded(i.id,it,stamp)}")
+patch("LazySeries.kt","        // Stalker portal: seasons and episodes via the portal's API",'''        if(BlofyPaidLibrary.stubs(i).isNotEmpty()){
+            return try{
+                BlofyPaidLibrary.episodes(ctx,i)?.also{rememberLoaded(i.id,it,stamp)}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+        }
+        // Stalker portal: seasons and episodes via the portal's API''')
+# Never offer the anonymous AI endpoint for a protected local catalog, even
+# while the native activation adapter is not installed.
+patch("BlofyNativeFeatures.kt","        val saved=PlaylistStore.savedUrl(context)?:return null\n        if(PlaylistStore.shownUrl!=saved||PlaylistStore.channels.isEmpty())return null","        val saved=PlaylistStore.savedUrl(context)?:return null\n        if(BlofyPaidLibrary.reserved(saved))return null\n        if(PlaylistStore.shownUrl!=saved||PlaylistStore.channels.isEmpty())return null")
+# Regression fixtures exercise the actual importer and the scoped placeholders.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPaidImportTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.StringReader
+
+class BlofyPaidImportTest {
+    private val token="v1."+"00000000-0000-0000-0000-000000000000"+"."+"a".repeat(43)
+    private val other="v1."+"00000000-0000-0000-0000-000000000001"+"."+"b".repeat(43)
+    @Test fun catalogRoutesAreAccountScoped(){
+        val url=BlofyPaidRoutes.playlist(token)
+        assertTrue(BlofyPaidRoutes.matchesPlaylist(url,token))
+        assertFalse(BlofyPaidRoutes.matchesPlaylist(url,other))
+        assertTrue(BlofyPaidLibrary.reserved(url.toString()))
+        assertFalse(url.toString().contains(token))
+    }
+    @Test fun importsAllKindsAndRecognizesPaidSeriesWithoutXtreamCredentials(){
+        val live=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.LIVE,"11","ts",token)
+        val movie=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.MOVIE,"22","mp4",token)
+        val series=BlofyPaidRoutes.seriesStub("33",token)
+        val text="#EXTM3U\\n#EXTINF:-1 group-title=\\"Live\\",Channel\\n$live\\n"+
+            "#EXTINF:-1 group-title=\\"Movies\\",Sample Movie (2024)\\n$movie\\n"+
+            "#EXTINF:-1 group-title=\\"Series\\" tmdb=\\"123\\" blofy-year=\\"2022\\",Sample Series S01E01\\n$series\\n"
+        val items=M3uParser.parseStream(StringReader(text)).items
+        assertEquals(setOf(Kind.LIVE,Kind.MOVIE,Kind.SERIES),items.map{it.kind}.toSet())
+        val show=items.single{it.kind==Kind.SERIES}
+        assertEquals(123,show.tmdb)
+        val raw=BlofyPaidLibrary.stubs(show).single().first
+        assertEquals(series.toString(),raw)
+        assertNull(XtreamLogic.parseLazy(raw))
+        assertEquals("33",BlofyPaidRoutes.seriesId(series,token))
+        assertNull(BlofyPaidRoutes.seriesId(series,other))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PAID_LIBRARY=SCOPED_DURABLE_IMPORT,PROTECTED_EPISODES,NO_ANONYMOUS_FALLBACK,ACTIVATION_GATE_RETAINED")
