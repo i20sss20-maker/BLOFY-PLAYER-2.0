@@ -1421,3 +1421,15 @@ patch("DetailScreen.kt",'''                if (blofyCentralDetail != null)
                     item(key = "blofy_rating_sources") { BlofyRatingSources(blofyCentralDetail) }
 ''','')
 print("BLOFY_P03B=TITLE_ARTWORK,WRAPPED_HEADER_FACTS,INLINE_VOTE_COUNTS")
+
+
+# Phase 03C: selectively borrow the old app's visual details without replacing layouts.
+patch("DetailScreen.kt","HeroButton(if (inList) \"In Meiner Liste\" else \"Meine Liste\", if (inList) AIcon.Check else AIcon.Plus, false, Modifier, bh) { Library.toggleWatch(ctx, item.id) }","BlofyDetailAction(if(Lang.code()==\"ar\")\"قائمتي\" else \"My list\",if(inList)AIcon.Check else AIcon.Plus,inList){Library.toggleWatch(ctx,item.id)}")
+patch("DetailScreen.kt","HeroButton(if (fav) \"Favorit\" else \"Zu Favoriten\", if (fav) AIcon.HeartFilled else AIcon.Heart, false, Modifier, bh) { Library.toggleFav(ctx, item.id) }","BlofyDetailAction(if(Lang.code()==\"ar\")\"المفضلة\" else \"Favorite\",if(fav)AIcon.HeartFilled else AIcon.Heart,fav){Library.toggleFav(ctx,item.id)}")
+patch("DetailScreen.kt","                                if(TrailerLogic.validKey(meta?.trailerKey)) HeroButton(\n                                    if(Lang.code()==\"ar\")\"المقطع الدعائي\" else \"Trailer\",\n                                    AIcon.Play,false,Modifier,bh){trailerInApp=true}","                                if(TrailerLogic.validKey(meta?.trailerKey)) BlofyDetailAction(\n                                    if(Lang.code()==\"ar\")\"الإعلان\" else \"Trailer\",AIcon.Play){trailerInApp=true}")
+patch("DetailScreen.kt","                em?.imdb?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}\n                    ?.let{BlofyCinemaRating(\"IMDb\",it,Color(0xFFF5C518),13)}\n                em?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}\n                    ?.let{BlofyCinemaRating(\"TMDB\",it,Color(0xFF65D9C7),13)}","")
+patch("DetailScreen.kt","            // Selected: round play button in the middle","            BlofyEpisodeScores(em,Modifier.align(Alignment.TopStart).padding(dpx(6)))\n            // Selected: round play button in the middle")
+patch("DetailScreen.kt","Modifier.width(dpx(300)).height(dpx(169)).clip(RoundedCornerShape(DS.RadiusCard))","Modifier.width(dpx(240)).height(dpx(135)).clip(RoundedCornerShape(DS.RadiusCard))")
+patch("DetailScreen.kt","fontSize = spx(if (f) 26 else 24), fontWeight = FontWeight.Bold","fontSize = spx(if (f) 22 else 20), fontWeight = FontWeight.Bold")
+patch("CastUi.kt","Text(title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,raw=true)","Text(title+\" · \"+cast.distinctBy{it.id}.size, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold,raw=true)")
+print("BLOFY_P03C=COMPACT_DETAIL_ACTIONS,EPISODE_ART_SCORES,CAST_COUNTS")
