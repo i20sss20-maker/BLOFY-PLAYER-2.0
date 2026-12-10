@@ -35,7 +35,8 @@ internal object BlofyCentralServices {
     private var configUntil=0L
     private val awardsLock=Mutex()
     private val aiLock=Mutex()
-    private var rateLimitUntil=0L
+    @Volatile private var rateLimitUntil=0L
+    @Volatile private var metadataRetryUntil=0L
     data class Award(val name:String,val category:String?,val year:Int?,val won:Boolean)
     data class Translation(val title:String,val overview:String)
     private data class AwardEntry(val rows:List<Award>,val expires:Long)
@@ -71,7 +72,7 @@ internal object BlofyCentralServices {
     private suspend fun post(path:String,body:JSONObject,token:String?=null):JSONObject? = withContext(Dispatchers.IO) {
         val isMetadata=path=="/api/metadata/v1/resolve"
         if(isMetadata) {
-            if(!ENABLED||AppNav.playing||PlaylistStore.loading||!metadataReady()||token!=null)return@withContext null
+            if(!ENABLED||AppNav.playing||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
         }else{
             if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading)return@withContext null
             val guest=path in setOf("/api/ai/v1/guest/search/interpret","/api/ai/v1/guest/translate")
@@ -85,6 +86,9 @@ internal object BlofyCentralServices {
                 .apply{if(token!=null)header("Authorization","Bearer "+token)}
                 .post(body.toString().toRequestBody(json)).build()
             client.newCall(request).execute().use { r ->
+                if(r.code==429 && isMetadata) {
+                    metadataRetryUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
+                }
                 if(r.code==429 && path.startsWith("/api/ai/")) {
                     rateLimitUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
                 }
@@ -101,8 +105,8 @@ internal object BlofyCentralServices {
         val key=kind+":"+meta.tmdbId
         return awardsLock.withLock {
             awardsCache[key]?.takeIf{it.expires>SystemClock.elapsedRealtime()}?.let{return@withLock it.rows}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","awards").put("kind",kind).put("tmdbId",meta.tmdbId))?:return@withLock emptyList()
-            if(root.optString("status")!="ready"||root.optString("source")!="wikidata")return@withLock emptyList()
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","awards").put("kind",kind).put("tmdbId",meta.tmdbId).put("source","imdb"))?:return@withLock emptyList()
+            if(root.optString("status")!="ready"||root.optString("source")!="imdb")return@withLock emptyList()
             val data=root.optJSONObject("data")?:return@withLock emptyList()
             if(data.optString("kind")!=kind||data.optInt("tmdbId")!=meta.tmdbId)return@withLock emptyList()
             val rows=data.optJSONArray("awards")?:return@withLock emptyList()
@@ -200,7 +204,7 @@ internal object BlofyCentralServices {
             synchronized(posterLock){
                 val now=SystemClock.elapsedRealtime()
                 batch.forEach{(key,reply)->
-                    val entry=hits[key]?:PosterEntry(null,now+60_000L)
+                    val entry=hits[key]?:posterCache[key]?.takeIf{it.value!=null&&it.until>now}?:PosterEntry(null,now+60_000L)
                     posterCache[key]=entry
                     posterPending.remove(key)
                     reply.complete(entry.value)
@@ -292,7 +296,8 @@ internal object BlofyCentralServices {
                 overview=text(t,"overview",5500)?:base.overview,
                 year=(release?:year)?.toString()?:base.year,
                 rating=score(t)?:base.rating,
-                imdbRating=score(imdb)?.toString()?:base.imdbRating,
+                imdbRating=score(imdb)?.toString(),
+                rtRating=null,
                 votes=votes(t)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:base.votes,
                 runtime=t.optInt("runtimeMinutes").takeIf{it in 2..2000}?:base.runtime?.takeIf{it>1},
                 genres=names(t,"genres").ifEmpty{base.genres},
@@ -321,7 +326,7 @@ internal object BlofyCentralServices {
             val locale=if(Lang.code()=="ar")"ar" else "en"
             val key=id to locale
             persons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id).put("locale",locale))?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return@withLock null
             val name=text(d,"name",120)?:return@withLock null
@@ -336,8 +341,8 @@ internal object BlofyCentralServices {
 
     data class Season(val number:Int,val poster:String?,val name:String?,val episodes:Map<Int,EpMeta>)
     private val seasonLock=Mutex()
-    private val seasons=object:LinkedHashMap<Pair<Int,Int>,Pair<Long,Season>>(16,.75f,true){
-        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,Int>,Pair<Long,Season>>?)=size>24
+    private val seasons=object:LinkedHashMap<Triple<Int,Int,String>,Pair<Long,Season>>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Triple<Int,Int,String>,Pair<Long,Season>>?)=size>24
     }
     private fun tmdbImage(o:JSONObject,key:String):String? {
         val url=text(o,key,500)?:return null
@@ -347,10 +352,11 @@ internal object BlofyCentralServices {
     }
     suspend fun season(id:Int,number:Int):Season? {
         if(!ENABLED||id<=0||number !in 0..500)return null
-        val key=id to number
+        val locale=if(Lang.code()=="ar")"ar" else "en"
+        val key=Triple(id,number,locale)
         return seasonLock.withLock {
             seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number))?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number).put("locale",locale))?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("tmdbId")==id&&it.optInt("season",-1)==number}?:return@withLock null
             val rows=d.optJSONArray("episodes")
