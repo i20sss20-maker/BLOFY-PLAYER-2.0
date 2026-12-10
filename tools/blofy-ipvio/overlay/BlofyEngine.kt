@@ -118,7 +118,7 @@ internal fun BlofyEngineSettings(ctx:Context){
 }
 
 @Composable
-internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Unit,onBack:()->Unit){
+internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Unit,onBack:()->Unit,autoReturnToNative:Boolean=false){
     val ctx=LocalContext.current
     var view by remember{mutableStateOf<VLCVideoLayout?>(null)}
     var active by remember{mutableStateOf<MediaPlayer?>(null)}
@@ -170,7 +170,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
                 handler.post{if(alive)when(type){
                     MediaPlayer.Event.Playing->{playing=true;ready=true}
                     MediaPlayer.Event.Paused->playing=false
-                    MediaPlayer.Event.EncounteredError->{failed=true;playing=false}
+                    MediaPlayer.Event.EncounteredError->{Diag.note("BLOFY VLC playback error");failed=true;playing=false}
                     MediaPlayer.Event.EndReached->{playing=false;onBack()}
                 }}
             }
@@ -186,16 +186,22 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
                 duration=p.length.coerceAtLeast(0L)
                 val now=android.os.SystemClock.elapsedRealtime()
                 if(now-lastSave>=5000L){save();lastSave=now}
-                if(!ready&&now-start>=20_000L)failed=true
+                if(!ready&&now-start>=20_000L){Diag.note("BLOFY VLC start timeout");failed=true}
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(_:Exception){failed=true}
-        catch(_:LinkageError){failed=true}
+        catch(e:Exception){Diag.note("BLOFY VLC failure: "+e.javaClass.simpleName);failed=true}
+        catch(e:LinkageError){Diag.note("BLOFY VLC native library failure: "+e.javaClass.simpleName);failed=true}
         finally{
             alive=false;handler.removeCallbacksAndMessages(null)
             runCatching{save()};active=null
             player?.let{p->runCatching{p.setEventListener(null)};runCatching{p.stop()};runCatching{p.detachViews()};runCatching{p.release()}}
             lib?.let{runCatching{it.release()}}
+        }
+    }
+    LaunchedEffect(failed,active,autoReturnToNative){
+        if(failed&&active==null&&autoReturnToNative){
+            Diag.note("BLOFY VLC failed; returning to Media3 once")
+            onNative(req.copy(startMs=position))
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)){
