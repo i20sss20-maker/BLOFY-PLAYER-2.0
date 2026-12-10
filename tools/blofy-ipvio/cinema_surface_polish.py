@@ -114,3 +114,57 @@ patch("HomeScreen.kt","    val bbAnim = remember { androidx.compose.animation.co
 # and scores must not imply that the subscription's episodes are downloading.
 patch("DetailScreen.kt",'if (epLoading) Lang.tr("lade Infos …") else "${eps.size} " + Lang.tr("Episoden")','if(Lang.code()=="ar") "${eps.size} حلقة" else "${eps.size} episodes"')
 print("BLOFY_SERIES=BOUNDED_FOCUS_WARMUP,GENERATION_SCOPED_CACHE,REAL_EPISODE_COUNT")
+
+# Keep play, list, favorite and trailer adjacent; wrap only when space is insufficient.
+patch("DetailScreen.kt","@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)\n@Composable\nprivate fun DetailScreenFull(","@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class,androidx.compose.foundation.layout.ExperimentalLayoutApi::class)\n@Composable\nprivate fun DetailScreenFull(")
+patch("DetailScreen.kt","Row(Modifier.onFocusChanged { topRowFocused = it.hasFocus }, horizontalArrangement = Arrangement.spacedBy(dpx(12))) {","FlowRow(Modifier.onFocusChanged { topRowFocused = it.hasFocus }, horizontalArrangement = Arrangement.spacedBy(dpx(10)),verticalArrangement=Arrangement.spacedBy(dpx(8))) {")
+patch("DetailScreen.kt","                            }\n                            Row(horizontalArrangement = Arrangement.spacedBy(dpx(12))) {\n                                val inList = Library.isWatch(item.id)","                                val inList = Library.isWatch(item.id)")
+patch("DetailScreen.kt","                        credits?.directors?.takeIf { it.isNotEmpty() }?.let { ds ->","                        if(showActions && !embedded) BlofyQuickCast(credits?.cast.orEmpty(),item.id,onPerson)\n                        credits?.directors?.takeIf { it.isNotEmpty() }?.let { ds ->")
+p=src/"BlofyCinemaPresentation.kt"
+p.write_text(p.read_text()+'''
+
+@Composable
+internal fun BlofyQuickCast(people:List<Person>,itemId:String,onPerson:(PersonRef)->Unit){
+    if(people.isEmpty())return
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text(if(Lang.code()=="ar")"طاقم التمثيل" else "Cast",color=Tok.TextHi,fontSize=spx(16),fontWeight=FontWeight.Bold,raw=true)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            people.distinctBy{it.id}.take(3).forEach{p->
+                var focused by remember(p.id){mutableStateOf(false)}
+                val shape=RoundedCornerShape(12.dp)
+                Row(Modifier.weight(1f).clip(shape).background(if(focused)DS.FocusFill else Color(0xFF241B30))
+                    .border(1.dp,if(focused)Accent2 else DS.GlassLine,shape)
+                    .onFocusChanged{focused=it.isFocused}.trackFocus()
+                    .clickable{onPerson(PersonRef(p.id,p.name,p.photo,itemId))}.padding(6.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    if(p.photo!=null)coil.compose.AsyncImage(p.photo,null,Modifier.size(42.dp).clip(RoundedCornerShape(50)),contentScale=ContentScale.Crop)
+                    Text(p.name,Modifier.weight(1f),color=if(focused)DS.FocusInk else Color.White,fontSize=spx(14),raw=true,maxLines=2,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+''')
+# Replace the separate icon capsule with the established animated action component.
+p=src/"BlofyCinemaPresentation.kt"
+t=p.read_text()
+start=t.index("internal fun BlofyDetailAction(")
+end=t.index("\n@Composable\ninternal fun BlofyEpisodeScores",start)
+t=t[:start]+'''internal fun BlofyDetailAction(label:String,icon:AIcon,selected:Boolean=false,onClick:()->Unit){
+    HeroButton(label,icon,false,h=44,onClick=onClick)
+}
+'''+t[end:]
+p.write_text(t)
+# The pause sheet shows cast before the long production facts.
+p=src/"BlofyPremium.kt"
+t=p.read_text()
+start=t.index("                production?.let { data ->",t.index("internal fun BlofyXray("))
+end=t.index('                BlofyAwardsSection(meta)',start)
+facts=t[start:end]
+t=t[:start]+t[end:]
+anchor='                Text(premiumText("المعلومات المتاحة من بيانات العمل؛ لا تُعرض معلومات غير موثقة."'
+idx=t.index(anchor,start)
+t=t[:idx]+facts+t[idx:]
+p.write_text(t)
+print("BLOFY_DETAILS=ADAPTIVE_ACTION_ROW,QUICK_CAST,CAST_BEFORE_PRODUCTION_FACTS")
