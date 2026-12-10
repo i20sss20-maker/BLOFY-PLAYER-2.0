@@ -80,7 +80,7 @@ internal object BlofyCentralServices {
     /** Detail-only enrichment, independently adapted to IPVIO's Item/Meta types.
      * The gateway never receives provider IDs, playback URLs or credentials.
      * The native cache remains untouched; licensed response fields are transient. */
-    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts)
+    data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null)
     private val detailLock=Mutex()
     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,Detail>>?)=size>64
@@ -138,37 +138,17 @@ internal object BlofyCentralServices {
                 imdbId=knownImdb?:text(t,"imdbId",16)?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
             ),votes(imdb),votes(t),BlofyProductionFacts.Facts(
                 t.optLong("budgetUsd").takeIf{it>0},t.optLong("revenueUsd").takeIf{it>0},
-                names(t,"studios"),names(t,"countries"),if(tv)null else t.optInt("collectionId").takeIf{it>0}))
+                names(t,"studios"),names(t,"countries"),if(tv)null else t.optInt("collectionId").takeIf{it>0}),
+                if(tv) SeriesFacts(text(t,"status",80),
+                    text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
+                    text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
+                    t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null)
             detailCache[key]=(SystemClock.elapsedRealtime()+45_000L) to result
             result
         }
     }
 
-    data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?,val source:String)
-    private val tvLock=Mutex()
-    private val tvCache=object:LinkedHashMap<String,Pair<Long,SeriesFacts>>(16,.75f,true){
-        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,SeriesFacts>>?)=size>48
-    }
-    suspend fun seriesFacts(meta:Meta):SeriesFacts?{
-        val imdb=meta.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}?:return null
-        if(!ENABLED||!meta.isTv||!meta.checked)return null
-        return tvLock.withLock{
-            tvCache[imdb]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","tvmazeSeries").put("imdbId",imdb))?:return@withLock null
-            if(root.optString("status")!="ready"||root.optString("source")!="tvmaze")return@withLock null
-            val d=root.optJSONObject("data")?.takeIf{it.optString("imdbId")==imdb}?:return@withLock null
-            val id=d.optInt("tvmazeId").takeIf{it>0}?:return@withLock null
-            val a=d.optJSONObject("attribution")?:return@withLock null
-            if(a.optString("name")!="TVmaze"||a.optString("license")!="CC BY-SA 4.0")return@withLock null
-            val url=text(a,"url",500)?:return@withLock null
-            val u=runCatching{java.net.URI(url)}.getOrNull()?:return@withLock null
-            if(u.scheme!="https"||u.host!="www.tvmaze.com"||u.userInfo!=null||u.port!=-1||!u.path.startsWith("/shows/$id/"))return@withLock null
-            fun date(k:String)=text(d,k,10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))}
-            SeriesFacts(text(d,"status",80),date("premiered"),date("ended"),d.optInt("runtimeMinutes").takeIf{it in 1..600},url).also{
-                tvCache[imdb]=(SystemClock.elapsedRealtime()+300_000L) to it
-            }
-        }
-    }
+    data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)
 
     data class Season(val number:Int,val poster:String?,val name:String?,val episodes:Map<Int,EpMeta>)
     private val seasonLock=Mutex()
