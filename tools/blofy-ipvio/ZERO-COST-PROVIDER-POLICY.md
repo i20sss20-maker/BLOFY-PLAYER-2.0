@@ -3,12 +3,12 @@ Reviewed 2026-12-10. Applies to new native IPVIO integration, not changes to exi
 
 ## Owner-approved existing rating integrations
 - IMDb and TMDB are the selected rating sources. Reuse the existing BLOFY server integrations; do not buy new licenses, create new paid accounts or use a third provider as an automatic substitute. Owner confirms existing arrangements; verify their scope before distribution, without changing production.
-- TMDB is also the preferred existing source for artwork, collections, seasons, episode information, cast and production facts.
+- TMDB is also the preferred existing source for artwork, collections, seasons, episode information, series status, broadcast dates when provided, cast and production facts.
 - Wikidata is the selected source for awards and verifiable facts. Do not invent editorial trivia.
 
 ## Eligible within documented scope
 - Wikidata structured data CC0: https://www.wikidata.org/wiki/Wikidata:Licensing
-- TVmaze public API CC BY-SA: https://www.tvmaze.com/api — retain attribution and share-alike for covered data; check individual artwork rights.
+- TVmaze excluded by owner: redundant with existing IMDb/TMDB integrations; no new adapter or calls in the IPVIO integration.
 - Trakt Standard: https://developer.trakt.tv/docs/api-use-policy — optional user-authorized watch synchronization, comply with branding, usage and catalog restrictions, no Premium.
 - KinoCheck: https://api.kinocheck.com/ — free documented official promotional material access, obey playback and asset rights and quota; no paid upgrade.
 - Local features and existing authorized catalog: no new API costs. Preserve applicable open-source notices and source obligations.
