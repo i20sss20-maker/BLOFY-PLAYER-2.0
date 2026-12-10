@@ -258,6 +258,16 @@ internal object BlofyCentralServices {
                     }
                 }.distinct()
             }
+            fun brands(key:String):List<BlofyProductionFacts.Brand>{
+                val rows=t.optJSONArray(key)?:return emptyList()
+                return (0 until minOf(rows.length(),24)).mapNotNull{ i->
+                    when(val row=rows.opt(i)){
+                        is JSONObject -> text(row,"name",120)?.let{BlofyProductionFacts.Brand(it,tmdbImage(row,"logoUrl"))}
+                        is String -> row.trim().take(120).takeIf{it.isNotBlank()}?.let{BlofyProductionFacts.Brand(it)}
+                        else -> null
+                    }
+                }.distinctBy{it.name.lowercase(java.util.Locale.ROOT)}
+            }
             fun people(key:String,roleKey:String):List<Person> {
                 val arr=t.optJSONArray(key)?:return emptyList()
                 return (0 until minOf(arr.length(),32)).mapNotNull{ index->
@@ -265,7 +275,7 @@ internal object BlofyCentralServices {
                     val pid=p.optInt("id").takeIf{it>0}?:return@mapNotNull null
                     val label=text(p,"name",120)?:return@mapNotNull null
                     val role=text(p,roleKey,120)
-                    if(key=="crew"&&role !in setOf("Director","Writer","Screenplay","Creator","Story","Executive Producer"))return@mapNotNull null
+                    if(key=="crew"&&role !in setOf("Director","Writer","Screenplay","Creator","Created By","Series Creator","Story","Executive Producer","Producer","Co-Producer","Novel","Original Story","Teleplay","Screenstory"))return@mapNotNull null
                     Person(pid,label,role,tmdbImage(p,"profileUrl"))
                 }.distinctBy{it.id}
             }
@@ -307,7 +317,8 @@ internal object BlofyCentralServices {
                 imdbId=knownImdb?:text(t,"imdbId",16)?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
             ),votes(imdb),votes(t),BlofyProductionFacts.Facts(
                 t.optLong("budgetUsd").takeIf{it>0},t.optLong("revenueUsd").takeIf{it>0},
-                names(t,"studios"),names(t,"countries"),if(tv)null else t.optInt("collectionId").takeIf{it>0}),
+                names(t,"studios"),names(t,"countries"),if(tv)null else t.optInt("collectionId").takeIf{it>0},
+                companyBrands=brands("studios"),networkBrands=if(tv)brands("networkLogos") else emptyList()),
                 if(tv) SeriesFacts(text(t,"status",80),
                     text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
                     text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
