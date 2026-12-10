@@ -739,3 +739,83 @@ patch("BlofyEngine.kt",'val transports=listOf("Auto","HTTP","Cronet","OkHttp")',
 patch("BlofyEngine.kt",'VLC للمحتوى الخارجي المسجل فقط. المحتوى المحمي يبقى في مسار BLOFY الآمن.','وضع التوافق للمحتوى الخارجي المسجل. الاشتراكات المحمية تستخدم مسار BLOFY الآمن.')
 patch("BlofyEngine.kt",'VLC is for external VOD only. Protected content stays on BLOFY secure playback.','Compatibility mode is for external VOD. Protected content uses BLOFY secure playback.')
 print("BLOFY_PRODUCT_IDENTITY=DONATION_REMOVED,21_SETTINGS,MANAGED_METADATA,BRANDED_ENGINE_LABELS,LEGAL_NOTICES_RETAINED")
+
+# Settings polish: responsive tile widths, Arabic search synonyms, explicit
+# focus restoration and refreshable local state after a confirmed reset.
+p=src/"SettingsHub.kt"
+t=p.read_text(encoding="utf-8")
+def setting(old,new):
+    global t
+    assert t.count(old)==1,("settings polish",old,t.count(old))
+    t=t.replace(old,new)
+setting('    var page by remember { mutableIntStateOf(-1) }','    var page by remember { mutableIntStateOf(-1) }\n    var resetEpoch by remember { mutableIntStateOf(0) }')
+setting('    var query by remember { mutableStateOf("") }','    var query by remember { mutableStateOf("") }\n    val settingsWidth=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp\n    val columns=when{settingsWidth<600->1;settingsWidth<1000->2;settingsWidth<1400->3;else->4}')
+setting('indices.chunked(4).forEach { row ->','indices.chunked(columns).forEach { row ->')
+setting('repeat(4 - row.size)','repeat(columns - row.size)')
+setting('Text("Einstellungen", color = Color.White, fontSize = spx(38)','Text(if(Lang.code()=="ar")"إعدادات BLOFY" else "BLOFY Settings", raw=true, color = Color.White, fontSize = spx(38)')
+setting('Text("Alles rund um Aussehen, Wiedergabe und Konto", color = Tok.TextLow','Text(if(Lang.code()=="ar")"خصّص تجربتك، من العرض إلى التشغيل والحساب" else "Personalize your viewing experience, playback and account", raw=true, color = Tok.TextLow')
+setting('Field(query, { query = it }, "Suche", Modifier.fillMaxWidth())','Field(query, { query = it }, if(Lang.code()=="ar")"ابحث عن إعداد" else "Search settings", Modifier.fillMaxWidth())')
+setting('    LaunchedEffect(page) {\n        runCatching { if (page < 0) cardFocus[last].requestFocus() else backFocus.requestFocus() }\n    }','''    LaunchedEffect(page) {
+        androidx.compose.runtime.withFrameNanos{}
+        runCatching {
+            if(page<0){
+                if(query.isNotBlank())query=""
+                else cardFocus[last.coerceIn(CATS.indices)].requestFocus()
+            }else backFocus.requestFocus()
+        }
+    }
+    LaunchedEffect(page,query){
+        if(page<0&&query.isEmpty()){
+            androidx.compose.runtime.withFrameNanos{}
+            runCatching{cardFocus[last.coerceIn(CATS.indices)].requestFocus()}
+        }
+    }''')
+# Keep focus stable within the same page; reset only the page's remembered controls.
+setting('            when (page) {\n                0 -> GeneralPage(ctx)','            androidx.compose.runtime.key(page,resetEpoch){\n            when (page) {\n                0 -> GeneralPage(ctx)')
+setting('                SettingsNav.RESET_ALL -> ResetAllPage(ctx)\n            }','                SettingsNav.RESET_ALL -> ResetAllPage(ctx)\n            }\n            }')
+setting('                    SettingsReset.page(ctx, page)\n                    settingsToast','                    SettingsReset.page(ctx, page)\n                    resetEpoch++\n                    settingsToast')
+# Page 11 is read-only central metadata, not a reset of hidden API keys.
+setting('if (SettingsResetLogic.hasReset(page)) {','if (page!=11 && SettingsResetLogic.hasReset(page)) {')
+setting('Text(if (checked) "An" else "Aus", color = if (f)','Text(if(Lang.code()=="ar"){if(checked)"مفعّل" else "متوقف"}else Lang.tr(if(checked)"An" else "Aus"), raw=true, color = if (f)')
+setting('modifier = Modifier.width(30.dp))','modifier = Modifier.width(58.dp))')
+setting('PillButton(if (armed) "Wirklich? OK zum Bestätigen" else label','PillButton(if (armed) {if(Lang.code()=="ar")"اضغط للتأكيد" else "Press OK to confirm"} else label')
+setting('modifier = Modifier.weight(1f), maxLines = 1)\n            Text(value,','modifier = Modifier.weight(1f), maxLines = 2)\n            Text(value,')
+setting('fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 380.dp))','fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp*0.38f).dp.coerceIn(100.dp,380.dp)))')
+setting('val perfNames = listOf("Automatisch", "Schwaches Gerät", "Starkes Gerät")','val perfNames = if(Lang.code()=="ar")listOf("تلقائي موصى به","اقتصادي","سينمائي كامل") else listOf("Auto (recommended)","Economy","Full cinema")')
+setting('Hint("Schwaches Gerät: keine Animationen, kein Hintergrundbild, keine Vorschau, kleinere Bilder und weniger Arbeit im Hintergrund – für Sticks und Boxen, die ruckeln. Starkes Gerät: alles an, auch bei wenig Arbeitsspeicher. Automatisch: spart bei wenig Arbeitsspeicher nur, was man nicht sieht.")','Hint(if(Lang.code()=="ar")"تلقائي: يوازن الأداء والجمال بحسب ذاكرة الجهاز. اقتصادي: يقلل الحركة والمعاينات والعمليات الخلفية. سينمائي كامل: يفعّل المؤثرات وقد يزيد استهلاك الذاكرة." else "Auto balances memory and visuals. Economy reduces animation, previews and background work. Full cinema enables effects and may increase memory use.")')
+setting('Auf der Detailseite startet der Trailer nach 2 Sekunden hinter dem Titel, solange die Knöpfe oben ausgewählt sind. Braucht einen TMDB-Schlüssel.','Plays an available official trailer in the background while the title is in focus.')
+setting('Auf der Startseite startet der Trailer des ausgewählten Titels nach 2 Sekunden hinter dem großen Bild. Braucht einen TMDB-Schlüssel.','Plays an available official trailer on the home screen.')
+# Do not advertise an upstream updater which is intentionally disabled.
+setting('    SettingHit("Update-Prüfung", 19, "update version"),','    SettingHit("BLOFY version", 19, "version إصدار النسخة التراخيص"),')
+# Arabic and English keywords are resolved to the existing page, not fake controls.
+setting('val hits = CATS.indices.filter { blofySettingTitle(it).contains(q,true)||blofySettingSub(it).contains(q,true)||CATS[it].title.contains(q,true)||CATS[it].sub.contains(q,true) }','val hits = CATS.indices.filter { blofySettingTitle(it).contains(q,true)||blofySettingSub(it).contains(q,true)||CATS[it].title.contains(q,true)||CATS[it].sub.contains(q,true)||blofySettingsKeywords.getOrNull(it).orEmpty().contains(q,true) }')
+at=t.index("private fun blofySettingTitle(")
+t=t[:at]+'''private val blofySettingsKeywords=listOf(
+    "أداء ذاكرة تعليق سرعة تشغيل تلقائي معاينة لوحة مفاتيح خروج performance memory keyboard trailer",
+    "عربي انجليزي ساعة توقيت تاريخ language timezone",
+    "حجم بوستر صورة شبكة يمين يسار قائمة poster grid sidebar",
+    "ثيم لون خط خلفية حركة شاشة theme colors motion",
+    "ترتيب إخفاء عناصر menu navigation",
+    "محرك مشغل جودة فوركي 4K 8K تخزين مؤقت تقديم حلقة مقدمة نهاية player decoder buffer fps",
+    "صوت ترجمة خط لغة مسار audio subtitle",
+    "فئات تصنيف إخفاء genre category",
+    "قنوات مباشر دليل برامج تنبيهات EPG live",
+    "اشتراك كود قائمة اكستريم تحديث Xtream M3U playlist",
+    "حساب ملف مستخدم profile",
+    "تقييم صورة بوستر ممثل معلومات ratings artwork metadata",
+    "رقابة حماية أطفال PIN parental",
+    "تنزيل مساحة تخزين كاش سجل نسخ احتياطي storage cache download backup",
+    "تعليق انهيار أخطاء شبكة أداء تشخيص diagnostics crash",
+    "استيراد قائمة import",
+    "مبسط كبير economy simple",
+    "تخصيص رئيسية صفوف ترتيب home layout",
+    "رياضة مباراة بطولة sports",
+    "إصدار تراخيص version license",
+    "إعادة ضبط افتراضي reset"
+)
+'''+t[at:]
+# Remove redundant unreachable Arabic donation label and outdated About wording.
+t=t.replace('    "إعادة ضبط الإعدادات" to "استعادة الإعدادات الافتراضية",\n    "الدعم" to "دعم المشروع"','    "إعادة ضبط الإعدادات" to "استعادة الإعدادات الافتراضية"')
+t=t.replace('"حول BLOFY STREAM" to "الإصدار والمصادر والتحديثات"','"حول BLOFY STREAM" to "الإصدار والتراخيص"')
+p.write_text(t,encoding="utf-8")
+print("BLOFY_SETTINGS_POLISH=RESPONSIVE_GRID,ARABIC_SEARCH,RESET_RECOMPOSITION,FOCUS_RESTORE,READABLE_CONTROLS")
