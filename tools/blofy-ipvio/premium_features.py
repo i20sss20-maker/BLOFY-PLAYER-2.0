@@ -607,3 +607,70 @@ patch("BlofyPremium.kt", "                        RowPosterCard(i,126.dp,Modifie
 # Prevent overlapping cards in collection shelves too.
 patch("BlofyPremium.kt", "                    RowPosterCard(i,126.dp,Modifier,overlay=0) { if(i.id!=current.id) onOpen(i) }", "                    RowPosterCard(i,126.dp,Modifier,overlay=0,expand=false) { if(i.id!=current.id) onOpen(i) }")
 print("BLOFY_NATIVE_HARDENING=DB_XRAY_RELOAD_BOUNDED_STUDIO_SHELVES")
+
+
+# VOD first-frame watchdog: only a selected video track that is actually playing,
+# never live, audio-only, paused, background, buffering or an ordinary seek.
+patch("PlayerScreen.kt", "        var wdTries = 0\n        val tick = object : Runnable {", '''        var wdTries = 0
+        val firstFrameGuard=BlofyFirstFrameGuard()
+        val tick = object : Runnable {''')
+patch("PlayerScreen.kt", "                val nowT = System.currentTimeMillis()\n                if (player.playbackState == Player.STATE_BUFFERING", '''                val nowT = System.currentTimeMillis()
+                val videoExpected=player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+                val eligible=!cur.live && cur.archive==null && foreground && !pError &&
+                    player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
+                    nowT-lastSeekT>4000
+                if(firstFrameGuard.observe(cur.url,android.os.SystemClock.elapsedRealtime(),eligible)) {
+                    // Keep the native fallback and resume position. Never mark the URL dead
+                    // solely because the decoder has not rendered a first frame.
+                    if(!switchSource("Video frame not rendered")) {
+                        val at=player.currentPosition.coerceAtLeast(0L)
+                        notice=if(Lang.code()=="ar") "إعادة محاولة عرض الفيديو" else "Retrying video rendering"
+                        runCatching { player.stop(); player.seekTo(at); player.prepare() }
+                    }
+                }
+                if (player.playbackState == Player.STATE_BUFFERING''')
+patch("PlayerScreen.kt", "        val l = object : Player.Listener {\n            override fun onPlayerError(e: PlaybackException) {", '''        val l = object : Player.Listener {
+            override fun onRenderedFirstFrame() { firstFrameGuard.rendered(cur.url) }
+            override fun onPlayerError(e: PlaybackException) {''')
+with (src/"BlofyPremium.kt").open("a") as out:
+    out.write('''
+
+/** One bounded first-frame recovery per source, at most two per player session.
+ * A rendered black frame is not detectable here; this guard detects no frame at all.
+ * Call only from the player application looper. */
+internal class BlofyFirstFrameGuard {
+    private var source:String?=null
+    private var since:Long?=null
+    private var seen=false
+    private var attempted=false
+    private var total=0
+    private fun select(key:String) {
+        if(source!=key) {
+            source=key
+            since=null
+            seen=false
+            attempted=false
+        }
+    }
+    fun rendered(key:String) {
+        select(key)
+        seen=true
+        since=null
+    }
+    fun observe(key:String,now:Long,eligible:Boolean):Boolean {
+        select(key)
+        if(seen||attempted||total>=2||!eligible) {
+            since=null
+            return false
+        }
+        val start=since
+        if(start==null) { since=now; return false }
+        if(now-start<15000L) return false
+        attempted=true
+        total++
+        since=null
+        return true
+    }
+}
+''')
+print("BLOFY_VOD_FIRST_FRAME_GUARD=STAGED_BOUNDED_NATIVE_RECOVERY")
