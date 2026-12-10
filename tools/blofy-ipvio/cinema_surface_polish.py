@@ -3214,9 +3214,9 @@ internal object BlofyRefreshAdmission {
 # Existing displayed catalog must match the requested playlist before a
 # cache-only call can succeed. Busy means not performed, not successful.
 # Already enforced in premium_features.py; do not patch the original anchor twice.
-patch("PlaylistStore.kt","        var usedCache = false\n        if (rawChannels.isEmpty()) {",'''        var usedCache = false
-        if(!save&&skipNetworkWhenCached&&primaryUrl==u&&rawChannels.isNotEmpty()&&slimmed!=u)return true
-        if (rawChannels.isEmpty() || primaryUrl!=u) {''')
+patch("PlaylistStore.kt","        var usedCache = false\n        if (rawChannels.isEmpty()) {",'''        var usedCache = !save&&primaryUrl==u&&rawChannels.isNotEmpty()&&slimmed!=u
+        if(usedCache&&skipNetworkWhenCached)return true
+        if (!usedCache) {''')
 # Cache-first startup includes the compressed local source when an index
 # needs rebuilding. No network request is issued for a valid local cache.
 patch("MainActivity.kt",'''            val skip = !SettingsLogic.refreshDue(PlaylistRefresh.effective(ctx, u), PlaylistRefresh.lastFor(ctx, u), System.currentTimeMillis(), General.zone())
@@ -3224,7 +3224,7 @@ patch("MainActivity.kt",'''            val skip = !SettingsLogic.refreshDue(Play
             if (ok && !skip) PlaylistRefresh.markFor(ctx, u)
             // Other playlists with their own plan that is due: in the background, after the first screens
             delay(StartupLogic.OTHER_PLAYLISTS_DELAY_MS)
-            Calm.await()
+            Calm.await()   // T-096
             runCatching { PlaylistStore.refreshOthersDue(ctx) }''','''            BlofyRefreshAdmission.beginStartup()
             PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
             // A cache miss still uses the normal initial network load, which
@@ -3290,3 +3290,14 @@ patch("PlaylistStore.kt","            return loadInner(c, url, save, skipNetwork
 patch("PlaylistStore.kt","            pre = null   // T-047: an unused read-ahead must not keep the list in memory","            preserveVisibleCatalog=false\n            pre = null   // T-047: an unused read-ahead must not keep the list in memory")
 patch("PlaylistStore.kt","        if (deferWindow && primaryUrl == url && dbKey != null) slimForReload(c, url)","        if (deferWindow && primaryUrl == url && dbKey != null && !preserveVisibleCatalog) slimForReload(c, url)")
 print("BLOFY_CATALOG_VISIBLE=BACKGROUND_REFRESH_RETAINS_EXISTING_WINDOW,EARLY_STARTUP_GRACE")
+
+# Existing automatic refreshes must not compete with a newly started
+# player or re-read every extra playlist when the current list is valid.
+patch("PlaylistStore.kt","        if (wait > 0) kotlinx.coroutines.delay(wait)\n        error = null","        if (wait > 0) kotlinx.coroutines.delay(wait)\n        if(preserveVisibleCatalog&&usedCache&&(AppNav.playing||Mem.heapTight(.78)))return false\n        error = null")
+patch("PlaylistStore.kt","                loadExtras(c, network = true)\n                // T-108 (E32)","                if(!preserveVisibleCatalog||(!AppNav.playing&&!Mem.heapTight(.78)))loadExtras(c,network=true)\n                // T-108 (E32)")
+# A failed refresh must not be recorded as successful. Retry admission
+# already provides a bounded cooldown. Manual refreshes remain available.
+patch("PlaylistStore.kt",'''                if ((e is ParseStop || (e is PlaylistError && e.message == MSG_TOO_BIG)) && usedCache) { runCatching { PlaylistRefresh.markFor(c, u) }; Diag.note("Update stopped for memory; next try at the next planned update") }''','''                if ((e is ParseStop || (e is PlaylistError && e.message == MSG_TOO_BIG)) && usedCache) {
+                    Diag.note("BLOFY update stopped for memory; previous catalog retained")
+                }''')
+print("BLOFY_REFRESH_AUDIT=ACTUAL_GENERATED_SOURCE_ANCHORS,EXISTING_CACHE_RECOGNIZED,NO_FALSE_REFRESH_TIMESTAMP")
