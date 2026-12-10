@@ -1495,3 +1495,16 @@ patch("ThemeMath.kt","const val FOCUS_MS = 160","const val FOCUS_MS = 180")
 patch("HomeParts.kt","focusScale(1.04f) else 1f, focusTween(), label = \"ptile\"","focusScale(1.06f) else 1f, focusTween(), label = \"ptile\"")
 patch("HomeParts.kt","focusScale(1.04f) else 1f, focusTween(), label = \"land\"","focusScale(1.06f) else 1f, focusTween(), label = \"land\"")
 print("BLOFY_P03G=UNIFIED_CINEMA_TOKENS,SOFT_CORNERS,LAVENDER_FOCUS,BOUNDED_MOTION")
+
+# Update the pure design regression expectations for the new bounded motion policy.
+p=root/"app/src/test/java/com/ipvio/stream/CoreLogicTest.kt"
+t=p.read_text()
+assert t.count("assertEquals(1.016f, ThemeMath.focusScale(1.08f, 1), 0.0001f)")==1
+t=t.replace("assertEquals(1.016f, ThemeMath.focusScale(1.08f, 1), 0.0001f)","assertEquals(1.024f, ThemeMath.focusScale(1.08f, 1), 0.0001f)")
+assert t.count("assertEquals(1.04f, ThemeMath.focusScale(1.08f, 2), 0f)")==1
+t=t.replace("assertEquals(1.04f, ThemeMath.focusScale(1.08f, 2), 0f)","assertEquals(1.06f, ThemeMath.focusScale(1.08f, 2), 0f)")
+assert t.count("assertEquals(1.04f, ThemeMath.focusScale(1.18f, 2), 0f)")==1
+t=t.replace("assertEquals(1.04f, ThemeMath.focusScale(1.18f, 2), 0f)","assertEquals(1.06f, ThemeMath.focusScale(1.18f, 2), 0f)")
+assert t.count("assertEquals(160, ThemeMath.FOCUS_MS)")==1
+t=t.replace("assertEquals(160, ThemeMath.FOCUS_MS)","assertEquals(180, ThemeMath.FOCUS_MS)")
+p.write_text(t)
