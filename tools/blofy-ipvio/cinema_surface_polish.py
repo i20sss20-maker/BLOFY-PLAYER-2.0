@@ -4182,8 +4182,12 @@ internal class BlofyAliasCache(private val capacity:Int=512) {
     private fun reset(s:String){if(scope!=s){entries.clear();scope=s}}
     @Synchronized fun remember(s:String,id:String,title:String,aliases:List<String>,kind:String=""){
         reset(s)
-        val keys=aliases.take(24).map(::fold).filter{it.length in 3..160}.distinct()
-        if(keys.isNotEmpty())entries[kind+":"+id]=Entry(id,title,keys,kind)
+        val identity=kind+":"+id
+        val previous=entries[identity]?.takeIf{it.title==title}
+        val keys=(previous?.keys.orEmpty()+aliases.take(24).map(::fold))
+            .filter{it.length in 3..160}.distinct().takeLast(32)
+        if(keys.isNotEmpty())entries[identity]=Entry(id,title,keys,kind)
+        else entries.remove(identity)
     }
     @Synchronized fun match(s:String,q:String):List<Entry>{
         reset(s)
@@ -4252,6 +4256,19 @@ class BlofyAliasCacheTest {
         assertEquals("12",cache.match("catalog1","amelie").single().id)
         assertTrue(cache.match("catalog2","مدينة").isEmpty())
         assertTrue(cache.match("catalog1","مدينة").isEmpty())
+    }
+    @Test fun refreshedMetadataRetainsVerifiedAliasesOnlyForSameIdentity(){
+        val cache=BlofyAliasCache(4)
+        cache.remember("s","12","Film",listOf("First alias"),"MOVIE")
+        cache.remember("s","12","Film",listOf("Second alias"),"MOVIE")
+        assertEquals("12",cache.match("s","first alias").single().id)
+        assertEquals("12",cache.match("s","second alias").single().id)
+        cache.remember("s","12","Replacement",listOf("New alias"),"MOVIE")
+        assertTrue(cache.match("s","first alias").isEmpty())
+        assertTrue(cache.match("s","second alias").isEmpty())
+        assertEquals("Replacement",cache.match("s","new alias").single().title)
+        cache.remember("s","12","Another replacement",emptyList(),"MOVIE")
+        assertTrue(cache.match("s","new alias").isEmpty())
     }
     @Test fun sameProviderIdAcrossMediaKindsDoesNotOverwrite(){
         val cache=BlofyAliasCache(4)
