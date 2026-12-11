@@ -5804,3 +5804,18 @@ patch("Playback.kt","""        DeviceCaps.init(c)
         return QualityLogic.cap(quality,maximum)""")
 patch("BlofyHealth.kt","            \"ramMiB=\"+Mem.totalMb(c),","            \"ramMiB=\"+Mem.totalMb(c),\n            \"hardwareDecoderDeclared=\"+DeviceCaps.codecReport(),")
 print("BLOFY_CONSOLIDATED_DEVICE=NONBLOCKING_CAPABILITY_SCAN,SINGLE_WORKER,DECLARED_4K8K30_CODEC_REPORT")
+
+# Filter menus must follow the same visibility policy as the actual grid.
+# A cached database facet list built for another profile or hidden-category
+# setting must never survive the switch. Ignore temporary card placeholders.
+patch("BrowseDb.kt","        val key = listOf(db, PlaylistStore.hiddenNow, PlaylistStore.dbKey)","""        val key=listOf(db,PlaylistStore.hiddenNow,PlaylistStore.dbKey,PlaylistStore.shownUrl,
+            Profiles.active,PrivateCats.version,Parental.hideAdult)""")
+patch("BrowseDb.kt","            .filter { (grp == null || it.group == grp.name) && shown(it) }","""            .filter{(grp==null||it.group==grp.name)&&shown(it)&&!PrivateCats.isPrivateId(it.id)}""")
+patch("BrowseScreen.kt","""    for ((index,i) in items.withIndex()) {
+        if(index%128==0)kotlinx.coroutines.yield()
+        val m=blofyFacetMeta(i)""","""    val visible=PlaylistStore.shownFilter()
+    for ((index,i) in items.withIndex()) {
+        if(index%128==0)kotlinx.coroutines.yield()
+        if(CatPlaceholder.isPlaceholder(i)||PrivateCats.isPrivateId(i.id)||!visible(i))continue
+        val m=blofyFacetMeta(i)""")
+print("BLOFY_CONSOLIDATED_FACETS=PROFILE_PRIVATE_POLICY_SCOPED,REAL_VISIBLE_CARDS_ONLY")
