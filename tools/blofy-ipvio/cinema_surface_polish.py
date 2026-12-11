@@ -4955,3 +4955,203 @@ patch("BlofyAccountAdapter.kt",'''            catch(_:Exception){Diag.note("BLOF
 print("BLOFY_5908_LOGIN=PROTECTED_PENDING_HIDDEN_FROM_M3U,EXPLICIT_SINGLE_ACCOUNT_LIMIT,LEGACY_ROWS_RETAINED_ON_MEMORY_PRESSURE")
 
 patch("AddPlaylistScreen.kt","    var manual by remember { mutableStateOf(AddPlaylistStepLogic.startsManual(pend != null)) }","    var manual by remember { mutableStateOf(AddPlaylistStepLogic.startsManual(blofyPending != null)) }")
+
+# 59.0.9: independent rating-only retention. The gateway's batch TTL is the
+# upper bound; do not keep artwork, account data, or unverified scores on disk.
+(src/"BlofyRatingRetention.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.AtomicFile
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import org.json.JSONObject
+
+internal object BlofyRatingRetention {
+    internal const val MAX_TTL=86_400_000L
+    private const val CAPACITY=4096
+    private const val MAX_BYTES=1_000_000
+    internal data class Score(val number:Double,val issued:Long,val expiry:Long,val deadline:Long){
+        fun valid(wall:Long,elapsed:Long)=number.isFinite()&&number>0&&number<=10&&
+            expiry>issued&&expiry-issued<=MAX_TTL&&wall>=issued&&wall<expiry&&elapsed<deadline
+    }
+    private data class PairScores(val imdb:Score?,val tmdb:Score?)
+    private val lock=Any()
+    private val rows=object:LinkedHashMap<String,PairScores>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,PairScores>?)=size>CAPACITY
+    }
+    private val io=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val writes=Channel<Unit>(Channel.CONFLATED)
+    private var initialized=false
+    internal fun make(value:Double?,ttl:Long,wall:Long,elapsed:Long):Score?{
+        if(value==null||!value.isFinite()||value<=0||value>10||ttl !in 1..MAX_TTL)return null
+        return Score(value,wall,wall+ttl,elapsed+ttl)
+    }
+    private fun live(s:Score?,wall:Long,elapsed:Long)=s?.takeIf{it.valid(wall,elapsed)}
+    fun get(key:String):Pair<Double?,Double?> = synchronized(lock){
+        val e=rows[key]?:return@synchronized null to null
+        val wall=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+        live(e.imdb,wall,elapsed)?.number to live(e.tmdb,wall,elapsed)?.number
+    }
+    fun put(key:String,imdb:Double?,tmdb:Double?,ttl:Long){
+        val wall=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+        val i=make(imdb,ttl,wall,elapsed);val t=make(tmdb,ttl,wall,elapsed)
+        if(i==null&&t==null)return
+        synchronized(lock){
+            val old=rows[key]
+            rows[key]=PairScores(i?:live(old?.imdb,wall,elapsed),t?:live(old?.tmdb,wall,elapsed))
+        }
+        writes.trySend(Unit)
+    }
+    fun initialize(c:Context,onLoaded:()->Unit){
+        synchronized(lock){if(initialized)return;initialized=true}
+        val app=c.applicationContext
+        io.launch{
+            val f=AtomicFile(java.io.File(app.noBackupFilesDir,"blofy-poster-ratings-v1.json"))
+            try{
+                val bytes=f.openRead().use{input->
+                    val out=java.io.ByteArrayOutputStream()
+                    val buf=ByteArray(8192)
+                    while(true){
+                        val n=input.read(buf);if(n<0)break
+                        if(out.size()+n>MAX_BYTES)error("rating cache size")
+                        out.write(buf,0,n)
+                    }
+                    out.toByteArray()
+                }
+                val data=JSONObject(String(bytes,Charsets.UTF_8))
+                val wall=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+                fun read(o:JSONObject?,key:String):Score?{
+                    val x=o?.optJSONObject(key)?:return null
+                    val value=x.optDouble("v");val issued=x.optLong("i");val expiry=x.optLong("e")
+                    if(issued<=0||expiry<=wall||wall<issued||expiry-issued !in 1..MAX_TTL)return null
+                    return Score(value,issued,expiry,elapsed+(expiry-wall)).takeIf{it.valid(wall,elapsed)}
+                }
+                synchronized(lock){
+                    val keys=data.keys()
+                    var count=0
+                    while(keys.hasNext()&&count++<CAPACITY){
+                        val key=keys.next()
+                        if(!key.matches(Regex("[a-f0-9]{64}")))continue
+                        val o=data.optJSONObject(key);val i=read(o,"i");val t=read(o,"t")
+                        val old=rows[key]
+                        val merged=PairScores(live(old?.imdb,wall,elapsed)?:i,live(old?.tmdb,wall,elapsed)?:t)
+                        if(merged.imdb!=null||merged.tmdb!=null)rows[key]=merged
+                    }
+                }
+            }catch(e:CancellationException){throw e}catch(_:Exception){}
+            onLoaded()
+            for(signal in writes){
+                delay(2000L)
+                while(writes.tryReceive().isSuccess){}
+                val snapshot=synchronized(lock){rows.toMap()}
+                val wall=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+                fun encode(s:Score)=JSONObject().put("v",s.number).put("i",s.issued).put("e",s.expiry)
+                val json=JSONObject()
+                for((k,v) in snapshot){
+                    val i=live(v.imdb,wall,elapsed);val t=live(v.tmdb,wall,elapsed)
+                    if(i!=null||t!=null)json.put(k,JSONObject().apply{
+                        i?.let{put("i",encode(it))};t?.let{put("t",encode(it))}
+                    })
+                }
+                val bytes=json.toString().toByteArray(Charsets.UTF_8)
+                if(bytes.size>MAX_BYTES)continue
+                try{
+                    val out=f.startWrite()
+                    try{out.write(bytes);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
+                }catch(e:CancellationException){throw e}catch(_:Exception){}
+            }
+        }
+    }
+}
+''',encoding="utf-8")
+patch("BlofyCentralServices.kt",'''        fun body()=JSONObject().put("kind",kind).put("title",name).put("year",year)
+            .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)''','''        fun body()=JSONObject().put("kind",kind).put("title",name).put("year",year)
+            .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)
+        val ratingKey:String by lazy{
+            java.security.MessageDigest.getInstance("SHA-256").digest(body().toString().toByteArray(Charsets.UTF_8))
+                .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        }''')
+patch("BlofyCentralServices.kt","    fun trimTransientArtwork(){synchronized(posterLock){posterCache.clear();posterChanged()}}",'''    fun initializeRatingRetention(c:android.content.Context)=BlofyRatingRetention.initialize(c){
+        synchronized(posterLock){posterChanged()}
+    }
+    fun trimTransientArtwork(){synchronized(posterLock){
+        val now=SystemClock.elapsedRealtime()
+        val it=posterCache.entries.iterator()
+        while(it.hasNext()){
+            val e=it.next();val v=e.value.value
+            if(e.value.until<=now||v==null||(v.imdb==null&&v.tmdb==null))it.remove()
+            else if(v.artwork.isNotEmpty())e.setValue(PosterEntry(v.copy(artwork=emptyList()),e.value.until))
+        }
+        posterChanged()
+    }}''')
+patch("BlofyCentralServices.kt",'''        return synchronized(posterLock){posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value}
+    }
+    fun observePosterScores''','''        return synchronized(posterLock){
+            val transient=posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value
+            val (i,t)=BlofyRatingRetention.get(identity.ratingKey)
+            if(i==null&&t==null)transient else PosterScores(i?:transient?.imdb,t?:transient?.tmdb,transient?.artwork.orEmpty())
+        }
+    }
+    fun observePosterScores''')
+patch("BlofyCentralServices.kt",'''                            val value=PosterScores(rating("imdb"),rating("tmdb"),artwork)
+                            if(value.imdb!=null||value.tmdb!=null||artwork.isNotEmpty()){''','''                            val value=PosterScores(rating("imdb"),rating("tmdb"),artwork)
+                            BlofyRatingRetention.put(batch[i].first.ratingKey,value.imdb,value.tmdb,ttl)
+                            if(value.imdb!=null||value.tmdb!=null||artwork.isNotEmpty()){''')
+patch("MainActivity.kt","        BlofyRefreshAdmission.beginStartup()","        BlofyRefreshAdmission.beginStartup()\n        BlofyCentralServices.initializeRatingRetention(this)")
+# Keep rating badges distinct from temporary artwork. On repeated visits
+# the retained ratings are read synchronously from the bounded memory map.
+# A card only requests a cache batch when either verified score is absent;
+# missing data is never fabricated or relabelled.
+patch("BlofyCinemaPresentation.kt",'''            launch {
+                if(BlofyCentralServices.posterScores(item,base)==null){
+                    delay(13_000L)
+                    BlofyCentralServices.posterScores(item,base)
+                }
+            }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}''','''            launch {
+                var gap=15_000L
+                while(true){
+                    val cached=BlofyCentralServices.cachedPosterScores(item,base)
+                    if(cached?.imdb==null||cached.tmdb==null){
+                        BlofyCentralServices.posterScores(item,base)
+                        value=BlofyCentralServices.cachedPosterScores(item,base)
+                        delay(gap)
+                        gap=(gap*2).coerceAtMost(120_000L)
+                    }else{
+                        value=cached
+                        delay(60_000L)
+                    }
+                }
+            }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}''')
+# Do not invalidate Home's computed rows just because trending returned an
+# identical set in a new object, or category ordering was reallocated.
+patch("HomeScreen.kt","all === this.all && order === this.order && want == this.want && ver == this.ver && trend === this.trend && noAdult == this.noAdult","all === this.all && order == this.order && want == this.want && ver == this.ver && trend == this.trend && noAdult == this.noAdult")
+patch("HomeScreen.kt","try{val fresh=Trending.titles();trend=fresh;HomeVer.trend=fresh}","try{val fresh=Trending.titles();if(fresh!=trend){trend=fresh;HomeVer.trend=fresh}}")
+# Scope previous Home rows to the exact current list and parental policy.
+# Never flash another subscription/profile's cached posters while loading.
+patch("HomeScreen.kt","    @Synchronized fun last(): HomeData? = data","    @Synchronized fun last(all:List<Item>,want:Boolean,ver:Int,noAdult:Boolean):HomeData? = if(all===this.all&&want==this.want&&ver==this.ver&&noAdult==this.noAdult)data else null")
+patch("HomeScreen.kt","HomeCache.last()","HomeCache.last(all,wantIpvio,verP,noAdult)",2)
+# Re-key the visible state on protected policy/catalog changes; ordinary
+# reorder or trending updates still keep the old rows visible.
+patch("HomeScreen.kt","    val dataState = produceState(cached, all, order, wantIpvio, verP, trend, noAdult) {","    val dataState = androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PrivateCats.version,noAdult){ produceState(cached, all, order, wantIpvio, verP, trend, noAdult) {")
+patch("HomeScreen.kt","    // While recomputing: show the previous state, the loading skeleton only the very first time","    }\n    // While recomputing: show the previous state, the loading skeleton only the very first time")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyRatingRetentionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyRatingRetentionTest{
+    @Test fun serverTtlIsAnUpperBound(){
+        val s=BlofyRatingRetention.make(8.4,1000L,10000L,200L)!!
+        assertTrue(s.valid(10999L,1199L))
+        assertFalse(s.valid(11000L,1199L))
+        assertFalse(s.valid(10999L,1200L))
+        assertFalse(s.valid(9999L,300L))
+        assertNull(BlofyRatingRetention.make(8.4,86_400_001L,10000L,200L))
+        assertNull(BlofyRatingRetention.make(Double.NaN,1000L,10000L,200L))
+        assertNull(BlofyRatingRetention.make(0.0,1000L,10000L,200L))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_5909=RATING_ONLY_DISK_CACHE,SERVER_TTL_BOUND,INDEPENDENT_SOURCE_EXPIRY,ARTWORK_TRIM_RETAINS_SCORES,HOME_CACHE_POLICY_SCOPE")
