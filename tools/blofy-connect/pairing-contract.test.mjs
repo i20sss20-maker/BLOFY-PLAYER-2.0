@@ -30,6 +30,12 @@ check(call("/tv/take",{token:T},"tv","a").body.command.seq,seq);
 const handle="f".repeat(64),item={handle,title:"Москва",kind:"movie",year:2024};
 check(call("/tv/results",{token:T,seq:old,items:[]},"tv","a").status,400);
 check(call("/tv/results",{token:T,seq,items:[{...item,url:"forbidden"}]},"tv","a").status,400);
+const art={...item,poster:"https://image.tmdb.org/t/p/w185/fixture.jpg"};
+for(const poster of ["https://example.com/a.jpg","https://image.tmdb.org/t/p/w185/fixture.jpg?secret=1","http://image.tmdb.org/t/p/w185/fixture.jpg"]){
+  check(call("/tv/results",{token:T,seq,items:[{...item,poster}]},"tv","a").status,400);
+}
+check(call("/tv/results",{token:T,seq,items:[art]},"tv","a").body.published,true);
+check(call("/phone/results",{token:P},"phone","b").body.items,[art]);
 check(call("/tv/results",{token:T,seq,items:[item]},"tv","a").body.published,true);
 check(call("/phone/results",{token:P},"phone","b").body.items,[item]);
 check(call("/phone/send",{token:P,message:{type:"select",value:"e".repeat(64)}},"phone","b").status,400);
