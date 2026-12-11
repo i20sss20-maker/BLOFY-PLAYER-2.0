@@ -6548,3 +6548,43 @@ p.write_text(t.replace(anchor,anchor+'''
     }
 '''),encoding="utf-8")
 print("BLOFY_LEGACY_COMPAT=STRICT_REGISTRY_IDS,NO_PARTIAL_IDENTITY_OVERWRITE,SETTINGS_AFTER_UPGRADE_GUARD")
+
+
+# Existing watchlists: use the same strict profile planner as the migration.
+# The original two-profile format can have no profiles_v2 JSON at all.
+# Match the exact legacy ID and numeric destination; no new profiles are created.
+patch("BlofyLegacyProfileLibrary.kt",'''    private fun rows(c:Context,oldId:String):List<Row>?{
+        val profile=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        val raw=profile.getString("profiles_v2",null)?:return null
+        val a=JSONArray(raw)
+        val matches=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("id").trim()==oldId}
+        val p=matches.singleOrNull()?:return null
+        if(p.optBoolean("kids"))return null''','''    internal fun mappedAdult(plan:BlofyLegacyProfilePlan.Plan,slot:Int,oldId:String):Boolean=
+        plan.rows.singleOrNull{it.slot==slot&&it.oldId==oldId}?.kids==false
+
+    private fun rows(c:Context,slot:Int,oldId:String):List<Row>?{
+        val profile=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+        val plan=BlofyLegacyProfilePlan.plan(profile.getString("profiles_v2",null)?.takeUnless{it.isBlank()},
+            profile.getString("active_profile","main")?:"main",profile.getString("pin_main",null),profile.getString("pin_kids",null))
+        if(!mappedAdult(plan,slot,oldId))return null''')
+patch("BlofyLegacyProfileLibrary.kt","            val rows=rows(c,initial.oldId)?:return@withContext null","            val rows=rows(c,initial.slot,initial.oldId)?:return@withContext null")
+patch("BlofyLegacyProfileLibrary.kt",'''        val window=PlaylistStore.channels
+        val cat=PlaylistStore.catalog(c)''','''        val window=PlaylistStore.channels
+        val catalogKey=PlaylistStore.dbKey
+        val cat=PlaylistStore.catalog(c)''')
+patch("BlofyLegacyProfileLibrary.kt",'''        if(selection(c,url,a)!=initial||marker.getBoolean(done,false))return''','''        if(selection(c,url,a)!=initial||marker.getBoolean(done,false)||
+            PlaylistStore.dbKey!=catalogKey||PlaylistStore.channels!==window)return''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun malformedOrAmbiguousRecordsCannotActivate(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun defaultFormatWatchlistUsesExactMappedAdultIdentity(){
+        val plan=BlofyLegacyProfilePlan.plan(null,"main","b".repeat(64),null)
+        assertTrue(BlofyLegacyProfileLibrary.mappedAdult(plan,0,"main"))
+        assertFalse(BlofyLegacyProfileLibrary.mappedAdult(plan,1,"main"))
+        assertFalse(BlofyLegacyProfileLibrary.mappedAdult(plan,0,"kids"))
+        assertFalse(BlofyLegacyProfileLibrary.mappedAdult(plan,1,"kids"))
+        assertFalse(BlofyLegacyProfileLibrary.mappedAdult(plan,0,"missing"))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_EXISTING_WATCHLIST=LEGACY_FORMAT_COMPATIBILITY,EXACT_PROFILE_IDENTITY,CATALOG_GENERATION_RECHECK")
