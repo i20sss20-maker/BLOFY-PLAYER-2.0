@@ -10,7 +10,7 @@ class PairingBroker {
   }
   fail(message){throw new Error(message)}
   remove(s){
-    this.sessions.delete(s.owner);this.codes.delete(s.code);this.qrs.delete(s.qr);
+    this.sessions.delete(s.owner);if(this.codes.get(s.code)===s)this.codes.delete(s.code);if(this.qrs.get(s.qr)===s)this.qrs.delete(s.qr);
     if(s.phone)this.phones.delete(s.phone);
     s.queue.length=0;s.approved=false;
   }
@@ -32,7 +32,7 @@ class PairingBroker {
     let code;for(let i=0;i<32;i++){const p=this.pin();if(!/^[0-9]{6}$/.test(p))this.fail("bad_rng");if(!this.codes.has(p)){code=p;break}}
     if(!code)this.fail("busy");
     const owner=this.token(),qr=this.token();
-    const s={owner,qr,code,mode,until:this.now()+300000,phone:null,approved:false,queue:[],seq:0};
+    const s={owner,qr,code,mode,clientKey,until:this.now()+300000,phone:null,approved:false,queue:[],seq:0};
     this.sessions.set(owner,s);this.codes.set(code,s);this.qrs.set(qr,s);
     return {ownerToken:owner,qrToken:qr,pairingCode:code,expiresIn:300};
   }
@@ -62,7 +62,7 @@ class PairingBroker {
     let value;
     if(s.mode==="activate"){
       if(message.type!=="activation_code"||typeof message.value!=="string"||
-        !/^[A-Za-z0-9-]{4,64}$/.test(message.value))this.fail("invalid_command");
+        !/^(?:[0-9]{8,12}|[A-F0-9]{24}|BC-[A-Za-z0-9_-]{24})$/.test(message.value))this.fail("invalid_command");
       if(s.seq!==0)this.fail("activation_already_submitted");
       value=message.value;
     }else if(message.type==="search"){
@@ -77,11 +77,10 @@ class PairingBroker {
   }
   take(t){
     const s=this.owner(t);if(!s.approved)this.fail("approval_required");
-    const m=s.queue.shift();if(!m)return null;
-    if(this.now()>=m.until)return null;
-    return {seq:m.seq,type:m.type,value:m.value};
+    while(s.queue.length){const m=s.queue.shift();if(this.now()<m.until)return {seq:m.seq,type:m.type,value:m.value};}
+    return null;
   }
 }
 
 export { PairingBroker };
-export function createBroker(){return new PairingBroker({now:()=>Date.now(),token:()=>randomBytes(32).toString("hex"),pin:()=>String(randomInt(100000,1000000))});}
+export function createBroker(){return new PairingBroker({now:()=>Number(process.hrtime.bigint()/1000000n),token:()=>randomBytes(32).toString("hex"),pin:()=>String(randomInt(100000,1000000))});}
