@@ -6258,3 +6258,59 @@ class BlofyLegacyContentPinLockoutTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY_PIN_LOCKOUT_TESTS=ORIGINAL_RETRY_SCHEDULE,BOUNDED_COUNTER,CREDENTIAL_RECHECK,RESTRICTED_UPGRADE_GATE_RETAINED")
+
+# Verify actual serialized legacy profile records, rather than only testing
+# hand-constructed Row instances. An unsupported restriction still blocks
+# activation; a malformed record never falls back to an adult identity.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyLegacyProfileRecordTest {
+    private fun row(id:String,kids:Boolean=false,guest:Boolean=false,pin:String?=null)=
+        JSONObject().put("id",id).put("name",id).put("kids",kids).put("guest",guest)
+            .put("pinHash",pin?:JSONObject.NULL)
+    private fun data(vararg rows:JSONObject)=JSONArray().apply{rows.forEach{put(it)}}.toString()
+    @Test fun mappingPreservesIdentityRegardlessOfSourceRowOrder(){
+        val a=row("main",pin="a".repeat(64))
+        val k=row("kids",kids=true)
+        val g=row("guest",guest=true)
+        val first=BlofyLegacyProfilePlan.plan(data(k,g,a),"main",null,null)
+        val second=BlofyLegacyProfilePlan.plan(data(a,k,g),"main",null,null)
+        assertEquals(first,second)
+        assertEquals(listOf("main","guest","kids"),first.rows.map{it.oldId})
+        assertTrue(first.rows.first().protected)
+        assertTrue(first.rows.last().kids)
+        assertTrue(first.rows[1].guest)
+        assertEquals(listOf("main","guest"),BlofyLegacyProfilePlan.safeAdultRows(first,null).map{it.oldId})
+    }
+    @Test fun legacyDefaultProfilesRetainChildIdentityAndPin(){
+        val plan=BlofyLegacyProfilePlan.plan(null,"kids","b".repeat(64),"c".repeat(64))
+        assertEquals(listOf("main","kids"),plan.rows.map{it.oldId})
+        assertTrue(plan.rows.all{it.protected})
+        assertTrue(plan.rows[plan.active].kids)
+        assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan,null).isEmpty())
+    }
+    @Test fun malformedOrAmbiguousRecordsCannotActivate(){
+        fun blocked(raw:String,active:String="main") {
+            assertTrue(runCatching{BlofyLegacyProfilePlan.plan(raw,active,null,null)}.isFailure)
+        }
+        blocked(data(row("main"),row("main")))
+        blocked(data(row("main",pin="invalid")))
+        blocked(data(row("main")),"missing")
+        blocked("[]")
+        blocked("not-json")
+        blocked(data(*Array(9){row("profile"+it)}),"profile0")
+    }
+    @Test fun globalPinRemainsIndependentOfProfilePin(){
+        val plan=BlofyLegacyProfilePlan.plan(data(row("main",pin="a".repeat(64))),"main",null,null)
+        assertEquals(1,BlofyLegacyProfilePlan.safeAdultRows(plan,null).size)
+        assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan,"b".repeat(64)).isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY_PROFILE_RECORD_TESTS=SERIALIZED_ROWS,STABLE_MAPPING,INVALID_RECORD_DENIAL,DEFAULT_CHILD_PRESERVATION,GLOBAL_PIN_GATE")
