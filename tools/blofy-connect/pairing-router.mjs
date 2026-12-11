@@ -5,7 +5,7 @@ export function makeRouter(broker, gatewaySecret, equal) {
   const fail=(status,error)=>result(status,{ok:false,error});
   const success=body=>result(200,{ok:true,...body});
   const validToken=t=>typeof t==="string"&&/^[a-f0-9]{64}$/.test(t);
-  const routes=new Set(["/tv/create","/tv/status","/tv/approve","/tv/take","/tv/revoke","/tv/results","/phone/claim","/phone/status","/phone/send","/phone/results"]);
+  const routes=new Set(["/tv/create","/tv/status","/tv/approve","/tv/take","/tv/revoke","/tv/results","/phone/claim","/phone/status","/phone/send","/phone/results","/phone/revoke"]);
   return function route({method,path,headers,body}){
     if(method!=="POST")return fail(405,"method_not_allowed");
     if(!routes.has(path))return fail(404,"not_found");
@@ -41,6 +41,7 @@ export function makeRouter(broker, gatewaySecret, equal) {
       }else{
         if(broker.phone(token).phoneActor!==actor)return fail(403,"wrong_owner");
         if(path==="/phone/results"&&exact("token"))return success(broker.results(token));
+        if(path==="/phone/revoke"&&exact("token")){broker.remove(broker.phone(token));return success({revoked:true})}
         if(path==="/phone/status"&&exact("token"))return success(broker.statusPhone(token));
         if(path==="/phone/send"&&exact("token","message"))return success(broker.send(token,body.message));
       }
