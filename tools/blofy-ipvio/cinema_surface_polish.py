@@ -5708,7 +5708,7 @@ patch("LiveTab.kt",'''                if (e.type == KeyEventType.KeyDown && e.ke
                     if(e.nativeKeyEvent.repeatCount==0)onRight()
                     true
                 }else false''')
-patch("LiveTab.kt","if (runCatching { req.requestFocus() }.isSuccess) return@launch","if(focusOk(req))return@launch")
+patch("LiveTab.kt","if (runCatching { req.requestFocus() }.isSuccess) return@launch","if(runCatching { req.requestFocus() }.getOrDefault(false))return@launch",2)
 patch("PlayerLive.kt",'''    val ctx = LocalContext.current
     // T-069: built once per channel list''','''    val ctx = LocalContext.current
     val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
