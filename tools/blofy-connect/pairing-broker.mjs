@@ -72,7 +72,7 @@ class PairingBroker {
       if(typeof message.value!=="string"||this.now()>=s.resultsUntil||!s.results.some(r=>r.handle===message.value))this.fail("invalid_command");
       value=message.value;
     }else if(message.type==="control"){
-      if(!["pause","resume","stop","volume_up","volume_down","next_channel","previous_channel"].includes(message.value))this.fail("invalid_command");
+      if(!["pause","resume","stop","volume_up","volume_down","next_channel","previous_channel","mute","seek_back","seek_forward"].includes(message.value))this.fail("invalid_command");
       value=message.value;
     }else this.fail("invalid_command");
     if(message.type==="search")s.queue=s.queue.filter(m=>m.type!=="search"&&m.type!=="select");
