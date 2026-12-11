@@ -5851,3 +5851,27 @@ patch("LazySeries.kt","""    private fun rememberLoaded(id:String,item:Item,stam
     }""")
 patch("Mem.kt","        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }","        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }\n        runCatching { LazySeries.trimLoaded() }")
 print("BLOFY_DEVICE_EVIDENCE=BOUNDED_SERIES_EPISODE_CACHE,KEEP_ACTIVE_SERIES_ON_TRIM")
+
+# Reclaim only Coil's regenerable artwork disk cache in a severe internal
+# storage shortage. Never walk or delete arbitrary app, catalogue, or USB
+# paths. Limit checks and avoid work during playback or catalogue loading.
+patch("BlofyAdaptive.kt","            var lastCpu=Process.getElapsedCpuTime()","""            var lastCpu=Process.getElapsedCpuTime()
+            var nextDiskCheck=0L""")
+patch("BlofyAdaptive.kt","                DevicePerf.applyPressure(app,policy.sample(sample.critical,sample.constrained))","""                DevicePerf.applyPressure(app,policy.sample(sample.critical,sample.constrained))
+                if(now>=nextDiskCheck&&!AppNav.playing&&!PlaylistStore.catalogBusy&&Calm.isCalm(5_000L)){
+                    nextDiskCheck=now+60_000L
+                    val artwork=coil.Coil.imageLoader(app).diskCache
+                    if(artwork!=null){
+                        val reclaimed=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                            runCatching{
+                                if(app.cacheDir.usableSpace in 0L..(256L*1024*1024)&&artwork.size>=64L*1024*1024&&
+                                    !AppNav.playing&&!PlaylistStore.catalogBusy){
+                                    artwork.clear()
+                                    true
+                                }else false
+                            }.getOrDefault(false)
+                        }
+                        if(reclaimed){nextDiskCheck=now+900_000L;Diag.note("BLOFY temporary artwork cache reclaimed")}
+                    }
+                }""")
+print("BLOFY_TEMP_STORAGE=ARTWORK_ONLY_LOW_DISK_RECLAIM,IDLE_GATED,NO_DOWNLOAD_DELETE")
