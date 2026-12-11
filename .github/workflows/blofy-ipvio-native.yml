@@ -1,7 +1,7 @@
 name: BLOFY STREAM original-package owner candidate
 on:
   push:
-    branches: [fix/blofy-5914-person-page]
+    branches: [fix/blofy-5914-person-page, dev/blofy-consolidated-repair]
     paths:
       - .github/workflows/blofy-ipvio-native.yml
       - tools/blofy-ipvio/**
@@ -16,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blofy-5914-person-page
+  group: blofy-unsigned-candidate-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
