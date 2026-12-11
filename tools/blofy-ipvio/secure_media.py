@@ -126,3 +126,68 @@ patch(root/"app/src/test/java/com/ipvio/stream/PlaybackLogicTest.kt","assertEqua
 
 # Failed download initialization must not leave the offline cache locked. Never remove cached files.
 patch(src/"DownloadStore.kt","        val m = DownloadManager(app, db, cache, BlofyScopedPlayback.network(app, DefaultDataSource.Factory(app, http)), Executors.newFixedThreadPool(2))","        val executor=Executors.newFixedThreadPool(2)\n        val m=try{\n            DownloadManager(app,db,cache,BlofyScopedPlayback.network(app,DefaultDataSource.Factory(app,http)),executor)\n        }catch(e:Exception){\n            // A failed manager must not leave the directory locked on subsequent attempts.\n            executor.shutdownNow()\n            runCatching{cache.release()}\n            store=null\n            throw e\n        }")
+
+# Keep Media3's disk-low requirement even when Wi-Fi-only is disabled.
+patch(src/"DownloadStore.kt",
+    'Requirements(if (wifi) Requirements.NETWORK_UNMETERED else Requirements.NETWORK)',
+    'Requirements((if (wifi) Requirements.NETWORK_UNMETERED else Requirements.NETWORK) or Requirements.DEVICE_STORAGE_NOT_LOW)')
+
+# Migration must include nested SimpleCache span directories. Never overwrite
+# an existing target or remove originals before durable preference commit.
+patch(src/"DownloadStore.kt",'''        val files = from.listFiles()?.filter { it.isFile } ?: emptyList()
+        val size = files.sumOf { it.length() }
+        if (!DownloadMoveLogic.hasRoom(size, base.usableSpace)) return@withContext DownloadMoveLogic.MSG_ROOM
+        val copies = mutableListOf<File>()
+        try {
+            // Engine stopped first: the cache index is written and nothing writes into the folder during the copy
+            app.stopService(Intent(app, VodDownloadService::class.java))
+            release()
+            to.mkdirs()
+            for (f in files) {
+                val t = File(to, f.name)
+                copies.add(t)
+                f.copyTo(t, overwrite = true)
+                if (t.length() != f.length()) throw java.io.IOException("copy size differs")
+            }
+        } catch (e: Exception) {
+            copies.forEach { runCatching { it.delete() } }
+            return@withContext DownloadMoveLogic.MSG_FAILED
+        }
+        prefs(app).edit().putString(baseKey(), base.absolutePath).commit()
+        files.forEach { runCatching { it.delete() } }
+        null''','''        val selectedKey=baseKey()
+        if(to.exists()||!from.isDirectory||baseDirs(app).none{it.absolutePath==base.absolutePath})
+            return@withContext DownloadMoveLogic.MSG_FAILED
+        var created=false
+        var committed=false
+        try {
+            app.stopService(Intent(app, VodDownloadService::class.java))
+            release()
+            if(selectedKey!=baseKey()||AppNav.playing) return@withContext DownloadMoveLogic.MSG_FAILED
+            val files=from.walkTopDown().onFail{_,e->throw e}.filter{it.isFile}.toList()
+            val size=files.sumOf{it.length()}
+            if(!DownloadMoveLogic.hasRoom(size,base.usableSpace)) return@withContext DownloadMoveLogic.MSG_ROOM
+            // mkdir, not mkdirs: refuse to touch a target that appeared concurrently.
+            if(!to.mkdir()) return@withContext DownloadMoveLogic.MSG_FAILED
+            created=true
+            for(f in files){
+                val t=File(to,f.relativeTo(from).path)
+                check(t.canonicalPath.startsWith(to.canonicalPath+File.separator))
+                check(t.parentFile?.let{it.isDirectory||it.mkdirs()}==true)
+                f.copyTo(t,overwrite=false)
+                check(t.length()==f.length())
+            }
+            if(selectedKey!=baseKey()||AppNav.playing||manager!=null)
+                return@withContext DownloadMoveLogic.MSG_FAILED
+            committed=prefs(app).edit().putString(selectedKey,base.absolutePath).commit()
+            if(!committed) return@withContext DownloadMoveLogic.MSG_FAILED
+            // Preserve source until the durable pointer selects the complete new tree.
+            files.forEach{runCatching{it.delete()}}
+            from.walkBottomUp().filter{it.isDirectory}.forEach{runCatching{it.delete()}}
+            null
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){DownloadMoveLogic.MSG_FAILED}
+        finally{
+            if(created&&!committed)runCatching{to.deleteRecursively()}
+        }''')
+print("BLOFY_STORAGE=LOW_DISK_REQUIREMENT,NESTED_CACHE_MOVE,NO_DESTINATION_OVERWRITE,DURABLE_POINTER_BEFORE_DELETE")
