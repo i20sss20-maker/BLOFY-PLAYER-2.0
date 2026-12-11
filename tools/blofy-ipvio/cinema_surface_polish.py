@@ -4848,3 +4848,72 @@ patch("RemoteUi.kt","    val server = remember { RemoteHub.start(ctx) }",'''    
 # playlist. Do not expose stale data across profile or subscription changes.
 patch("HomeScreen.kt","if (!HomeEdit.active && movies.isEmpty() && series.isEmpty()) {","if (!HomeEdit.active && movies.isEmpty() && series.isEmpty() && !PlaylistStore.loading && !computing) {")
 print("BLOFY_BROWSE=RATING_SOURCE_FILTER,CACHE_ONLY_SCORES,KEYED_RESULTS,CANCELLABLE_DB_SCAN,GENRE_NEXT_TO_YEAR,INTERNET_REMOTE_FIRST")
+
+
+
+# 59.0.6: episode results must belong to the currently selected season.
+# Keying the state itself (not just its producer) prevents an old season
+# being rendered during the frame before a new request starts.
+patch("DetailScreen.kt",'''    val blofySeason by produceState<BlofyCentralServices.Season?>(null,item.id,tmdbId,metaSeason,meta?.checked) {''','''    val blofySeason by androidx.compose.runtime.key(item.id,tmdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active){
+        produceState<BlofyCentralServices.Season?>(null) {''')
+patch("DetailScreen.kt",'''            value=BlofyCentralServices.season(tmdbId,metaSeason)
+    }
+    val mazeSeason by produceState<BlofyCentralServices.MazeSeason?>(null,item.id,imdbId,metaSeason,meta?.checked) {''','''            value=BlofyCentralServices.season(tmdbId,metaSeason)
+    } }
+    val mazeSeason by androidx.compose.runtime.key(item.id,imdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active){
+        produceState<BlofyCentralServices.MazeSeason?>(null) {''')
+patch("DetailScreen.kt",'''            value=BlofyCentralServices.mazeSeason(imdbId,metaSeason)
+    }
+    val epMetas''','''            value=BlofyCentralServices.mazeSeason(imdbId,metaSeason)
+    } }
+    val epMetas''')
+patch("DetailScreen.kt","val extra=blofySeason?.episodes?.get(n)","val extra=blofySeason?.takeIf{it.number==metaSeason}?.episodes?.get(n)")
+# Reject ambiguous episode metadata rather than choosing the last of two
+# records with the same episode number.
+patch("BlofyCentralServices.kt",'''            }.toMap()
+            Season(number,tmdbImage(d,"posterUrl"),text(d,"name",120),episodes).also{''','''            }.groupBy{it.first}.filterValues{it.size==1}.mapValues{it.value.single().second}
+            Season(number,tmdbImage(d,"posterUrl"),text(d,"name",120),episodes).also{''')
+# A detail response may resolve a new verified identity. Populate both
+# exact identities without overwriting fresh poster-batch values or
+# lengthening the authorized lifetime of any previously cached field.
+patch("BlofyCentralServices.kt",'''            posterIdentity(item,native)?.let{identity->
+                synchronized(posterLock){
+                    val old=posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value
+                    val scores=PosterScores(score(imdb)?:old?.imdb,score(t)?:old?.tmdb,listOfNotNull(result.meta.poster).ifEmpty{old?.artwork.orEmpty()})
+                    if(scores.imdb!=null||scores.tmdb!=null||scores.artwork.isNotEmpty()){
+                        posterCache[identity]=PosterEntry(scores,SystemClock.elapsedRealtime()+45_000L)
+                        posterChanged()
+                    }
+                }
+            }''','''            val detailScores=PosterScores(score(imdb),score(t),listOfNotNull(tmdbImage(t,"posterUrl")))
+            synchronized(posterLock){
+                val now=SystemClock.elapsedRealtime()
+                var changed=false
+                for(identity in listOfNotNull(posterIdentity(item,native),posterIdentity(item,result.meta)).distinct()){
+                    val existing=posterCache[identity]?.takeIf{it.until>now&&it.value!=null}
+                    val old=existing?.value
+                    val scores=PosterScores(old?.imdb?:detailScores.imdb,old?.tmdb?:detailScores.tmdb,
+                        old?.artwork.orEmpty().ifEmpty{detailScores.artwork})
+                    if(scores.imdb==null&&scores.tmdb==null&&scores.artwork.isEmpty())continue
+                    if(old==scores)continue
+                    val until=minOf(existing?.until?:Long.MAX_VALUE,now+45_000L)
+                    posterCache[identity]=PosterEntry(scores,until)
+                    changed=true
+                }
+                if(changed)posterChanged()
+            }''')
+# Keep independently verified ratings when a cache-only batch yields only
+# artwork or just one rating. Do not extend the previous field's expiry.
+patch("BlofyCentralServices.kt",'''                    val entry=hits[key]?:posterCache[key]?.takeIf{it.value!=null&&it.until>now}?:PosterEntry(null,now+12_000L)
+                    posterCache[key]=entry''','''                    val hit=hits[key]
+                    val old=posterCache[key]?.takeIf{it.value!=null&&it.until>now}
+                    val fresh=hit?.value
+                    val previous=old?.value
+                    val entry=if(hit!=null&&fresh!=null&&old!=null&&previous!=null){
+                        val combined=PosterScores(fresh.imdb?:previous.imdb,fresh.tmdb?:previous.tmdb,
+                            fresh.artwork.ifEmpty{previous.artwork})
+                        val reused=combined!=fresh
+                        PosterEntry(combined,if(reused)minOf(hit.until,old.until)else hit.until)
+                    }else hit?:old?:PosterEntry(null,now+12_000L)
+                    posterCache[key]=entry''')
+print("BLOFY_5906_METADATA=SEASON_SCOPED_STATE,UNIQUE_EPISODE_IDENTITY,EXACT_POSTER_CACHE_KEYS,NO_TTL_EXTENSION")
