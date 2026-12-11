@@ -16,10 +16,12 @@ Object.assign(words.en,{seekBack:"Back 10 seconds",seekForward:"Forward 10 secon
 Object.assign(words.ar,{overview:"نبذة عن العمل"});Object.assign(words.en,{overview:"About this title"});
 Object.assign(words.ar,{seasons:"المواسم المحمّلة على التلفزيون",season:"الموسم",episodes:"حلقة",openSeries:"افتح المسلسل على التلفزيون لاختيار الحلقة."});
 Object.assign(words.en,{seasons:"Seasons loaded on TV",season:"Season",episodes:"episodes",openSeries:"Open the series on your TV to choose an episode."});
+Object.assign(words.ar,{episode:"حلقة",episodeBack:"العودة لنتائج البحث",previousPage:"السابق",nextPage:"التالي",episodeUnavailable:"الحلقات غير متاحة حاليًا. افتح المسلسل على التلفزيون."});
+Object.assign(words.en,{episode:"Episode",episodeBack:"Back to search results",previousPage:"Previous",nextPage:"Next",episodeUnavailable:"Episodes unavailable. Open the series on your TV."});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
-let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0;
+let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null;
 const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
@@ -50,7 +52,7 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- pollAfter=0;searchDeadline=0;resultUntil=0;
+ pollAfter=0;searchDeadline=0;resultUntil=0;episodeView=null;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -75,18 +77,28 @@ el("claim").onclick=()=>{
 };
 function display(items){
  const box=el("results");box.replaceChildren();
- if(resultState!=="ready"){box.textContent=t(resultState);return}
- const valid=items.filter(item=>item&&/^[a-f0-9]{64}$/.test(item.handle)&&typeof item.title==="string"&&["movie","series","live"].includes(item.kind));
- const visible=valid.filter(item=>kind==="all"||item.kind===kind);
- if(!visible.length){box.textContent=t(valid.length?"filteredEmpty":"empty");return}
+ if(episodeView){
+  const nav=document.createElement("div");nav.className="chips";
+  const back=document.createElement("button");back.textContent=t("episodeBack");back.onclick=()=>{episodeView=null;el("query").oninput()};nav.append(back);
+  for(const delta of [-1,1]){
+   const b=document.createElement("button");b.textContent=t(delta<0?"previousPage":"nextPage");
+   b.disabled=resultState==="searching"||episodeView.page+delta<0||(episodeView.page+delta)*12>=episodeView.count;
+   b.onclick=()=>requestEpisodes({...episodeView,page:episodeView.page+delta});nav.append(b);
+  }
+  box.append(nav);
+ }
+ if(resultState!=="ready"){const msg=document.createElement("p");msg.textContent=t(resultState);box.append(msg);return}
+ const valid=items.filter(item=>item&&/^[a-f0-9]{64}$/.test(item.handle)&&typeof item.title==="string"&&["movie","series","live","episode"].includes(item.kind));
+ const visible=valid.filter(item=>episodeView?item.kind==="episode":kind==="all"||item.kind===kind);
+ if(!visible.length){const msg=document.createElement("p");msg.textContent=t(episodeView?"episodeUnavailable":valid.length?"filteredEmpty":"empty");box.append(msg);return}
  for(const item of visible){
   const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
-  icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉"}[item.kind];icon.setAttribute("aria-hidden","true");
+  icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉",episode:"▶"}[item.kind];icon.setAttribute("aria-hidden","true");
   if(typeof item.poster==="string"&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(item.poster)){
    const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=item.poster;icon.hidden=true;icon.after(image);
    b.append(icon,image);
   }
-  copy.className="result-copy";title.textContent=item.title;meta.textContent=t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
+  copy.className="result-copy";title.textContent=item.title;meta.textContent=item.kind==="episode"?t("season")+" "+item.season+" · "+t("episode")+" "+item.episode:t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
   const scores=document.createElement("small");scores.className="result-scores";
   for(const key of ["imdb","tmdb"]){const value=item[key];if(typeof value==="number"&&Number.isFinite(value)&&value>0&&value<=10){const badge=document.createElement("span");badge.className="score-"+key;badge.textContent=(key==="imdb"?"IMDb":"TMDB")+" "+value.toFixed(1);scores.append(badge)}}
   if(scores.childNodes.length)copy.append(scores);
@@ -109,9 +121,9 @@ function display(items){
    summary.textContent=t("seasons");list.className="season-list";
    for(const season of item.seasons.slice(0,16)){
     if(!season||!Number.isInteger(season.number)||!Number.isInteger(season.count)||season.count<1)continue;
-    const row=document.createElement("span");row.textContent=t("season")+" "+season.number+" · "+season.count+" "+t("episodes");list.append(row);
+    const row=document.createElement("button");row.textContent=t("season")+" "+season.number+" · "+season.count+" "+t("episodes");row.onclick=()=>requestEpisodes({handle:item.handle,season:season.number,count:season.count,page:0});list.append(row);
    }
-   const note=document.createElement("p");note.textContent=t("openSeries");d.append(summary,list,note);card.append(d);
+   d.append(summary,list);card.append(d);
   }
   box.append(card);
  }
@@ -119,7 +131,7 @@ function display(items){
 el("filters").onclick=e=>{
  const value=e.target.closest("button")?.dataset.kind;
  if(!["all","movie","series","live"].includes(value))return;
- kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));display(rows);
+ kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));if(episodeView){episodeView=null;el("query").oninput()}else display(rows);
 };
 function commandFailure(e,fallback="retry"){
  if(e.status===401||e.status===403){reset();status("expired")}
@@ -162,13 +174,21 @@ async function drainSearch(){
    const job=searchQueue;searchQueue=null;
    if(job.my!==epoch||job.rev!==queryRevision)continue;
    try{
-    const d=await send("search",job.q);
+    const d=await send(job.type||"search",job.q);
     if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;poll()}
    }catch{if(job.my===epoch&&job.rev===queryRevision){resultState="retry";display(rows)}}
   }
  }finally{searchWorker=false}
 }
+function requestEpisodes(view){
+ if(!token||selectionBusy||!view||!Number.isInteger(view.page)||view.page<0||view.page*12>=view.count)return;
+ clearTimeout(queryTimer);
+ const my=epoch,rev=++queryRevision;
+ episodeView=view;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
+ searchQueue={type:"episodes",q:view.handle+":"+view.season+":"+view.page,my,rev};drainSearch();
+}
 el("query").oninput=()=>{
+ episodeView=null;
  clearTimeout(queryTimer);
  const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
  searchQueue=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState=q.length<2?"prompt":"searching";display(rows);
