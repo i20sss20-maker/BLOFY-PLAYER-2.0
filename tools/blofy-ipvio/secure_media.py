@@ -160,6 +160,7 @@ patch(src/"DownloadStore.kt",'''        val files = from.listFiles()?.filter { i
             return@withContext DownloadMoveLogic.MSG_FAILED
         var created=false
         var committed=false
+        var pointerAttempted=false
         try {
             app.stopService(Intent(app, VodDownloadService::class.java))
             release()
@@ -179,6 +180,7 @@ patch(src/"DownloadStore.kt",'''        val files = from.listFiles()?.filter { i
             }
             if(selectedKey!=baseKey()||AppNav.playing||manager!=null)
                 return@withContext DownloadMoveLogic.MSG_FAILED
+            pointerAttempted=true
             committed=prefs(app).edit().putString(selectedKey,base.absolutePath).commit()
             if(!committed) return@withContext DownloadMoveLogic.MSG_FAILED
             // Preserve source until the durable pointer selects the complete new tree.
@@ -188,6 +190,25 @@ patch(src/"DownloadStore.kt",'''        val files = from.listFiles()?.filter { i
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){DownloadMoveLogic.MSG_FAILED}
         finally{
-            if(created&&!committed)runCatching{to.deleteRecursively()}
+            // A failed commit can still update in-memory preferences. Keep both
+            // trees if the pointer write was attempted but durability is uncertain.
+            if(created&&!committed&&!pointerAttempted)runCatching{to.deleteRecursively()}
         }''')
 print("BLOFY_STORAGE=LOW_DISK_REQUIREMENT,NESTED_CACHE_MOVE,NO_DESTINATION_OVERWRITE,DURABLE_POINTER_BEFORE_DELETE")
+
+# Never assume a failed manager inspection means there are no active transfers.
+patch(src/"DownloadStore.kt",'''            manager(app).currentDownloads.count { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
+        }.getOrDefault(0)''','''            manager(app).currentDownloads.count { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED || it.state == Download.STATE_RESTARTING || it.state == Download.STATE_REMOVING }
+        }.getOrElse{return@withContext DownloadMoveLogic.MSG_FAILED}''')
+# Also enforce the selected download volume's existing free-space floor on
+# explicit resume, not just on the first enqueue. System disk-low requirements
+# alone cannot describe the capacity of a removable volume.
+patch(src/"DownloadStore.kt",'''    fun resume(c: Context, id: String) =
+        DownloadService.sendSetStopReason(c, VodDownloadService::class.java, id, Download.STOP_REASON_NONE, false)''','''    fun resume(c: Context, id: String) {
+        if(!DownloadLogic.hasRoom(freeBytes(c))){
+            AppToast.show(c,if(Lang.code()=="ar")"مساحة التخزين غير كافية لاستئناف التنزيل." else "Not enough storage to resume download.",true)
+            return
+        }
+        DownloadService.sendSetStopReason(c,VodDownloadService::class.java,id,Download.STOP_REASON_NONE,false)
+    }''')
+print("BLOFY_STORAGE_RESUME=SELECTED_VOLUME_FLOOR,FAIL_CLOSED_MOVE_INSPECTION")
