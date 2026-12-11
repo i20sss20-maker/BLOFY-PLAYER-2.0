@@ -168,13 +168,20 @@ jobs:
         working-directory: ipvio
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
       - name: Android Lint (source only)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_lint }}
+        if: ${{ github.event_name == 'push' || inputs.qa_lint }}
         working-directory: ipvio
         run: ./gradlew --no-daemon :app:lintDebug
       - name: Validate opt-in benchmark configuration
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_benchmark_compile }}
+        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.qa_benchmark_compile) }}
         working-directory: ipvio
-        run: ./gradlew --no-daemon -PblofyBenchmarkQa=true :blofybenchmark:compileFasttestKotlin
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon -PblofyBenchmarkQa=true :blofybenchmark:compileFasttestKotlin --dry-run | tee /tmp/blofy-benchmark-taskgraph.txt
+          if grep -E '^:[^ ]+:(packageFasttest|packageDebug|packageRelease|assembleFasttest|assembleDebug|assembleRelease|installFasttest|installDebug|installRelease|bundleFasttest|bundleDebug|bundleRelease)( |$)' /tmp/blofy-benchmark-taskgraph.txt; then
+            echo BENCHMARK_COMPILE_BLOCKED_PACKAGING_TASK
+            exit 1
+          fi
+          ./gradlew --no-daemon -PblofyBenchmarkQa=true :blofybenchmark:compileFasttestKotlin
       - name: Confirm no APK was created
         if: always()
         run: |
