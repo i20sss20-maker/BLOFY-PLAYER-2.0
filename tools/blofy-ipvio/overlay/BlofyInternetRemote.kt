@@ -55,11 +55,12 @@ internal object BlofyInternetRemote {
  * pairing dialog does not terminate an approved session. A profile or
  * catalogue change cancels the session. Never send media URLs to the phone. */
 @Composable
-internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
+internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episode)->Unit){
     if(!BlofyCentralConnect.ENABLED||!BlofyInternetRemote.active)return
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val select by rememberUpdatedState(onSelect)
+    val playEpisode by rememberUpdatedState(onEpisode)
     val profile=Profiles.active
     val db=PlaylistStore.dbKey
     val url=PlaylistStore.shownUrl
@@ -76,6 +77,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
     LaunchedEffect(Unit){
         var owned:BlofyCentralConnect.Session?=null
         val handles=LinkedHashMap<String,Item>()
+        val episodeHandles=LinkedHashMap<String,Pair<Item,Episode>>()
         try{
             if(!valid()){BlofyInternetRemote.stop();return@LaunchedEffect}
             status=tr("جاري إنشاء رمز الربط…","Creating pairing code…")
@@ -107,7 +109,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                             last=cmd.seq
                             when(cmd.type){
                                 "search"->{
-                                    handles.clear()
+                                    handles.clear();episodeHandles.clear()
                                     val items=withContext(BgWork.io){BlofyInternetRemote.search(ctx,cmd.value)}
                                     if(valid()){
                                         val rows=JSONArray()
@@ -168,9 +170,41 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                         }
                                     }
                                 }
+                                "episodes"->{
+                                    episodeHandles.clear()
+                                    val parts=cmd.value.split(":")
+                                    val item=handles[parts.getOrNull(0)]
+                                    val season=parts.getOrNull(1)?.toIntOrNull()
+                                    val page=parts.getOrNull(2)?.toIntOrNull()
+                                    if(item!=null&&item.kind==Kind.SERIES&&season!=null&&season in 0..999&&page!=null&&page in 0..8333&&valid()&&BlofyInternetRemote.visible(ctx,item)){
+                                        val episodes=withContext(BgWork.io){
+                                            val all=LazySeries.full(item).episodes
+                                            if(all.size>20000||!LazySeries.loaded(item))emptyList()
+                                            else all.asSequence().filter{it.season==season&&it.num in 1..99999}
+                                                .distinctBy{it.num}.sortedBy{it.num}.drop(page*12).take(12).toList()
+                                        }
+                                        if(valid()&&BlofyInternetRemote.visible(ctx,item)){
+                                            val rows=JSONArray()
+                                            for(ep in episodes){
+                                                val h=BlofyInternetRemote.handle()
+                                                episodeHandles[h]=item to ep
+                                                val label=ep.title.replace(Regex("[\\p{Cc}]")," ").trim().take(120)
+                                                rows.put(JSONObject().put("handle",h).put("kind","episode")
+                                                    .put("title",label.takeIf{it.isNotBlank()&&!it.contains("://")}?:("S"+ep.season+" E"+ep.num))
+                                                    .put("season",ep.season).put("episode",ep.num))
+                                            }
+                                            BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                        }
+                                    }
+                                }
                                 "select"->{
+                                    val episode=episodeHandles[cmd.value]
+                                    if(episode!=null&&valid()&&BlofyInternetRemote.visible(ctx,episode.first)){
+                                        BlofyInternetRemote.panel=false
+                                        playEpisode(episode.first,episode.second)
+                                    }
                                     val item=handles[cmd.value]
-                                    if(item!=null&&valid()&&BlofyInternetRemote.visible(ctx,item)){
+                                    if(episode==null&&item!=null&&valid()&&BlofyInternetRemote.visible(ctx,item)){
                                         // The existing onOpen path retains authorization and series detail navigation.
                                         BlofyInternetRemote.panel=false
                                         select(item)
@@ -205,7 +239,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
         }catch(e:CancellationException){throw e}
         catch(_:Exception){BlofyInternetRemote.stop()}
         finally{
-            handles.clear()
+            handles.clear();episodeHandles.clear()
             owned?.let{s->withContext(NonCancellable){withTimeoutOrNull(3500){BlofyCentralConnect.revoke(s)}}}
         }
     }
