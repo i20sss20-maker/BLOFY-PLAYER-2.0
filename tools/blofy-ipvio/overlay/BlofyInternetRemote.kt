@@ -45,8 +45,9 @@ internal object BlofyInternetRemote {
         val db=SearchDb.find(c,q)
         val (m,s)=BlofySearchAliases.resolve(c,idx,q,db?.first?:m0,db?.second?:s0)
         // Keep the transmitted result set small and let each kind appear.
-        return (m.take(4)+s.take(4)+l.take(4)).distinctBy{it.kind to it.id}
-            .filter{visible(c,it)}.take(12)
+        return (m.asSequence().filter{visible(c,it)}.take(4).toList()+
+            s.asSequence().filter{visible(c,it)}.take(4).toList()+
+            l.asSequence().filter{visible(c,it)}.take(4).toList()).distinctBy{it.kind to it.id}.take(12)
     }
 }
 
@@ -85,8 +86,14 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
             var last=0L
             while(valid()&&SystemClock.elapsedRealtime()<deadline){
                 val state=BlofyCentralConnect.status(s)
-                if(state==null){if(++failures>=3)break}
+                if(state==null){
+                    if(++failures>=8)break
+                    status=tr("جاري إعادة الاتصال…","Reconnecting…")
+                    delay((2500L*failures).coerceAtMost(15_000L))
+                    continue
+                }
                 else{
+                    if(failures>0&&approved)status=tr("متصل بالجوال.","Phone connected.")
                     failures=0;pending=state.pending
                     if(state.approved&&!approved){
                         approved=true;deadline=SystemClock.elapsedRealtime()+1800000L
@@ -115,7 +122,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                     val scores=BlofyCentralServices.cachedPosterScores(item,m)
                                                     scores?.imdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("imdb",it)}
                                                     scores?.tmdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("tmdb",it)}
-                                                    val poster=scores?.artwork.orEmpty()
+                                                    val poster=(scores?.artwork.orEmpty()+listOfNotNull(m?.poster,item.logo))
                                                         .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
                                                     if(poster!=null)row.put("poster",poster)
                                                 }
@@ -147,10 +154,17 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                         "pause"->RemoteHub.player?.playWhenReady=false
                                         "resume"->RemoteHub.player?.playWhenReady=true
                                         "stop"->RemoteHub.blofyInternetStop()
-                                        "volume_up","volume_down"->{
+                                        "seek_back","seek_forward"->RemoteHub.player?.let{p->
+                                            if(p.isCurrentMediaItemSeekable&&!p.isCurrentMediaItemLive){
+                                                val delta=if(cmd.value=="seek_back")-10_000L else 10_000L
+                                                val target=(p.currentPosition+delta).coerceAtLeast(0L)
+                                                p.seekTo(if(p.duration>0)target.coerceAtMost(p.duration) else target)
+                                            }
+                                        }
+                                        "volume_up","volume_down","mute"->{
                                             val am=ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                                             am?.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                                                if(cmd.value=="volume_up")AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI)
+                                                when(cmd.value){"volume_up"->AudioManager.ADJUST_RAISE;"volume_down"->AudioManager.ADJUST_LOWER;else->AudioManager.ADJUST_TOGGLE_MUTE},AudioManager.FLAG_SHOW_UI)
                                         }
                                     }
                                 }
