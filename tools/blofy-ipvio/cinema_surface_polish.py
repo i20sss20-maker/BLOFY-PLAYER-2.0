@@ -5905,3 +5905,45 @@ patch("PlaylistStore.kt",'''        } catch (e: Exception) {
             null
         }''')
 print("BLOFY_CACHE_READ_RECOVERY=NON_DESTRUCTIVE_READ_FAILURE,KEEP_ATOMIC_REPLACEMENT")
+
+# Performance instrumentation uses Android and Media3 already in the app.
+# StrictMode is explicitly opt-in and debug-only, without crash penalties.
+patch("MainActivity.kt","        super.onCreate(savedInstanceState)\n","""        super.onCreate(savedInstanceState)
+        if(BuildConfig.DEBUG&&intent.getBooleanExtra("blofy_strict_qa",false)){
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder(android.os.StrictMode.getThreadPolicy())
+                    .detectDiskReads().detectDiskWrites().detectNetwork().penaltyLog().build()
+            )
+        }
+""")
+# Fixed-name trace slices: no SQL, URL, item title or account identifiers.
+# The try/finally also ends the section if SQLite throws.
+patch("Catalog.kt",'''        return lock.read {
+            check(!closed) { "closed" }
+            db.rawQuery(sql, args).use { c ->
+                val out = ArrayList<T>(c.count.coerceAtLeast(0))
+                while (c.moveToNext()) out.add(row(c))
+                out
+            }
+        }''','''        android.os.Trace.beginSection("BLOFY.catalog.query")
+        try{
+            return lock.read {
+                check(!closed) { "closed" }
+                db.rawQuery(sql,args).use{c->
+                    val out=ArrayList<T>(c.count.coerceAtLeast(0))
+                    while(c.moveToNext())out.add(row(c))
+                    out
+                }
+            }
+        }finally{android.os.Trace.endSection()}''')
+# History is disabled: numeric aggregates only, no per-event session history.
+# Keep additional instrumentation out of the regular customer build.
+patch("BlofyQuality.kt","    fun observePlayback(player:ExoPlayer){",'''    fun observePlayback(player:ExoPlayer){
+        if(BuildConfig.DEBUG){
+            player.addAnalyticsListener(androidx.media3.exoplayer.analytics.PlaybackStatsListener(false){_,stats->
+                android.util.Log.i("BLOFY-QA","session playMs="+stats.totalPlayTimeMs+
+                    " joinMs="+stats.totalJoinTimeMs+" rebufferMs="+stats.totalRebufferTimeMs+
+                    " rebufferCount="+stats.totalRebufferCount+" seekMs="+stats.totalSeekTimeMs)
+            })
+        }''')
+print("BLOFY_PERFORMANCE_TOOLS=OPT_IN_DEBUG_STRICTMODE,PERFETTO_CATALOG_TRACE,DEBUG_PLAYBACK_STATS_NO_HISTORY")
