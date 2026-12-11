@@ -5425,3 +5425,43 @@ patch("PlaylistStore.kt",'''            got.first.delete()
 # an empty stream response. Movie imports must reject a non-array response.
 patch("XtreamApi.kt",'''        if (n == 0 && (vodCats.isNotEmpty() || !listed) && (cut == null || vodCats.keys.any { it !in dropIds(vodCats, cut) }))''','''        if (!listed || (n == 0 && vodCats.isNotEmpty() && (cut == null || vodCats.keys.any { it !in dropIds(vodCats, cut) })))''')
 print("BLOFY_5912_EXTERNAL=SERIAL_API_IMPORT,STREAMED_SERIES,NO_PARTIAL_CATEGORY_SUCCESS,NO_CONFIRMED_INCOMPLETE_M3U_COMMIT")
+
+# 59.0.13: do not let an interrupted add override an existing committed
+# subscription on process restart. Preserve the unfinished draft for an
+# explicit Add action. The committed library remains the startup choice.
+patch("MainActivity.kt","    val resumeAdd = remember { PlaylistStore.pending(ctx)?.autoResume == true }","    val resumeAdd = remember { PlaylistStore.savedUrl(ctx)==null&&PlaylistStore.pending(ctx)?.autoResume==true }")
+# A returning non-paged browse request is already computed, just like a
+# paged one. Reuse only the exact request, DB and parental/privacy policy.
+patch("BrowseScreen.kt","val ratingSource:Int=0)","val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false)")
+patch("BrowseScreen.kt","ver, state.source, state.lang,state.ratingSource)","ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult)")
+patch("BrowseScreen.kt",'''        if (dbRetry == 0 && state.lastKey == key && state.lastReq === req && (state.lastList as? BrowsePaged)?.broken == false) return@produceState''','''        if(dbRetry==0&&state.lastKey==key&&state.lastReq===req&&state.lastList!=null&&
+            (state.lastList as? BrowsePaged)?.broken!=true)return@produceState''')
+patch("BrowseScreen.kt","            listState.scrollToItem(restoreIdx)","            if(list.isNotEmpty())listState.scrollToItem(restoreIdx.coerceIn(0,list.lastIndex))")
+# The central service's matched detail may contain genres even when the
+# native metadata index does not. Use actual cached information only.
+patch("BrowseScreen.kt","private fun facetsOf(items: List<Item>): Facets {",'''private fun blofyFacetMeta(i:Item):Meta?{
+    val native=MetaRepo.cached(i)
+    if(native!=null&&native.checked&&native.genres.isNotEmpty())return native
+    return BlofyCentralServices.cachedDetail(i,native)?.meta?:native?.takeIf{it.checked}
+}
+private fun facetsOf(items: List<Item>): Facets {''')
+patch("BrowseScreen.kt","        val m = MetaRepo.cached(i)\n        if (m != null) { g.addAll(Genres.categoriesOf(m)); c.addAll(m.countries) }","        val m=blofyFacetMeta(i)\n        if(m!=null){g.addAll(Genres.categoriesOf(m));g.addAll(m.genres);c.addAll(m.countries)}")
+patch("BrowseScreen.kt","(k.genre == null || (m != null && Genres.categoriesOf(m).contains(k.genre)))","(k.genre==null||blofyFacetMeta(i)?.let{Genres.categoriesOf(it).contains(k.genre)||it.genres.contains(k.genre)}==true)")
+patch("BrowseScreen.kt","if (db != null) facetsOf(db.items).let","if (db != null) facetsOf(db.items+req.items.filterNot{CatPlaceholder.isPlaceholder(it)}).let")
+# Cache facet results only for the same request and policy; reuse on
+# detail-return rather than scanning the complete database a second time.
+patch("BrowseScreen.kt","    internal var lastFacets: Pair<Int, Facets>? = null","""    internal var lastFacets: Pair<Int, Facets>? = null
+    internal var facetReq:BrowseReq?=null
+    internal var facetScope:List<Any?>?=null""")
+patch("BrowseScreen.kt",'''    val facets by produceState(state.lastFacets?.takeIf { it.first == ver }?.second, req, ver) {
+        value = withContext(Dispatchers.Default) {''','''    val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult,Lang.code())
+    val facetHit=state.lastFacets?.takeIf{it.first==ver&&state.facetReq===req&&state.facetScope==facetScope}?.second
+    val facets by androidx.compose.runtime.key(req,ver,facetScope){produceState(facetHit,req,ver,facetScope){
+        if(facetHit!=null)return@produceState
+        value = withContext(Dispatchers.Default) {''')
+patch("BrowseScreen.kt",'''        }.also { state.lastFacets = ver to it }
+    }
+    val genres = facets?.genres.orEmpty()''','''        }.also { state.lastFacets=ver to it;state.facetReq=req;state.facetScope=facetScope }
+    }}
+    val genres = facets?.genres.orEmpty()''')
+print("BLOFY_5913=COMMITTED_SUBSCRIPTION_FIRST,EXACT_BROWSE_REUSE,SCOPED_FACETS,CACHED_CENTRAL_GENRES,SAFE_RESTORE_SCROLL")
