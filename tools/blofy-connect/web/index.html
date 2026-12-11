@@ -2,45 +2,48 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#100c19">
 <title>BLOFY CONNECT</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0a0710;color:#f9f5ff}
-body{max-width:560px;margin:auto;padding:24px 16px}
-header{font-size:24px;font-weight:800;letter-spacing:1px;color:#c9a5ff;direction:ltr;text-align:center;margin-bottom:24px}
-section{background:#1a1327;border:1px solid #39274d;border-radius:18px;padding:18px;margin:12px 0}
-label{display:block;margin:10px 0}input,button{font:inherit;border-radius:12px;padding:14px;border:1px solid #503668}
-input{box-sizing:border-box;width:100%;background:#100b1b;color:#fff}
-button{background:#7541bb;color:white;font-weight:700;cursor:pointer;margin-top:10px;min-height:44px}
-button:disabled{opacity:.5}small,p{color:#ccbbdf;line-height:1.6}
-#results button{display:block;width:100%;text-align:start;background:#251b34}
-.controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-[hidden]{display:none!important}
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#100c19;color:#f9f5ff;--accent:#a878ff;--muted:#b9accb;--line:#40334f}
+*{box-sizing:border-box}body{max-width:580px;margin:auto;padding:20px 16px max(24px,env(safe-area-inset-bottom));background:radial-gradient(ellipse at top,#25163e 0,transparent 420px);min-height:100dvh}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 28px}.brand{display:flex;align-items:center;gap:11px;direction:ltr}.brand b{display:block;letter-spacing:1.5px;font-size:20px}.brand small{display:block;letter-spacing:2px;font-size:10px;color:#c4a7f6}.logo{width:42px;height:42px;display:grid;place-items:center;border-radius:14px;background:#35204f;color:#dac2ff;font-size:22px;border:1px solid #684e92}
+section{background:#1c1529;border:1px solid var(--line);border-radius:22px;padding:20px;margin:14px 0;box-shadow:0 12px 35px #0003}h1,h2,p{margin:0 0 12px}h1{font-size:25px}h2{font-size:19px}small,p{color:var(--muted);line-height:1.6}label{display:block;margin:12px 0 8px;color:#e4d9f5;font-weight:600}
+input,button{font:inherit;border-radius:13px;padding:13px;border:1px solid var(--line)}input{width:100%;background:#100d19;color:white;min-height:50px}input::placeholder{color:#9f91b5}button{background:#7440c4;color:white;font-weight:650;cursor:pointer;min-height:48px;touch-action:manipulation}button:focus-visible,input:focus-visible{outline:3px solid #c6a6ff;outline-offset:3px}button:disabled{opacity:.5;cursor:default}button:active:not(:disabled){transform:scale(.98)}.secondary{background:#292039}.wide{width:100%;margin-top:12px}.compact{padding:8px 12px;min-height:40px;font-size:13px}
+#pin{text-align:center;letter-spacing:.5em;font-size:27px;font-weight:700}.status{display:flex;align-items:center;gap:10px;background:#1a1425;border:1px solid var(--line);border-radius:16px;padding:12px 15px;margin:12px 0}.status p{margin:0;flex:1;font-size:14px}.dot{width:9px;height:9px;border-radius:50%;background:#9c82bc;flex:none}.status[data-state="ready"] .dot{background:#70e3ac;box-shadow:0 0 10px #70e3ac66}.status[data-state="error"] .dot{background:#ff9ba6}.status[data-state="pending"] .dot{background:#f5c879}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px}.controls button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:78px;background:#302244}.controls .primary{background:#7440c4}.controls .stop{grid-column:1/-1;min-height:52px;flex-direction:row;background:#342331}.glyph{font-size:22px;line-height:1;direction:ltr}
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}.chips button{background:#2c233b;padding:7px 11px;min-height:36px;font-size:13px}.chips button[aria-pressed="true"]{background:#7140b5;border-color:#bc98ff}
+#results{display:grid;gap:9px;margin-top:12px;color:var(--muted)}#results button{text-align:start;display:flex;align-items:center;gap:12px;background:#2b203d;width:100%;margin:0;min-height:67px}.result-icon{font-size:22px;width:35px;text-align:center;flex:none;color:#c7a6ff}.result-copy{display:grid;gap:4px;min-width:0;flex:1}.result-copy strong{overflow-wrap:anywhere}.result-copy small{font-size:12px}.result-arrow{font-size:18px;color:#c7a6ff}
+footer{text-align:center;color:var(--muted);font-size:12px;margin:22px 0}#disconnect{background:transparent;border-color:#6c4f72;color:#eecadd}[hidden]{display:none!important}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transform:none!important}}
 </style>
 </head>
 <body>
-<header>BLOFY CONNECT</header>
-<button id="language" type="button">English</button>
-<section id="pair"><label for="pin" data-i="pairTitle">رمز الربط من التلفزيون</label>
-<input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" dir="ltr">
-<button id="claim" data-i="claim">ربط</button></section>
-<p id="status" role="status" aria-live="polite"></p>
-<section id="activate" hidden><label for="subscription" data-i="sub">كود اشتراكك الحالي</label>
+<header><div class="brand"><span class="logo" aria-hidden="true">▶</span><div><b>BLOFY</b><small>CONNECT</small></div></div><button id="language" class="secondary compact" type="button">English</button></header>
+<section id="pair"><h1 data-i="welcome">تلفزيونك في جوالك</h1><p data-i="intro">افتح الربط من التلفزيون، ثم أدخل الرمز أو امسح رمز QR.</p><label for="pin" data-i="pairTitle">رمز الربط من التلفزيون</label>
+<input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" dir="ltr" placeholder="000000">
+<button id="claim" class="wide" data-i="claim">ربط</button></section>
+<div id="statusBox" class="status" data-state="idle" hidden><span class="dot" aria-hidden="true"></span><p id="status" role="status" aria-live="polite"></p></div>
+<section id="activate" hidden><h2 data-i="activationTitle">تفعيل اشتراكك</h2><label for="subscription" data-i="sub">كود اشتراكك الحالي</label>
 <input id="subscription" type="password" autocomplete="off" maxlength="64" dir="ltr">
-<button id="sendCode" data-i="send">إرسال للتلفزيون</button>
+<button id="sendCode" class="wide" data-i="send">إرسال للتلفزيون</button>
 <p data-i="subNote">يتم التفعيل على التلفزيون فقط، ولا يتم إنشاء اشتراك جديد.</p></section>
-<section id="remote" hidden>
-<label for="query" data-i="search">البحث في مكتبة التلفزيون</label>
-<input id="query" type="search" dir="auto" maxlength="80" autocomplete="off">
-<div id="results"></div>
+<div id="remote" hidden>
+<section><h2 data-i="remoteTitle">التحكم بالتشغيل</h2><p data-i="remoteNote">أرسل أوامر التشغيل إلى التلفزيون.</p>
 <div class="controls" id="controls">
-<button data-command="pause" data-i="pause">إيقاف مؤقت</button>
-<button data-command="resume" data-i="resume">استئناف</button>
-<button data-command="stop" data-i="stop">إيقاف</button>
-<button data-command="volume_up" data-i="up">رفع الصوت</button>
-<button data-command="volume_down" data-i="down">خفض الصوت</button>
+<button class="primary" data-command="resume"><span class="glyph" aria-hidden="true">▶</span><span data-i="resume">استئناف</span></button>
+<button data-command="pause"><span class="glyph" aria-hidden="true">Ⅱ</span><span data-i="pause">إيقاف مؤقت</span></button>
+<button data-command="volume_up"><span class="glyph" aria-hidden="true">＋</span><span data-i="up">رفع الصوت</span></button>
+<button data-command="volume_down"><span class="glyph" aria-hidden="true">−</span><span data-i="down">خفض الصوت</span></button>
+<button class="stop" data-command="stop"><span class="glyph" aria-hidden="true">■</span><span data-i="stop">إيقاف</span></button>
 </div></section>
-<button id="disconnect" hidden data-i="leave">إنهاء الربط من الجوال</button>
+<section><h2 data-i="libraryTitle">مكتبة التلفزيون</h2><label for="query" data-i="search">البحث في مكتبة التلفزيون</label>
+<input id="query" type="search" dir="auto" maxlength="80" autocomplete="off" enterkeyhint="search">
+<div class="chips" id="filters" role="group" aria-label="Media type"><button data-kind="all" aria-pressed="true" data-i="all">الكل</button><button data-kind="movie" aria-pressed="false" data-i="movie">أفلام</button><button data-kind="series" aria-pressed="false" data-i="series">مسلسلات</button><button data-kind="live" aria-pressed="false" data-i="live">مباشر</button></div>
+<div id="results" aria-live="polite"></div></section>
+</div>
+<button id="disconnect" class="wide" hidden data-i="leave">إنهاء الربط من الجوال</button>
+<footer data-i="privacy">ربط خاص · بموافقة التلفزيون</footer>
 <script src="./connect.js" defer></script>
 </body></html>
