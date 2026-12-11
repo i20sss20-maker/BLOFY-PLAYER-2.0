@@ -4846,5 +4846,5 @@ patch("RemoteUi.kt","    val server = remember { RemoteHub.start(ctx) }",'''    
     val server = remember { RemoteHub.start(ctx) }''')
 # The home screen must distinguish loading from a genuinely live-only
 # playlist. Do not expose stale data across profile or subscription changes.
-patch("HomeScreen.kt","if (movies.isEmpty() && series.isEmpty()) {","if (movies.isEmpty() && series.isEmpty() && !PlaylistStore.loading && !computing) {")
+patch("HomeScreen.kt","if (!HomeEdit.active && movies.isEmpty() && series.isEmpty()) {","if (!HomeEdit.active && movies.isEmpty() && series.isEmpty() && !PlaylistStore.loading && !computing) {")
 print("BLOFY_BROWSE=RATING_SOURCE_FILTER,CACHE_ONLY_SCORES,KEYED_RESULTS,CANCELLABLE_DB_SCAN,GENRE_NEXT_TO_YEAR,INTERNET_REMOTE_FIRST")
