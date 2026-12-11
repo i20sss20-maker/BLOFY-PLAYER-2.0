@@ -4923,7 +4923,7 @@ patch("BlofyCentralServices.kt",'''                    val entry=hits[key]?:post
                             fresh.artwork.ifEmpty{previous.artwork})
                         val reused=combined!=fresh
                         PosterEntry(combined,if(reused)minOf(hit.until,old.until)else hit.until)
-                    }else if(fresh!=null)hit else old?:hit?:PosterEntry(null,now+12_000L)
+                    }else if(hit!=null&&fresh!=null)hit else old?:hit?:PosterEntry(null,now+12_000L)
                     posterCache[key]=entry''')
 print("BLOFY_5906_METADATA=SEASON_SCOPED_STATE,UNIQUE_EPISODE_IDENTITY,EXACT_POSTER_CACHE_KEYS,NO_TTL_EXTENSION")
 
