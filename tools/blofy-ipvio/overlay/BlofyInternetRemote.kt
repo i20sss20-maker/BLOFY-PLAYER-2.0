@@ -63,6 +63,8 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
     val profile=Profiles.active
     val db=PlaylistStore.dbKey
     val url=PlaylistStore.shownUrl
+    val privacy=PrivateCats.version
+    val adultHidden=Parental.hideAdult
     var session by remember{mutableStateOf<BlofyCentralConnect.Session?>(null)}
     var pending by remember{mutableStateOf(false)}
     var approved by remember{mutableStateOf(false)}
@@ -70,7 +72,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
     var status by remember{mutableStateOf("")}
     fun tr(ar:String,en:String)=if(Lang.code()=="ar")ar else en
     fun valid()=BlofyInternetRemote.active&&Profiles.active==profile&&PlaylistStore.dbKey==db&&
-        PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active
+        PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active&&PrivateCats.version==privacy&&Parental.hideAdult==adultHidden
     LaunchedEffect(Unit){
         var owned:BlofyCentralConnect.Session?=null
         val handles=LinkedHashMap<String,Item>()
@@ -129,6 +131,20 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                         .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
                                                     if(poster!=null)row.put("poster",poster)
                                                 }
+                                                if(item.kind==Kind.SERIES){
+                                                    // Use only already available local episode records.
+                                                    val counts=java.util.TreeMap<Int,Int>()
+                                                    val seen=HashSet<Pair<Int,Int>>()
+                                                    for(ep in LazySeries.full(item).episodes){
+                                                        if(ep.season in 0..999&&ep.num in 1..99999&&seen.add(ep.season to ep.num))
+                                                            counts[ep.season]=(counts[ep.season]?:0)+1
+                                                    }
+                                                    val seasons=JSONArray()
+                                                    counts.entries.take(16).forEach{(number,count)->
+                                                        seasons.put(JSONObject().put("number",number).put("count",count))
+                                                    }
+                                                    if(seasons.length()>0)row.put("seasons",seasons)
+                                                }
                                                 rows.put(row)
                                             }
                                         }
@@ -138,7 +154,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                             var hadPoster=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
-                                                for(key in listOf("poster","imdb","tmdb","overview"))if(row.has(key)){row.remove(key);hadPoster=true}
+                                                for(key in listOf("poster","imdb","tmdb","overview","seasons"))if(row.has(key)){row.remove(key);hadPoster=true}
                                             }
                                             if(hadPoster)BlofyCentralConnect.publish(s,cmd.seq,rows)
                                         }
@@ -185,7 +201,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
             owned?.let{s->withContext(NonCancellable){withTimeoutOrNull(3500){BlofyCentralConnect.revoke(s)}}}
         }
     }
-    LaunchedEffect(profile,db,url){if(!valid())BlofyInternetRemote.stop()}
+    LaunchedEffect(profile,db,url,privacy,adultHidden){if(!valid())BlofyInternetRemote.stop()}
     if(BlofyInternetRemote.panel){
         Dialog(onDismissRequest={if(!busy){if(approved)BlofyInternetRemote.panel=false else BlofyInternetRemote.stop()}},
             properties=DialogProperties(usePlatformDefaultWidth=false)){
