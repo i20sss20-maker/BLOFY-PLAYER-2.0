@@ -173,7 +173,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                 "episodes"->{
                                     episodeHandles.clear()
                                     val parts=cmd.value.split(":")
-                                    val item=handles[parts.getOrNull(0)]
+                                    val item=parts.getOrNull(0)?.let{handles[it]}
                                     val season=parts.getOrNull(1)?.toIntOrNull()
                                     val page=parts.getOrNull(2)?.toIntOrNull()
                                     if(item!=null&&item.kind==Kind.SERIES&&season!=null&&season in 0..999&&page!=null&&page in 0..8333&&valid()&&BlofyInternetRemote.visible(ctx,item)){
