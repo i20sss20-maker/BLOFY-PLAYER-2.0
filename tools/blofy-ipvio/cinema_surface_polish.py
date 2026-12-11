@@ -5986,8 +5986,9 @@ class BlofyNetworkQaTest {
     }
     @Test fun protectedTransportDoesNotFollowRedirect(){
         MockWebServer().use{server->
-            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location",server.url("/other")))
             server.start()
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location",server.url("/other").toString()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("unexpected redirect"))
             val client=OkHttpClient.Builder().followRedirects(false)
                 .retryOnConnectionFailure(false).build()
             client.newCall(Request.Builder().url(server.url("/test")).build()).execute().use{
@@ -6116,3 +6117,27 @@ class BlofyDeviceBenchmark {
 }
 ''',encoding="utf-8")
 print("BLOFY_DEVICE_BENCHMARK=OPT_IN_ISOLATED_FASTTEST,STARTUP_TIMING,REMOTE_FRAME_TIMING")
+
+# Measure time until the selected library is present in the UI, separately
+# from first frame. This is a readiness proxy, not a claim that all posters
+# or background metadata have finished. No added runtime dependency.
+patch("MainActivity.kt","class MainActivity : ComponentActivity() {",'''class MainActivity : ComponentActivity() {
+    private val blofyCreatedAt=android.os.SystemClock.elapsedRealtime()
+    private var blofyLibraryReported=false
+    internal fun reportBlofyLibraryReady(){
+        if(blofyLibraryReported)return
+        blofyLibraryReported=true
+        val ms=(android.os.SystemClock.elapsedRealtime()-blofyCreatedAt).coerceAtLeast(0L)
+        android.util.Log.i("BLOFY-QA","libraryReadyMs="+ms)
+    }''')
+patch("MainActivity.kt","    // Top detail page (Item or PersonRef) plus back stack",'''    val blofyLibraryReady=!adding&&PlaylistStore.hasData
+    LaunchedEffect(blofyLibraryReady){
+        if(blofyLibraryReady){
+            androidx.compose.runtime.withFrameNanos{}
+            if(PlaylistStore.hasData){
+                (findActivity(ctx) as? MainActivity)?.reportBlofyLibraryReady()
+            }
+        }
+    }
+    // Top detail page (Item or PersonRef) plus back stack''')
+print("BLOFY_STARTUP_EVIDENCE=LIBRARY_READY_MONOTONIC_FRAME_PROXY")
