@@ -1,0 +1,153 @@
+name: BLOFY original-signature owner candidate
+on:
+  workflow_dispatch:
+    inputs:
+      verified_source_run_id:
+        description: Successful consolidated source run ID (including Lint and benchmark)
+        required: true
+        type: string
+      verified_run_id:
+        description: Successful original-package unsigned owner candidate run ID
+        required: true
+        type: string
+      verified_commit:
+        description: Exact 40-character commit from the successful run
+        required: true
+        type: string
+      previous_version_code:
+        description: Actual highest versionCode already deployed to customers
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-owner-original-signing
+  cancel-in-progress: false
+jobs:
+  owner-candidate:
+    if: github.ref == 'refs/heads/dev/blofy-consolidated-repair'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: blofy
+      - name: Require an exact successful internal build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_SOURCE_RUN" =~ ^[0-9]+$ ]]
+          [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$VERIFIED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PREVIOUS_VERSION" =~ ^[0-9]{1,10}$ ]]
+          for pair in "source:$VERIFIED_SOURCE_RUN" "candidate:$VERIFIED_RUN"; do
+            kind="${pair%%:*}"; id="${pair#*:}"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" > "$RUNNER_TEMP/blofy-$kind-run.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/blofy-$kind-jobs.json"
+          done
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])
+          requirements={
+              "source":(".github/workflows/blofy-consolidated-source.yml",{
+                  "Compile Kotlin and run unit tests without packaging",
+                  "Android Lint (source only)",
+                  "Validate opt-in benchmark configuration",
+                  "Confirm no APK was created"}),
+              "candidate":(".github/workflows/blofy-ipvio-native.yml",{
+                  "Preserve corresponding source",
+                  "Upstream unit tests",
+                  "Build unsigned original-package APK",
+                  "Verify original package, unsigned state, alignment and ARM libraries"})}
+          for kind,(workflow,required) in requirements.items():
+              r=json.loads((root/f"blofy-{kind}-run.json").read_text())
+              assert r["head_sha"] == os.environ["VERIFIED_COMMIT"], f"{kind}: commit mismatch"
+              assert r["head_branch"] == "dev/blofy-consolidated-repair"
+              assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+              assert r["path"].split("@",1)[0] == workflow
+              assert r["status"] == "completed" and r["conclusion"] == "success"
+              jobs=json.loads((root/f"blofy-{kind}-jobs.json").read_text())["jobs"]
+              assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), f"{kind}: required verification steps did not pass"
+          assert 2000142 <= int(os.environ["PREVIOUS_VERSION"]) < 2100000000
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: BLOFY-IPVIO-corresponding-source
+          run-id: ${{ inputs.verified_run_id }}
+          github-token: ${{ github.token }}
+          path: verified-source
+      - name: Prepare exact corresponding source and require all static gates
+        env:
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ipvio
+          tar -xzf verified-source/BLOFY-IPVIO-preview-source.tar.gz -C ipvio
+          # Do not rewrite version, package, signing guard, or migration policy
+          # after verification. A stale version fails this gate and needs a new
+          # source and candidate verification run.
+          python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json"
+      - name: Preserve pre-sign decision even if blocked
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-owner-source-gate-evidence
+          path: ${{ runner.temp }}/blofy-source-gate.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Re-test and build original-package unsigned APK
+        working-directory: ipvio
+        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest assembleRelease
+      - name: Verify original signer and sign privately
+        env:
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$BLOFY_KEYSTORE_BASE64" && test -n "$BLOFY_STORE_PASS" && test -n "$BLOFY_KEY_ALIAS" && test -n "$BLOFY_KEY_PASS"
+          work="$(mktemp -d "$RUNNER_TEMP/blofy-sign.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$BLOFY_KEYSTORE_BASE64" | base64 -d > "$work/original.jks"
+          actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env BLOFY_STORE_PASS -alias "$BLOFY_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$actual" = C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*-unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$work/aligned.apk"
+          mkdir -p owner-delivery
+          "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --out "$work/candidate.apk" "$work/aligned.apk"
+          "$tools/zipalign" -c -P 16 4 "$work/candidate.apk"
+          python blofy/scripts/blofy-final-release-audit.py --apk "$work/candidate.apk" --source-root ipvio --build-tools "$tools" --previous-version-code "$PREVIOUS_VERSION"
+          python blofy/tools/blofy-ipvio/verify_arm_apk.py "$work/candidate.apk"
+          cp "$work/candidate.apk" owner-delivery/BLOFY-STREAM-OWNER-VERIFY.apk
+          (cd owner-delivery && sha256sum BLOFY-STREAM-OWNER-VERIFY.apk > SHA256SUMS)
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf owner-delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          printf '%s\n' 'OWNER_ONLY=YES' 'PUBLICATION=NO' 'PHYSICAL_DEVICE_ACCEPTANCE=NOT_EVALUATED' 'PRODUCTION_SUBSCRIPTION_ACCEPTANCE=NOT_EVALUATED'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-STREAM-owner-only-signed-verification
+          path: owner-delivery/
+          if-no-files-found: error
+          retention-days: 7
