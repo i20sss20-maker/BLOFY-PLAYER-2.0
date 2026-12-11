@@ -4170,16 +4170,16 @@ print("BLOFY_SEARCH_VOICE=SELECTED_LANGUAGE,DEVICE_RECOGNIZER,LOCALIZED_KEYS,RTL
 import android.content.Context
 
 internal class BlofyAliasCache(private val capacity:Int=512) {
-    data class Entry(val id:String,val title:String,val keys:List<String>)
+    data class Entry(val id:String,val title:String,val keys:List<String>,val kind:String)
     private var scope=""
     private val entries=object:LinkedHashMap<String,Entry>(32,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Entry>?)=size>capacity
     }
     private fun reset(s:String){if(scope!=s){entries.clear();scope=s}}
-    @Synchronized fun remember(s:String,id:String,title:String,aliases:List<String>){
+    @Synchronized fun remember(s:String,id:String,title:String,aliases:List<String>,kind:String=""){
         reset(s)
         val keys=aliases.take(24).map(::fold).filter{it.length in 3..160}.distinct()
-        if(keys.isNotEmpty())entries[id]=Entry(id,title,keys)
+        if(keys.isNotEmpty())entries[kind+":"+id]=Entry(id,title,keys,kind)
     }
     @Synchronized fun match(s:String,q:String):List<Entry>{
         reset(s)
@@ -4199,7 +4199,7 @@ internal object BlofySearchAliases {
     fun scope():String=Profiles.active.toString()+":"+PlaylistStore.dbKey+":"+System.identityHashCode(PlaylistStore.channels)
     fun remember(stamp:String,item:Item,aliases:List<String>){
         if(stamp!=scope()||DemoMode.active||item.kind==Kind.LIVE)return
-        cache.remember(stamp,item.id,item.title,aliases)
+        if(!PrivateCats.isPrivateId(item.id))cache.remember(stamp,item.id,item.title,aliases,item.kind.name)
     }
     fun resolve(c:Context,idx:SearchIndex,q:String,movies:List<Item>,series:List<Item>):Pair<List<Item>,List<Item>>{
         if(DemoMode.active||PlaylistStore.loading)return movies to series
@@ -4210,11 +4210,13 @@ internal object BlofySearchAliases {
         val s=series.toMutableList()
         for((title,entries) in hits.groupBy{it.title}.entries.take(3)){
             if(stamp!=scope())return movies to series
-            val ids=entries.map{it.id}.toSet()
-            val db=SearchDb.find(c,title)
-            val found=db?:idx.find(title).let{it.first to it.second}
-            m.addAll(found.first.filter{it.id in ids})
-            s.addAll(found.second.filter{it.id in ids})
+            val movieIds=entries.filter{it.kind=="MOVIE"}.map{it.id}.toSet()
+            val seriesIds=entries.filter{it.kind=="SERIES"}.map{it.id}.toSet()
+            // Only use the visibility-filtered in-memory search index for alias
+            // expansion; the DB can still contain rows from an earlier policy.
+            val found=idx.find(title)
+            m.addAll(found.first.filter{it.id in movieIds&&!PrivateCats.isPrivateId(it.id)})
+            s.addAll(found.second.filter{it.id in seriesIds&&!PrivateCats.isPrivateId(it.id)})
         }
         return if(stamp==scope())m.distinctBy{it.id} to s.distinctBy{it.id} else movies to series
     }
@@ -4246,6 +4248,13 @@ class BlofyAliasCacheTest {
         assertEquals("12",cache.match("catalog1","amelie").single().id)
         assertTrue(cache.match("catalog2","مدينة").isEmpty())
         assertTrue(cache.match("catalog1","مدينة").isEmpty())
+    }
+    @Test fun sameProviderIdAcrossMediaKindsDoesNotOverwrite(){
+        val cache=BlofyAliasCache(4)
+        cache.remember("s","12","Movie title",listOf("Movie alias"),"MOVIE")
+        cache.remember("s","12","Series title",listOf("Series alias"),"SERIES")
+        assertEquals("MOVIE",cache.match("s","movie alias").single().kind)
+        assertEquals("SERIES",cache.match("s","series alias").single().kind)
     }
     @Test fun cacheIsBoundedAndShortQueriesDoNotExpand(){
         val cache=BlofyAliasCache(1)
@@ -4914,6 +4923,10 @@ patch("BlofyCentralServices.kt",'''                    val entry=hits[key]?:post
                             fresh.artwork.ifEmpty{previous.artwork})
                         val reused=combined!=fresh
                         PosterEntry(combined,if(reused)minOf(hit.until,old.until)else hit.until)
-                    }else hit?:old?:PosterEntry(null,now+12_000L)
+                    }else if(fresh!=null)hit else old?:hit?:PosterEntry(null,now+12_000L)
                     posterCache[key]=entry''')
 print("BLOFY_5906_METADATA=SEASON_SCOPED_STATE,UNIQUE_EPISODE_IDENTITY,EXACT_POSTER_CACHE_KEYS,NO_TTL_EXTENSION")
+
+# 59.0.7: alias lookups respect media kind and current private-category policy;
+# an empty cache-only poster response cannot evict a still-valid positive entry.
+print("BLOFY_5907=ALIAS_KIND_ISOLATION,VISIBLE_INDEX_ONLY,PRIVATE_ID_GUARD,POSITIVE_RATING_CACHE_RETENTION")
