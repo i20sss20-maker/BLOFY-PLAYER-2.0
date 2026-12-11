@@ -6143,3 +6143,47 @@ patch("MainActivity.kt","    // Top detail page (Item or PersonRef) plus back st
     }
     // Top detail page (Item or PersonRef) plus back stack''')
 print("BLOFY_STARTUP_EVIDENCE=LIBRARY_READY_MONOTONIC_FRAME_PROXY")
+
+# Local catalogue read-ahead only; never open extra provider video streams.
+# Prioritize focused page, limit retained pages on pressured TV devices,
+# and skip queued reads that are already obsolete after fast navigation.
+patch("BrowseDbLogic.kt","    /** Pages to drop when more than [max] are kept:",'''    internal fun adaptivePages(focus:Int,total:Int,constrained:Boolean,critical:Boolean):IntRange{
+        if(total<=0)return IntRange.EMPTY
+        if(!constrained&&!critical)return pagesFor(focus,total)
+        val p=focus.coerceIn(0,total-1)/PAGE
+        val last=(total-1)/PAGE
+        return if(critical)p..p else (p-1).coerceAtLeast(0)..(p+1).coerceAtMost(last)
+    }
+
+    /** Pages to drop when more than [max] are kept:''')
+patch("BrowseDb.kt",'''        val wanted = BrowseDbLogic.pagesFor(focus, size)
+        desiredPages=wanted.toSet()
+        for (p in wanted) {''','''        val critical=Mem.heapTight(.78)
+        val constrained=critical||DevicePerf.reduceVisuals||!DevicePerf.automaticPreviewAllowed||Mem.heapTight(.65)
+        val wanted=BrowseDbLogic.adaptivePages(focus,size,constrained,critical)
+        desiredPages=wanted.toSet()
+        val focusPage=focus.coerceAtLeast(0)/BrowseDbLogic.PAGE
+        for(p in wanted.sortedBy{ kotlin.math.abs(it-focusPage) }){''')
+patch("BrowseDb.kt",'''                    loadNow(p)
+                } catch(e:kotlinx.coroutines.CancellationException)''','''                    if(desiredPages?.contains(p)==true)loadNow(p)
+                } catch(e:kotlinx.coroutines.CancellationException)''')
+patch("BrowseDb.kt","        for (p in BrowseDbLogic.evict(pages.keys.toList(), focus, wanted)) pages.remove(p)","""        val cap=if(critical)2 else if(constrained)5 else BrowseDbLogic.MAX_PAGES
+        for(p in BrowseDbLogic.evict(pages.keys.toList(),focus,wanted,max=cap))pages.remove(p)""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAdaptivePagesTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAdaptivePagesTest {
+    @Test fun pressureShrinksWindowWithoutLosingFocus(){
+        assertEquals(4..7,BrowseDbLogic.adaptivePages(300,1000,false,false))
+        assertEquals(4..6,BrowseDbLogic.adaptivePages(300,1000,true,false))
+        assertEquals(5..5,BrowseDbLogic.adaptivePages(300,1000,true,true))
+    }
+    @Test fun emptyAndBoundaryPagesAreSafe(){
+        assertTrue(BrowseDbLogic.adaptivePages(0,0,true,true).isEmpty())
+        assertEquals(0..1,BrowseDbLogic.adaptivePages(-1,100,true,false))
+        assertEquals(1..1,BrowseDbLogic.adaptivePages(999,100,true,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ADAPTIVE_PAGE_PREFETCH=FOCUS_FIRST,BOUNDED_PRESSURE_WINDOW,STALE_READ_SKIP,NO_STREAM_PREFETCH")
