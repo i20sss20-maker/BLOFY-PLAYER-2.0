@@ -5357,3 +5357,71 @@ class BlofyXtreamRecoveryTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_5911_EXTERNAL_XTREAM=BOUNDED_API_FALLBACK_AFTER_TRANSPORT_RETRIES")
+
+# External accounts: avoid concurrent requests against providers with small
+# connection budgets. Import all selected kinds transactionally, never count
+# a failed category as a successful complete catalogue.
+patch("XtreamApi.kt",'''        var any = false
+        for (id in keep) {
+            check()
+            if (stream(XtreamLogic.api(a, action, "&category_id=$id"), filtered)) any = true
+        }
+        return any''','''        for (id in keep) {
+            check()
+            val encoded=java.net.URLEncoder.encode(id,"UTF-8")
+            if(!stream(XtreamLogic.api(a,action,"&category_id="+encoded),filtered))
+                throw incomplete("Der Anbieter hat nicht alle gewählten Kategorien geliefert. Bitte erneut versuchen.")
+        }
+        return true''')
+patch("XtreamApi.kt",'''        val series = ArrayList<XtreamLogic.Series>()
+        val listed = streamKind(a, "get_series", serCats, cut) { f -> XtreamLogic.seriesOf(f, serCats)?.let { series.add(it) } }
+        if (series.isEmpty() && (serCats.isNotEmpty() || !listed) && (cut == null || serCats.keys.any { it !in dropIds(serCats, cut) })) throw incomplete("Der Anbieter hat die Serienliste nicht geliefert. Die bisherige Liste bleibt erhalten – bitte später erneut versuchen.")
+        for (s in series) { w.write(XtreamLogic.lazyEntry(a, s)); w.write("\\n") }
+        return series.size''','''        var n=0
+        val listed=streamKind(a,"get_series",serCats,cut){f->
+            XtreamLogic.seriesOf(f,serCats)?.let{s->w.write(XtreamLogic.lazyEntry(a,s));w.write("\\n");n++}
+        }
+        if(!listed||(n==0&&serCats.isNotEmpty()&&(cut==null||serCats.keys.any{it !in dropIds(serCats,cut)})))
+            throw incomplete("Der Anbieter hat die Serienliste nicht geliefert. Die bisherige Liste bleibt erhalten – bitte später erneut versuchen.")
+        check()
+        return n''')
+p=src/"XtreamApi.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    fun write(a: XtreamLogic.Acct, out: Writer, cut: Set<String>? = null): Int {")
+b=t.index("\n}\n\n/** Counts",a)
+t=t[:a]+'''    fun write(a: XtreamLogic.Acct,out:Writer,cut:Set<String>?=null):Int {
+        onPhase("Zugang wird geprüft …")
+        check()
+        verify(a)
+        out.write(XtreamLogic.header(a));out.write("\\n")
+        onPhase("Sender werden geladen …")
+        val liveCats=categories(a,"get_live_categories")
+        var live=0
+        val listed=streamKind(a,"get_live_streams",liveCats,cut){f->
+            XtreamLogic.liveEntry(a,f,liveCats)?.let{out.write(it);out.write("\\n");live++}
+        }
+        if(!listed||(live==0&&liveCats.isNotEmpty()&&(cut==null||liveCats.keys.any{it !in dropIds(liveCats,cut)})))
+            throw incomplete("Der Anbieter hat die Senderliste nicht geliefert. Die bisherige Liste bleibt erhalten – bitte später erneut versuchen.")
+        check()
+        onPhase("Filme werden geladen …")
+        val movies=writeMovies(a,out,cut)
+        check()
+        onPhase("Serien werden geladen …")
+        val series=writeSeries(a,out,cut)
+        check()
+        out.flush()
+        return live+movies+series
+    }
+'''+t[b:]
+p.write_text(t,encoding="utf-8")
+# The optional M3U completeness check cannot silently turn a known
+# incomplete Xtream list into a successful import. Retain the raw download
+# on failure and let the normal transactional loader keep the prior library.
+patch("PlaylistStore.kt",'''            got.first.delete()
+            if (keep.renameTo(got.first)) got else throw e''','''            got.first.delete()
+            keep.renameTo(got.first)
+            throw e''')
+# A failed categories response can be tolerated only as discovery, not as
+# an empty stream response. Movie imports must reject a non-array response.
+patch("XtreamApi.kt",'''        if (n == 0 && (vodCats.isNotEmpty() || !listed) && (cut == null || vodCats.keys.any { it !in dropIds(vodCats, cut) }))''','''        if (!listed || (n == 0 && vodCats.isNotEmpty() && (cut == null || vodCats.keys.any { it !in dropIds(vodCats, cut) })))''')
+print("BLOFY_5912_EXTERNAL=SERIAL_API_IMPORT,STREAMED_SERIES,NO_PARTIAL_CATEGORY_SUCCESS,NO_CONFIRMED_INCOMPLETE_M3U_COMMIT")
