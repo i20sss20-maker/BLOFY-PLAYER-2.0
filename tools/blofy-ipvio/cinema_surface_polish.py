@@ -5947,3 +5947,68 @@ patch("BlofyQuality.kt","    fun observePlayback(player:ExoPlayer){",'''    fun 
             })
         }''')
 print("BLOFY_PERFORMANCE_TOOLS=OPT_IN_DEBUG_STRICTMODE,PERFETTO_CATALOG_TRACE,DEBUG_PLAYBACK_STATS_NO_HISTORY")
+
+# Optional developer instrumentation. No LeakCanary classes in release or
+# ordinary debug builds; opt in explicitly on a test device only.
+p=Path(sys.argv[1])/"app/build.gradle.kts"
+t=p.read_text(encoding="utf-8")
+anchor='    testImplementation("junit:junit:4.13.2")'
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    if (providers.gradleProperty("blofyLeakQa").orNull == "true") {
+        debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
+    }
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyNetworkQaTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+class BlofyNetworkQaTest {
+    @Test fun authorizationFailureDoesNotRedirectOrRetry(){
+        MockWebServer().use{server->
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.start()
+            val client=OkHttpClient.Builder().followRedirects(false)
+                .retryOnConnectionFailure(false).build()
+            client.newCall(Request.Builder().url(server.url("/test")).build()).execute().use{
+                assertEquals(403,it.code)
+            }
+            assertEquals(1,server.requestCount)
+        }
+    }
+    @Test fun protectedTransportDoesNotFollowRedirect(){
+        MockWebServer().use{server->
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location",server.url("/other")))
+            server.start()
+            val client=OkHttpClient.Builder().followRedirects(false)
+                .retryOnConnectionFailure(false).build()
+            client.newCall(Request.Builder().url(server.url("/test")).build()).execute().use{
+                assertEquals(302,it.code)
+            }
+            assertEquals(1,server.requestCount)
+        }
+    }
+    @Test fun stalledResponseFailsWithinConfiguredReadTimeout(){
+        MockWebServer().use{server->
+            server.enqueue(MockResponse().setBody("test").setHeadersDelay(2,TimeUnit.SECONDS))
+            server.start()
+            val client=OkHttpClient.Builder().readTimeout(200,TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false).build()
+            try{
+                client.newCall(Request.Builder().url(server.url("/test")).build()).execute().close()
+                fail("Expected timeout")
+            }catch(expected:java.net.SocketTimeoutException){}
+            assertEquals(1,server.requestCount)
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_QA_OPT_IN=LEAKCANARY_DEBUG_PROPERTY,MOCKWEBSERVER_JVM_TESTS")
