@@ -142,6 +142,18 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
+      - name: Use preinstalled CI JDK rather than remote JDK resolver
+        run: |
+          java -version
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('ipvio/settings.gradle.kts')
+          s=p.read_text()
+          old='plugins {\n    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"\n}\n'
+          assert s.count(old)==1, 'Unexpected upstream JDK resolver configuration'
+          p.write_text(s.replace(old,''))
+          PY
+          echo CI_ONLY_JDK_RESOLVER_REMOVED=YES
       - name: Compile Kotlin and run unit tests without packaging
         working-directory: ipvio
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
