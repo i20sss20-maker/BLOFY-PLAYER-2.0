@@ -5275,7 +5275,7 @@ patch("HomeDb.kt","        val keys = MetaRepo.knownKeys()","""        fun check
         val keys = MetaRepo.knownKeys()""")
 patch("HomeDb.kt","cat.byMks(keys).filter(shown)","cat.byMks(keys,::check).filter(shown)")
 patch("HomeDb.kt","        val topS = top(rows(withMeta, Kind.SERIES))","        check()\n        val topS = top(rows(withMeta, Kind.SERIES))")
-patch("HomeDb.kt","            cat.byLib(CatalogLogic.libHash(tv, n)","            check()\n            cat.byLib(CatalogLogic.libHash(tv, n)")
+patch("HomeDb.kt","        for (n in trend) for (tv in listOf(false, true)) {\n            cat.byLib(CatalogLogic.libHash(tv, n)","        for (n in trend) for (tv in listOf(false, true)) {\n            check()\n            cat.byLib(CatalogLogic.libHash(tv, n)")
 patch("HomeDb.kt","cat.byMks(mks).filter(shown)","cat.byMks(mks,::check).filter(shown)")
 patch("HomeDb.kt","        return Lists(topM, topS, trendItems).also { last = key to it }","        check()\n        return Lists(topM, topS, trendItems).also { last = key to it }")
 p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt"
