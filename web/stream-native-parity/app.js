@@ -479,11 +479,13 @@ function confirmCatalogSession(){
  })
 }
 function categories(kind,done){
+ var epoch=S.accountEpoch,inflight=S.catsInflight;
  if(S.cats[kind]){done(S.cats[kind]);return}
- if(S.catsInflight[kind]){S.catsInflight[kind].push(done);return}
- S.catsInflight[kind]=[done];
+ if(inflight[kind]){inflight[kind].push(done);return}
+ var waiting=[done];inflight[kind]=waiting;
  api('GET','/api/catalog?action=get_'+(kind==='movie'?'vod':kind)+'_categories',null,function(st,result){
-  var waiting=S.catsInflight[kind]||[];delete S.catsInflight[kind];
+  if(epoch!==S.accountEpoch||S.catsInflight!==inflight||inflight[kind]!==waiting)return;
+  delete inflight[kind];
   if(st===401)confirmCatalogSession();
   if(st===200&&Array.isArray(result))S.cats[kind]=result;
   for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
