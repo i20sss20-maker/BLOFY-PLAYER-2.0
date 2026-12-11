@@ -30,7 +30,8 @@ check(call("/tv/take",{token:T},"tv","a").body.command.seq,seq);
 const handle="f".repeat(64),item={handle,title:"Москва",kind:"movie",year:2024};
 check(call("/tv/results",{token:T,seq:old,items:[]},"tv","a").status,400);
 check(call("/tv/results",{token:T,seq,items:[{...item,url:"forbidden"}]},"tv","a").status,400);
-const art={...item,poster:"https://image.tmdb.org/t/p/w185/fixture.jpg",imdb:8.3,tmdb:7.6};
+const art={...item,poster:"https://image.tmdb.org/t/p/w185/fixture.jpg",imdb:8.3,tmdb:7.6,overview:"Verified synopsis"};
+for(const overview of ["https://example.com/private","x".repeat(361),"line\nbreak"]){check(call("/tv/results",{token:T,seq,items:[{...item,overview}]},"tv","a").status,400);}
 for(const imdb of [-1,0,11,"8.3"]){check(call("/tv/results",{token:T,seq,items:[{...item,imdb}]},"tv","a").status,400);}
 for(const poster of ["https://example.com/a.jpg","https://image.tmdb.org/t/p/w185/fixture.jpg?secret=1","http://image.tmdb.org/t/p/w185/fixture.jpg"]){
   check(call("/tv/results",{token:T,seq,items:[{...item,poster}]},"tv","a").status,400);
