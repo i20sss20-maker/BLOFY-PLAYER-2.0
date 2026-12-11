@@ -1,0 +1,87 @@
+import { randomBytes, randomInt } from "node:crypto";
+
+// Isolated staging state machine. Not a public HTTP service. Gateway must supply trusted client keys, enforce HTTPS, request limits, and authenticated TV ownership. Never log tokens or activation payloads. TV must use existing activation and playback authorization; this broker does not redeem or create subscriptions.
+
+class PairingBroker {
+  constructor({ now, token, pin, capacity = 500 }) {
+    this.now=now; this.token=token; this.pin=pin; this.capacity=capacity;
+    this.sessions=new Map(); this.codes=new Map(); this.qrs=new Map();
+    this.phones=new Map(); this.limits=new Map();
+  }
+  fail(message){throw new Error(message)}
+  remove(s){
+    this.sessions.delete(s.owner);this.codes.delete(s.code);this.qrs.delete(s.qr);
+    if(s.phone)this.phones.delete(s.phone);
+    s.queue.length=0;s.approved=false;
+  }
+  sweep(){
+    const t=this.now();
+    for(const s of this.sessions.values())if(t>=s.until)this.remove(s);
+    for(const [k,v] of this.limits)if(t>=v.until)this.limits.delete(k);
+  }
+  limit(k,max){
+    this.sweep();
+    let v=this.limits.get(k);
+    if(!v){if(this.limits.size>=4096)this.fail("busy");v={n:0,until:this.now()+60000};this.limits.set(k,v)}
+    if(++v.n>max)this.fail("rate_limited");
+  }
+  create(mode,clientKey){
+    if(!["remote","activate"].includes(mode))this.fail("invalid_mode");
+    this.limit("create:"+clientKey,6);
+    if(this.sessions.size>=this.capacity)this.fail("busy");
+    let code;for(let i=0;i<32;i++){const p=this.pin();if(!/^[0-9]{6}$/.test(p))this.fail("bad_rng");if(!this.codes.has(p)){code=p;break}}
+    if(!code)this.fail("busy");
+    const owner=this.token(),qr=this.token();
+    const s={owner,qr,code,mode,until:this.now()+300000,phone:null,approved:false,queue:[],seq:0};
+    this.sessions.set(owner,s);this.codes.set(code,s);this.qrs.set(qr,s);
+    return {ownerToken:owner,qrToken:qr,pairingCode:code,expiresIn:300};
+  }
+  claim({code,qrToken},clientKey){
+    this.limit("claim:"+clientKey,5);
+    this.limit("claim-global",120);
+    const s=typeof qrToken==="string"?this.qrs.get(qrToken):typeof code==="string"?this.codes.get(code):null;
+    if(!s||s.phone)this.fail("pairing_unavailable");
+    s.phone=this.token();this.phones.set(s.phone,s);
+    this.codes.delete(s.code);this.qrs.delete(s.qr);
+    return {phoneToken:s.phone,status:"awaiting_tv_approval"};
+  }
+  owner(t){this.sweep();const s=this.sessions.get(t);if(!s)this.fail("invalid_session");return s}
+  phone(t){this.sweep();const s=this.phones.get(t);if(!s)this.fail("invalid_session");return s}
+  statusOwner(t){const s=this.owner(t);return {mode:s.mode,pending:!!s.phone&&!s.approved,approved:s.approved}}
+  statusPhone(t){const s=this.phone(t);return {mode:s.mode,approved:s.approved}}
+  approve(t,allow){
+    const s=this.owner(t);if(!s.phone||s.approved)this.fail("no_pending_request");
+    if(allow!==true){this.remove(s);return {approved:false}}
+    s.approved=true;s.until=this.now()+(s.mode==="remote"?1800000:120000);return {approved:true};
+  }
+  revoke(t){this.remove(this.owner(t));return {revoked:true}}
+  send(t,message){
+    const s=this.phone(t);if(!s.approved)this.fail("approval_required");
+    this.limit("phone:"+t,60);
+    if(!message||typeof message!=="object"||Array.isArray(message))this.fail("invalid_command");
+    let value;
+    if(s.mode==="activate"){
+      if(message.type!=="activation_code"||typeof message.value!=="string"||
+        !/^[A-Za-z0-9-]{4,64}$/.test(message.value))this.fail("invalid_command");
+      if(s.seq!==0)this.fail("activation_already_submitted");
+      value=message.value;
+    }else if(message.type==="search"){
+      if(typeof message.value!=="string"||message.value.length>80||/[\x00-\x1f]/.test(message.value))this.fail("invalid_command");
+      value=message.value;
+    }else if(message.type==="control"){
+      if(!["pause","resume","stop","volume_up","volume_down","next_channel","previous_channel"].includes(message.value))this.fail("invalid_command");
+      value=message.value;
+    }else this.fail("invalid_command");
+    if(s.queue.length>=8)this.fail("queue_full");
+    const seq=++s.seq;s.queue.push({seq,type:message.type,value,until:this.now()+30000});return {accepted:true,seq};
+  }
+  take(t){
+    const s=this.owner(t);if(!s.approved)this.fail("approval_required");
+    const m=s.queue.shift();if(!m)return null;
+    if(this.now()>=m.until)return null;
+    return {seq:m.seq,type:m.type,value:m.value};
+  }
+}
+
+export { PairingBroker };
+export function createBroker(){return new PairingBroker({now:()=>Date.now(),token:()=>randomBytes(32).toString("hex"),pin:()=>String(randomInt(100000,1000000))});}
