@@ -33,8 +33,22 @@ jobs:
   owner-candidate:
     if: github.ref == 'refs/heads/dev/blofy-consolidated-repair'
     runs-on: ubuntu-latest
+    environment: Production
     timeout-minutes: 50
     steps:
+      - name: Verify signing configuration exists before any downloads or builds
+        env:
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for required in BLOFY_KEYSTORE_BASE64 BLOFY_STORE_PASS BLOFY_KEY_ALIAS BLOFY_KEY_PASS; do
+            test -n "${!required:-}" || { echo "::error::Original signing configuration unavailable: $required"; exit 1; }
+          done
+          echo ORIGINAL_SIGNING_CONFIGURATION=AVAILABLE
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -118,7 +132,36 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
+        if: ${{ !inputs.owner_qa_only }}
+      - name: Download exact already-verified unsigned QA artifact (no rebuild)
+        if: ${{ inputs.owner_qa_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$VERIFIED_RUN" = 48882468918
+          test "$VERIFIED_COMMIT" = e5d6e0b770a492ffe75382687bd8318d326dc87a
+          id=16573755627
+          digest=8334698f6ae370c89c3211d7aac602861ce6cd8d9e7676ffc2a2df716ea2775b
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg sha "$VERIFIED_COMMIT" --arg digest "sha256:$digest" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-STREAM-5914-OWNER-UNSIGNED"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/verified-qa.zip"
+          echo "$digest  $RUNNER_TEMP/verified-qa.zip" | sha256sum -c -
+          mkdir -p verified-apk
+          unzip -q "$RUNNER_TEMP/verified-qa.zip" -d verified-apk
+          (
+            cd verified-apk
+            sha256sum -c SHA256SUMS
+            for line in "source_commit=$VERIFIED_COMMIT" 'package=tv.blofy.player.v2.stream' 'version_code=2000157' 'version_name=59.0.14-OWNER-QA' 'signed=false' 'production_release=false'; do
+              grep -Fxq "$line" BUILD-IDENTITY.txt
+            done
+            test -f BLOFY-STREAM-59.0.14-OWNER-UNSIGNED.apk
+          )
+          echo EXACT_UNSIGNED_QA_ARTIFACT=VERIFIED
       - name: Re-test and build original-package unsigned APK
+        if: ${{ !inputs.owner_qa_only }}
         working-directory: ipvio
         shell: bash
         run: |
@@ -132,10 +175,10 @@ jobs:
       - name: Verify original signer and sign privately
         env:
           OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
-          BLOFY_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          BLOFY_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          BLOFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          BLOFY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
           PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
         shell: bash
         run: |
@@ -148,12 +191,18 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           printf '%s' "$BLOFY_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$work/original.jks"
           actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env BLOFY_STORE_PASS -alias "$BLOFY_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
-          test "$actual" = C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
+          test "$actual" = C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E || { echo "::error::Original certificate mismatch"; exit 1; }
+          echo ORIGINAL_CERTIFICATE=VERIFIED
           tools="$ANDROID_HOME/build-tools/35.0.0"
           if [[ ! -x "$tools/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
           shopt -s nullglob
-          apks=(ipvio/app/build/outputs/apk/release/*-unsigned.apk)
-          test "${#apks[@]}" -eq 1
+          if [[ "$OWNER_QA_ONLY" == true ]]; then
+            apks=(verified-apk/BLOFY-STREAM-59.0.14-OWNER-UNSIGNED.apk)
+          else
+            apks=(ipvio/app/build/outputs/apk/release/*-unsigned.apk)
+          fi
+          test "${#apks[@]}" -eq 1 && test -f "${apks[0]}"
+          if "$tools/apksigner" verify "${apks[0]}" >/dev/null 2>&1; then echo UNEXPECTED_SIGNED_INPUT; exit 1; fi
           "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$work/aligned.apk"
           mkdir -p owner-delivery
           "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --out "$work/candidate.apk" "$work/aligned.apk"
