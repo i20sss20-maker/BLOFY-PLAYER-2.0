@@ -6322,3 +6322,48 @@ class BlofyLegacyProfileRecordTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_LEGACY_PROFILE_RECORD_TESTS=SERIALIZED_ROWS,STABLE_MAPPING,INVALID_RECORD_DENIAL,DEFAULT_CHILD_PRESERVATION,GLOBAL_PIN_GATE")
+
+# Prepare common in-memory and database catalogue filtering for a future
+# verified child migration. Do not expose child slots or remove the
+# existing upgrade blocker: metadata, offline and administration routes
+# still require complete end-to-end policy verification.
+patch("ParentalLogic.kt","    fun hash(pin: String, salt: String): String {",'''    internal fun hidden(group:String,title:String,hideAdult:Boolean,legacyChild:Boolean):Boolean =
+        (hideAdult||legacyChild)&&isAdult(group,title)||
+            legacyChild&&BlofyOriginalKidsPolicy.isBlocked(title,group,null)
+
+    fun hash(pin: String, salt: String): String {''')
+patch("Parental.kt","    var hideAdult by mutableStateOf(false)",'''    @Volatile internal var legacyChildMode=false
+        private set
+    var hideAdult by mutableStateOf(false)''')
+patch("Parental.kt",'        hideAdult = p.getBoolean("parental_hide", false)','''        legacyChildMode=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+            .getBoolean("legacy_kids_"+Profiles.active,false)
+        hideAdult = legacyChildMode||p.getBoolean("parental_hide", false)''')
+patch("Parental.kt","    fun setHide(c: Context, v: Boolean) {\n        hideAdult = v","    fun setHide(c: Context, v: Boolean) {\n        if(legacyChildMode&&!v)return\n        hideAdult = v")
+patch("Parental.kt","    fun filter(list: List<Item>): List<Item> = list.filterNot { ParentalLogic.isAdult(it.group, it.title) }",'''    fun filter(list: List<Item>): List<Item> {
+        val child=legacyChildMode
+        return list.filterNot { ParentalLogic.hidden(it.group,it.title,true,child) }
+    }''')
+patch("PlaylistStore.kt","        val adult = Parental.hideAdult","        val adult = Parental.hideAdult\n        val child = Parental.legacyChildMode")
+patch("PlaylistStore.kt","!(adult && ParentalLogic.isAdult(i.group, i.title))","!ParentalLogic.hidden(i.group,i.title,adult,child)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyChildCatalogPolicyTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyChildCatalogPolicyTest {
+    @Test fun legacyChildMarkersApplyEvenWhenAdultToggleIsOff(){
+        assertTrue(ParentalLogic.hidden("Movies","للكبار",false,true))
+        assertTrue(ParentalLogic.hidden("Movies","TV-MA",false,true))
+        assertTrue(ParentalLogic.hidden("Adult","Title",false,true))
+        assertFalse(ParentalLogic.hidden("Movies","Essex",false,true))
+        assertFalse(ParentalLogic.hidden("Movies","Family adventure",false,true))
+    }
+    @Test fun ordinaryAdultProfileKeepsExistingBehavior(){
+        assertFalse(ParentalLogic.hidden("Movies","TV-MA",false,false))
+        assertFalse(ParentalLogic.hidden("Movies","للكبار",true,false))
+        assertTrue(ParentalLogic.hidden("XXX","Title",true,false))
+        assertFalse(ParentalLogic.hidden("XXX","Title",false,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CHILD_CATALOG_POLICY=ORIGINAL_MARKERS,COMMON_MEMORY_AND_DB_PREDICATE,FORCED_CHILD_FILTER,ACTIVATION_STILL_BLOCKED")
