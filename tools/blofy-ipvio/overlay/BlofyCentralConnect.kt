@@ -90,7 +90,7 @@ internal object BlofyCentralConnect {
         val seq=o.optLong("seq");val type=o.optString("type");val value=o.optString("value")
         if(seq<=0||value.length>160)return null
         if(s.mode=="activate"&&type!="activation_code")return null
-        if(s.mode=="remote"&&type !in setOf("search","select","control","episodes"))return null
+        if(s.mode=="remote"&&type !in setOf("search","select","control","episodes","inspect"))return null
         return Command(seq,type,value)
     }
     suspend fun publish(s:Session,seq:Long,items:org.json.JSONArray):Boolean=
