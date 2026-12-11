@@ -94,3 +94,20 @@ test('legacy routing only exposes approved STREAM metadata below the installed 2
     assert.equal(legacyStreamReleaseMetadata({release:{app:{...metadata.release.app,...partial}}}),null);
   assert.equal(legacyStreamReleaseMetadata(null),null);
 });
+
+test('legacy public feed rejects unverified owner candidates and altered signed identities', () => {
+  for (const row of [
+    approved,
+    {...approved,version:'56.0.5',downloadUrl:'https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk'}
+  ]) {
+    const metadata = streamReleaseMetadata(row);
+    assert.equal(legacyStreamReleaseMetadata(metadata),metadata);
+    for (const partial of [
+      {versionCode:2000157},
+      {versionName:'59.0.14-OWNER-QA'},
+      {sha256:'a'.repeat(64)},
+      {apkSizeBytes:metadata.release.app.apkSizeBytes+1},
+      {minSupportedVersionCode:2}
+    ]) assert.equal(legacyStreamReleaseMetadata({release:{app:{...metadata.release.app,...partial}}}),null);
+  }
+});
