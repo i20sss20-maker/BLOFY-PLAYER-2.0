@@ -41,7 +41,24 @@ $frames | Where-Object { $_ -match '^\s*(Total frames rendered:|Janky frames:|Ja
 $rows.Add('=== DEBUG SESSION STATS (NUMERIC ONLY) ===')
 $qa = Invoke-Adb @('logcat','-d','-s','BLOFY-QA:I','*:S')
 $qa | ForEach-Object {
-    if ($_ -match '(session playMs=-?\d+ joinMs=-?\d+ rebufferMs=-?\d+ rebufferCount=\d+ seekMs=-?\d+)\s*$') { $rows.Add($Matches[1]) }
+    if ($_ -match '(session playMs=-?\d+ joinMs=-?\d+ rebufferMs=-?\d+ rebufferCount=\d+ seekMs=-?\d+)\s*
+}
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs require debug build and finished session.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) { $rows.Add($Matches[1]) }
+    elseif ($_ -match '(libraryReadyMs=\d+)\s*
+}
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs require debug build and finished session.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) { $rows.Add($Matches[1]) }
 }
 $rows.Add('NO_APP_DATA_CHANGED=YES')
 $rows.Add('NO_APK_BUILT=YES')
