@@ -5465,3 +5465,62 @@ patch("BrowseScreen.kt",'''        }.also { state.lastFacets = ver to it }
     }}
     val genres = facets?.genres.orEmpty()''')
 print("BLOFY_5913=COMMITTED_SUBSCRIPTION_FIRST,EXACT_BROWSE_REUSE,SCOPED_FACETS,CACHED_CENTRAL_GENRES,SAFE_RESTORE_SCROLL")
+
+# Person pages must not lose the known originating title when the biography
+# service is unavailable. Keep a real loading/error state, never fabricate
+# a person's credits or claim that an incomplete filmography is complete.
+patch("CastUi.kt",'''    LaunchedEffect(ref.id) {
+        val central=BlofyCentralServices.person(ref.id)
+        info=central
+        if(MetaRepo.enabled()) CreditsRepo.person(ref.id)?.let { native ->
+            info=if(central==null)native else central.copy(titles=native.titles,dept=native.dept)
+        }
+        loaded=true
+    }''','''    var retry by remember(ref.id){mutableIntStateOf(0)}
+    LaunchedEffect(ref.id,retry,Lang.code()) {
+        loaded=false
+        try{
+            val central=BlofyCentralServices.person(ref.id)
+            if(central!=null)info=central
+            if(MetaRepo.enabled())CreditsRepo.person(ref.id)?.let{native->
+                info=if(central==null)native else central.copy(
+                    titles=(central.titles+native.titles).distinctBy{it.isTv to it.tmdbId},
+                    dept=central.dept?:native.dept,bio=central.bio?:native.bio,
+                    born=central.born?:native.born,place=central.place?:native.place)
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){}
+        loaded=true
+    }''')
+patch("CastUi.kt",'''        val i = info ?: return@produceState
+        value = withContext(Dispatchers.Default) {''','''        value = withContext(Dispatchers.Default) {
+            val i=info
+            val shown=PlaylistStore.shownFilter()
+            fun visible(item:Item)=shown(item)&&!PrivateCats.isPrivateId(item.id)
+            val origin=ref.from?.let{id->all.firstOrNull{it.id==id}?:DbMatch.byId(id)}?.takeIf(::visible)
+            if(i==null||i.titles.isEmpty())return@withContext listOfNotNull(origin?.let{
+                FilmoEntry(it.title,it.year,it.kind==Kind.SERIES,it.logo,it)
+            })''')
+patch("CastUi.kt",'''            val list = i.titles.map { r -> FilmoEntry(r.title, r.year?.toIntOrNull(), r.isTv, r.poster, find(r)) }
+            // The title they came from is always included (TMDB does not know every work for some people)
+            val origin = ref.from?.let { id -> all.firstOrNull { it.id == id } ?: DbMatch.byId(id) }''','''            val list=i.titles.map{r->FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,find(r)?.takeIf(::visible))}
+            // Include only the currently visible originating title.''')
+patch("CastUi.kt",'''    val entries by produceState(emptyList<FilmoEntry>(), info, all) {''','''    val entries by androidx.compose.runtime.key(ref.id,ref.from,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult){
+        produceState(emptyList<FilmoEntry>(),info,all,PrivateCats.version,Parental.hideAdult){''')
+patch("CastUi.kt",'''    val owned = entries.mapNotNull { it.item }''','''    }
+    val owned = entries.mapNotNull { it.item }.distinctBy{it.id}''')
+patch("CastUi.kt",'''                // Facts card
+                Column(''','''                // Facts card
+                if(i!=null&&(i.born!=null||i.place!=null||i.titles.isNotEmpty()))Column(''')
+patch("CastUi.kt",'''                    if (i != null) FactRow("Titel", i.titles.size.toString())''','''                    if(i.titles.isNotEmpty())FactRow("Titel",i.titles.size.toString())''')
+patch("CastUi.kt",'''                } else if (loaded && i == null) Text("Infos konnten nicht geladen werden.", color = Muted, fontSize = 15.sp)''','''                } else if(!loaded){
+                    Text(if(Lang.code()=="ar")"جاري تحميل المعلومات…" else "Loading information…",color=Muted,fontSize=15.sp,raw=true)
+                }
+                if(loaded&&(i==null||i.titles.isEmpty())){
+                    Text(if(Lang.code()=="ar")"قائمة الأعمال الكاملة غير متاحة حاليًا." else "Full filmography is currently unavailable.",color=Muted,fontSize=15.sp,raw=true)
+                    SmallPill(if(Lang.code()=="ar")"إعادة المحاولة" else "Retry"){retry++}
+                }''')
+patch("CastUi.kt",'''            Lang.tr("In deiner Playlist: {0} von {1}").replace("{0}", PersonFilmoLogic.inPlaylist(entries).toString()).replace("{1}", entries.size.toString()),''','''            if(Lang.code()=="ar")"الأعمال المتاحة في مكتبتك: "+PersonFilmoLogic.inPlaylist(entries) else "Available in your library: "+PersonFilmoLogic.inPlaylist(entries),''')
+patch("CastUi.kt",'''        entries.isEmpty() && failed -> Text("Keine Titel in deiner Playlist", color = Muted, fontSize = 16.sp)''','''        entries.isEmpty()&&failed->Text(if(Lang.code()=="ar")"تعذر تحميل قائمة الأعمال. أعد المحاولة." else "Filmography unavailable. Retry.",color=Muted,fontSize=16.sp,raw=true)''')
+patch("CastUi.kt",'''else -> FilmographyTab(entries, kindFilter, { kindFilter = it }, onOpen, first, loaded && info == null)''','''else -> FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,loaded&&(info==null||info?.titles.isNullOrEmpty()))''')
+print("BLOFY_5914_PERSON=ORIGIN_FALLBACK,VISIBLE_LIBRARY_MATCH,PARTIAL_DATA_STATE,RETRY,AR_EN_LABELS")
