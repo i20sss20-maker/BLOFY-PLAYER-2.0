@@ -3888,3 +3888,60 @@ class BlofySessionEpochTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_SUBSCRIPTION_LINK=EXISTING_BEARER_ONLINE_RENEWAL,EXPLICIT_DENIAL_RETAINS_IDENTITY,CACHE_FIRST_RESTORE,NO_REDEEM_IN_CI")
+
+
+
+# Multilingual input: keep one compact keyboard on screen, including all Arabic
+# letters and common Latin, Cyrillic and Persian layouts. Existing disk keys
+# already use Unicode folding; do not invalidate or reimport subscriptions.
+p=src/"SearchScreen.kt"
+t=p.read_text(encoding="utf-8")
+def search_input_patch(old,new,count):
+    global t
+    assert t.count(old)==count,(old,t.count(old))
+    t=t.replace(old,new)
+search_input_patch('private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكطة","ذئءؤرزوىظ")', '''private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكط","ظزروةىئءؤأإآ")
+private val KB_LANGS = listOf("en","ar","fr","de","es","tr","fa","ru")
+private val KB_LANG_LABELS = listOf("EN","عربي","FR","DE","ES","TR","فارسی","РУ")
+private fun blofyKeyboardRows(language:Int):List<String> = when(KB_LANGS[language]){
+    "ar" -> KB_ARABIC
+    "fr" -> listOf("azertyuiopéè","qsdfghjklmç","wxcvbnàâêëîïôùû")
+    "de" -> listOf("qwertzuiopü","asdfghjklöä","yxcvbnmß")
+    "es" -> listOf("qwertyuiop","asdfghjklñ","zxcvbnmáéíóúü")
+    "tr" -> listOf("qwertyuıopğü","asdfghjklşi","zxcvbnmöç")
+    "fa" -> listOf("ضصثقفغعهخحجچ","شسیبلاتنمکگ","ظطزرودپژآء")
+    "ru" -> listOf("йцукенгшщзхъ","фывапролджэ","ячсмитьбюё")
+    else -> KB_LETTERS
+}''',1)
+search_input_patch('var arabic by remember(Lang.code()) { mutableStateOf(Lang.code()=="ar") }','var language by remember(Lang.code()) { mutableStateOf(KB_LANGS.indexOf(Lang.code()).coerceAtLeast(0)) }',2)
+search_input_patch('if(symbols) KB_SYMBOLS else if(arabic) KB_ARABIC else KB_LETTERS','if(symbols) KB_SYMBOLS else blofyKeyboardRows(language)',2)
+search_input_patch('if(symbols){if(arabic)"أ ب" else "ABC"}else "#+="','if(symbols) KB_LANG_LABELS[language] else "#+="',2)
+search_input_patch('if(arabic)"EN" else "عربي"','KB_LANG_LABELS[(language+1)%KB_LANGS.size]',2)
+search_input_patch('arabic = !arabic; symbols = false','language=(language+1)%KB_LANGS.size; symbols=false',2)
+# Existing device voice recognition and native phone keyboard remain unchanged.
+p.write_text(t,encoding="utf-8")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/SearchKeysLogicTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test\n    fun staleOrDamagedFilesAreNotUsed()"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test
+    fun blofyMultilingualTitlesSearchWithExistingPackedFormat(){
+        val dir=Files.createTempDirectory("blofy-multilingual").toFile()
+        try{
+            val titles=listOf("المَدينة","Amélie","Straße","Corazón","İstanbul","تهران","Москва")
+            val queries=listOf("المدينة","amelie","strasse","corazon","istanbul","تهران","москва")
+            val items=titles.mapIndexed{i,title->Item("$i",Kind.MOVIE,title,null,"u",null,"g")}
+            val file=write(items,dir,72L)
+            for(mapped in listOf(false,true)){
+                val keys=SearchKeysLogic.open(file,72L,mapped)!!
+                for(q in queries){
+                    val expected=expect(items,q)
+                    assertTrue(expected.first.isNotEmpty())
+                    assertEquals(expected.first,keys.find(q).movies.toList())
+                }
+            }
+        }finally{dir.deleteRecursively()}
+    }
+
+'''+anchor),encoding="utf-8")
+print("BLOFY_MULTILINGUAL=EIGHT_KEYBOARD_LAYOUTS,UNICODE_PACKED_SEARCH_REGRESSION,NO_CATALOG_REIMPORT")
