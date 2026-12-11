@@ -4286,3 +4286,26 @@ form=form.replace(old,old+'''
         }''')
 p.write_text(t[:a]+form+t[b:],encoding="utf-8")
 print("BLOFY_CENTRAL_ACTIVATION=STAGED,QR_AND_PIN,TV_APPROVAL,EXISTING_REDEMPTION_GATE")
+
+
+
+# Remote Internet session is hosted outside the QR card so playback can
+# continue after hiding it. Retain the original local LAN path as fallback.
+name="BlofyInternetRemote.kt"
+(src/name).write_bytes((Path(__file__).parent/"overlay"/name).read_bytes())
+patch("RemoteHub.kt","    private fun control(c: String, v: String): String {","    internal fun blofyInternetStop(){if(player!=null)closeTick++}\n\n    private fun control(c: String, v: String): String {")
+patch("RemoteUi.kt",'''            PillButton(if(Lang.code()=="ar")"إغلاق النافذة" else "Close window", Modifier.focusRequester(focus), light = true) { close() }''','''            if(BlofyCentralConnect.ENABLED&&!DemoMode.active&&!PlaylistStore.loading&&PlaylistStore.channels.isNotEmpty()){
+                PillButton(if(Lang.code()=="ar")"الربط عبر الإنترنت" else "Connect over internet",light=true){
+                    RemoteHub.stop();close();BlofyInternetRemote.start()
+                }
+            }
+            PillButton(if(Lang.code()=="ar")"إغلاق النافذة" else "Close window", Modifier.focusRequester(focus), light = true) { close() }''')
+patch("MainActivity.kt","        if (RemoteUi.show) RemoteOverlay(Modifier.align(Alignment.Center))",'''        if (RemoteUi.show) RemoteOverlay(Modifier.align(Alignment.Center))
+        BlofyInternetRemoteHost(onSelect={item->
+            if(item.kind==Kind.MOVIE){
+                pushTop(item)
+                val resume=WatchStore.entries.firstOrNull{it.itemId==item.id&&!it.next}
+                start(item,item.title,item.url,resume?.pos?:0L)
+            }else open(item)
+        })''')
+print("BLOFY_INTERNET_REMOTE=STAGED,LOCAL_CATALOG_SEARCH,SAFE_SELECTION,EXISTING_PLAYBACK,LAN_FALLBACK")
