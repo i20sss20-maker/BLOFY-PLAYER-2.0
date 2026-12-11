@@ -402,17 +402,31 @@ internal object BlofyCentralServices {
         }
     }
 
-    private val personLock=Mutex()
+    // Independent requests may use the existing two-slot metadata budget.
+    // A bounded striped lock still coalesces repeated opens of one identity.
+    private val personLocks=Array(8){Mutex()}
+    private val personCacheGuard=Any()
+    private val personRetry=object:LinkedHashMap<Int,Long>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Int,Long>?)=size>64
+    }
     private val persons=object:LinkedHashMap<Pair<Int,String>,Pair<Long,PersonInfo>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Int,String>,Pair<Long,PersonInfo>>?)=size>64
     }
     suspend fun person(id:Int):PersonInfo? {
         if(!ENABLED||id<=0||DemoMode.active)return null
-        return personLock.withLock{
-            val locale=if(Lang.code()=="ar")"ar" else "en"
-            val key=id to locale
-            persons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return@withLock null
+        val locale=if(Lang.code()=="ar")"ar" else "en"
+        val key=id to locale
+        return personLocks[(id and Int.MAX_VALUE)%personLocks.size].withLock{
+            synchronized(personCacheGuard){
+                persons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+                if((personRetry[id]?:0L)>SystemClock.elapsedRealtime())return@withLock null
+            }
+            if(AppNav.playing||PlaylistStore.loading)return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))
+            if(root==null||root.optString("status")!="ready"){
+                synchronized(personCacheGuard){personRetry[id]=SystemClock.elapsedRealtime()+5000L}
+                return@withLock null
+            }
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return@withLock null
             val name=text(d,"name",120)?:return@withLock null
@@ -429,7 +443,7 @@ internal object BlofyCentralServices {
             }.distinctBy{it.isTv to it.tmdbId}
             PersonInfo(id,name,text(d,"biography",5000),tmdbImage(d,"profileUrl"),
                 text(d,"birthday",20),text(d,"placeOfBirth",200),text(d,"department",80),titles).also{
-                persons[key]=(SystemClock.elapsedRealtime()+300_000L) to it
+                synchronized(personCacheGuard){personRetry.remove(id);persons[key]=(SystemClock.elapsedRealtime()+300_000L) to it}
             }
         }
     }
@@ -437,7 +451,11 @@ internal object BlofyCentralServices {
     data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)
 
     data class Season(val number:Int,val poster:String?,val name:String?,val episodes:Map<Int,EpMeta>)
-    private val seasonLock=Mutex()
+    private val seasonLocks=Array(8){Mutex()}
+    private val seasonCacheGuard=Any()
+    private val seasonRetry=object:LinkedHashMap<Triple<Int,Int,String>,Long>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Triple<Int,Int,String>,Long>?)=size>48
+    }
     private val seasons=object:LinkedHashMap<Triple<Int,Int,String>,Pair<Long,Season>>(16,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Triple<Int,Int,String>,Pair<Long,Season>>?)=size>24
     }
@@ -451,9 +469,17 @@ internal object BlofyCentralServices {
         if(!ENABLED||id<=0||number !in 0..500)return null
         val locale=if(Lang.code()=="ar")"ar" else "en"
         val key=Triple(id,number,locale)
-        return seasonLock.withLock {
-            seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection)?:return@withLock null
+        return seasonLocks[(key.hashCode() and Int.MAX_VALUE)%seasonLocks.size].withLock {
+            synchronized(seasonCacheGuard){
+                seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+                if((seasonRetry[key]?:0L)>SystemClock.elapsedRealtime())return@withLock null
+            }
+            if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading)return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection)
+            if(root==null||root.optString("status")!="ready"){
+                synchronized(seasonCacheGuard){seasonRetry[key]=SystemClock.elapsedRealtime()+5000L}
+                return@withLock null
+            }
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("tmdbId")==id&&it.optInt("season",-1)==number}?:return@withLock null
             val rows=d.optJSONArray("episodes")
@@ -465,7 +491,12 @@ internal object BlofyCentralServices {
                     e.optInt("runtimeMinutes").takeIf{it in 1..2000},text(e,"airDate",20))
             }.toMap()
             Season(number,tmdbImage(d,"posterUrl"),text(d,"name",120),episodes).also{
-                if(episodes.isNotEmpty())seasons[key]=(SystemClock.elapsedRealtime()+45_000L) to it
+                synchronized(seasonCacheGuard){
+                    if(episodes.isNotEmpty()){
+                        seasonRetry.remove(key)
+                        seasons[key]=(SystemClock.elapsedRealtime()+45_000L) to it
+                    }else seasonRetry[key]=SystemClock.elapsedRealtime()+5000L
+                }
             }
         }
     }
