@@ -6409,3 +6409,34 @@ class BlofyChildMediaBoundaryTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_CHILD_MEDIA_BOUNDARY=VERIFIED_ORIGINAL_ROUTE_ONLY,GUARD_BEFORE_CACHE,LEGACY_OFFLINE_DENIED,NEW_CHILD_DOWNLOADS_AND_RESUMES_DENIED,ACTIVATION_STILL_BLOCKED")
+
+# Verify the current paid-library scope for every child media decision,
+# including unlocked rows. An old local record alone is not proof that
+# the current account or selected playlist is entitled to that record.
+patch("BlofyOriginalContentLock.kt","    private fun evaluate(c:Context,clean:HttpUrl):Decision{",'''    internal fun childScopeAllowed(child:Boolean,expected:String?,saved:String?,shown:String?):Boolean =
+        !child||(!expected.isNullOrBlank()&&expected==saved&&expected==shown)
+    private fun evaluate(c:Context,clean:HttpUrl):Decision{''')
+patch("BlofyOriginalContentLock.kt","        val child=kids(c,id)\n        val secret=credential(c)",'''        val child=kids(c,id)
+        if(child){
+            val expected=BlofyPaidLibrary.session(c)?.let{BlofyPaidRoutes.playlist(it.bearer).toString()}
+            if(!childScopeAllowed(true,expected,PlaylistStore.savedUrl(c),PlaylistStore.shownUrl))return Decision.DENY
+        }
+        val secret=credential(c)''')
+patch("BlofyOriginalContentLock.kt","        if(!applies(c,raw))return Decision.ALLOW",'''        if(!routeAllowed(c,raw))return Decision.DENY
+        if(!applies(c,raw))return Decision.ALLOW''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyChildMediaBoundaryTest.kt"
+t=p.read_text(encoding="utf-8")
+assert t.count("    @Test fun unverifiedChildRoutes")==1
+t=t.replace("    @Test fun unverifiedChildRoutes",'''    @Test fun childAccountAndSelectedLibraryMustBothMatch(){
+        fun check(child:Boolean,expected:String?,saved:String?,shown:String?)=
+            BlofyOriginalContentLock.childScopeAllowed(child,expected,saved,shown)
+        assertTrue(check(true,"scope-a","scope-a","scope-a"))
+        assertFalse(check(true,"scope-a","scope-b","scope-a"))
+        assertFalse(check(true,"scope-a","scope-a","scope-b"))
+        assertFalse(check(true,null,null,null))
+        assertFalse(check(true,"","",""))
+        assertTrue(check(false,null,null,null))
+    }
+    @Test fun unverifiedChildRoutes''')
+p.write_text(t,encoding="utf-8")
+print("BLOFY_CHILD_ACCOUNT_BOUNDARY=EXACT_ACTIVE_PAID_SCOPE,NO_STALE_ACCOUNT_AUTHORIZATION,UNKNOWN_ROUTE_DENIED,ACTIVATION_STILL_BLOCKED")
