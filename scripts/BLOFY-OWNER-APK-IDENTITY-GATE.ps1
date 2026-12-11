@@ -24,6 +24,31 @@ $tools=Get-ChildItem -LiteralPath $buildTools -Directory | Where-Object {
 if (-not $tools) { throw 'Android SDK build-tools with apksigner and aapt required.' }
 $signer=Join-Path $tools.FullName 'apksigner.bat'
 $aapt=Join-Path $tools.FullName 'aapt.exe'
+# apksigner.bat needs Java, but Android Studio's bundled runtime may not
+# appear in PATH. Resolve a local runtime without installing anything.
+$javaHomes=@()
+if ($env:JAVA_HOME) { $javaHomes+= $env:JAVA_HOME }
+if ($env:JDK_HOME) { $javaHomes+= $env:JDK_HOME }
+foreach ($root in @($env:ProgramFiles,${env:ProgramFiles(x86)},$env:LOCALAPPDATA)) {
+    if ($root) {
+        $javaHomes+= (Join-Path $root 'Android\Android Studio\jbr')
+        $javaHomes+= (Join-Path $root 'Programs\Android Studio\jbr')
+    }
+}
+$javaHome=$javaHomes | Where-Object {
+    $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\java.exe') -PathType Leaf)
+} | Select-Object -First 1
+if (-not $javaHome) {
+    $java=Get-Command java.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($java) {
+        $home=Split-Path (Split-Path $java.Source -Parent) -Parent
+        if (Test-Path -LiteralPath (Join-Path $home 'bin\java.exe') -PathType Leaf) { $javaHome=$home }
+    }
+}
+if (-not $javaHome) { throw 'JAVA_RUNTIME_NOT_FOUND: Android Studio JBR or an existing JDK is required for signature verification. No APK was installed.' }
+$env:JAVA_HOME=$javaHome
+$env:Path=(Join-Path $javaHome 'bin')+';'+$env:Path
+Write-Output 'JAVA_RUNTIME=FOUND'
 $candidate=''
 if ($CandidateApk) {
     $candidate=(Resolve-Path -LiteralPath $CandidateApk).Path
