@@ -518,15 +518,18 @@ function pruneInactiveListings(){
  }
 }
 function getListing(kind,cat,cb,force){
- var key=keyOf(kind,cat);
+ var key=keyOf(kind,cat),epoch=S.accountEpoch,inflight=S.listingInflight;
+ // Join an outstanding request before serving an old cached listing.
+ if(!force&&inflight[key]){inflight[key].callbacks.push(cb);return}
  if(!force&&S.loaded[key]){var hit=touchListing(S.loaded[key]);pruneInactiveListings();cb(200,hit);return}
- if(!force&&S.listingInflight[key]){S.listingInflight[key].push(cb);return}
- if(!force)S.listingInflight[key]=[cb];
+ var previous=inflight[key],request={callbacks:previous?previous.callbacks.concat(cb):[cb]};
+ inflight[key]=request;
  pageRequest(kind,cat,0,36,function(st,r){
-  var waiting=force?[cb]:(S.listingInflight[key]||[cb]);
-  if(!force)delete S.listingInflight[key];
+  // A later refresh or a different account owns this key now.
+  if(epoch!==S.accountEpoch||S.listingInflight!==inflight||inflight[key]!==request)return;
+  delete inflight[key];
   if(st===200&&r){S.loaded[key]=touchListing(r);pruneInactiveListings()}
-  for(var i=0;i<waiting.length;i++)waiting[i](st,st===200?r:null)
+  for(var i=0;i<request.callbacks.length;i++)request.callbacks[i](st,st===200?r:null)
  },null,!!force)
 }
 function safeImg(pic,cls){
