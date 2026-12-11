@@ -5626,3 +5626,70 @@ patch("BrowseDb.kt","        while (from < ids.size) {\n            val to = min
 patch("BlofyAccountAdapter.kt","    @Volatile private var verified:BlofyDeviceIdentity.Local.Saved?=null","    @Volatile private var verified:BlofyDeviceIdentity.Local.Saved?=null\n    private var legacyImportedScope:Pair<Int,String>?=null")
 patch("BlofyAccountAdapter.kt","try{if(restoreLegacy&&BlofyDeviceIdentity.legacySession(c)){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account);BlofyLegacyProfileLibrary.restore(c,url,account)}}","try{if(restoreLegacy&&BlofyDeviceIdentity.legacySession(c)&&legacyImportedScope!=(scope to url)){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account);BlofyLegacyProfileLibrary.restore(c,url,account);legacyImportedScope=scope to url}}")
 print("BLOFY_CONSOLIDATED=FILTER_SCAN_CANCELLATION,NO_REPEAT_LEGACY_IMPORT_IN_PROCESS")
+
+# Consolidated D-pad repair: list and grid are mirrored in Arabic, but
+# physical remote directions must not be mirrored a second time.
+(src/"BlofyCategoryDirections.kt").write_text('''package com.ipvio.stream
+internal object BlofyCategoryDirections {
+    fun towardGrid(rtl:Boolean,physicalLeft:Boolean)=rtl==physicalLeft
+    fun towardCategory(rtl:Boolean,physicalLeft:Boolean)=rtl!=physicalLeft
+    fun firstColumn(index:Int,columns:Int)=index>=0&&columns>0&&index%columns==0
+}
+''',encoding="utf-8")
+patch("CategoriesScreen.kt",'''    val scope = rememberCoroutineScope()
+    // #65: restore the category by its name first;''','''    val scope = rememberCoroutineScope()
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val categoryKey=if(BlofyCategoryDirections.towardCategory(rtl,true))Key.DirectionLeft else Key.DirectionRight
+    // #65: restore the category by its name first;''')
+patch("CategoriesScreen.kt",'''    LaunchedEffect(sel, pendingPreview) {
+        if (pendingPreview) {''','''    LaunchedEffect(sel,pendingPreview,prev.isNotEmpty()) {
+        if(pendingPreview&&prev.isNotEmpty()){''')
+patch("CategoriesScreen.kt",'''    fun focusPreview() {
+        scope.launch {
+            previewState.scrollToItem(0)''','''    fun focusPreview() {
+        if(prev.isEmpty()){pendingPreview=true;return}
+        scope.launch {
+            previewState.scrollToItem(0)''')
+patch("CategoriesScreen.kt",'''    val prev = fromDb ?: prev0''','''    val prev = fromDb ?: prev0
+    LaunchedEffect(cur?.first){pendingPreview=false}''')
+patch("CategoriesScreen.kt",'''                                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && i % cols == 0 && ev.nativeKeyEvent.repeatCount == 0) {
+                                    backToCategory(); true''','''                                } else if(ev.type==KeyEventType.KeyDown&&ev.key==categoryKey&&BlofyCategoryDirections.firstColumn(i,cols)){
+                                    if(ev.nativeKeyEvent.repeatCount==0)backToCategory()
+                                    true''')
+patch("CategoriesScreen.kt",'''    var f by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(DS.RadiusS)
+    Row(''','''    var f by remember { mutableStateOf(false) }
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val gridKey=if(BlofyCategoryDirections.towardGrid(rtl,true))Key.DirectionLeft else Key.DirectionRight
+    val shape = RoundedCornerShape(DS.RadiusS)
+    Row(''')
+patch("CategoriesScreen.kt",'''                if (k.type == KeyEventType.KeyDown && k.key == Key.DirectionRight && k.nativeKeyEvent.repeatCount == 0) { onRight(); true } else false''','''                if(k.type==KeyEventType.KeyDown&&k.key==gridKey){
+                    if(k.nativeKeyEvent.repeatCount==0)onRight()
+                    true
+                }else false''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCategoryDirectionsTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyCategoryDirectionsTest{
+    @Test fun arabicMovesLeftIntoGridAndRightBack(){
+        assertTrue(BlofyCategoryDirections.towardGrid(true,true))
+        assertFalse(BlofyCategoryDirections.towardCategory(true,true))
+        assertTrue(BlofyCategoryDirections.towardCategory(true,false))
+    }
+    @Test fun englishMovesRightIntoGridAndLeftBack(){
+        assertTrue(BlofyCategoryDirections.towardGrid(false,false))
+        assertFalse(BlofyCategoryDirections.towardCategory(false,false))
+        assertTrue(BlofyCategoryDirections.towardCategory(false,true))
+    }
+    @Test fun returnOnlyAtGridBoundary(){
+        for(cols in 3..7){
+            assertTrue(BlofyCategoryDirections.firstColumn(0,cols))
+            assertTrue(BlofyCategoryDirections.firstColumn(cols,cols))
+            assertFalse(BlofyCategoryDirections.firstColumn(1,cols))
+            assertFalse(BlofyCategoryDirections.firstColumn(cols-1,cols))
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CATEGORY_DPAD=RTL_PHYSICAL_DIRECTIONS,GRID_BOUNDARY_ONLY,DEFER_EMPTY_PREVIEW_FOCUS")
