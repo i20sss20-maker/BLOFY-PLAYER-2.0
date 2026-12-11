@@ -131,26 +131,34 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                         .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
                                                     if(poster!=null)row.put("poster",poster)
                                                 }
-                                                if(item.kind==Kind.SERIES){
-                                                    // Use only already available local episode records.
-                                                    val counts=java.util.TreeMap<Int,Int>()
-                                                    val seen=HashSet<Pair<Int,Int>>()
-                                                    for(ep in LazySeries.full(item).episodes){
-                                                        if(ep.season in 0..999&&ep.num in 1..99999&&seen.add(ep.season to ep.num))
-                                                            counts[ep.season]=(counts[ep.season]?:0)+1
-                                                    }
-                                                    val seasons=JSONArray()
-                                                    counts.entries.take(16).forEach{(number,count)->
-                                                        seasons.put(JSONObject().put("number",number).put("count",count))
+                                                if(item.kind==Kind.SERIES&&LazySeries.loaded(item)){
+                                                    // Only completed local records; no provider calls
+                                                    // or large episode scans on the UI thread.
+                                                    val seasons=withContext(BgWork.io){
+                                                        val counts=java.util.TreeMap<Int,Int>()
+                                                        val seen=HashSet<Pair<Int,Int>>()
+                                                        val episodes=LazySeries.full(item).episodes
+                                                        if(episodes.size>20000)return@withContext JSONArray()
+                                                        for((index,ep) in episodes.withIndex()){
+                                                            if(index%128==0)kotlinx.coroutines.yield()
+                                                            if(ep.season in 0..999&&ep.num in 1..99999&&seen.add(ep.season to ep.num))
+                                                                counts[ep.season]=(counts[ep.season]?:0)+1
+                                                        }
+                                                        JSONArray().apply{
+                                                            counts.entries.take(16).forEach{(number,count)->
+                                                                put(JSONObject().put("number",number).put("count",count))
+                                                            }
+                                                        }
                                                     }
                                                     if(seasons.length()>0)row.put("seasons",seasons)
                                                 }
-                                                rows.put(row)
+                                                if(valid()&&BlofyInternetRemote.visible(ctx,item))rows.put(row)
+                                                else handles.remove(h)
                                             }
                                         }
                                         // Older gateways do not accept poster fields. Retry only the
                                         // result publication, never a playback or activation command.
-                                        if(!BlofyCentralConnect.publish(s,cmd.seq,rows)&&valid()){
+                                        if(valid()&&!PlaylistStore.loading&&!BlofyCentralConnect.publish(s,cmd.seq,rows)&&valid()){
                                             var hadPoster=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
