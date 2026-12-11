@@ -132,19 +132,21 @@ jobs:
       - name: Verify original signer and sign privately
         env:
           OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
-          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
-          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
-          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
-          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
           PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          test -n "$BLOFY_KEYSTORE_BASE64" && test -n "$BLOFY_STORE_PASS" && test -n "$BLOFY_KEY_ALIAS" && test -n "$BLOFY_KEY_PASS"
+          for required in BLOFY_KEYSTORE_BASE64 BLOFY_STORE_PASS BLOFY_KEY_ALIAS BLOFY_KEY_PASS; do
+            test -n "${!required:-}" || { echo "::error::Original signing configuration unavailable: $required"; exit 1; }
+          done
           work="$(mktemp -d "$RUNNER_TEMP/blofy-sign.XXXXXX")"
           trap 'rm -rf "$work"' EXIT
-          printf '%s' "$BLOFY_KEYSTORE_BASE64" | base64 -d > "$work/original.jks"
+          printf '%s' "$BLOFY_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$work/original.jks"
           actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env BLOFY_STORE_PASS -alias "$BLOFY_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
           test "$actual" = C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
           tools="$ANDROID_HOME/build-tools/35.0.0"
