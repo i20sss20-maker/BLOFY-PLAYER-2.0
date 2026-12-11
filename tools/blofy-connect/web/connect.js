@@ -18,10 +18,12 @@ Object.assign(words.ar,{seasons:"المواسم المحمّلة على التل
 Object.assign(words.en,{seasons:"Seasons loaded on TV",season:"Season",episodes:"episodes",openSeries:"Open the series on your TV to choose an episode."});
 Object.assign(words.ar,{episode:"حلقة",episodeBack:"العودة لنتائج البحث",previousPage:"السابق",nextPage:"التالي",episodeUnavailable:"الحلقات غير متاحة حاليًا. افتح المسلسل على التلفزيون."});
 Object.assign(words.en,{episode:"Episode",episodeBack:"Back to search results",previousPage:"Previous",nextPage:"Next",episodeUnavailable:"Episodes unavailable. Open the series on your TV."});
+Object.assign(words.ar,{inspectSeries:"تحميل المواسم والحلقات",seriesUnavailable:"تعذر تحميل المواسم الآن. أوقف المشاهدة على التلفزيون ثم أعد البحث.",inspectBack:"العودة للبحث"});
+Object.assign(words.en,{inspectSeries:"Load seasons and episodes",seriesUnavailable:"Seasons unavailable. Stop playback on the TV, then search again.",inspectBack:"Back to search"});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
-let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null;
+let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null,inspectView=false;
 const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
@@ -52,7 +54,7 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- pollAfter=0;searchDeadline=0;resultUntil=0;episodeView=null;
+ pollAfter=0;searchDeadline=0;resultUntil=0;episodeView=null;inspectView=false;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -77,6 +79,10 @@ el("claim").onclick=()=>{
 };
 function display(items){
  const box=el("results");box.replaceChildren();
+ if(inspectView&&!episodeView){
+  const nav=document.createElement("div");nav.className="chips";
+  const back=document.createElement("button");back.textContent=t("inspectBack");back.onclick=()=>el("query").oninput();nav.append(back);box.append(nav);
+ }
  if(episodeView){
   const nav=document.createElement("div");nav.className="chips";
   const back=document.createElement("button");back.textContent=t("episodeBack");back.onclick=()=>{episodeView=null;el("query").oninput()};nav.append(back);
@@ -90,7 +96,7 @@ function display(items){
  if(resultState!=="ready"){const msg=document.createElement("p");msg.textContent=t(resultState);box.append(msg);return}
  const valid=items.filter(item=>item&&/^[a-f0-9]{64}$/.test(item.handle)&&typeof item.title==="string"&&["movie","series","live","episode"].includes(item.kind));
  const visible=valid.filter(item=>episodeView?item.kind==="episode":kind==="all"||item.kind===kind);
- if(!visible.length){const msg=document.createElement("p");msg.textContent=t(episodeView?"episodeUnavailable":valid.length?"filteredEmpty":"empty");box.append(msg);return}
+ if(!visible.length){const msg=document.createElement("p");msg.textContent=t(episodeView?"episodeUnavailable":inspectView?"seriesUnavailable":valid.length?"filteredEmpty":"empty");box.append(msg);return}
  for(const item of visible){
   const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
   icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉",episode:"▶"}[item.kind];icon.setAttribute("aria-hidden","true");
@@ -125,13 +131,17 @@ function display(items){
    }
    d.append(summary,list);card.append(d);
   }
+  if(item.kind==="series"&&!inspectView&&(!Array.isArray(item.seasons)||!item.seasons.length)){
+   const load=document.createElement("button");load.className="wide secondary";load.textContent=t("inspectSeries");
+   load.disabled=selectionBusy;load.onclick=()=>inspectSeries(item.handle);card.append(load);
+  }
   box.append(card);
  }
 }
 el("filters").onclick=e=>{
  const value=e.target.closest("button")?.dataset.kind;
  if(!["all","movie","series","live"].includes(value))return;
- kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));if(episodeView){episodeView=null;el("query").oninput()}else display(rows);
+ kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));if(episodeView||inspectView){el("query").oninput()}else display(rows);
 };
 function commandFailure(e,fallback="retry"){
  if(e.status===401||e.status===403){reset();status("expired")}
@@ -180,6 +190,13 @@ async function drainSearch(){
   }
  }finally{searchWorker=false}
 }
+function inspectSeries(handle){
+ if(!token||selectionBusy||resultState!=="ready"||!rows.some(x=>x.handle===handle&&x.kind==="series"))return;
+ clearTimeout(queryTimer);
+ const my=epoch,rev=++queryRevision;
+ inspectView=true;episodeView=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
+ searchQueue={type:"inspect",q:handle,my,rev};drainSearch();
+}
 function requestEpisodes(view){
  if(!token||selectionBusy||!view||!Number.isInteger(view.page)||view.page<0||view.page*12>=view.count)return;
  clearTimeout(queryTimer);
@@ -188,7 +205,7 @@ function requestEpisodes(view){
  searchQueue={type:"episodes",q:view.handle+":"+view.season+":"+view.page,my,rev};drainSearch();
 }
 el("query").oninput=()=>{
- episodeView=null;
+ episodeView=null;inspectView=false;
  clearTimeout(queryTimer);
  const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
  searchQueue=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState=q.length<2?"prompt":"searching";display(rows);
