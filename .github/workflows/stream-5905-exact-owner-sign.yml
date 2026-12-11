@@ -17,8 +17,8 @@ jobs:
     environment: production
     timeout-minutes: 60
     env:
-      SOURCE_SHA: 4eb92580ec37dfb67539ebd7b2957727116169fd
-      NATIVE_RUN: '48766844434'
+      SOURCE_SHA: e47c08a3a3d5302ae7ee6e5264673f2b4261539e
+      NATIVE_RUN: '48767019394'
       EXPECTED_CERT: C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
     steps:
       - name: Verify exact successful build and immutable artifact
