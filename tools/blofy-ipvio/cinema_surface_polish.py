@@ -6135,7 +6135,9 @@ patch("MainActivity.kt","    // Top detail page (Item or PersonRef) plus back st
         if(blofyLibraryReady){
             androidx.compose.runtime.withFrameNanos{}
             if(PlaylistStore.hasData){
-                (findActivity(ctx) as? MainActivity)?.reportBlofyLibraryReady()
+                generateSequence(ctx){current->
+                    (current as? android.content.ContextWrapper)?.baseContext?.takeUnless{it===current}
+                }.take(12).filterIsInstance<MainActivity>().firstOrNull()?.reportBlofyLibraryReady()
             }
         }
     }
