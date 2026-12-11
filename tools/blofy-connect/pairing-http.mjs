@@ -31,7 +31,7 @@ const server=createServer(async(req,res)=>{
     const chunks=[];let size=0;
     for await(const chunk of req){
       size+=chunk.length;
-      if(size>4096){reply(413,{ok:false,error:"payload_too_large"});return}
+      if(size>(req.url==='/tv/results'?16384:4096)){reply(413,{ok:false,error:"payload_too_large"});return}
       chunks.push(chunk);
     }
     const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
