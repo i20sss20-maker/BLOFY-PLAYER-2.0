@@ -6,6 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Package = 'tv.blofy.player.v2.stream'
+$OriginalCert = 'c3b98cccd2f0c86809014acd9368bf61c7004cfd419cd867b71fef10bfa6255e'
 if (-not $SdkRoot) {
     if ($env:ANDROID_SDK_ROOT) { $SdkRoot=$env:ANDROID_SDK_ROOT }
     elseif ($env:ANDROID_HOME) { $SdkRoot=$env:ANDROID_HOME }
@@ -62,9 +63,11 @@ try {
     if ($old.name -ne $Package -or $new.name -ne $Package) { throw 'Production package identity mismatch.' }
     if ($old.debug -or $new.debug) { throw 'Debuggable APK is not accepted by this release gate.' }
     if (($old.digests -join ',') -cne ($new.digests -join ',')) { throw 'Signer digest mismatch. Do not install.' }
+    if ($old.digests.Count -ne 1 -or $new.digests.Count -ne 1 -or $old.digests[0] -cne $OriginalCert -or $new.digests[0] -cne $OriginalCert) { throw 'Signer does not match the pinned original BLOFY certificate. Do not install.' }
     if ($new.code -le $old.code) { throw 'Candidate versionCode must exceed installed versionCode.' }
     Write-Output 'PACKAGE_ID_MATCH=PASS'
     Write-Output 'SIGNATURE_VERIFIED_AND_MATCHED=PASS'
+    Write-Output 'PINNED_ORIGINAL_CERTIFICATE=PASS'
     Write-Output 'VERSION_ORDER=PASS'
     Write-Output ('INSTALLED_VERSION_CODE='+$old.code)
     Write-Output ('CANDIDATE_VERSION_CODE='+$new.code)
