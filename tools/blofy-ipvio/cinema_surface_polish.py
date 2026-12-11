@@ -4028,3 +4028,77 @@ class BlofyPairingLifetimeTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_PAIRING_LIFETIME=30_MINUTES,MONOTONIC_CLOCK,PROFILE_AND_CATALOG_SCOPE,REVOKE")
+
+
+
+# Require physical TV approval after the first correct code. Approval is
+# scoped to the current rotating code, not to a permanent phone identity.
+(src/"BlofyPairingApproval.kt").write_text('''package com.ipvio.stream
+
+internal class BlofyPairingApproval {
+    @Volatile private var approved=false
+    fun allowed():Boolean=approved
+    fun confirm(){approved=true}
+    fun revoke(){approved=false}
+}
+''',encoding="utf-8")
+patch("PhoneImport.kt","    var blofyScopeValid:(()->Boolean)?=null","    var blofyScopeValid:(()->Boolean)?=null\n    var blofyApproval:(()->Boolean)?=null")
+patch("PhoneImport.kt","        else -> { fails.set(0); 200 }","        else -> { fails.set(0); if(blofyRemoteOnly&&blofyApproval?.invoke()!=true)428 else 200 }")
+patch("PhoneImport.kt",'429 -> "Too Many Requests"; else -> "Error"','429 -> "Too Many Requests"; 428 -> "Precondition Required"; else -> "Error"')
+patch("RemoteHub.kt","    var server: PhoneImport? = null","""    private var blofyApproval=BlofyPairingApproval()
+    var blofyApprovalPending by mutableStateOf(false)
+        private set
+    fun approveBlofyPhone(){
+        if(server?.blofyPairingValid()!=true||!blofyApprovalPending)return
+        blofyApproval.confirm()
+        blofyApprovalPending=false
+    }
+    var server: PhoneImport? = null""")
+patch("RemoteHub.kt","        s.blofyRemoteOnly=true",'''        val approval=BlofyPairingApproval()
+        blofyApproval=approval
+        blofyApprovalPending=false
+        s.blofyApproval={
+            if(approval.allowed())true else {
+                main.post {
+                    if(server===s&&s.blofyPairingValid()&&!approval.allowed()){
+                        blofyApprovalPending=true
+                        RemoteUi.show=true
+                    }
+                }
+                false
+            }
+        }
+        s.blofyRemoteOnly=true''')
+patch("RemoteHub.kt","    fun stop() {\n        server?.stop()","    fun stop() {\n        blofyApproval.revoke()\n        blofyApprovalPending=false\n        server?.stop()")
+patch("RemoteUi.kt",'            if(server!=null) PillButton(if(Lang.code()=="ar")"فصل الجوال وإلغاء الرمز" else "Disconnect phone and revoke code") { RemoteHub.stop(); close() }','''            if(RemoteHub.blofyApprovalPending){
+                Text(if(Lang.code()=="ar")"طلب اتصال بالجوال. وافق فقط إذا كان هذا جهازك." else "Phone connection requested. Approve only your own device.",color=DS.Warning,fontSize=16.sp)
+                PillButton(if(Lang.code()=="ar")"السماح بالربط" else "Approve connection",light=true) { RemoteHub.approveBlofyPhone(); close() }
+                PillButton(if(Lang.code()=="ar")"رفض وإلغاء الرمز" else "Reject and revoke code") { RemoteHub.stop(); close() }
+            }else if(server!=null) PillButton(if(Lang.code()=="ar")"فصل الجوال وإلغاء الرمز" else "Disconnect phone and revoke code") { RemoteHub.stop(); close() }''')
+# HTTP 428 is not a wrong PIN. The phone waits for physical confirmation,
+# then refreshes the visible search once. Never replay a playback command.
+patch("RemoteLogic.kt","<title>IPVIO Stream</title>","<title>BLOFY CONNECT</title>")
+patch("RemoteLogic.kt","function api(p,o){var u=","var blofyAwaitingApproval=false;\nfunction api(p,o){var u=")
+patch("RemoteLogic.kt","return fetch(u).then(function(r){if(r.status==403||r.status==429)","""return fetch(u).then(function(r){if(r.status==428){
+  if(!blofyAwaitingApproval){blofyAwaitingApproval=true;toast(document.documentElement.lang=='ar'?'وافق على الربط من التلفزيون':'Approve the connection on your TV')}
+  throw 0
+ }if(r.status==403||r.status==429)""")
+patch("RemoteLogic.kt","function poll(){api('state').then(function(d){var n=","function poll(){api('state').then(function(d){if(blofyAwaitingApproval){blofyAwaitingApproval=false;search()}var n=")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPairingApprovalTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyPairingApprovalTest {
+    @Test fun eachCodeStartsUnapprovedAndRevocationRemovesAccess(){
+        val a=BlofyPairingApproval()
+        assertFalse(a.allowed())
+        a.confirm()
+        assertTrue(a.allowed())
+        assertFalse(BlofyPairingApproval().allowed())
+        a.revoke()
+        assertFalse(a.allowed())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CONNECT_APPROVAL=CORRECT_CODE_THEN_TV_CONFIRMATION,REJECT_REVOKES,NO_COMMAND_REPLAY")
