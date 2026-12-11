@@ -62,5 +62,21 @@ export function legacyStreamReleaseMetadata(metadata) {
     Number.isSafeInteger(app.apkSizeBytes) && app.apkSizeBytes > 0 &&
     app.apkSizeBytes <= 256 * 1024 * 1024 &&
     /^[a-f0-9]{64}$/.test(app.sha256 || '') &&
-    app.downloadUrl === STREAM_PUBLIC_DOWNLOAD ? metadata : null;
+    app.downloadUrl === STREAM_PUBLIC_DOWNLOAD &&
+    approvedLegacyRelease(app) ? metadata : null;
+}
+
+/** A well-formed hash alone is not evidence of an approved public release.
+ * Derive accepted identities from the existing pinned catalog mappings. */
+function approvedLegacyRelease(app) {
+  const approved = [
+    { version: '56.0.2', downloadUrl: STREAM_RELEASE_URL },
+    { version: '56.0.5', downloadUrl: STREAM_5605_RELEASE_URL }
+  ].map(row => streamReleaseMetadata({
+    ...row, slug: 'blofy-stream', enabled: true, downloadMode: 'direct'
+  })?.release?.app).filter(Boolean);
+  return approved.some(release => [
+    'versionCode', 'versionName', 'packageName', 'sha256',
+    'apkSizeBytes', 'downloadUrl', 'minSupportedVersionCode'
+  ].every(key => app[key] === release[key]));
 }
