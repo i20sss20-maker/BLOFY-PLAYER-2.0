@@ -6040,7 +6040,7 @@ p.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/andr
 p=qa/"blofybenchmark/build.gradle.kts"
 p.parent.mkdir(parents=True,exist_ok=True)
 p.write_text('''plugins {
-    id("com.android.test") version "9.4.1"
+    id("com.android.test")
 }
 android {
     namespace = "tv.blofy.performance.qa"
@@ -6187,3 +6187,8 @@ class BlofyAdaptivePagesTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_ADAPTIVE_PAGE_PREFETCH=FOCUS_FIRST,BOUNDED_PRESSURE_WINDOW,STALE_READ_SKIP,NO_STREAM_PREFETCH")
+
+# Preserve unconditional sleep-timer entry, correcting inherited misleading
+# indentation detected by Android Lint.
+patch("PlayerScreen.kt",'                                        add(MenuEntry(8, "Sleep-Timer", if (sleepIdx == 0) "Aus" else SLEEP_MIN[sleepIdx].toString() + " min", true))','                        add(MenuEntry(8, "Sleep-Timer", if (sleepIdx == 0) "Aus" else SLEEP_MIN[sleepIdx].toString() + " min", true))')
+print("BLOFY_LINT_FIRST_FIX=SLEEP_TIMER_INDENTATION")
