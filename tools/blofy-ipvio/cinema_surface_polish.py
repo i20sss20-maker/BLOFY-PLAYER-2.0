@@ -6440,3 +6440,62 @@ t=t.replace("    @Test fun unverifiedChildRoutes",'''    @Test fun childAccountA
     @Test fun unverifiedChildRoutes''')
 p.write_text(t,encoding="utf-8")
 print("BLOFY_CHILD_ACCOUNT_BOUNDARY=EXACT_ACTIVE_PAID_SCOPE,NO_STALE_ACCOUNT_AUTHORIZATION,UNKNOWN_ROUTE_DENIED,ACTIVATION_STILL_BLOCKED")
+
+# Preserve the child restriction across the profile picker itself.
+# An unprotected destination cannot be used to escape a restricted
+# profile. A successful target PIN is consumed once by Profiles.select;
+# settings and direct switch calls cannot bypass this boundary.
+patch("Profiles.kt","    private var ready = false",'''    private var ready = false
+    private var childExitApproval:Pair<Int,Int>?=null
+
+    internal fun childTransitionAllowed(child:Boolean,same:Boolean,targetHasPin:Boolean,verified:Boolean):Boolean =
+        !child||same||(targetHasPin&&verified)
+    private fun child(c:Context,id:Int):Boolean=meta(c).getBoolean("legacy_kids_"+id,false)
+
+    fun verifyPickerPin(c:Context,checkId:Int,target:Int,pin:String):Boolean {
+        childExitApproval=null
+        if(!Parental.verifyFor(c,checkId,pin))return false
+        if(child(c,active)&&target!=active&&checkId==target&&Parental.hasPinFor(c,target))
+            childExitApproval=active to target
+        return true
+    }
+    fun clearPickerApproval(){childExitApproval=null}''')
+patch("Profiles.kt","        return Parental.hasPinFor(c,active)||(!skip&&list.size>1&&askAtStart)","        return child(c,active)||Parental.hasPinFor(c,active)||(!skip&&list.size>1&&askAtStart)")
+patch("Profiles.kt","        if (list.any { it.id == id }) { active = id; save(c) }",'''        val approval=childExitApproval
+        childExitApproval=null
+        if(!childTransitionAllowed(child(c,active),id==active,Parental.hasPinFor(c,id),approval==Pair(active,id)))return
+        if (list.any { it.id == id }) { active = id; save(c) }''')
+patch("Profiles.kt","        if (id == active || list.none { it.id == id }) return","        if (child(c,active)||id == active || list.none { it.id == id }) return")
+patch("Profiles.kt","                        if(Parental.verifyFor(ctx,checkId,entered)){","                        if(Profiles.verifyPickerPin(ctx,checkId,pid,entered)){")
+patch("Profiles.kt","                    {pending=null;pinErr=null;unlockTarget=false},","                    {Profiles.clearPickerApproval();pending=null;pinErr=null;unlockTarget=false},")
+patch("Profiles.kt","    val pick:(Int)->Unit={id->\n        if(id!=Profiles.active&&Parental.hasPinFor(ctx,Profiles.active)){",'''    val pick:(Int)->Unit={id->
+        Profiles.clearPickerApproval()
+        if(id!=Profiles.active&&BlofyOriginalContentLock.activeChild(ctx)&&!Parental.hasPinFor(ctx,id)){
+            android.widget.Toast.makeText(ctx,if(Lang.code()=="ar")"يلزم رمز حماية الملف الآخر" else "The destination profile requires a PIN",android.widget.Toast.LENGTH_SHORT).show()
+        }else if(id!=Profiles.active&&Parental.hasPinFor(ctx,Profiles.active)){''')
+patch("SettingsHub.kt","fun SettingsHub(onAdd: () -> Unit, reload: () -> Unit) {\n    val ctx = LocalContext.current",'''fun SettingsHub(onAdd: () -> Unit, reload: () -> Unit) {
+    val ctx = LocalContext.current
+    if(BlofyOriginalContentLock.activeChild(ctx)){
+        Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Text(if(Lang.code()=="ar")"إعدادات الملف محمية" else "Profile settings are protected",color=Color.White,fontSize=22.sp)
+            PillButton(if(Lang.code()=="ar")"اختيار ملف شخصي" else "Choose profile"){Profiles.restart(ctx)}
+        }
+        return
+    }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyChildProfileTransitionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyChildProfileTransitionTest{
+    @Test fun restrictedProfileRequiresVerifiedDestinationPinToLeave(){
+        assertFalse(Profiles.childTransitionAllowed(true,false,false,false))
+        assertFalse(Profiles.childTransitionAllowed(true,false,false,true))
+        assertFalse(Profiles.childTransitionAllowed(true,false,true,false))
+        assertTrue(Profiles.childTransitionAllowed(true,false,true,true))
+        assertTrue(Profiles.childTransitionAllowed(true,true,false,false))
+        assertTrue(Profiles.childTransitionAllowed(false,false,false,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CHILD_PROFILE_TRANSITIONS=VERIFIED_DESTINATION_PIN,ONE_SHOT_SELECTION,NO_DIRECT_SWITCH,PROTECTED_SETTINGS,ACTIVATION_STILL_BLOCKED")
