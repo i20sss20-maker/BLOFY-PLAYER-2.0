@@ -8,6 +8,15 @@ on:
       - tools/blofy-ipvio/**
       - tools/blofy-connect/**
   workflow_dispatch:
+    inputs:
+      qa_lint:
+        description: Run additional Android Lint source checks
+        type: boolean
+        default: true
+      qa_benchmark_compile:
+        description: Compile isolated benchmark configuration without packaging
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -158,6 +167,14 @@ jobs:
       - name: Compile Kotlin and run unit tests without packaging
         working-directory: ipvio
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+      - name: Android Lint (source only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_lint }}
+        working-directory: ipvio
+        run: ./gradlew --no-daemon :app:lintDebug
+      - name: Validate opt-in benchmark configuration
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_benchmark_compile }}
+        working-directory: ipvio
+        run: ./gradlew --no-daemon -PblofyBenchmarkQa=true :blofybenchmark:compileFasttestKotlin
       - name: Confirm no APK was created
         if: always()
         run: |
