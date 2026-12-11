@@ -5264,7 +5264,7 @@ patch("HomeScreen.kt",'''        value = withContext(BgWork.io) { runCatching { 
         catch(_:OutOfMemoryError){Diag.note("BLOFY optional home enrichment stopped for memory")}''')
 # Abort optional top-list scans between SQLite batches when the foreground
 # player starts or heap pressure rises, without publishing partial results.
-patch("Catalog.kt","    fun byMks(mks: Collection<String>): List<Item> {","    fun byMks(mks: Collection<String>,check:()->Unit={}): List<Item> {")
+patch("Catalog.kt","    fun byMks(mks: Collection<String>): List<Item> {","    fun byMks(mks: Collection<String>): List<Item> = byMks(mks){}\n\n    internal fun byMks(mks: Collection<String>,check:()->Unit): List<Item> {")
 patch("Catalog.kt","        for ((kind, keys) in byKind) for (chunk in CatalogLogic.chunks(keys)) {\n            rows.addAll(query(CatalogLogic.byMergeKeysSql","        for ((kind, keys) in byKind) for (chunk in CatalogLogic.chunks(keys)) {\n            check()\n            rows.addAll(query(CatalogLogic.byMergeKeysSql")
 patch("Catalog.kt","        rows.sortBy { it.rowid }\n        return rows.mapNotNull { item(it) }","        check()\n        rows.sortBy { it.rowid }\n        return rows.mapNotNull { item(it) }")
 patch("HomeDb.kt","        val keys = MetaRepo.knownKeys()","""        fun check(){
