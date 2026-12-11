@@ -77,8 +77,12 @@ function display(items){
  for(const item of visible){
   const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
   icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉"}[item.kind];icon.setAttribute("aria-hidden","true");
+  if(typeof item.poster==="string"&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(item.poster)){
+   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=item.poster;icon.hidden=true;icon.after(image);
+   b.append(icon,image);
+  }
   copy.className="result-copy";title.textContent=item.title;meta.textContent=t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
-  arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");b.append(icon,copy,arrow);
+  arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");if(!icon.parentNode)b.append(icon);b.append(copy,arrow);
   b.disabled=selectionBusy;
   b.onclick=async()=>{
    if(selectionBusy||resultState!=="ready")return;
