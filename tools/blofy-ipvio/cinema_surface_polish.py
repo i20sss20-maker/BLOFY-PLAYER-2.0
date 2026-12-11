@@ -5170,3 +5170,85 @@ patch("HomeScreen.kt","if (all === this.all && order == this.order","if (sameSco
 patch("HomeScreen.kt","        this.all = all; this.order = order;","        cacheProfile=Profiles.active;cacheDb=PlaylistStore.dbKey;cacheUrl=PlaylistStore.shownUrl\n        this.all = all; this.order = order;")
 patch("HomeScreen.kt","if(all===this.all&&want==this.want&&ver==this.ver&&noAdult==this.noAdult)data else null","if(sameScope()&&all===this.all&&want==this.want&&ver==this.ver&&noAdult==this.noAdult)data else null")
 patch("HomeScreen.kt","key(Profiles.active,PlaylistStore.dbKey,PrivateCats.version,noAdult)","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult)")
+
+# 59.0.10: keep system-service queries off the UI looper. The adaptive
+# sampler must never itself become a source of UI stalls. A stopped
+# Activity cannot publish an obsolete pressure decision.
+p=src/"BlofyAdaptive.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    private val main=Handler(Looper.getMainLooper())")
+b=t.index("\n}",a)
+assert "fun stop(){active=false;main.removeCallbacks(beat)}" in t[a:b]
+t=t[:a]+'''    private val am=app.getSystemService(ActivityManager::class.java)
+    private val cm=app.getSystemService(ConnectivityManager::class.java)
+    private val power=app.getSystemService(PowerManager::class.java)
+    private val policy=BlofyPressurePolicy()
+    private val scope=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
+    private var job:kotlinx.coroutines.Job?=null
+    private data class Sample(val critical:Boolean,val constrained:Boolean)
+    fun start(){
+        if(job?.isActive==true)return
+        job=scope.launch{
+            var lastWall=SystemClock.uptimeMillis()
+            var lastCpu=Process.getElapsedCpuTime()
+            while(kotlinx.coroutines.currentCoroutineContext().isActive){
+                kotlinx.coroutines.delay(5000L)
+                val now=SystemClock.uptimeMillis()
+                val cpu=Process.getElapsedCpuTime()
+                val elapsed=(now-lastWall).coerceAtLeast(1L)
+                val busy=(cpu-lastCpu).coerceAtLeast(0L).toDouble()/elapsed
+                val delayed=elapsed>6500L
+                lastWall=now;lastCpu=cpu
+                val sample=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    val low=runCatching{
+                        val info=ActivityManager.MemoryInfo()
+                        am?.getMemoryInfo(info)
+                        am!=null&&info.lowMemory
+                    }.getOrDefault(false)
+                    val thermal=if(Build.VERSION.SDK_INT>=29)runCatching{power?.currentThermalStatus?:0}.getOrDefault(0) else 0
+                    val link=runCatching{cm?.getNetworkCapabilities(cm.activeNetwork)?.linkDownstreamBandwidthKbps?:0}.getOrDefault(0)
+                    val bandwidth=BlofyQuality.recentBandwidthKbps().takeIf{it>0}?:link.toLong()
+                    val critical=low||Mem.heapTight(.90)||thermal>=4
+                    val constrained=critical||Mem.heapTight(.75)||thermal>=2||delayed||
+                        busy>=maxOf(1.0,Runtime.getRuntime().availableProcessors()*.65)||bandwidth in 1L..1500L
+                    Sample(critical,constrained)
+                }
+                DevicePerf.applyPressure(app,policy.sample(sample.critical,sample.constrained))
+            }
+        }
+    }
+    fun stop(){job?.cancel();job=null}
+'''+t[b:]
+t=t.replace("import android.os.Process","import android.os.Process\nimport kotlinx.coroutines.launch\nimport kotlinx.coroutines.isActive")
+p.write_text(t,encoding="utf-8")
+# A pressure transition used to recreate the entire image loader, immediately
+# clearing even visible posters. Keep the established loader during automatic
+# pressure changes; clear only at a critical level, not on each recovery.
+# Explicit user mode changes still use the established reconfiguration path.
+patch("DevicePerf.kt",'''        if(old.imageTier!=updated.imageTier||old.decoders!=updated.decoders){
+            val app=c.applicationContext
+            runCatching{
+                val previous=Coil.imageLoader(app)
+                Coil.setImageLoader(imageLoader(app))
+                previous.memoryCache?.clear()
+            }
+        }''','''        if(level>=2&&old.imageTier!=updated.imageTier){
+            runCatching{Coil.imageLoader(c.applicationContext).memoryCache?.clear()}
+        }''')
+# Avoid hashing the same rating identity on every visible-card observation
+# or filter comparison. The bounded map contains no account credentials.
+patch("BlofyCentralServices.kt",'''        val ratingKey:String by lazy{
+            java.security.MessageDigest.getInstance("SHA-256").digest(body().toString().toByteArray(Charsets.UTF_8))
+                .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        }''','''        val ratingKey:String get()=ratingIdentityKey(this)''')
+patch("BlofyCentralServices.kt","    private data class PosterEntry(val value:PosterScores?,val until:Long)",'''    private val ratingIdentityKeys=object:LinkedHashMap<PosterIdentity,String>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<PosterIdentity,String>?)=size>4096
+    }
+    private fun ratingIdentityKey(identity:PosterIdentity):String=synchronized(ratingIdentityKeys){
+        ratingIdentityKeys.getOrPut(identity){
+            java.security.MessageDigest.getInstance("SHA-256").digest(identity.body().toString().toByteArray(Charsets.UTF_8))
+                .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        }
+    }
+    private data class PosterEntry(val value:PosterScores?,val until:Long)''')
+print("BLOFY_5910=OFF_MAIN_ADAPTIVE_PROBES,NO_IMAGE_LOADER_CHURN,BOUNDED_RATING_IDENTITY_MEMO")
