@@ -162,8 +162,10 @@ patch(src/"DownloadStore.kt",'''        val files = from.listFiles()?.filter { i
         var committed=false
         var pointerAttempted=false
         try {
-            app.stopService(Intent(app, VodDownloadService::class.java))
-            release()
+            withContext(Dispatchers.Main.immediate){
+                app.stopService(Intent(app,VodDownloadService::class.java))
+                release()
+            }
             if(selectedKey!=baseKey()||AppNav.playing) return@withContext DownloadMoveLogic.MSG_FAILED
             val files=from.walkTopDown().onFail{_,e->throw e}.filter{it.isFile}.toList()
             val size=files.sumOf{it.length()}
@@ -198,8 +200,10 @@ print("BLOFY_STORAGE=LOW_DISK_REQUIREMENT,NESTED_CACHE_MOVE,NO_DESTINATION_OVERW
 
 # Never assume a failed manager inspection means there are no active transfers.
 patch(src/"DownloadStore.kt",'''            manager(app).currentDownloads.count { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
-        }.getOrDefault(0)''','''            manager(app).currentDownloads.count { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED || it.state == Download.STATE_RESTARTING || it.state == Download.STATE_REMOVING }
-        }.getOrElse{return@withContext DownloadMoveLogic.MSG_FAILED}''')
+        }.getOrDefault(0)''','''            withContext(Dispatchers.Main.immediate){
+                manager(app).currentDownloads.count { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED || it.state == Download.STATE_RESTARTING || it.state == Download.STATE_REMOVING }
+            }
+        }.getOrElse{if(it is kotlinx.coroutines.CancellationException)throw it;return@withContext DownloadMoveLogic.MSG_FAILED}''')
 # Also enforce the selected download volume's existing free-space floor on
 # explicit resume, not just on the first enqueue. System disk-low requirements
 # alone cannot describe the capacity of a removable volume.
@@ -212,3 +216,15 @@ patch(src/"DownloadStore.kt",'''    fun resume(c: Context, id: String) =
         DownloadService.sendSetStopReason(c,VodDownloadService::class.java,id,Download.STOP_REASON_NONE,false)
     }''')
 print("BLOFY_STORAGE_RESUME=SELECTED_VOLUME_FLOOR,FAIL_CLOSED_MOVE_INSPECTION")
+
+# The manager is created on the application looper. Moving is rare, but
+# releasing it from the IO dispatcher can fail and leave the cache locked.
+# Propagate release failure so the copy never proceeds against a live cache.
+patch(src/"DownloadStore.kt",'''        runCatching { manager?.release() }
+        runCatching { store?.release() }
+        manager = null
+        store = null''','''        manager?.release()
+        manager = null
+        store?.release()
+        store = null''')
+print("BLOFY_STORAGE_MOVE_LOOPER=MAIN_MANAGER_INSPECTION_AND_RELEASE,IO_FILE_COPY")
