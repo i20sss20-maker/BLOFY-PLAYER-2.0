@@ -1,7 +1,7 @@
 name: BLOFY STREAM original-package owner candidate
 on:
   push:
-    branches: [feat/blofy-connect-premium-remote]
+    branches: [fix/blofy-5909-stable-library-ratings]
     paths:
       - .github/workflows/blofy-ipvio-native.yml
       - tools/blofy-ipvio/**
@@ -16,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blofy-5908-connect-recovery
+  group: blofy-5909-stable-library-ratings
   cancel-in-progress: true
 jobs:
   build:
@@ -64,8 +64,8 @@ jobs:
               if s.count(old)!=count: raise RuntimeError(f'Anchor drift {path}: {old}')
               p.write_text(s.replace(old,new))
           replace('app/build.gradle.kts','applicationId = "com.ipvio.stream"','applicationId = "tv.blofy.player.v2.stream"')
-          replace('app/build.gradle.kts','versionCode = 22','versionCode = 2000151')
-          replace('app/build.gradle.kts','versionName = "1.5.6"','versionName = "59.0.8-OWNER-QA"')
+          replace('app/build.gradle.kts','versionCode = 22','versionCode = 2000152')
+          replace('app/build.gradle.kts','versionName = "1.5.6"','versionName = "59.0.9-OWNER-QA"')
           replace('app/build.gradle.kts','manifestPlaceholders["appLabel"] = "IPVIO Stream"','manifestPlaceholders["appLabel"] = "BLOFY STREAM"',3)
           replace('app/src/main/res/values/strings.xml','>IPVIO Stream<','>BLOFY STREAM<')
           replace('app/src/main/java/com/ipvio/stream/Look.kt','const val BRAND_GREEN = 0x4ADE80','const val BRAND_GREEN = 0x9333EA')
@@ -196,17 +196,17 @@ jobs:
             echo UNEXPECTED_SIGNATURE; exit 1
           fi
           mkdir -p owner-delivery
-          apk=owner-delivery/BLOFY-STREAM-59.0.8-OWNER-UNSIGNED.apk
+          apk=owner-delivery/BLOFY-STREAM-59.0.9-OWNER-UNSIGNED.apk
           "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$apk"
           "$bt/zipalign" -c -P 16 4 "$apk"
           "$bt/aapt" dump badging "$apk" > owner-delivery/badging.txt
-          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000151' versionName='59.0.8-OWNER-QA'" owner-delivery/badging.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000152' versionName='59.0.9-OWNER-QA'" owner-delivery/badging.txt
           if grep -q '^application-debuggable' owner-delivery/badging.txt; then exit 1; fi
           python blofy/tools/blofy-ipvio/verify_arm_apk.py "$apk"
-          printf '%s\n' "source_commit=$GITHUB_SHA" 'package=tv.blofy.player.v2.stream' 'version_code=2000151' 'version_name=59.0.8-OWNER-QA' 'signed=false' 'production_release=false' 'runtime_certified=false' 'central_connect_enabled=true' 'manual_activation_original_signer_only=true' > owner-delivery/BUILD-IDENTITY.txt
-          (cd owner-delivery && sha256sum BLOFY-STREAM-59.0.8-OWNER-UNSIGNED.apk > SHA256SUMS)
+          printf '%s\n' "source_commit=$GITHUB_SHA" 'package=tv.blofy.player.v2.stream' 'version_code=2000152' 'version_name=59.0.9-OWNER-QA' 'signed=false' 'production_release=false' 'runtime_certified=false' 'central_connect_enabled=true' 'manual_activation_original_signer_only=true' > owner-delivery/BUILD-IDENTITY.txt
+          (cd owner-delivery && sha256sum BLOFY-STREAM-59.0.9-OWNER-UNSIGNED.apk > SHA256SUMS)
       - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-STREAM-5908-OWNER-UNSIGNED
+          name: BLOFY-STREAM-5909-OWNER-UNSIGNED
           path: owner-delivery/
