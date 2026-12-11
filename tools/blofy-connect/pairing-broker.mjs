@@ -12,7 +12,7 @@ class PairingBroker {
   remove(s){
     this.sessions.delete(s.owner);if(this.codes.get(s.code)===s)this.codes.delete(s.code);if(this.qrs.get(s.qr)===s)this.qrs.delete(s.qr);
     if(s.phone)this.phones.delete(s.phone);
-    s.queue.length=0;s.approved=false;
+    s.queue.length=0;s.results=[];s.approved=false;
   }
   sweep(){
     const t=this.now();
@@ -32,7 +32,7 @@ class PairingBroker {
     let code;for(let i=0;i<32;i++){const p=this.pin();if(!/^[0-9]{6}$/.test(p))this.fail("bad_rng");if(!this.codes.has(p)){code=p;break}}
     if(!code)this.fail("busy");
     const owner=this.token(),qr=this.token();
-    const s={owner,qr,code,mode,clientKey,until:this.now()+300000,phone:null,approved:false,queue:[],seq:0};
+    const s={owner,qr,code,mode,clientKey,until:this.now()+300000,phone:null,phoneActor:null,approved:false,queue:[],seq:0,searchSeq:0,dispatchedSearch:0,results:[],resultsUntil:0};
     this.sessions.set(owner,s);this.codes.set(code,s);this.qrs.set(qr,s);
     return {ownerToken:owner,qrToken:qr,pairingCode:code,expiresIn:300};
   }
@@ -41,7 +41,7 @@ class PairingBroker {
     this.limit("claim-global",120);
     const s=typeof qrToken==="string"?this.qrs.get(qrToken):typeof code==="string"?this.codes.get(code):null;
     if(!s||s.phone)this.fail("pairing_unavailable");
-    s.phone=this.token();this.phones.set(s.phone,s);
+    s.phone=this.token();s.phoneActor=clientKey;this.phones.set(s.phone,s);
     this.codes.delete(s.code);this.qrs.delete(s.qr);
     return {phoneToken:s.phone,status:"awaiting_tv_approval"};
   }
@@ -68,17 +68,48 @@ class PairingBroker {
     }else if(message.type==="search"){
       if(typeof message.value!=="string"||message.value.length>80||/[\x00-\x1f]/.test(message.value))this.fail("invalid_command");
       value=message.value;
+    }else if(message.type==="select"){
+      if(typeof message.value!=="string"||this.now()>=s.resultsUntil||!s.results.some(r=>r.handle===message.value))this.fail("invalid_command");
+      value=message.value;
     }else if(message.type==="control"){
       if(!["pause","resume","stop","volume_up","volume_down","next_channel","previous_channel"].includes(message.value))this.fail("invalid_command");
       value=message.value;
     }else this.fail("invalid_command");
+    if(message.type==="search")s.queue=s.queue.filter(m=>m.type!=="search"&&m.type!=="select");
     if(s.queue.length>=8)this.fail("queue_full");
-    const seq=++s.seq;s.queue.push({seq,type:message.type,value,until:this.now()+30000});return {accepted:true,seq};
+    const seq=++s.seq;
+    if(message.type==="search"){s.searchSeq=seq;s.results=[];s.resultsUntil=0;}
+    s.queue.push({seq,type:message.type,value,until:this.now()+30000});return {accepted:true,seq};
   }
   take(t){
     const s=this.owner(t);if(!s.approved)this.fail("approval_required");
-    while(s.queue.length){const m=s.queue.shift();if(this.now()<m.until)return {seq:m.seq,type:m.type,value:m.value};}
+    while(s.queue.length){
+      const m=s.queue.shift();if(this.now()>=m.until)continue;
+      if(m.type==="search"){if(m.seq!==s.searchSeq)continue;s.dispatchedSearch=m.seq;}
+      if(m.type==="select"&&(this.now()>=s.resultsUntil||!s.results.some(r=>r.handle===m.value)))continue;
+      return {seq:m.seq,type:m.type,value:m.value};
+    }
     return null;
+  }
+  publish(t,seq,rows){
+    const s=this.owner(t);if(!s.approved||s.mode!=="remote")this.fail("approval_required");
+    if(!Number.isSafeInteger(seq)||seq!==s.searchSeq||seq!==s.dispatchedSearch||!Array.isArray(rows)||rows.length>12)this.fail("invalid_results");
+    const handles=new Set(),clean=[];
+    for(const row of rows){
+      if(!row||typeof row!=="object"||Array.isArray(row)||Object.keys(row).some(k=>!["handle","title","kind","year"].includes(k))||
+          typeof row.handle!=="string"||!/^[a-f0-9]{64}$/.test(row.handle)||handles.has(row.handle)||
+          typeof row.title!=="string"||!row.title.trim()||row.title.length>120||/[\x00-\x1f]/.test(row.title)||
+          !["movie","series","live"].includes(row.kind)||
+          (row.year!=null&&(!Number.isInteger(row.year)||row.year<1888||row.year>2100)))this.fail("invalid_results");
+      handles.add(row.handle);
+      clean.push({handle:row.handle,title:row.title,kind:row.kind,...(row.year==null?{}:{year:row.year})});
+    }
+    s.results=clean;s.resultsUntil=this.now()+120000;return {published:true,seq};
+  }
+  results(t){
+    const s=this.phone(t);if(!s.approved||s.mode!=="remote")this.fail("approval_required");
+    const ready=s.searchSeq>0&&this.now()<s.resultsUntil;
+    return {seq:s.searchSeq,ready,items:ready?s.results:[]};
   }
 }
 
