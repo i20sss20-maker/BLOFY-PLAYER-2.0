@@ -2,7 +2,11 @@ package com.ipvio.stream
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
@@ -72,21 +76,41 @@ internal object BlofyActivationTransport {
             decode(JSONObject(src.readUtf8()))
         }
     }
-    suspend fun status(token:String):Status=withContext(Dispatchers.IO){
-        if(!bearerPattern.matches(token))return@withContext Status.Inactive
-        try{
-            val req=Request.Builder().url("$ORIGIN/api/v1/stream/app/session")
-                .header("Authorization","Bearer "+token).header("Cache-Control","no-store")
-                .header("Accept","application/json").get().build()
-            http.newCall(req).execute().use { r ->
-                if(r.code==401||r.code==403)return@withContext Status.Inactive
-                if(!r.isSuccessful)return@withContext Status.Unavailable
-                val src=r.body?.source()?:return@withContext Status.Unavailable
-                if(src.request(8193L))return@withContext Status.Unavailable
+    // Read-only verification releases its socket when the owning scope is
+    // cancelled. Redemption remains single-shot.
+    suspend fun status(token:String):Status=suspendCancellableCoroutine { cont ->
+        if(!bearerPattern.matches(token)){
+            cont.resumeWith(Result.success(Status.Inactive))
+            return@suspendCancellableCoroutine
+        }
+        val req=Request.Builder().url("$ORIGIN/api/v1/stream/app/session")
+            .header("Authorization","Bearer "+token).header("Cache-Control","no-store")
+            .header("Accept","application/json").get().build()
+        val call=http.newCall(req)
+        cont.invokeOnCancellation{call.cancel()}
+        call.enqueue(object:Callback{
+            override fun onFailure(call:Call,e:IOException){
+                if(cont.isActive)cont.resumeWith(Result.success(Status.Unavailable))
+            }
+            override fun onResponse(call:Call,response:Response){
+                val result=try{
+                    response.use(::decodeStatus)
+                }catch(_:Exception){Status.Unavailable}
+                if(cont.isActive)cont.resumeWith(Result.success(result))
+            }
+        })
+    }
+    private fun decodeStatus(r:Response):Status {
+        return when {
+            r.code==401||r.code==403 -> Status.Inactive
+            !r.isSuccessful -> Status.Unavailable
+            else -> {
+                val src=r.body?.source()?:return Status.Unavailable
+                if(src.request(8193L))return Status.Unavailable
                 val d=JSONObject(src.readUtf8())
                 if(!d.optBoolean("ok")||!d.optBoolean("active"))Status.Inactive
                 else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})
             }
-        }catch(e:CancellationException){throw e}catch(_:Exception){Status.Unavailable}
+        }
     }
 }
