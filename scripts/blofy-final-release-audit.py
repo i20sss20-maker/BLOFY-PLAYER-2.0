@@ -7,6 +7,7 @@ A static PASS is not a substitute for owner device/account acceptance.
 """
 import argparse
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -45,6 +46,7 @@ def main():
                    help="Generated Android project, not the patch-generator repository")
     p.add_argument("--build-tools",type=Path)
     p.add_argument("--previous-version-code",type=int,default=MIN_PREVIOUS_CODE)
+    p.add_argument("--owner-qa-only",action="store_true",help="Isolated owner QA, not release approval")
     args=p.parse_args()
     checks={}
     def result(name,ok):
@@ -101,6 +103,20 @@ def main():
     print("LEGACY_DATA_RECONCILIATION=NOT_EVALUATED")
     print("DEPENDENCY_LICENSE_COMPLIANCE=NOT_EVALUATED")
     print("PRODUCTION_DEPLOYED=NO")
+    if args.owner_qa_only:
+        # Keep the normal audit FAIL and independently verify the limited
+        # exception against the same exact source and fail-closed guard.
+        spec=importlib.util.spec_from_file_location("source_gate",Path(__file__).with_name("blofy-final-source-gate.py"))
+        source_gate=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(source_gate)
+        source_checks=source_gate.check(args.source_root,args.previous_version_code)
+        qa_ok=({name for name,passed in checks.items() if not passed}==
+               {"RESTRICTED_PROFILE_MIGRATION_NOT_ADULT_ONLY"} and
+               source_gate.owner_qa_permitted(args.source_root,source_checks))
+        print("ISOLATED_OWNER_QA_APK_AUDIT="+("PASS" if qa_ok else "FAIL"))
+        print("PUBLIC_RELEASE_APPROVED=NO")
+        print("EXISTING_INSTALLATION_UPGRADE_APPROVED=NO")
+        return 0 if qa_ok else 1
     return 0 if ok else 1
 
 if __name__=="__main__":
