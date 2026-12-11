@@ -242,6 +242,12 @@ patch(src/"DownloadStore.kt","        manager = m\n        bg.launch { cleanup(a
         volumeWatch=bg.launch{
             while(true){
                 kotlinx.coroutines.delay(5_000L)
+                val active=withContext(Dispatchers.Main.immediate){
+                    manager===m&&m.currentDownloads.any{
+                        it.state==Download.STATE_DOWNLOADING||it.state==Download.STATE_QUEUED
+                    }
+                }
+                if(!active)continue
                 val free=runCatching{if(dir.isDirectory)dir.usableSpace else 0L}.getOrDefault(0L)
                 if(!DownloadLogic.hasRoom(free)){
                     withContext(Dispatchers.Main.immediate){
@@ -263,3 +269,28 @@ patch(src/"DownloadStore.kt",'''        runCatching { prefs(c).edit().putString(
                 prefs(c).edit().putString(doneKey(),DoneListLogic.encode(DoneListLogic.add(existing,item))).apply()
         }''')
 print("BLOFY_VOLUME_WATCH=EXACT_CACHE_VOLUME,PAUSE_LOW_SPACE_NO_DELETE,DEDUP_COMPLETED_WRITES")
+
+# Requeue failed downloads in place; removing the request first destroys
+# previously cached bytes and races against the delayed re-add.
+patch(src/"DownloadStore.kt",'''        DownloadService.sendRemoveDownload(c, VodDownloadService::class.java, id, false)
+        Handler(Looper.getMainLooper()).postDelayed({
+            DownloadService.sendAddDownload(c, VodDownloadService::class.java, request, true)
+        }, 500L)''','''        if(!DownloadLogic.hasRoom(freeBytes(c))){
+            AppToast.show(c,if(Lang.code()=="ar")"مساحة التخزين غير كافية لإعادة التنزيل." else "Not enough storage to retry download.",true)
+            return
+        }
+        DownloadService.sendAddDownload(c,VodDownloadService::class.java,request,true)''')
+# Release the selected source on an unsuccessful open, and clear references
+# even if the source itself reports an exception during close.
+patch(src/"DownloadStore.kt",'''        current = d
+        return d.open(dataSpec)''','''        current=d
+        return try{d.open(dataSpec)}catch(e:Exception){
+            current=null
+            runCatching{d.close()}
+            throw e
+        }''')
+patch(src/"DownloadStore.kt",'''        current?.close()
+        current = null''','''        val d=current
+        current=null
+        d?.close()''')
+print("BLOFY_STORAGE_RETRY=REQUEUE_WITHOUT_REMOVE,NO_IDLE_VOLUME_IO,FAILED_OPEN_CLEANUP")
