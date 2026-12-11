@@ -13,6 +13,7 @@ Object.assign(words.ar,{expired:"انتهت جلسة الربط. افتح رمز
 Object.assign(words.en,{expired:"Pairing expired. Open a new code on your TV.",reconnecting:"Reconnecting to your TV…",limited:"Too many requests. Try again shortly.",codeUnavailable:"This code has expired or was used. Request a new code on your TV.",resultExpired:"Search results expired. Search again.",searchTimeout:"No results received from the TV. Try searching again.",activationUnknown:"Code delivery was not confirmed. Check your TV before activating again."});
 Object.assign(words.ar,{seekBack:"رجوع 10 ثوانٍ",seekForward:"تقديم 10 ثوانٍ",mute:"كتم / إلغاء الكتم"});
 Object.assign(words.en,{seekBack:"Back 10 seconds",seekForward:"Forward 10 seconds",mute:"Toggle mute"});
+Object.assign(words.ar,{overview:"نبذة عن العمل"});Object.assign(words.en,{overview:"About this title"});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
@@ -96,7 +97,12 @@ function display(items){
    catch(e){if(my===epoch&&revision===queryRevision)commandFailure(e,"resultExpired")}
    finally{if(my===epoch){selectionBusy=false;display(rows)}}
   };
-  box.append(b);
+  const card=document.createElement("article");card.className="result-card";card.append(b);
+  if(typeof item.overview==="string"&&item.overview.trim()&&item.overview.length<=360){
+   const d=document.createElement("details"),summary=document.createElement("summary"),p=document.createElement("p");
+   summary.textContent=t("overview");p.textContent=item.overview;d.append(summary,p);card.append(d);
+  }
+  box.append(card);
  }
 }
 el("filters").onclick=e=>{
