@@ -170,7 +170,17 @@ jobs:
       - name: Android Lint (source only)
         if: ${{ github.event_name == 'push' || inputs.qa_lint }}
         working-directory: ipvio
-        run: ./gradlew --no-daemon :app:lintDebug
+        run: |
+          set +e
+          ./gradlew --no-daemon :app:lintDebug
+          rc=$?
+          set -e
+          report=app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if [ -f "$report" ]; then
+            echo '===== ALL LINT ERROR LOCATIONS ====='
+            grep -E ': (Error|Fatal):' "$report" || true
+          fi
+          exit "$rc"
       - name: Validate opt-in benchmark configuration
         if: ${{ !cancelled() && (github.event_name == 'push' || inputs.qa_benchmark_compile) }}
         working-directory: ipvio
