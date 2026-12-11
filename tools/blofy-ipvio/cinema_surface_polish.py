@@ -5524,3 +5524,32 @@ patch("CastUi.kt",'''            Lang.tr("In deiner Playlist: {0} von {1}").repl
 patch("CastUi.kt",'''        entries.isEmpty() && failed -> Text("Keine Titel in deiner Playlist", color = Muted, fontSize = 16.sp)''','''        entries.isEmpty()&&failed->Text(if(Lang.code()=="ar")"تعذر تحميل قائمة الأعمال. أعد المحاولة." else "Filmography unavailable. Retry.",color=Muted,fontSize=16.sp,raw=true)''')
 patch("CastUi.kt",'''else -> FilmographyTab(entries, kindFilter, { kindFilter = it }, onOpen, first, loaded && info == null)''','''else -> FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,loaded&&(info==null||info?.titles.isNullOrEmpty()))''')
 print("BLOFY_5914_PERSON=ORIGIN_FALLBACK,VISIBLE_LIBRARY_MATCH,PARTIAL_DATA_STATE,RETRY,AR_EN_LABELS")
+
+# Consolidated repair: a slow prefetch for a previously focused card must
+# not repopulate evicted pages. Bound page retention even under rapid D-pad
+# navigation; do not treat a cancelled worker as a broken database.
+patch("BrowseDb.kt","    private val loading = HashSet<Int>()","    private val loading = HashSet<Int>()\n    @Volatile private var desiredPages:Set<Int>?=null")
+patch("BrowseDb.kt","        withContext(Dispatchers.Main) { pages[p] = items }","""        withContext(Dispatchers.Main) {
+            if(!broken&&(desiredPages?.contains(p)!=false))pages[p]=items
+        }""")
+patch("BrowseDb.kt","        val wanted = BrowseDbLogic.pagesFor(focus, size)","        val wanted = BrowseDbLogic.pagesFor(focus, size)\n        desiredPages=wanted.toSet()")
+patch("BrowseDb.kt","""                } catch (e: Exception) {
+                    Diag.note("Browse database page not read: " + e.javaClass.simpleName)""","""                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch (e: Exception) {
+                    if(desiredPages?.contains(p)==false)return@launch
+                    Diag.note("Browse database page not read: " + e.javaClass.simpleName)""")
+# Filter facet computation must yield to cancellation rather than keeping
+# whole-library work alive after the viewer leaves the screen.
+patch("BrowseScreen.kt","private fun facetsOf(items: List<Item>): Facets {","private suspend fun facetsOf(items: List<Item>): Facets {")
+patch("BrowseScreen.kt","    for (i in items) {\n        val m=blofyFacetMeta(i)","    for ((index,i) in items.withIndex()) {\n        if(index%128==0)kotlinx.coroutines.yield()\n        val m=blofyFacetMeta(i)")
+# Avoid retaining a second combined item list just to discover filter
+# labels. Merge the compact facet values instead.
+patch("BrowseScreen.kt","""if (db != null) facetsOf(db.items+req.items.filterNot{CatPlaceholder.isPlaceholder(it)}).let { f -> Facets(f.genres, f.countries, (f.years.mapNotNull { it.toIntOrNull() } + db.years).distinct().sortedDescending().map { it.toString() }) }""","""if(db!=null){
+                val first=facetsOf(db.items)
+                val second=facetsOf(req.items)
+                Facets((first.genres+second.genres).distinct().sortedWith(String.CASE_INSENSITIVE_ORDER),
+                    (first.countries+second.countries).distinctBy{it.first}.sortedBy{it.second.lowercase()},
+                    (first.years.mapNotNull{it.toIntOrNull()}+second.years.mapNotNull{it.toIntOrNull()}+db.years)
+                        .distinct().sortedDescending().map{it.toString()})
+            }""")
+print("BLOFY_CONSOLIDATED_BROWSE=STALE_PAGE_GUARD,COOPERATIVE_FACET_SCAN,COMPACT_FACET_MERGE")
