@@ -4429,3 +4429,177 @@ class BlofyAdultProjectionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_5902_UPGRADE=INACTIVE_CHILD_ADULT_PROJECTION,RESERVED_CHILD_SLOTS,OLD_TWO_PROFILE_FALLBACK,EXPLICIT_BLOCK_REASON,NO_GLOBAL_PIN_BYPASS")
+
+
+
+# 59.0.3: a single top-level phone pairing action. Phone data must only
+# populate the appropriate form; neither QR pairing nor receiving a
+# local playlist invokes activation or loading. Only the TV's own action
+# can submit the data.
+p=src/"BlofyNativeFeatures.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("internal fun BlofyCodeForm(")
+b=t.index("internal fun BlofyAiDialog(",a)
+form=t[a:b]
+old='''    var code by remember { mutableStateOf("") }
+    var centralCodeOpen by remember { mutableStateOf(false) }
+    if(centralCodeOpen) BlofyCentralActivationDialog(
+        onCode={incoming->code=incoming},
+        onClose={centralCodeOpen=false}
+    )'''
+assert form.count(old)==1
+form=form.replace(old,'''    var code by remember(prefilledCode){mutableStateOf(prefilledCode)}
+    var error by remember(prefilledCode){mutableStateOf("")}''')
+assert form.count('    var error by remember { mutableStateOf("") }')==1
+form=form.replace('    var error by remember { mutableStateOf("") }','')
+old='''        if(BlofyCentralConnect.ENABLED&&BlofyNativeBridge.adapter!=null){
+            ListButton(btext("الدخول من الجوال · QR","Sign in with phone · QR"),
+                Modifier.fillMaxWidth(),center=true){if(!busy)centralCodeOpen=true}
+        }'''
+assert form.count(old)==1
+form=form.replace(old,'')
+old='''onBusyChange:(Boolean)->Unit={})'''
+assert form.count(old)==1
+form=form.replace(old,'''onBusyChange:(Boolean)->Unit={},prefilledCode:String="")''')
+old='''                    else if (adapter == null) error = btext("لم يتم تفعيل الاتصال بالسيرفر بعد.","Server connection is not enabled.")
+                    else {'''
+assert form.count(old)==1
+form=form.replace(old,'''                    else if (adapter == null) error = btext("لم يتم تفعيل الاتصال بالسيرفر بعد.","Server connection is not enabled.")
+                    else if(adapter.canResume(ctx)){
+                        error=btext("يوجد اشتراك محفوظ على هذا الجهاز. اختر استعادة الاشتراك المحفوظ دون إعادة استخدام الكود.",
+                            "A saved subscription exists on this device. Choose Restore saved subscription instead of redeeming again.")
+                    }else {''')
+old='''else error = btext("تعذر تحميل الاشتراك.","Could not load subscription.")'''
+assert form.count(old)==1
+form=form.replace(old,'''else error = BlofyLoginFeedback.message(BlofyAccountAdapter.lastIssue)''')
+old='''catch (_: Exception) { error = btext("تعذر الاتصال بخدمة التفعيل.","Could not reach activation service.") }'''
+assert form.count(old)==1
+form=form.replace(old,'''catch(e:BlofyActivationTransport.LoginRejected){error=BlofyLoginFeedback.message("HTTP_"+e.http)}
+                            catch (_: Exception) { error = BlofyLoginFeedback.message("CONNECTION") }''')
+old='''else error=btext("تعذر استعادة الاشتراك. بياناته محفوظة.","Could not restore subscription. Saved data retained.")'''
+assert form.count(old)==1
+form=form.replace(old,'''else error=BlofyLoginFeedback.message(BlofyAccountAdapter.lastIssue)''')
+# Explicit feedback after remote input; no redemption on receipt.
+old='''        Field(code, { code = it.take(64); error = "" }, btext("كود الاشتراك","Subscription code"), password = true)'''
+assert form.count(old)==1
+form=form.replace(old,old+'''
+        if(prefilledCode.isNotBlank()&&code==prefilledCode)
+            Text(btext("وصل الكود من الجوال. اضغط دخول من هذا الجهاز.","Code received from phone. Press Sign in on this device."),
+                color=DS.Success,fontSize=DS.TextHint,raw=true)''')
+t=t[:a]+form+t[b:]
+old='''internal fun BlofyCodeDialog(onClose: () -> Unit, onDone: () -> Unit) {'''
+assert t.count(old)==1
+t=t.replace(old,'''internal fun BlofyCodeDialog(onClose: () -> Unit,onDone: () -> Unit,prefilledCode:String="",onBusyChange:(Boolean)->Unit={}) {''')
+old='''BlofyCodeForm(onClose,onDone,focusOnEntry=true,onBusyChange={ busy=it })'''
+assert t.count(old)==1
+t=t.replace(old,'''BlofyCodeForm(onClose,onDone,focusOnEntry=true,onBusyChange={ busy=it;onBusyChange(it) },prefilledCode=prefilledCode)''')
+p.write_text(t,encoding="utf-8")
+
+patch("AddPlaylistScreen.kt","    var blofyCodeBusy by remember { mutableStateOf(false) }",'''    var blofyCodeBusy by remember { mutableStateOf(false) }
+    var blofyPhoneConnect by remember { mutableStateOf(false) }
+    var blofyIncomingCode by remember { mutableStateOf("") }''')
+patch("AddPlaylistScreen.kt",'''    if (!tv && blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false }, onDone)''','''    if (!tv && blofyCodeOpen) BlofyCodeDialog({ blofyCodeOpen = false;blofyIncomingCode="" }, onDone,
+        prefilledCode=blofyIncomingCode,onBusyChange={blofyCodeBusy=it})''')
+# The receiver has always been composed above the loading state; make
+# local credential transfer a draft as well. Never auto-load on receive.
+patch("AddPlaylistScreen.kt",'''                if (u == null) PlaylistStore.error = "Angaben unvollständig: Server, Benutzername und Passwort nötig."
+                else {
+                    scope.launch { if (PlaylistStore.load(ctx, u, true)) onDone() }
+                }''','''                blofyCodeOpen=false
+                blofyPhonePanel=false
+                if (u == null) PlaylistStore.error = entryText("البيانات غير مكتملة.","Incomplete credentials.")
+                else PlaylistStore.error=null''')
+# A code form owns its coroutine. Unmounting that form when its own
+# PlaylistStore.load sets loading=true cancels the same activation attempt.
+# Keep the form alive and its buttons guarded by busy until completion.
+patch("AddPlaylistScreen.kt","    if (PlaylistStore.loading) { BlofyEntryLoadingOverlay(); return }",'''    if (PlaylistStore.loading&&!blofyCodeBusy) { BlofyEntryLoadingOverlay(); return }
+    if(blofyPhoneConnect) BlofyCentralActivationDialog(
+        onCode={incoming->
+            blofyIncomingCode=incoming
+            blofyCodeOpen=true
+            stalker=false
+            manual=true
+            blofyPhonePanel=false
+        },
+        onClose={blofyPhoneConnect=false}
+    )''')
+patch("AddPlaylistScreen.kt",'''BlofyEntryButton(entryText("الربط المحلي من الجوال","Connect locally with phone"), entryText("امسح رمز QR عبر شبكة خاصة","Scan QR on a private network"), Modifier.fillMaxWidth()) { blofyPhonePanel=!blofyPhonePanel }''','''BlofyEntryButton(entryText("الربط من الجوال","Connect from phone"), entryText("امسح الباركود أو أدخل رقم الربط","Scan QR or enter pairing code"), Modifier.fillMaxWidth()) {
+                            if(!blofyCodeBusy){blofyPhonePanel=false;blofyPhoneConnect=true}
+                        }''')
+patch("AddPlaylistScreen.kt",'''if (!compact) FocusButton(entryText("الربط المحلي من الجوال","Connect locally with phone"), compact=true) { blofyPhonePanel=!blofyPhonePanel }''','''FocusButton(entryText("الربط من الجوال","Connect from phone"), compact=true) { if(!blofyCodeBusy){blofyPhonePanel=false;blofyPhoneConnect=true} }''')
+patch("AddPlaylistScreen.kt",'''BlofyCodeForm({ blofyCodeOpen=false; manual=false },onDone,focusOnEntry=false,onBusyChange={ blofyCodeBusy=it })''','''BlofyCodeForm({ blofyCodeOpen=false; manual=false;blofyIncomingCode="" },onDone,focusOnEntry=false,onBusyChange={ blofyCodeBusy=it },prefilledCode=blofyIncomingCode)''')
+# Guard navigation while the owner's confirmed action is running.
+patch("AddPlaylistScreen.kt","    BackHandler(enabled = back != AddPlaylistStepLogic.Back.NONE) {","    BackHandler(enabled = back != AddPlaylistStepLogic.Back.NONE || blofyCodeBusy) {\n        if(blofyCodeBusy)return@BackHandler")
+patch("AddPlaylistScreen.kt",'''{ blofyCodeOpen=true; stalker=false }''','''{ if(!blofyCodeBusy){blofyCodeOpen=true;stalker=false} }''')
+patch("BlofyCentralActivationDialog.kt",'''                    Text("blofyplayer.com/connect/v2/",color=Muted,fontSize=DS.TextHint,raw=true)''','''                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr){
+                        Text("blofyplayer.com/connect/v2/",color=Muted,fontSize=DS.TextHint,raw=true)
+                    }''')
+patch("BlofyCentralActivationDialog.kt",'''status=tr("أدخل كود الاشتراك في الجوال.","Enter your subscription code on your phone.")''','''status=tr("أدخل كود الاشتراك في الجوال وأرسله. الدخول يتم من التلفزيون فقط.","Send your subscription code from your phone. Sign in on the TV only.")''')
+
+# Only safe stage labels are exposed: never print a code, bearer,
+# upstream address, username, server response or exception body.
+patch("BlofyActivationTransport.kt","    sealed interface Redeemed {","    class LoginRejected(val http:Int):Exception()\n    sealed interface Redeemed {")
+patch("BlofyActivationTransport.kt",'''            check(r.isSuccessful){"Activation unavailable (HTTP "+r.code+")"}''','''            if(!r.isSuccessful)throw LoginRejected(r.code)''')
+patch("BlofyAccountAdapter.kt","    private val lock=Mutex()","    private val lock=Mutex()\n    @Volatile var lastIssue=\"LOAD_FAILED\"\n        private set")
+patch("BlofyAccountAdapter.kt","        if(!lock.tryLock())return false","        if(!lock.tryLock()){lastIssue=\"BUSY\";return false}\n        lastIssue=\"LOAD_FAILED\"",2)
+patch("BlofyAccountAdapter.kt","            if(PlaylistStore.loading||AppNav.playing)return false","            if(PlaylistStore.loading||AppNav.playing){lastIssue=\"BUSY\";return false}",2)
+patch("BlofyAccountAdapter.kt","if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)||BlofyLegacyRecovery.hasSaved(c)})return false","if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)||BlofyLegacyRecovery.hasSaved(c)}){lastIssue=\"SAVED_ACCOUNT\";return false}")
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    override suspend fun resumeAndLoad(")
+b=t.index("    private suspend fun load(",a)
+part=t[a:b]
+assert part.count("}?:return false")==1
+part=part.replace("}?:return false","}?:run{lastIssue=\"SAVED_UNAVAILABLE\";return false}")
+t=t[:a]+part+t[b:]
+p.write_text(t,encoding="utf-8")
+patch("BlofyAccountAdapter.kt","if(!accepted){verified=null;return false}","if(!accepted){verified=null;lastIssue=\"SESSION_EPOCH\";return false}")
+patch("BlofyAccountAdapter.kt",'''                    verified=null
+                    return false
+                }
+                BlofyActivationTransport.Status.Unavailable->{verified=null;return false}''','''                    verified=null
+                    lastIssue="SESSION_INACTIVE"
+                    return false
+                }
+                BlofyActivationTransport.Status.Unavailable->{verified=null;lastIssue="SESSION_UNAVAILABLE";return false}''')
+patch("BlofyAccountAdapter.kt","        if(!ok||scope!=Profiles.active||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return false","        if(!ok||scope!=Profiles.active||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url){lastIssue=\"CATALOG_LOAD\";return false}")
+(src/"BlofyLoginFeedback.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyLoginFeedback{
+    internal fun explain(issue:String,ar:Boolean):String{
+        val pair=when(issue){
+            "SAVED_ACCOUNT"->"يوجد اشتراك محفوظ. اختر استعادته." to "A saved subscription exists. Restore it."
+            "SAVED_UNAVAILABLE"->"تعذر قراءة الاشتراك المحفوظ. بياناتك لم تُحذف." to "Saved subscription could not be read. Data has not been deleted."
+            "SESSION_INACTIVE"->"السيرفر لم يؤكد صلاحية الاشتراك. بياناتك محفوظة." to "The server did not confirm an active subscription. Saved data retained."
+            "SESSION_UNAVAILABLE"->"تعذر التحقق من الاشتراك عبر السيرفر. تحقق من الاتصال." to "Subscription verification unavailable. Check connection."
+            "SESSION_EPOCH"->"تعذر التحقق من مدة الاشتراك." to "Subscription dates could not be verified."
+            "CATALOG_LOAD"->"تعذر تحميل المكتبة بعد التحقق من الاشتراك. حاول الاستعادة." to "Catalog could not load after verification. Try restore."
+            "BUSY"->"توجد عملية تحميل أخرى." to "Another load is already running."
+            "HTTP_400","HTTP_404","HTTP_422"->"السيرفر لم يقبل كود الاشتراك." to "The server did not accept the subscription code."
+            "HTTP_401","HTTP_403","HTTP_409"->"السيرفر رفض التفعيل أو ربط الجهاز. تحقق من الاشتراك." to "The server denied activation or device binding."
+            "HTTP_429"->"محاولات كثيرة. حاول مرة أخرى لاحقًا." to "Too many attempts. Try again later."
+            "CONNECTION"->"تعذر الاتصال أو قراءة رد خدمة التفعيل." to "Could not connect or read the activation response."
+            else->"تعذر إكمال الدخول. بياناتك محفوظة." to "Sign-in could not complete. Saved data retained."
+        }
+        val label=if(issue.matches(Regex("HTTP_[1-5][0-9]{2}")))issue else if(issue in setOf("SAVED_ACCOUNT","SAVED_UNAVAILABLE","SESSION_INACTIVE","SESSION_UNAVAILABLE","SESSION_EPOCH","CATALOG_LOAD","BUSY","CONNECTION"))issue else "LOAD_FAILED"
+        return (if(ar)pair.first else pair.second)+" · "+label
+    }
+    fun message(issue:String)=explain(issue,Lang.code()=="ar")
+}
+''',encoding="utf-8")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLoginFeedbackTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyLoginFeedbackTest{
+    @Test fun preciseSafeFailureStages(){
+        assertTrue(BlofyLoginFeedback.explain("SAVED_ACCOUNT",true).contains("استعادته"))
+        assertTrue(BlofyLoginFeedback.explain("HTTP_409",false).endsWith("HTTP_409"))
+        assertTrue(BlofyLoginFeedback.explain("CATALOG_LOAD",false).endsWith("CATALOG_LOAD"))
+        assertFalse(BlofyLoginFeedback.explain("credential-fixture-secret",false).contains("credential-fixture-secret"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_5903_LOGIN=TOP_LEVEL_QR_ONLY,PREFILL_WITHOUT_REDEEM,LOCAL_FORM_ONLY,ACTIVATION_COMPOSITION_RETAINED,EXPLICIT_RESTORE,SAFE_ERROR_STAGES")
