@@ -5875,3 +5875,33 @@ patch("BlofyAdaptive.kt","                DevicePerf.applyPressure(app,policy.sa
                     }
                 }""")
 print("BLOFY_TEMP_STORAGE=ARTWORK_ONLY_LOW_DISK_RECLAIM,IDLE_GATED,NO_DOWNLOAD_DELETE")
+
+# A reader may hold an old file descriptor while a refresh atomically
+# replaces the path. A read error must never unlink that newer good file.
+# Preserve the existing fallback (gzip/database/provider); log only the
+# exception class. Incomplete caches remain ineligible for display.
+patch("PlaylistStore.kt",'''        } catch (e: Exception) {
+            runCatching { f.delete() }
+            null
+        }
+    }
+
+    private fun readCache''','''        } catch (e: Exception) {
+            Diag.note("BLOFY cached library header unavailable: "+e.javaClass.simpleName)
+            null
+        }
+    }
+
+    private fun readCache''')
+patch("PlaylistStore.kt",'''        } catch (e: Exception) {
+            runCatching { f.delete() }
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }''','''        } catch (e: Exception) {
+            Diag.note("BLOFY cached library read unavailable: "+e.javaClass.simpleName)
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }''')
+print("BLOFY_CACHE_READ_RECOVERY=NON_DESTRUCTIVE_READ_FAILURE,KEEP_ATOMIC_REPLACEMENT")
