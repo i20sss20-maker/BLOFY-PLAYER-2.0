@@ -4102,3 +4102,60 @@ class BlofyPairingApprovalTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_CONNECT_APPROVAL=CORRECT_CODE_THEN_TV_CONFIRMATION,REJECT_REVOKES,NO_COMMAND_REPLAY")
+
+
+
+# Search language also controls device speech recognition.
+(src/"BlofySearchLanguage.kt").write_text('''package com.ipvio.stream
+
+internal object BlofySearchLanguage {
+    @Volatile var selected:String?=null
+    private val tags=mapOf("en" to "en-US","ar" to "ar-SA","fr" to "fr-FR",
+        "de" to "de-DE","es" to "es-ES","tr" to "tr-TR","fa" to "fa-IR","ru" to "ru-RU")
+    fun voiceTag(selected:String?,fallback:String):String=tags[selected]?:fallback
+}
+''',encoding="utf-8")
+p=src/"SearchScreen.kt"
+t=p.read_text(encoding="utf-8")
+old='language=(language+1)%KB_LANGS.size; symbols=false'
+assert t.count(old)==2
+t=t.replace(old,old+'; BlofySearchLanguage.selected=KB_LANGS[language]')
+old='var language by remember(Lang.code()) { mutableStateOf(KB_LANGS.indexOf(Lang.code()).coerceAtLeast(0)) }'
+assert t.count(old)==2
+t=t.replace(old,'var language by remember(Lang.code()) { mutableStateOf(KB_LANGS.indexOf(BlofySearchLanguage.selected?:Lang.code()).coerceAtLeast(0)) }')
+for old,new in [
+    ('KbKey("Leer",','KbKey(if(Lang.code()=="ar")"مسافة" else "Space",'),
+    ('SketchKey("Leer",','SketchKey(if(Lang.code()=="ar")"مسافة" else "Space",'),
+    ('KbKey("Handy",','KbKey(if(Lang.code()=="ar")"جوال" else "Phone",'),
+    ('SketchKey("Handy",','SketchKey(if(Lang.code()=="ar")"جوال" else "Phone",'),
+    ('KbKey("Alles",','KbKey(if(Lang.code()=="ar")"مسح" else "Clear",'),
+    ('SketchKey("Alles löschen",','SketchKey(if(Lang.code()=="ar")"مسح الكل" else "Clear all",')
+]:
+    assert t.count(old)==1,old
+    t=t.replace(old,new)
+p.write_text(t,encoding="utf-8")
+patch("VoiceSearch.kt","Lang.locale().toLanguageTag()","BlofySearchLanguage.voiceTag(BlofySearchLanguage.selected,Lang.locale().toLanguageTag())")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySearchLanguageTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofySearchLanguageTest {
+    @Test fun voiceLanguageFollowsSearchKeyboardNotUi(){
+        assertEquals("ar-SA",BlofySearchLanguage.voiceTag("ar","en-US"))
+        assertEquals("ru-RU",BlofySearchLanguage.voiceTag("ru","ar-SA"))
+        assertEquals("tr-TR",BlofySearchLanguage.voiceTag("tr","en-US"))
+        assertEquals("fa-IR",BlofySearchLanguage.voiceTag("fa","en-US"))
+        assertEquals("ja-JP",BlofySearchLanguage.voiceTag(null,"ja-JP"))
+    }
+}
+''',encoding="utf-8")
+patch("RemoteLogic.kt",'<input id="q" type="search"','<input id="q" type="search" dir="auto"')
+p=src/"RemoteLogic.kt"
+t=p.read_text(encoding="utf-8")
+t=t.replace('<html lang="$lang">','<html lang="$lang" dir="$'+'''{if(lang in listOf("ar","fa","he","ur"))"rtl" else "ltr"}'''+'''">''')
+t=t.replace("#2ee59d","#b77cff")
+t=t.replace("text-align:left;border:0;background:#121b31","text-align:start;border:0;background:#121b31")
+t=t.replace("ipvio_code","blofy_connect_code")
+p.write_text(t,encoding="utf-8")
+print("BLOFY_SEARCH_VOICE=SELECTED_LANGUAGE,DEVICE_RECOGNIZER,LOCALIZED_KEYS,RTL_PHONE_BROWSER")
