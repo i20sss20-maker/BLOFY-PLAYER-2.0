@@ -2557,7 +2557,7 @@ internal object BlofyLegacyProfilePlan {
     data class Plan(val rows:List<Row>,val active:Int)
     internal fun plan(raw:String?,active:String,mainPin:String?,kidsPin:String?):Plan {
         val a=if(raw!=null)JSONArray(raw) else JSONArray().apply{
-            put(JSONObject().put("id","main").put("name","الرئيسي").put("pinHash",mainPin?:JSONObject.NULL))
+            put(JSONObject().put("id","main").put("name","الرئيسي").put("kids",false).put("pinHash",mainPin?:JSONObject.NULL))
             put(JSONObject().put("id","kids").put("name","أطفال").put("kids",true).put("pinHash",kidsPin?:JSONObject.NULL))
         }
         require(a.length() in 1..8)
@@ -2571,7 +2571,11 @@ internal object BlofyLegacyProfilePlan {
             val hash=r.optString("pinHash","")
             val protected=hash.isNotBlank()&&hash!="null"
             require(!protected||BlofyLegacyProtectedData.validHash(hash))
-            rows.add(Row(id,0,name.take(32),r.optBoolean("kids"),r.optBoolean("guest"),protected))
+            // The original profiles_v2 writer always records kids as a Boolean.
+            // Missing or malformed protection metadata is not an adult profile.
+            val kids=r.opt("kids") as? Boolean?:error("Invalid legacy child policy")
+            val guest=if(r.has("guest"))r.opt("guest") as? Boolean?:error("Invalid legacy guest policy") else false
+            rows.add(Row(id,0,name.take(32),kids,guest,protected))
         }
         val ordered=rows.sortedWith(compareBy<Row>{if(it.oldId=="main")0 else 1}.thenBy{it.oldId})
             .mapIndexed{i,r->r.copy(slot=i)}
@@ -6301,6 +6305,10 @@ class BlofyLegacyProfileRecordTest {
         }
         blocked(data(row("main"),row("main")))
         blocked(data(row("main",pin="invalid")))
+        blocked(data(row("main").apply{remove("kids")}))
+        blocked(data(row("main").put("kids","false")))
+        blocked(data(row("main").put("kids",JSONObject.NULL)))
+        blocked(data(row("main").put("guest",1)))
         blocked(data(row("main")),"missing")
         blocked("[]")
         blocked("not-json")
