@@ -120,7 +120,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Re-test and build original-package unsigned APK
         working-directory: ipvio
-        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest assembleRelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # Mirror the two sequential Gradle invocations that passed in the
+          # verified unsigned candidate build. Do not compile debug and release
+          # together in the same task graph: that exhausted the Kotlin heap.
+          ./gradlew --no-daemon testDebugUnitTest
+          ./gradlew --no-daemon assembleRelease
       - name: Verify original signer and sign privately
         env:
           OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
