@@ -228,3 +228,38 @@ patch(src/"DownloadStore.kt",'''        runCatching { manager?.release() }
         store?.release()
         store = null''')
 print("BLOFY_STORAGE_MOVE_LOOPER=MAIN_MANAGER_INSPECTION_AND_RELEASE,IO_FILE_COPY")
+
+# Sample the exact volume opened by SimpleCache, not a newly selected fallback.
+# The IO probe never initializes a cache or touches existing download bytes.
+patch(src/"DownloadStore.kt","    private var store: SimpleCache? = null",'''    private var store: SimpleCache? = null
+    private var volumeWatch:kotlinx.coroutines.Job?=null
+    private const val STORAGE_STOP_REASON=2''')
+patch(src/"DownloadStore.kt","        manager?.release()\n        manager = null",'''        volumeWatch?.cancel();volumeWatch=null
+        manager?.release()
+        manager = null''')
+patch(src/"DownloadStore.kt","        manager = m\n        bg.launch { cleanup(app) }",'''        manager = m
+        volumeWatch?.cancel()
+        volumeWatch=bg.launch{
+            while(true){
+                kotlinx.coroutines.delay(5_000L)
+                val free=runCatching{if(dir.isDirectory)dir.usableSpace else 0L}.getOrDefault(0L)
+                if(!DownloadLogic.hasRoom(free)){
+                    withContext(Dispatchers.Main.immediate){
+                        if(manager===m){
+                            m.currentDownloads.filter{
+                                it.state==Download.STATE_DOWNLOADING||it.state==Download.STATE_QUEUED
+                            }.forEach{m.setStopReason(it.request.id,STORAGE_STOP_REASON)}
+                        }
+                    }
+                }
+            }
+        }
+        bg.launch { cleanup(app) }''')
+# The manager replays completed rows on initialization; do not rewrite the
+# same entire preference list or reorder completed records on each restart.
+patch(src/"DownloadStore.kt",'''        runCatching { prefs(c).edit().putString(doneKey(), DoneListLogic.encode(DoneListLogic.add(doneList(c), item))).apply() }''','''        runCatching {
+            val existing=doneList(c)
+            if(existing.count{it.id==item.id}!=1||existing.none{it==item})
+                prefs(c).edit().putString(doneKey(),DoneListLogic.encode(DoneListLogic.add(existing,item))).apply()
+        }''')
+print("BLOFY_VOLUME_WATCH=EXACT_CACHE_VOLUME,PAUSE_LOW_SPACE_NO_DELETE,DEDUP_COMPLETED_WRITES")
