@@ -5111,15 +5111,19 @@ patch("BlofyCinemaPresentation.kt",'''            launch {
             }
             BlofyCentralServices.observePosterScores(item,base).collect{value=it}''','''            launch {
                 var gap=15_000L
+                var attempts=0
                 while(true){
                     val cached=BlofyCentralServices.cachedPosterScores(item,base)
                     if(cached?.imdb==null||cached.tmdb==null){
+                        if(attempts>=3)break
+                        attempts++
                         BlofyCentralServices.posterScores(item,base)
                         value=BlofyCentralServices.cachedPosterScores(item,base)
                         delay(gap)
-                        gap=(gap*2).coerceAtMost(120_000L)
+                        gap=(gap*2).coerceAtMost(60_000L)
                     }else{
                         value=cached
+                        attempts=0;gap=15_000L
                         delay(60_000L)
                     }
                 }
