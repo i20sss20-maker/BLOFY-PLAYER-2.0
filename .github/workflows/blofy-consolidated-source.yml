@@ -16,7 +16,7 @@ concurrency:
 jobs:
   source-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -137,3 +137,16 @@ jobs:
           echo SOURCE_CHECK_ONLY=YES
           echo APK_BUILT=NO
           echo PRODUCTION_CHANGED=NO
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Compile Kotlin and run unit tests without packaging
+        working-directory: ipvio
+        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+      - name: Confirm no APK was created
+        if: always()
+        run: |
+          test -z "$(find ipvio -type f -name '*.apk' -not -path '*/.git/*' -print -quit)"
+          echo APK_BUILT=NO
