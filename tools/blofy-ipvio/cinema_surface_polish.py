@@ -4309,3 +4309,123 @@ patch("MainActivity.kt","        if (RemoteUi.show) RemoteOverlay(Modifier.align
             }else open(item)
         })''')
 print("BLOFY_INTERNET_REMOTE=STAGED,LOCAL_CATALOG_SEARCH,SAFE_SELECTION,EXISTING_PLAYBACK,LAN_FALLBACK")
+
+
+
+# 59.0.2: an inactive child profile must not block a previously selected
+# adult from opening the app. Preserve children's original records and
+# namespaces; do not expose them as unrestricted profiles. Active child
+# and original global content PIN remain fail-closed until policy parity.
+patch("BlofyLegacyProfilePlan.kt","    fun activateAdult(c:Context){",'''    internal fun safeAdultRows(plan:Plan,globalPin:String?):List<Row>{
+        if(!globalPin.isNullOrBlank())return emptyList()
+        if(plan.rows.singleOrNull{it.slot==plan.active}?.kids!=false)return emptyList()
+        return plan.rows.filterNot{it.kids}
+    }
+    fun activateAdult(c:Context){''')
+patch("BlofyLegacyProfilePlan.kt",'''        val raw=old.getString("profiles_v2",null)?:return
+        val result=plan(raw,old.getString("active_profile","main")?:"main",old.getString("pin_main",null),old.getString("pin_kids",null))
+        val global=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+        if(!eligible(result.rows,global))return''','''        if(!old.contains("profiles_v2")&&!old.contains("active_profile")&&!old.contains("pin_main")&&!old.contains("pin_kids"))return
+        val raw=old.getString("profiles_v2",null)?.takeUnless{it.isBlank()}
+        val mainPin=old.getString("pin_main",null)
+        val kidsPin=old.getString("pin_kids",null)
+        val result=plan(raw,old.getString("active_profile","main")?:"main",mainPin,kidsPin)
+        val global=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+        val adults=safeAdultRows(result,global)
+        if(adults.isEmpty())return''')
+patch("BlofyLegacyProfilePlan.kt",'''        val a=JSONArray(raw)
+        val hashes=HashMap<String,String>()
+        for(i in 0 until a.length()){
+            val o=a.getJSONObject(i)
+            val h=o.optString("pinHash","")
+            if(h.isNotBlank()&&h!="null")hashes[o.getString("id").trim()]=h
+        }''','''        val hashes=HashMap<String,String>()
+        if(raw==null){
+            mainPin?.takeIf{it.isNotBlank()&&it!="null"}?.let{hashes["main"]=it}
+            kidsPin?.takeIf{it.isNotBlank()&&it!="null"}?.let{hashes["kids"]=it}
+        }else{
+            val a=JSONArray(raw)
+            for(i in 0 until a.length()){
+                val o=a.getJSONObject(i)
+                val h=o.optString("pinHash","")
+                if(h.isNotBlank()&&h!="null")hashes[o.getString("id").trim()]=h
+            }
+        }''')
+# Patch only activateAdult's writes, not the staging inventory.
+p=src/"BlofyLegacyProfilePlan.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    fun activateAdult(c:Context){")
+b=t.index("    fun stage(c:Context){",a)
+block=t[a:b]
+assert block.count("for(r in result.rows)")==3
+block=block.replace("for(r in result.rows)","for(r in adults)")
+assert block.count('result.rows.joinToString(","){it.slot.toString()}')==1
+block=block.replace('result.rows.joinToString(","){it.slot.toString()}','adults.joinToString(","){it.slot.toString()}')
+assert block.count('check(edit.putBoolean("legacy_adults_v1",true).commit())')==1
+block=block.replace('check(edit.putBoolean("legacy_adults_v1",true).commit())','''check(edit.putBoolean("legacy_adults_v1",true)
+            .putBoolean("legacy_adult_projection_v2",true)
+            .putInt("legacy_deferred_kids",result.rows.count{it.kids}).commit())''')
+p.write_text(t[:a]+block+t[b:],encoding="utf-8")
+
+patch("BlofyOriginalUpgradeGuard.kt",'''            val raw=old.getString("profiles_v2",null)
+            val exists=raw!=null||old.contains("active_profile")||old.contains("pin_main")||old.contains("pin_kids")''','''            val raw=old.getString("profiles_v2",null)?.takeUnless{it.isBlank()}
+            val exists=old.contains("profiles_v2")||old.contains("active_profile")||old.contains("pin_main")||old.contains("pin_kids")''')
+patch("BlofyOriginalUpgradeGuard.kt",'''            restrictedReason(plan.rows.any{it.kids},false)?.let{return it}
+            val target=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+            if(!target.getBoolean("legacy_adults_v1",false))return Reason.PROFILE_MAPPING
+            val ids=target.getString("ids","")?.split(",")?.mapNotNull{it.toIntOrNull()}?:emptyList()
+            if(plan.rows.any{r->r.slot !in ids||target.getString("legacy_id_"+r.slot,null)!=r.oldId})return Reason.PROFILE_MAPPING''','''            val adults=BlofyLegacyProfilePlan.safeAdultRows(plan,global)
+            if(adults.isEmpty())return Reason.CHILD_POLICY
+            val target=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+            if(!target.getBoolean("legacy_adults_v1",false))return Reason.PROFILE_MAPPING
+            val ids=target.getString("ids","")?.split(",")?.mapNotNull{it.toIntOrNull()}?:emptyList()
+            if(adults.any{r->r.slot !in ids||target.getString("legacy_id_"+r.slot,null)!=r.oldId})return Reason.PROFILE_MAPPING
+            val children=plan.rows.filter{it.kids}
+            if(children.isNotEmpty()){
+                if(!target.getBoolean("legacy_adult_projection_v2",false))return Reason.CHILD_POLICY
+                if(children.any{it.slot in ids||target.contains("legacy_id_"+it.slot)})return Reason.CHILD_POLICY
+                if(target.getInt("next_profile_id",0)<plan.rows.size)return Reason.PROFILE_MAPPING
+            }
+            if(target.getInt("active",-1) !in ids)return Reason.PROFILE_MAPPING''')
+# Keep the exact block reason visible without revealing names, PINs or data.
+patch("BlofyOriginalUpgradeGuard.kt","    fun screen(c:Context):TextView=TextView(c).apply{","    fun screen(c:Context,reason:Reason):TextView=TextView(c).apply{")
+patch("BlofyOriginalUpgradeGuard.kt",'''        text=if(c.resources.configuration.locales[0].language=="ar")
+            "لم يكتمل نقل إعدادات الحماية القديمة. تم إيقاف فتح هذه النسخة لحماية بياناتك. لا تحذف التطبيق أو بياناته."
+        else "Protected data migration is not complete. Opening this version is blocked to preserve your data. Do not uninstall or clear app data."''','''        text=(if(c.resources.configuration.locales[0].language=="ar")
+            "لم يكتمل نقل إعدادات الحماية القديمة. بياناتك محفوظة. لا تحذف التطبيق أو بياناته."
+        else "Protected data migration is incomplete. Your data is preserved. Do not uninstall or clear app data.")+
+            "\\n\\nBLOFY · "+reason.name''')
+patch("MainActivity.kt","setContentView(BlofyOriginalUpgradeGuard.screen(this))","setContentView(BlofyOriginalUpgradeGuard.screen(this,it))")
+patch("MainActivity.kt","        // Load settings early so colors and size are right in the very first frame.",'''        val deferredKids=getSharedPreferences("ipvio_profiles",MODE_PRIVATE).getInt("legacy_deferred_kids",0)
+        if(deferredKids>0){
+            android.widget.Toast.makeText(this,if(resources.configuration.locales[0].language=="ar")
+                "تم حفظ ملفات الأطفال القديمة دون إتاحتها في هذه النسخة."
+                else "Legacy child profiles are preserved but unavailable in this version.",android.widget.Toast.LENGTH_LONG).show()
+        }
+        // Load settings early so colors and size are right in the very first frame.''')
+# Normalize blank raw legacy records consistently in the read-only staging
+# plan so an older two-profile installation can actually reach migration.
+patch("BlofyLegacyProfilePlan.kt",'''        val result=plan(old.getString("profiles_v2",null),old.getString("active_profile","main")?:"main",''','''        val result=plan(old.getString("profiles_v2",null)?.takeUnless{it.isBlank()},old.getString("active_profile","main")?:"main",''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAdultProjectionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyAdultProjectionTest{
+    private val adult=BlofyLegacyProfilePlan.Row("main",0,"Main",false,false,true)
+    private val child=BlofyLegacyProfilePlan.Row("kids",1,"Kids",true,false,false)
+    private val guest=BlofyLegacyProfilePlan.Row("guest",2,"Guest",false,true,false)
+    @Test fun inactiveChildDoesNotBlockOriginalAdultButItsSlotStaysReserved(){
+        val plan=BlofyLegacyProfilePlan.Plan(listOf(adult,child,guest),0)
+        assertEquals(listOf(0,2),BlofyLegacyProfilePlan.safeAdultRows(plan,null).map{it.slot})
+        assertEquals(3,plan.rows.size)
+    }
+    @Test fun activeChildOrGlobalPinCannotBeBypassed(){
+        val plan=BlofyLegacyProfilePlan.Plan(listOf(adult,child),1)
+        assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan,null).isEmpty())
+        assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan.copy(active=0),"configured").isEmpty())
+        assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan.copy(active=99),null).isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_5902_UPGRADE=INACTIVE_CHILD_ADULT_PROJECTION,RESERVED_CHILD_SLOTS,OLD_TWO_PROFILE_FALLBACK,EXPLICIT_BLOCK_REASON,NO_GLOBAL_PIN_BYPASS")
