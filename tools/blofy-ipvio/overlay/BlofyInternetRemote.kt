@@ -1,0 +1,180 @@
+package com.ipvio.stream
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.SystemClock
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+
+internal object BlofyInternetRemote {
+    var panel by mutableStateOf(false)
+    var active by mutableStateOf(false)
+        private set
+    internal fun start(){if(BlofyCentralConnect.ENABLED){active=true;panel=true}}
+    internal fun stop(){active=false;panel=false}
+    private val rng=SecureRandom()
+    fun handle():String=ByteArray(32).also(rng::nextBytes).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+    internal fun visible(c:Context,item:Item):Boolean =
+        !DemoMode.active&&!PlaylistStore.loading&&!CatPlaceholder.isPlaceholder(item)&&
+            !PrivateCats.isPrivateId(item.id)&&PrivateCats.filter(listOf(item)).isNotEmpty()&&PlaylistStore.shownFilter()(item)
+    internal fun search(c:Context,q:String):List<Item>{
+        if(q.trim().length !in 2..80||DemoMode.active||PlaylistStore.loading)return emptyList()
+        val all=PrivateCats.visible(PlaylistStore.channels)
+        val idx=SearchCache.build(all)
+        val (m0,s0,l)=idx.find(q)
+        val db=SearchDb.find(c,q)
+        val (m,s)=BlofySearchAliases.resolve(c,idx,q,db?.first?:m0,db?.second?:s0)
+        // Keep the transmitted result set small and let each kind appear.
+        return (m.take(4)+s.take(4)+l.take(4)).distinctBy{it.kind to it.id}
+            .filter{visible(c,it)}.take(12)
+    }
+}
+
+/** Hosted by the application content, not the QR overlay, so closing the
+ * pairing dialog does not terminate an approved session. A profile or
+ * catalogue change cancels the session. Never send media URLs to the phone. */
+@Composable
+internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
+    if(!BlofyCentralConnect.ENABLED||!BlofyInternetRemote.active)return
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val select by rememberUpdatedState(onSelect)
+    val profile=Profiles.active
+    val db=PlaylistStore.dbKey
+    val url=PlaylistStore.shownUrl
+    var session by remember{mutableStateOf<BlofyCentralConnect.Session?>(null)}
+    var pending by remember{mutableStateOf(false)}
+    var approved by remember{mutableStateOf(false)}
+    var busy by remember{mutableStateOf(false)}
+    var status by remember{mutableStateOf("")}
+    fun tr(ar:String,en:String)=if(Lang.code()=="ar")ar else en
+    fun valid()=BlofyInternetRemote.active&&Profiles.active==profile&&PlaylistStore.dbKey==db&&
+        PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active&&!PlaylistStore.loading
+    LaunchedEffect(Unit){
+        var owned:BlofyCentralConnect.Session?=null
+        val handles=LinkedHashMap<String,Item>()
+        try{
+            if(!valid()){BlofyInternetRemote.stop();return@LaunchedEffect}
+            status=tr("جاري إنشاء رمز الربط…","Creating pairing code…")
+            val s=BlofyCentralConnect.create("remote")
+            if(s==null){status=tr("الربط عبر الإنترنت غير متاح.","Internet pairing unavailable.");return@LaunchedEffect}
+            owned=s;session=s
+            status=tr("امسح الباركود أو أدخل الرقم من الجوال.","Scan the QR or enter the code on your phone.")
+            var deadline=s.expiresAt
+            var failures=0
+            var last=0L
+            while(valid()&&SystemClock.elapsedRealtime()<deadline){
+                val state=BlofyCentralConnect.status(s)
+                if(state==null){if(++failures>=3)break}
+                else{
+                    failures=0;pending=state.pending
+                    if(state.approved&&!approved){
+                        approved=true;deadline=SystemClock.elapsedRealtime()+1800000L
+                        status=tr("متصل بالجوال.","Phone connected.")
+                    }
+                    if(state.approved&&valid()){
+                        val cmd=BlofyCentralConnect.take(s)
+                        if(cmd!=null&&cmd.seq>last&&valid()){
+                            last=cmd.seq
+                            when(cmd.type){
+                                "search"->{
+                                    handles.clear()
+                                    val items=withContext(BgWork.io){BlofyInternetRemote.search(ctx,cmd.value)}
+                                    if(valid()){
+                                        val rows=JSONArray()
+                                        items.forEach{item->
+                                            if(BlofyInternetRemote.visible(ctx,item)){
+                                                val h=BlofyInternetRemote.handle()
+                                                handles[h]=item
+                                                val k=when(item.kind){Kind.MOVIE->"movie";Kind.SERIES->"series";Kind.LIVE->"live"}
+                                                val row=JSONObject().put("handle",h).put("title",item.title.take(120)).put("kind",k)
+                                                item.year?.takeIf{it in 1888..2100}?.let{row.put("year",it)}
+                                                rows.put(row)
+                                            }
+                                        }
+                                        BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                    }
+                                }
+                                "select"->{
+                                    val item=handles[cmd.value]
+                                    if(item!=null&&valid()&&BlofyInternetRemote.visible(ctx,item)){
+                                        // The existing onOpen path retains authorization and series detail navigation.
+                                        BlofyInternetRemote.panel=false
+                                        select(item)
+                                    }
+                                }
+                                "control"->{
+                                    when(cmd.value){
+                                        "pause"->RemoteHub.player?.playWhenReady=false
+                                        "resume"->RemoteHub.player?.playWhenReady=true
+                                        "stop"->RemoteHub.blofyInternetStop()
+                                        "volume_up","volume_down"->{
+                                            val am=ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                                                if(cmd.value=="volume_up")AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                delay(2500)
+            }
+            BlofyInternetRemote.stop()
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){BlofyInternetRemote.stop()}
+        finally{
+            handles.clear()
+            owned?.let{s->withContext(NonCancellable){withTimeoutOrNull(3500){BlofyCentralConnect.revoke(s)}}}
+        }
+    }
+    LaunchedEffect(profile,db,url){if(!valid())BlofyInternetRemote.stop()}
+    if(BlofyInternetRemote.panel){
+        Dialog(onDismissRequest={if(!busy){if(approved)BlofyInternetRemote.panel=false else BlofyInternetRemote.stop()}},
+            properties=DialogProperties(usePlatformDefaultWidth=false)){
+            Column(Modifier.widthIn(max=580.dp).fillMaxWidth(.9f).heightIn(max=620.dp)
+                .background(Surf,RoundedCornerShape(DS.RadiusPanel)).verticalScroll(rememberScrollState()).padding(20.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Text("BLOFY CONNECT",color=Color.White,fontSize=DS.TextSection,raw=true)
+                session?.let{s->
+                    if(!approved){
+                        QrImage(s.qr,180.dp)
+                        Text(s.code,color=Accent2,fontSize=DS.TextSection,raw=true)
+                        Text("blofyplayer.com/connect/v2/",color=Muted,fontSize=DS.TextHint,raw=true)
+                        if(pending){
+                            ListButton(tr("السماح بالربط","Approve connection"),Modifier.fillMaxWidth(),primary=true,center=true){
+                                if(!busy){busy=true;scope.launch{try{
+                                    if(!BlofyCentralConnect.approve(s,true))status=tr("تعذرت الموافقة.","Approval failed.")
+                                }finally{busy=false}}}
+                            }
+                        }
+                    }
+                }
+                Text(status,color=Muted,fontSize=DS.TextBody,raw=true)
+                if(approved)ListButton(tr("إخفاء النافذة","Hide window"),Modifier.fillMaxWidth(),center=true){BlofyInternetRemote.panel=false}
+                ListButton(tr("فصل الجوال","Disconnect"),Modifier.fillMaxWidth(),center=true){if(!busy)BlofyInternetRemote.stop()}
+            }
+        }
+    }
+}
