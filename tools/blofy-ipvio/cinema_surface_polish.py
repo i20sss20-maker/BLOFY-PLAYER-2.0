@@ -5155,3 +5155,14 @@ class BlofyRatingRetentionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_5909=RATING_ONLY_DISK_CACHE,SERVER_TTL_BOUND,INDEPENDENT_SOURCE_EXPIRY,ARTWORK_TRIM_RETAINS_SCORES,HOME_CACHE_POLICY_SCOPE")
+
+# Scope the reusable Home object itself, not only its Compose producer.
+patch("HomeScreen.kt","    private var data: HomeData? = null","""    private var data: HomeData? = null
+    private var cacheProfile=-1
+    private var cacheDb:Int?=null
+    private var cacheUrl:String?=null
+    private fun sameScope()=cacheProfile==Profiles.active&&cacheDb==PlaylistStore.dbKey&&cacheUrl==PlaylistStore.shownUrl""")
+patch("HomeScreen.kt","if (all === this.all && order == this.order","if (sameScope() && all === this.all && order == this.order")
+patch("HomeScreen.kt","        this.all = all; this.order = order;","        cacheProfile=Profiles.active;cacheDb=PlaylistStore.dbKey;cacheUrl=PlaylistStore.shownUrl\n        this.all = all; this.order = order;")
+patch("HomeScreen.kt","if(all===this.all&&want==this.want&&ver==this.ver&&noAdult==this.noAdult)data else null","if(sameScope()&&all===this.all&&want==this.want&&ver==this.ver&&noAdult==this.noAdult)data else null")
+patch("HomeScreen.kt","key(Profiles.active,PlaylistStore.dbKey,PrivateCats.version,noAdult)","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult)")
