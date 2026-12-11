@@ -80,6 +80,14 @@ body:has(#pair[hidden]) .content{grid-template-columns:minmax(0,720px);justify-c
 html:lang(en) #results:empty:after{content:"Search for a movie, series or channel."}
 #results button{display:flex;width:100%;align-items:center;gap:12px;text-align:start;border-radius:15px;background:#21172f;border:1px solid #4a365e;color:#fff;font-weight:700;padding:14px;min-height:58px;overflow-wrap:anywhere}
 #results button:hover{border-color:#a47de0;background:#2a1b40}
+.result-name{display:grid;min-width:0;gap:4px}
+.result-name strong{font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+.result-meta{font-size:11px;color:#baa7d3;font-weight:600}
+#status[data-state=error],#status[data-state=invalid]{background:#321b28;color:#ffd3dc;border-color:#744150}
+#status[data-state=error]:before,#status[data-state=invalid]:before{background:#ed94a9;box-shadow:none}
+#status[data-state=ready],#status[data-state=sent],#status[data-state=chosen]{background:#132b24;color:#b4f0d5;border-color:#2c5e49}
+#status[data-state=ready]:before,#status[data-state=sent]:before,#status[data-state=chosen]:before{background:#7ee4b7;box-shadow:none}
+
 #results button:before{content:"▶";display:grid;place-items:center;width:33px;height:33px;border-radius:11px;color:#e2cfff;background:#482b69;flex:none;font-size:12px}
 .controls-title{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:800;margin:23px 0 12px;padding-top:18px;border-top:1px solid var(--line)}
 .controls{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
