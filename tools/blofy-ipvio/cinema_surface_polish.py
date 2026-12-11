@@ -4953,3 +4953,5 @@ patch("BlofyNativeFeatures.kt",'''error=btext("يوجد اشتراك محفوظ 
 patch("BlofyAccountAdapter.kt",'''            catch(_:Exception){Diag.note("BLOFY legacy library retained; migration not applied")}''','''            catch(_:Exception){Diag.note("BLOFY legacy library retained; migration not applied")}
             catch(_:OutOfMemoryError){Diag.note("BLOFY legacy library retained; migration stopped for memory")}''')
 print("BLOFY_5908_LOGIN=PROTECTED_PENDING_HIDDEN_FROM_M3U,EXPLICIT_SINGLE_ACCOUNT_LIMIT,LEGACY_ROWS_RETAINED_ON_MEMORY_PRESSURE")
+
+patch("AddPlaylistScreen.kt","    var manual by remember { mutableStateOf(AddPlaylistStepLogic.startsManual(pend != null)) }","    var manual by remember { mutableStateOf(AddPlaylistStepLogic.startsManual(blofyPending != null)) }")
