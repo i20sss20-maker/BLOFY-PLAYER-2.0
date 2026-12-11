@@ -2,8 +2,12 @@ name: BLOFY original-signature owner candidate
 on:
   workflow_dispatch:
     inputs:
+      verified_source_run_id:
+        description: Successful consolidated source run ID (including Lint and benchmark)
+        required: true
+        type: string
       verified_run_id:
-        description: Successful BLOFY internal verification run ID
+        description: Successful original-package unsigned owner candidate run ID
         required: true
         type: string
       verified_commit:
@@ -22,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   owner-candidate:
-    if: github.ref == 'refs/heads/dev/blofy-stream-final'
+    if: github.ref == 'refs/heads/dev/blofy-consolidated-repair'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -33,30 +37,47 @@ jobs:
       - name: Require an exact successful internal build
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id }}
           VERIFIED_RUN: ${{ inputs.verified_run_id }}
           VERIFIED_COMMIT: ${{ inputs.verified_commit }}
           PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$VERIFIED_SOURCE_RUN" =~ ^[0-9]+$ ]]
           [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
           [[ "$VERIFIED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$PREVIOUS_VERSION" =~ ^[0-9]{1,9}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$RUNNER_TEMP/blofy-ci-evidence.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/blofy-ci-jobs.json"
+          [[ "$PREVIOUS_VERSION" =~ ^[0-9]{1,10}$ ]]
+          for pair in "source:$VERIFIED_SOURCE_RUN" "candidate:$VERIFIED_RUN"; do
+            kind="${pair%%:*}"; id="${pair#*:}"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" > "$RUNNER_TEMP/blofy-$kind-run.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/blofy-$kind-jobs.json"
+          done
           python - <<'PY'
           import json, os
           from pathlib import Path
-          r=json.loads((Path(os.environ["RUNNER_TEMP"])/"blofy-ci-evidence.json").read_text())
-          assert r["head_sha"] == os.environ["VERIFIED_COMMIT"]
-          assert r["head_branch"] == "dev/blofy-stream-final"
-          assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
-          assert r["path"].split("@",1)[0] == ".github/workflows/blofy-ipvio-native.yml"
-          assert r["status"] == "completed" and r["conclusion"] == "success"
+          root=Path(os.environ["RUNNER_TEMP"])
+          requirements={
+              "source":(".github/workflows/blofy-consolidated-source.yml",{
+                  "Compile Kotlin and run unit tests without packaging",
+                  "Android Lint (source only)",
+                  "Validate opt-in benchmark configuration",
+                  "Confirm no APK was created"}),
+              "candidate":(".github/workflows/blofy-ipvio-native.yml",{
+                  "Preserve corresponding source",
+                  "Upstream unit tests",
+                  "Build unsigned original-package APK",
+                  "Verify original package, unsigned state, alignment and ARM libraries"})}
+          for kind,(workflow,required) in requirements.items():
+              r=json.loads((root/f"blofy-{kind}-run.json").read_text())
+              assert r["head_sha"] == os.environ["VERIFIED_COMMIT"], f"{kind}: commit mismatch"
+              assert r["head_branch"] == "dev/blofy-consolidated-repair"
+              assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+              assert r["path"].split("@",1)[0] == workflow
+              assert r["status"] == "completed" and r["conclusion"] == "success"
+              jobs=json.loads((root/f"blofy-{kind}-jobs.json").read_text())["jobs"]
+              assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), f"{kind}: required verification steps did not pass"
           assert 2000142 <= int(os.environ["PREVIOUS_VERSION"]) < 2100000000
-          jobs=json.loads((Path(os.environ["RUNNER_TEMP"])/"blofy-ci-jobs.json").read_text())["jobs"]
-          required={"Upstream unit tests","Build optimized standalone preview","Verify ARM native playback libraries","Preserve corresponding source"}
-          assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), "Required verification steps did not run successfully"
           PY
       - uses: actions/download-artifact@v4
         with:
@@ -72,23 +93,9 @@ jobs:
           set -euo pipefail
           mkdir -p ipvio
           tar -xzf verified-source/BLOFY-IPVIO-preview-source.tar.gz -C ipvio
-          python - <<'PY'
-          from pathlib import Path
-          import os
-          p=Path("ipvio/app/build.gradle.kts")
-          t=p.read_text()
-          def exact(old,new):
-              global t
-              assert t.count(old)==1, "Unexpected source identity"
-              t=t.replace(old,new)
-          exact('applicationId = "tv.blofy.player.ipvio"','applicationId = "tv.blofy.player.v2.stream"')
-          exact("versionCode = 22","versionCode = "+str(int(os.environ["PREVIOUS_VERSION"])+1))
-          exact('versionName = "1.5.6"','versionName = "59.0.0-STREAM"')
-          t=t.replace('manifestPlaceholders["appLabel"] = "BLOFY STREAM Preview"','manifestPlaceholders["appLabel"] = "BLOFY STREAM"')
-          p.write_text(t)
-          PY
-          # NEVER rewrite RELEASE_APPROVED, remove a migration blocker, or bypass
-          # any test in this workflow. The checked-in code must satisfy the gate.
+          # Do not rewrite version, package, signing guard, or migration policy
+          # after verification. A stale version fails this gate and needs a new
+          # source and candidate verification run.
           python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json"
       - name: Preserve pre-sign decision even if blocked
         if: ${{ always() }}
