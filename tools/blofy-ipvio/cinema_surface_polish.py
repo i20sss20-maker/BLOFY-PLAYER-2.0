@@ -5693,3 +5693,44 @@ class BlofyCategoryDirectionsTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CATEGORY_DPAD=RTL_PHYSICAL_DIRECTIONS,GRID_BOUNDARY_ONLY,DEFER_EMPTY_PREVIEW_FOCUS")
+
+# Apply the same physical-direction policy to the live library and its
+# in-player channel overlay. Leave actual channel-zap/seek semantics alone.
+patch("LiveTab.kt",'''fun LiveTab(liveAll: List<Item>, groupsAll: Map<String, List<Item>>, favsAll: List<Item>, onOpen: (Item) -> Unit, onPlayNow: (Item) -> Unit = onOpen) {
+    val ctx = LocalContext.current''','''fun LiveTab(liveAll: List<Item>, groupsAll: Map<String, List<Item>>, favsAll: List<Item>, onOpen: (Item) -> Unit, onPlayNow: (Item) -> Unit = onOpen) {
+    val ctx = LocalContext.current
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val categoryKey=if(BlofyCategoryDirections.towardCategory(rtl,true))Key.DirectionLeft else Key.DirectionRight''')
+patch("LiveTab.kt","e.key == Key.DirectionLeft && e.nativeKeyEvent.repeatCount == 0 && backToCategory()","e.key == categoryKey && e.nativeKeyEvent.repeatCount == 0 && backToCategory()")
+patch("LiveTab.kt",'''    val shape = RoundedCornerShape(DS.RadiusField)
+    // T-114 (DESIGN.md 3): focus = white fill''','''    val shape = RoundedCornerShape(DS.RadiusField)
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val channelKey=if(BlofyCategoryDirections.towardGrid(rtl,true))Key.DirectionLeft else Key.DirectionRight
+    // T-114 (DESIGN.md 3): focus = white fill''')
+patch("LiveTab.kt",'''                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionRight && e.nativeKeyEvent.repeatCount == 0) { onRight(); true } else false''','''                if(e.type==KeyEventType.KeyDown&&e.key==channelKey){
+                    if(e.nativeKeyEvent.repeatCount==0)onRight()
+                    true
+                }else false''')
+patch("LiveTab.kt","if (runCatching { req.requestFocus() }.isSuccess) return@launch","if(focusOk(req))return@launch")
+patch("PlayerLive.kt",'''    val ctx = LocalContext.current
+    // T-069: built once per channel list''','''    val ctx = LocalContext.current
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val categoryKey=if(BlofyCategoryDirections.towardCategory(rtl,true))Key.DirectionLeft else Key.DirectionRight
+    val contentKey=if(BlofyCategoryDirections.towardGrid(rtl,true))Key.DirectionLeft else Key.DirectionRight
+    // T-069: built once per channel list''')
+p=src/"PlayerLive.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("fun ChannelOverlay(")
+b=t.index('\n@Composable',a)
+part=t[a:b]
+for old,new in [
+    ("e.key == Key.DirectionRight","e.key == contentKey"),
+    ("e.key == Key.DirectionLeft","e.key == categoryKey"),
+    ("ev.key == Key.DirectionLeft","ev.key == categoryKey"),
+    ("ev.key == Key.DirectionRight","ev.key == contentKey")
+]:
+    assert part.count(old)>0,old
+    part=part.replace(old,new)
+part=part.replace('Text("OK = ansehen  ·  halten = Favorit  ·  Links = Kategorien",','Text(if(rtl)"OK = مشاهدة · ضغط مطوّل = المفضلة · يمين = الفئات" else "OK = Watch · Hold = Favorite · Left = Categories",raw=true,')
+p.write_text(t[:a]+part+t[b:],encoding="utf-8")
+print("BLOFY_CONSOLIDATED_LIVE_DPAD=RTL_LIBRARY,RTL_PLAYER_OVERLAY,ACTUAL_FOCUS_RETRY")
