@@ -32,7 +32,7 @@ class PairingBroker {
     let code;for(let i=0;i<32;i++){const p=this.pin();if(!/^[0-9]{6}$/.test(p))this.fail("bad_rng");if(!this.codes.has(p)){code=p;break}}
     if(!code)this.fail("busy");
     const owner=this.token(),qr=this.token();
-    const s={owner,qr,code,mode,clientKey,until:this.now()+300000,phone:null,phoneActor:null,approved:false,queue:[],seq:0,searchSeq:0,dispatchedSearch:0,results:[],resultsUntil:0,episodeParent:null,episodeSeason:null};
+    const s={owner,qr,code,mode,clientKey,until:this.now()+300000,phone:null,phoneActor:null,approved:false,queue:[],seq:0,searchSeq:0,dispatchedSearch:0,results:[],resultsUntil:0,episodeParent:null,episodeSeason:null,inspection:null};
     this.sessions.set(owner,s);this.codes.set(code,s);this.qrs.set(qr,s);
     return {ownerToken:owner,qrToken:qr,pairingCode:code,expiresIn:300};
   }
@@ -68,6 +68,10 @@ class PairingBroker {
     }else if(message.type==="search"){
       if(typeof message.value!=="string"||message.value.length>80||/[\x00-\x1f]/.test(message.value))this.fail("invalid_command");
       value=message.value;
+    }else if(message.type==="inspect"){
+      const row=this.now()<s.resultsUntil&&s.results.find(r=>r.handle===message.value&&r.kind==="series");
+      if(!row||s.inspection)this.fail("invalid_command");
+      value=message.value;
     }else if(message.type==="episodes"){
       if(typeof message.value!=="string"||!/^([a-f0-9]{64}):([0-9]{1,3}):([0-9]{1,4})$/.test(message.value))this.fail("invalid_command");
       const [handle,season,page]=message.value.split(":");
@@ -84,11 +88,16 @@ class PairingBroker {
       if(!["pause","resume","stop","volume_up","volume_down","next_channel","previous_channel","mute","seek_back","seek_forward"].includes(message.value))this.fail("invalid_command");
       value=message.value;
     }else this.fail("invalid_command");
-    if(["search","episodes"].includes(message.type))s.queue=s.queue.filter(m=>!["search","episodes","select"].includes(m.type));
+    if(["search","episodes","inspect"].includes(message.type))s.queue=s.queue.filter(m=>!["search","episodes","inspect","select"].includes(m.type));
     if(s.queue.length>=8)this.fail("queue_full");
     const seq=++s.seq;
-    if(message.type==="search"){s.episodeParent=null;s.episodeSeason=null;s.searchSeq=seq;s.results=[];s.resultsUntil=0;}
+    if(message.type==="search"){s.inspection=null;s.episodeParent=null;s.episodeSeason=null;s.searchSeq=seq;s.results=[];s.resultsUntil=0;}
+    if(message.type==="inspect"){
+      s.inspection={handle:value,until:s.resultsUntil};
+      s.episodeParent=null;s.episodeSeason=null;s.searchSeq=seq;s.results=[];s.resultsUntil=0;
+    }
     if(message.type==="episodes"){
+      s.inspection=null;
       const [handle,season]=value.split(":"),current=this.now()<s.resultsUntil&&s.results.find(r=>r.handle===handle&&r.kind==="series");
       if(current)s.episodeParent={handle,seasons:current.seasons||[],until:s.resultsUntil};
       s.episodeSeason=Number(season);
@@ -100,7 +109,7 @@ class PairingBroker {
     const s=this.owner(t);if(!s.approved)this.fail("approval_required");
     while(s.queue.length){
       const m=s.queue.shift();if(this.now()>=m.until)continue;
-      if(["search","episodes"].includes(m.type)){if(m.seq!==s.searchSeq)continue;s.dispatchedSearch=m.seq;}
+      if(["search","episodes","inspect"].includes(m.type)){if(m.seq!==s.searchSeq)continue;s.dispatchedSearch=m.seq;}
       if(m.type==="select"&&(this.now()>=s.resultsUntil||!s.results.some(r=>r.handle===m.value)))continue;
       return {seq:m.seq,type:m.type,value:m.value};
     }
@@ -127,8 +136,9 @@ class PairingBroker {
       handles.add(row.handle);
       clean.push({handle:row.handle,title:row.title,kind:row.kind,...(row.year==null?{}:{year:row.year}),...(row.poster==null?{}:{poster:row.poster}),...(row.imdb==null?{}:{imdb:row.imdb}),...(row.tmdb==null?{}:{tmdb:row.tmdb}),...(row.overview==null?{}:{overview:row.overview}),...(row.seasons==null?{}:{seasons:row.seasons.map(x=>({number:x.number,count:x.count}))}),...(row.kind==="episode"?{season:row.season,episode:row.episode}:{})});
     }
+    if(s.inspection&&(this.now()>=s.inspection.until||clean.length>1||clean.some(row=>row.kind!=="series"||row.handle!==s.inspection.handle)))this.fail("invalid_results");
     if(s.episodeParent&&clean.some(row=>row.kind!=="episode"))this.fail("invalid_results");
-    s.results=clean;s.resultsUntil=s.episodeParent?Math.min(s.episodeParent.until,this.now()+120000):this.now()+120000;return {published:true,seq};
+    s.results=clean;s.resultsUntil=Math.min(s.inspection?.until??s.episodeParent?.until??Infinity,this.now()+120000);return {published:true,seq};
   }
   results(t){
     const s=this.phone(t);if(!s.approved||s.mode!=="remote")this.fail("approval_required");
