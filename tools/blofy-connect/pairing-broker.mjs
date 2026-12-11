@@ -96,14 +96,15 @@ class PairingBroker {
     if(!Number.isSafeInteger(seq)||seq!==s.searchSeq||seq!==s.dispatchedSearch||!Array.isArray(rows)||rows.length>12)this.fail("invalid_results");
     const handles=new Set(),clean=[];
     for(const row of rows){
-      if(!row||typeof row!=="object"||Array.isArray(row)||Object.keys(row).some(k=>!["handle","title","kind","year","poster"].includes(k))||
+      if(!row||typeof row!=="object"||Array.isArray(row)||Object.keys(row).some(k=>!["handle","title","kind","year","poster","imdb","tmdb"].includes(k))||
           typeof row.handle!=="string"||!/^[a-f0-9]{64}$/.test(row.handle)||handles.has(row.handle)||
           typeof row.title!=="string"||!row.title.trim()||row.title.length>120||/[\x00-\x1f]/.test(row.title)||
           !["movie","series","live"].includes(row.kind)||
           (row.year!=null&&(!Number.isInteger(row.year)||row.year<1888||row.year>2100))||
+          (["imdb","tmdb"].some(k=>row[k]!=null&&(typeof row[k]!=="number"||!Number.isFinite(row[k])||row[k]<=0||row[k]>10)))||
           (row.poster!=null&&(typeof row.poster!=="string"||!/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(row.poster))))this.fail("invalid_results");
       handles.add(row.handle);
-      clean.push({handle:row.handle,title:row.title,kind:row.kind,...(row.year==null?{}:{year:row.year}),...(row.poster==null?{}:{poster:row.poster})});
+      clean.push({handle:row.handle,title:row.title,kind:row.kind,...(row.year==null?{}:{year:row.year}),...(row.poster==null?{}:{poster:row.poster}),...(row.imdb==null?{}:{imdb:row.imdb}),...(row.tmdb==null?{}:{tmdb:row.tmdb})});
     }
     s.results=clean;s.resultsUntil=this.now()+120000;return {published:true,seq};
   }
