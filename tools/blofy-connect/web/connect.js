@@ -7,14 +7,20 @@ const words={
  ar:{pairTitle:"رمز الربط من التلفزيون",claim:"ربط",sub:"كود اشتراكك الحالي",send:"إرسال للتلفزيون",subNote:"يتم التفعيل على التلفزيون فقط، ولا يتم إنشاء اشتراك جديد.",search:"البحث في مكتبة التلفزيون",pause:"إيقاف مؤقت",resume:"استئناف",stop:"إيقاف",up:"رفع الصوت",down:"خفض الصوت",leave:"إنهاء الربط من الجوال",pending:"وافق على طلب الربط من التلفزيون.",ready:"تم الربط بالتلفزيون.",error:"تعذر الاتصال. افتح الربط من التلفزيون مجددًا.",sent:"تم إرسال الكود. تحقق من نتيجة التفعيل على التلفزيون.",empty:"لا توجد نتائج.",searching:"جاري البحث…",invalid:"تحقق من صحة الرمز.",chosen:"تم إرسال الاختيار للتلفزيون."},
  en:{pairTitle:"TV pairing code",claim:"Connect",sub:"Your existing subscription code",send:"Send to TV",subNote:"Activation takes place on the TV. No new subscription is created.",search:"Search your TV library",pause:"Pause",resume:"Resume",stop:"Stop",up:"Volume up",down:"Volume down",leave:"Disconnect this phone",pending:"Approve pairing on your TV.",ready:"Connected to your TV.",error:"Connection unavailable. Reopen pairing on the TV.",sent:"Code sent. Check activation on your TV.",empty:"No results.",searching:"Searching…",invalid:"Check the code.",chosen:"Selection sent to TV."}
 };
+Object.assign(words.ar,{welcome:"تلفزيونك في جوالك",intro:"افتح الربط من التلفزيون، ثم أدخل الرمز أو امسح رمز QR.",activationTitle:"تفعيل اشتراكك",remoteTitle:"التحكم بالتشغيل",remoteNote:"أرسل أوامر التشغيل إلى التلفزيون.",libraryTitle:"مكتبة التلفزيون",all:"الكل",movie:"أفلام",series:"مسلسلات",live:"مباشر",privacy:"ربط خاص · بموافقة التلفزيون",commandSent:"تم إرسال الأمر للتلفزيون.",retry:"تعذر إرسال الطلب. حاول مجددًا.",filteredEmpty:"لا توجد نتائج من هذا النوع ضمن النتائج الحالية.",selecting:"جاري إرسال الاختيار…",prompt:"اكتب حرفين أو أكثر للبحث."});
+Object.assign(words.en,{welcome:"Your TV in your hands",intro:"Open pairing on your TV, then enter the code or scan its QR code.",activationTitle:"Activate your subscription",remoteTitle:"Playback controls",remoteNote:"Send playback commands to your TV.",libraryTitle:"TV library",all:"All",movie:"Movies",series:"Series",live:"Live",privacy:"Private pairing · approved on your TV",commandSent:"Command sent to TV.",retry:"Request failed. Try again.",filteredEmpty:"No matches of this type in the current results.",selecting:"Sending selection…",prompt:"Enter at least two characters."});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
-const status=k=>el("status").textContent=t(k);
+let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false;
+const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=k==="pending"?"pending":(["error","retry","invalid"].includes(k)?"error":"ready")};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
  el("language").textContent=lang==="ar"?"English":"العربية";
+ if(statusKey)status(statusKey);
+ display(rows);
+ el("filters").setAttribute("aria-label",lang==="ar"?"نوع المحتوى":"Media type");
 }
 el("language").onclick=()=>{lang=lang==="ar"?"en":"ar";language()};
 language();
@@ -37,7 +43,9 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- clearTimeout(queryTimer);
+ clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
+ el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
+ el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
  el("activate").hidden=true;el("remote").hidden=true;el("disconnect").hidden=true;
  el("pair").hidden=false;el("subscription").value="";el("query").value="";el("results").replaceChildren();
  el("claim").disabled=false;el("sendCode").disabled=false;
@@ -57,16 +65,33 @@ el("claim").onclick=()=>{
  if(!/^[0-9]{6}$/.test(code)){status("invalid");return}
  claim({code});
 };
-function display(rows){
+function display(items){
  const box=el("results");box.replaceChildren();
- if(!rows.length){box.textContent=t("empty");return}
- for(const item of rows){
-  if(!/^[a-f0-9]{64}$/.test(item.handle)||typeof item.title!=="string")continue;
-  const b=document.createElement("button");b.textContent=item.title+(item.year?" · "+item.year:"");
-  b.onclick=async()=>{try{await send("select",item.handle);status("chosen")}catch{status("error")}};
+ if(resultState!=="ready"){box.textContent=t(resultState);return}
+ const valid=items.filter(item=>item&&/^[a-f0-9]{64}$/.test(item.handle)&&typeof item.title==="string"&&["movie","series","live"].includes(item.kind));
+ const visible=valid.filter(item=>kind==="all"||item.kind===kind);
+ if(!visible.length){box.textContent=t(valid.length?"filteredEmpty":"empty");return}
+ for(const item of visible){
+  const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
+  icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉"}[item.kind];icon.setAttribute("aria-hidden","true");
+  copy.className="result-copy";title.textContent=item.title;meta.textContent=t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
+  arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");b.append(icon,copy,arrow);
+  b.disabled=selectionBusy;
+  b.onclick=async()=>{
+   if(selectionBusy||resultState!=="ready")return;
+   const my=epoch,revision=queryRevision;selectionBusy=true;display(rows);status("selecting");
+   try{await send("select",item.handle);if(my===epoch&&revision===queryRevision)status("chosen")}
+   catch{if(my===epoch&&revision===queryRevision)status("retry")}
+   finally{if(my===epoch){selectionBusy=false;display(rows)}}
+  };
   box.append(b);
  }
 }
+el("filters").onclick=e=>{
+ const value=e.target.closest("button")?.dataset.kind;
+ if(!["all","movie","series","live"].includes(value))return;
+ kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));display(rows);
+};
 async function send(type,value){
  if(!token)throw Error("no_session");
  return api("/phone/send",{token,message:{type,value}});
@@ -81,41 +106,59 @@ async function poll(){
   if(mode===null){mode=d.mode;if(!["remote","activate"].includes(mode))throw Error("invalid_mode");status("ready");el(mode).hidden=false}
   if(mode==="remote"&&lastSeq>shownSeq){
    const results=await api("/phone/results",{token:current});
-   if(my===epoch&&results.ready&&results.seq===lastSeq){shownSeq=results.seq;display(Array.isArray(results.items)?results.items:[])}
+   if(my===epoch&&results.ready&&results.seq===lastSeq){shownSeq=results.seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";display(rows)}
   }
  }catch(e){
   if(my===epoch&&(e.message==="401"||e.message==="403"||++failures>=3)){reset();status("error")}
  }finally{polling=false}
 }
+// Serialize search requests so an earlier query cannot arrive after a newer one.
+async function drainSearch(){
+ if(searchWorker)return;
+ searchWorker=true;
+ try{
+  while(searchQueue){
+   const job=searchQueue;searchQueue=null;
+   if(job.my!==epoch||job.rev!==queryRevision)continue;
+   try{
+    const d=await send("search",job.q);
+    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;poll()}
+   }catch{if(job.my===epoch&&job.rev===queryRevision){resultState="retry";display(rows)}}
+  }
+ }finally{searchWorker=false}
+}
 el("query").oninput=()=>{
  clearTimeout(queryTimer);
- const q=el("query").value.trim(),my=epoch;
- el("results").replaceChildren();lastSeq=0;shownSeq=0;
+ const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
+ searchQueue=null;rows=[];lastSeq=0;shownSeq=0;resultState=q.length<2?"prompt":"searching";display(rows);
  if(q.length<2)return;
- el("results").textContent=t("searching");
- queryTimer=setTimeout(async()=>{
-  try{const d=await send("search",q);if(my===epoch&&q===el("query").value.trim())lastSeq=d.seq}
-  catch{if(my===epoch)status("error")}
- },450);
+ queryTimer=setTimeout(()=>{if(my===epoch&&rev===queryRevision){searchQueue={q,my,rev};drainSearch()}},350);
 };
 el("controls").onclick=async e=>{
  const c=e.target.closest("button")?.dataset.command;
- if(!c)return;
- try{await send("control",c)}catch{status("error")}
+ if(!c||controlBusy)return;
+ const my=epoch;controlBusy=true;el("controls").querySelectorAll("button").forEach(b=>b.disabled=true);
+ try{await send("control",c);if(my===epoch)status("commandSent")}
+ catch{if(my===epoch)status("retry")}
+ finally{if(my===epoch){controlBusy=false;el("controls").querySelectorAll("button").forEach(b=>b.disabled=false)}}
 };
 el("sendCode").onclick=async()=>{
  if(submitted)return;
  const code=normalize(el("subscription").value);
  if(!code){status("invalid");return}
  submitted=true;el("sendCode").disabled=true;el("subscription").value="";
- try{await send("activation_code",code);status("sent")}
- catch{status("error")} // no replay; delivery may already have occurred
+ const my=epoch;
+ try{await send("activation_code",code);if(my===epoch)status("sent")}
+ catch{if(my===epoch)status("error")} // no replay; delivery may already have occurred
 };
 el("disconnect").onclick=async()=>{
  const current=token;reset();
  if(current){try{await api("/phone/revoke",{token:current})}catch{}}
 };
-window.setInterval(poll,2500);
+el("pin").addEventListener("keydown",e=>{if(e.key==="Enter"&&!el("claim").disabled)el("claim").click()});
+el("subscription").addEventListener("keydown",e=>{if(e.key==="Enter"&&!el("sendCode").disabled)el("sendCode").click()});
+window.setInterval(poll,2000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll()});
 const hash=new URLSearchParams(location.hash.slice(1)),qr=hash.get("qr");
 history.replaceState(null,"",location.pathname);
 if(qr&&/^[a-f0-9]{64}$/.test(qr))claim({qrToken:qr});
