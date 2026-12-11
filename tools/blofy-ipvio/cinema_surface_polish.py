@@ -4316,6 +4316,11 @@ patch("MainActivity.kt","        if (RemoteUi.show) RemoteOverlay(Modifier.align
                 val resume=WatchStore.entries.firstOrNull{it.itemId==item.id&&!it.next}
                 start(item,item.title,item.url,resume?.pos?:0L)
             }else open(item)
+        },onEpisode={item,ep->
+            val pref=VariantPref.get(ctx,item.id)
+            val variant=pickVariant(ep,pref.first,pref.second,pref.third,PlaybackPrefs.cap(ctx))
+            pushTop(item)
+            start(item,item.title+" S"+ep.season+"E"+ep.num,variant.url,0L)
         })''')
 print("BLOFY_INTERNET_REMOTE=STAGED,LOCAL_CATALOG_SEARCH,SAFE_SELECTION,EXISTING_PLAYBACK,LAN_FALLBACK")
 
