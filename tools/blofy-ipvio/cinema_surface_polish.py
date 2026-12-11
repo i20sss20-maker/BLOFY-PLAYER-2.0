@@ -6012,7 +6012,8 @@ class BlofyNetworkQaTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_QA_OPT_IN=LEAKCANARY_DEBUG_PROPERTY,MOCKWEBSERVER_JVM_TESTS")
-chmark module, disabled by default. The existing
+
+# Isolated device benchmark module, disabled by default. The existing
 # fasttest build is non-debuggable, optimized and uses the private test ID.
 # No production APK or signature is involved.
 qa=Path(sys.argv[1])
