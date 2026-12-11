@@ -6588,3 +6588,27 @@ p.write_text(t.replace(anchor,'''    @Test fun defaultFormatWatchlistUsesExactMa
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_EXISTING_WATCHLIST=LEGACY_FORMAT_COMPATIBILITY,EXACT_PROFILE_IDENTITY,CATALOG_GENERATION_RECHECK")
+
+
+# Original content PIN applies to the same verified catalog generation as
+# the legacy content records, even for a row that is not individually locked.
+# This is compatibility work only; existing release blockers remain intact.
+patch("BlofyOriginalContentLock.kt",'''        if(child){
+            val expected=BlofyPaidLibrary.session(c)?.let{BlofyPaidRoutes.playlist(it.bearer).toString()}
+            if(!childScopeAllowed(true,expected,PlaylistStore.savedUrl(c),PlaylistStore.shownUrl))return Decision.DENY
+        }
+        val secret=credential(c)
+        if(secret!=null&&!BlofyLegacyProtectedData.validHash(secret))return Decision.DENY''','''        val secret=credential(c)
+        if(secret!=null&&!BlofyLegacyProtectedData.validHash(secret))return Decision.DENY
+        if(child||secret!=null){
+            val expected=BlofyPaidLibrary.session(c)?.let{BlofyPaidRoutes.playlist(it.bearer).toString()}
+            if(!childScopeAllowed(true,expected,PlaylistStore.savedUrl(c),PlaylistStore.shownUrl))return Decision.DENY
+        }''')
+# Before publishing a grant, re-read the locked row from the original DB
+# and compare its full identity. Verification may take appreciable time.
+patch("BlofyOriginalContentLock.kt",'''        if(profile(c)!=id||credential(c)!=secret||binding(c,i,r,secret,id)!=expected)return false
+        epoch.publish(request){grant=expected}''','''        val latest=record(c,i)?.takeIf{it.locked}?:return false
+        if(latest!=r||profile(c)!=id||kids(c,id)||credential(c)!=secret||
+            binding(c,i,latest,secret,id)!=expected)return false
+        epoch.publish(request){grant=expected}''')
+print("BLOFY_LEGACY_CONTENT_PIN=VERIFIED_ACCOUNT_SCOPE,LOCK_RECORD_RECHECK,RELEASE_GATE_PRESERVED")
