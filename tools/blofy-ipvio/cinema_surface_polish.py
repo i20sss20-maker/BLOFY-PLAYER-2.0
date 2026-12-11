@@ -5310,3 +5310,50 @@ class BlofyFirstFrameGuardTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_5910_HOME=BASE_SHELVES_FIRST,OPTIONAL_SCAN_PRESSURE_CHECKPOINTS,FIRST_FRAME_REGRESSION_TESTS")
+
+# External Xtream: get.php can disconnect while player_api.php still works.
+# Only after normal retries, allow one API fallback for transport failures.
+# Never change the origin, weaken TLS, bypass authorization, or affect BLOFY.
+(src/"BlofyXtreamRecovery.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyXtreamRecovery {
+    fun mayUseApi(error:Throwable?):Boolean {
+        if(error==null)return false
+        val causes=generateSequence(error){it.cause}.take(8).toList()
+        if(causes.any{it is javax.net.ssl.SSLException||it is java.net.UnknownHostException||
+            it is java.net.ConnectException||it is kotlinx.coroutines.CancellationException})return false
+        return causes.any{it is java.net.SocketTimeoutException||it is java.net.SocketException||
+            it is java.io.EOFException||it is java.net.ProtocolException}&&PlaylistLogic.retryable(error)
+    }
+}
+''',encoding="utf-8")
+patch("PlaylistStore.kt",'''        if (last is IncompleteDownload) throw PlaylistError(MSG_INCOMPLETE)
+        throw last ?: IOException("Download")''','''        if(cancelled())throw CancellationException("abgebrochen")
+        val acct=XtreamLogic.fromUrl(u)
+        if(acct!=null&&!useApi(c,u)&&!ContentChoiceStore.onlyChosen(c,u)&&BlofyXtreamRecovery.mayUseApi(last)){
+            phase=if(Lang.code()=="ar")"جاري تجربة الاتصال عبر واجهة Xtream…" else "Trying the Xtream API…"
+            PlaylistDiag.log("Xtream recovery","get.php transport failed; trying API once")
+            return apiInstead(c,u,acct,PlaylistError(PlaylistLogic.friendlyError(last!!)))
+        }
+        if (last is IncompleteDownload) throw PlaylistError(MSG_INCOMPLETE)
+        throw last ?: IOException("Download")''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyXtreamRecoveryTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyXtreamRecoveryTest {
+    @Test fun fallbackOnlyOnRecoverableTransportFailure(){
+        assertTrue(BlofyXtreamRecovery.mayUseApi(java.net.SocketException("reset")))
+        assertTrue(BlofyXtreamRecovery.mayUseApi(java.net.SocketTimeoutException()))
+        assertTrue(BlofyXtreamRecovery.mayUseApi(java.io.EOFException()))
+        assertFalse(BlofyXtreamRecovery.mayUseApi(java.net.UnknownHostException()))
+        assertFalse(BlofyXtreamRecovery.mayUseApi(java.net.ConnectException()))
+        assertFalse(BlofyXtreamRecovery.mayUseApi(javax.net.ssl.SSLException("certificate")))
+        assertFalse(BlofyXtreamRecovery.mayUseApi(java.io.IOException("disk failure")))
+        assertFalse(BlofyXtreamRecovery.mayUseApi(null))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_5911_EXTERNAL_XTREAM=BOUNDED_API_FALLBACK_AFTER_TRANSPORT_RETRIES")
