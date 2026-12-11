@@ -3945,3 +3945,37 @@ p.write_text(t.replace(anchor,'''    @Test
 
 '''+anchor),encoding="utf-8")
 print("BLOFY_MULTILINGUAL=EIGHT_KEYBOARD_LAYOUTS,UNICODE_PACKED_SEARCH_REGRESSION,NO_CATALOG_REIMPORT")
+
+
+
+# BLOFY CONNECT local pairing. Preserve the original remote transport and
+# authentication lockout; do not expose any local HTTP endpoint to the WAN.
+patch("PhoneImport.kt","(1000 + rnd.nextInt(9000)).toString()","(100000 + rnd.nextInt(900000)).toString()")
+for name in ("PhoneImport.kt","PhoneEditLogic.kt"):
+    p=src/name
+    t=p.read_text(encoding="utf-8")
+    # Only numeric code fields, not unrelated input lengths.
+    import re
+    t,n=re.subn(r'(inputmode="numeric" maxlength=")4(")',r'\g<1>6\2',t)
+    assert n>0,name
+    t=t.replace("four-digit code","six-digit code").replace("4-digit code","6-digit code")
+    p.write_text(t,encoding="utf-8")
+
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/PhoneImportTest.kt"
+t=p.read_text(encoding="utf-8")
+old="assertEquals(4, PhoneImportLogic.newCode(java.util.Random(it.toLong())).length)"
+assert t.count(old)==1
+t=t.replace(old,"assertEquals(6, PhoneImportLogic.newCode(java.util.Random(it.toLong())).length)").replace("fun codeHatVierStellen()","fun blofyPairingCodeHasSixDigits()")
+p.write_text(t,encoding="utf-8")
+
+# Explicit disconnect revokes the current local code by stopping the server.
+# Closing the QR card alone continues to allow the connected phone to search.
+patch("RemoteUi.kt",'Text("Mit dem Handy suchen",','Text(if(Lang.code()=="ar")"BLOFY CONNECT · البحث بالجوال" else "BLOFY CONNECT · Phone search",')
+patch("RemoteUi.kt",'Text("Das Gerät ist nicht mit einem WLAN verbunden.",','Text(if(Lang.code()=="ar")"اتصل بشبكة محلية خاصة." else "Connect to a private local network.",')
+patch("RemoteUi.kt",'Text("Der Server konnte nicht gestartet werden.",','Text(if(Lang.code()=="ar")"تعذر بدء الربط المحلي." else "Local pairing could not start.",')
+patch("RemoteUi.kt",'Text("Mit der Handy-Kamera scannen",','Text(if(Lang.code()=="ar")"امسح الباركود بكاميرا الجوال" else "Scan with your phone camera",')
+patch("RemoteUi.kt",'Text("Code", color = Muted, fontSize = 16.sp)','Text(if(Lang.code()=="ar")"رمز الربط" else "Pairing code", color = Muted, fontSize = 16.sp)')
+patch("RemoteUi.kt",'"Suche und starte Filme, Serien und Sender am Handy. Handy und Fernseher müssen im selben WLAN sein.",','if(Lang.code()=="ar")"ابحث وشغّل المحتوى من جوالك. الربط المحلي يحتاج نفس الشبكة الخاصة (Wi-Fi أو Ethernet)." else "Search and play from your phone. Local pairing requires the same private network (Wi-Fi or Ethernet).",')
+patch("RemoteUi.kt",'PillButton("Schließen", Modifier.focusRequester(focus), light = true) { close() }','''PillButton(if(Lang.code()=="ar")"إغلاق النافذة" else "Close window", Modifier.focusRequester(focus), light = true) { close() }
+            if(server!=null) PillButton(if(Lang.code()=="ar")"فصل الجوال وإلغاء الرمز" else "Disconnect phone and revoke code") { RemoteHub.stop(); close() }''')
+print("BLOFY_CONNECT_LOCAL=SIX_DIGIT_CODE,QR,EXPLICIT_DISCONNECT,AR_EN,NO_PUBLIC_PORT")
