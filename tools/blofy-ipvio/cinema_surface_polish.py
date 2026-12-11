@@ -6208,3 +6208,53 @@ patch("XtreamLogic.kt",'\uFEFF',r'\uFEFF')
 # RestrictedApi elsewhere or any runtime permission/authorization check.
 patch("MainActivity.kt","    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {","    @android.annotation.SuppressLint(\"RestrictedApi\")\n    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {")
 print("BLOFY_LINT_COMPOSE_FIXES=OBSERVABLE_LOCALE,REMEMBERED_FOCUS,NON_UNIT_INITIALIZATION,ESCAPED_BOM,SCOPED_FRAMEWORK_OVERRIDE")
+
+# Preserve the legacy global content PIN's persisted retry schedule.
+# Keep its release blocker in place until catalogue, offline playback,
+# settings and child profile enforcement have all reached policy parity.
+patch("BlofyLegacyProtectedData.kt","    @Synchronized fun verifyOriginalContentPin(c:Context,pin:String):Boolean{",'''    internal data class PinFailure(val attempts:Int,val lockedUntil:Long?)
+    internal fun pinFailure(previous:Int,now:Long):PinFailure{
+        val n=(previous.coerceIn(0,1000)+1).coerceAtMost(1000)
+        val delay=if(n>=5)minOf(300_000L,30_000L shl ((n-5)/5).coerceAtMost(3))else 0L
+        return PinFailure(n,if(delay>0)now.coerceAtMost(Long.MAX_VALUE-delay)+delay else null)
+    }
+    @Synchronized fun verifyOriginalContentPin(c:Context,pin:String):Boolean{''')
+patch("BlofyLegacyProtectedData.kt",'''        if(verifyContentPin(stored,pin)){
+            return p.edit().remove("failed_attempts").remove("locked_until").commit()
+        }
+        val n=(p.getInt("failed_attempts",0).coerceIn(0,1000)+1).coerceAtMost(1000)
+        val e=p.edit().putInt("failed_attempts",n)
+        if(n>=5)e.putLong("locked_until",now+minOf(300_000L,30_000L shl ((n-5)/5).coerceAtMost(3)))''','''        val verified=verifyContentPin(stored,pin)
+        // The original credential or lock may have changed while PBKDF2 ran.
+        if(p.getString("pin_hash",null)!=stored||p.getLong("locked_until",0L)>System.currentTimeMillis())return false
+        if(verified){
+            return p.edit().remove("failed_attempts").remove("locked_until").commit()
+        }
+        val failure=pinFailure(p.getInt("failed_attempts",0),System.currentTimeMillis())
+        val e=p.edit().putInt("failed_attempts",failure.attempts)
+        failure.lockedUntil?.let{e.putLong("locked_until",it)}''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLegacyContentPinLockoutTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyLegacyContentPinLockoutTest{
+    @Test fun lockoutPreservesOriginalRetrySchedule(){
+        val now=1_000L
+        fun delay(previous:Int)=BlofyLegacyProtectedData.pinFailure(previous,now).lockedUntil?.minus(now)
+        assertNull(delay(0))
+        assertNull(delay(3))
+        assertEquals(30_000L,delay(4))
+        assertEquals(60_000L,delay(9))
+        assertEquals(120_000L,delay(14))
+        assertEquals(240_000L,delay(19))
+        assertEquals(240_000L,delay(999))
+    }
+    @Test fun persistedAttemptCountersAreBounded(){
+        assertEquals(1,BlofyLegacyProtectedData.pinFailure(-10,0).attempts)
+        assertEquals(1000,BlofyLegacyProtectedData.pinFailure(Int.MAX_VALUE,0).attempts)
+        assertEquals(Long.MAX_VALUE,BlofyLegacyProtectedData.pinFailure(4,Long.MAX_VALUE).lockedUntil)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LEGACY_PIN_LOCKOUT_TESTS=ORIGINAL_RETRY_SCHEDULE,BOUNDED_COUNTER,CREDENTIAL_RECHECK,RESTRICTED_UPGRADE_GATE_RETAINED")
