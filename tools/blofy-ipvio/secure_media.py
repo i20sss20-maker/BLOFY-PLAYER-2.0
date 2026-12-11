@@ -294,3 +294,31 @@ patch(src/"DownloadStore.kt",'''        current?.close()
         current=null
         d?.close()''')
 print("BLOFY_STORAGE_RETRY=REQUEUE_WITHOUT_REMOVE,NO_IDLE_VOLUME_IO,FAILED_OPEN_CLEANUP")
+
+# Connectivity callbacks can arrive after unregister (or already be queued).
+# Do not touch a released player or schedule recovery for a closed screen.
+patch(src/"PlayerScreen.kt",'''        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                h.post {
+                    if (player.playerError != null && foreground && player.playWhenReady) {''','''        val networkActive=java.util.concurrent.atomic.AtomicBoolean(true)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if(!networkActive.get())return
+                h.post {
+                    if(!networkActive.get())return@post
+                    if (player.playerError != null && foreground && player.playWhenReady) {''')
+patch(src/"PlayerScreen.kt",'''        onDispose { if (ok) runCatching { cm?.unregisterNetworkCallback(cb) } }''','''        onDispose {
+            networkActive.set(false)
+            if(ok)runCatching{cm?.unregisterNetworkCallback(cb)}
+        }''')
+# Buffer watchdogs must use the monotonic clock, not wall time which can
+# jump after standby or NTP correction. Keep seek timing on its original
+# wall clock until all seek producers have migrated.
+patch(src/"PlayerScreen.kt",'''                if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError) {
+                    if (bufSince == 0L) bufSince = nowT
+                    else if (nowT - bufSince > LiveRecoverLogic.stallMs(cur.live)''','''                val bufferNow=android.os.SystemClock.elapsedRealtime()
+                if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError) {
+                    if (bufSince == 0L) bufSince = bufferNow
+                    else if (bufferNow - bufSince > LiveRecoverLogic.stallMs(cur.live)''')
+patch(src/"PlayerScreen.kt","                        bufSince=nowT","                        bufSince=bufferNow")
+print("BLOFY_PLAYER_CALLBACK_LIFETIME=IGNORE_LATE_NETWORK_CALLBACKS,MONOTONIC_BUFFER_WATCHDOG")
