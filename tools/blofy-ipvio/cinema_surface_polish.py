@@ -5616,3 +5616,13 @@ class BlofyGenreAliasesTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CONSOLIDATED_GENRES=CANONICAL_SOURCE_KEYS,NO_INVENTED_GENRES,AR_EN_ALIAS_TEST")
+
+# Consolidated: cancel the full database filter pass when the viewer leaves
+# the page or changes a filter. Never run obsolete scans to completion.
+patch("BrowseDb.kt","    private fun runPass(cat: Catalog, ids: IntArray, pass: Pass): IntArray {","    private suspend fun runPass(cat: Catalog, ids: IntArray, pass: Pass): IntArray {")
+patch("BrowseDb.kt","        while (from < ids.size) {\n            val to = minOf(from + 500, ids.size)","        while (from < ids.size) {\n            kotlinx.coroutines.yield()\n            val to = minOf(from + 500, ids.size)")
+# If the original account is still visible and valid, avoid a second import
+# of the legacy state during the same process. Failed migrations can retry.
+patch("BlofyAccountAdapter.kt","    @Volatile private var verified:BlofyDeviceIdentity.Local.Saved?=null","    @Volatile private var verified:BlofyDeviceIdentity.Local.Saved?=null\n    private var legacyImportedScope:Pair<Int,String>?=null")
+patch("BlofyAccountAdapter.kt","try{if(restoreLegacy&&BlofyDeviceIdentity.legacySession(c)){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account);BlofyLegacyProfileLibrary.restore(c,url,account)}}","try{if(restoreLegacy&&BlofyDeviceIdentity.legacySession(c)&&legacyImportedScope!=(scope to url)){BlofyLegacyLibrary.importVerified(c,url,account);BlofyLegacySeries.importReferences(c,url,account);BlofyLegacyProfileLibrary.restore(c,url,account);legacyImportedScope=scope to url}}")
+print("BLOFY_CONSOLIDATED=FILTER_SCAN_CANCELLATION,NO_REPEAT_LEGACY_IMPORT_IN_PROCESS")
