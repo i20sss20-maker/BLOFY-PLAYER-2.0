@@ -69,7 +69,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
     var status by remember{mutableStateOf("")}
     fun tr(ar:String,en:String)=if(Lang.code()=="ar")ar else en
     fun valid()=BlofyInternetRemote.active&&Profiles.active==profile&&PlaylistStore.dbKey==db&&
-        PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active&&!PlaylistStore.loading
+        PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active
     LaunchedEffect(Unit){
         var owned:BlofyCentralConnect.Session?=null
         val handles=LinkedHashMap<String,Item>()
@@ -92,7 +92,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                         approved=true;deadline=SystemClock.elapsedRealtime()+1800000L
                         status=tr("متصل بالجوال.","Phone connected.")
                     }
-                    if(state.approved&&valid()){
+                    if(state.approved&&valid()&&!PlaylistStore.loading){
                         val cmd=BlofyCentralConnect.take(s)
                         if(cmd!=null&&cmd.seq>last&&valid()){
                             last=cmd.seq
@@ -112,7 +112,10 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                 // Cache-only: never contact a metadata provider from the remote loop.
                                                 if(item.kind!=Kind.LIVE){
                                                     val m=MetaRepo.cached(item)
-                                                    val poster=BlofyCentralServices.cachedPosterScores(item,m)?.artwork.orEmpty()
+                                                    val scores=BlofyCentralServices.cachedPosterScores(item,m)
+                                                    scores?.imdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("imdb",it)}
+                                                    scores?.tmdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("tmdb",it)}
+                                                    val poster=scores?.artwork.orEmpty()
                                                         .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
                                                     if(poster!=null)row.put("poster",poster)
                                                 }
@@ -125,7 +128,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                             var hadPoster=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
-                                                if(row.has("poster")){row.remove("poster");hadPoster=true}
+                                                for(key in listOf("poster","imdb","tmdb"))if(row.has(key)){row.remove(key);hadPoster=true}
                                             }
                                             if(hadPoster)BlofyCentralConnect.publish(s,cmd.seq,rows)
                                         }
