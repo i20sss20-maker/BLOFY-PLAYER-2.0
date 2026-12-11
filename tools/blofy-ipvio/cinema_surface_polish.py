@@ -6367,3 +6367,45 @@ class BlofyChildCatalogPolicyTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_CHILD_CATALOG_POLICY=ORIGINAL_MARKERS,COMMON_MEMORY_AND_DB_PREDICATE,FORCED_CHILD_FILTER,ACTIVATION_STILL_BLOCKED")
+
+# Child playback must never fall through to an unverified external or
+# legacy offline route. Keep the migration gate closed while support for
+# those routes, native alternatives and protected profile UI is incomplete.
+patch("BlofyOriginalContentLock.kt","    fun applies(c:Context,raw:String):Boolean=",'''    internal fun childRouteAllowed(child:Boolean,verifiedOriginalRoute:Boolean):Boolean =
+        !child||verifiedOriginalRoute
+    fun activeChild(c:Context):Boolean{
+        val p=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE)
+        return p.getBoolean("legacy_kids_"+p.getInt("active",0),false)
+    }
+    fun routeAllowed(c:Context,raw:String):Boolean =
+        childRouteAllowed(activeChild(c),applies(c,raw))
+    fun applies(c:Context,raw:String):Boolean=''')
+patch("MainActivity.kt","        val request=BlofyOriginalContentLock.revoke()\n        if(!BlofyOriginalContentLock.applies(ctx,url))",'''        val request=BlofyOriginalContentLock.revoke()
+        if(!BlofyOriginalContentLock.routeAllowed(ctx,url)){
+            android.widget.Toast.makeText(ctx,if(Lang.code()=="ar")"لا يمكن التحقق من حماية هذا المحتوى" else "Content protection cannot be verified",android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if(!BlofyOriginalContentLock.applies(ctx,url))''')
+patch("BlofyScopedPlayback.kt","            val raw=dataSpec.uri.toString()\n            val offline=BlofyLegacyOffline.isRoute(raw)",'''            val raw=dataSpec.uri.toString()
+            if(!BlofyOriginalContentLock.routeAllowed(context,raw))throw IOException("Unverified child media route")
+            val offline=BlofyLegacyOffline.isRoute(raw)''')
+patch("BlofyLegacyOffline.kt","    private fun scope(c:Context):String?{","    private fun scope(c:Context):String?{\n        if(BlofyOriginalContentLock.activeChild(c))return null")
+# New or resumed download authorization for legacy children is not yet
+# supported. Deny these actions without removing any existing files.
+patch("DownloadStore.kt","    fun enqueue(c: Context, item: Item, url: String, variantUrl: String? = null): Boolean {","    fun enqueue(c: Context, item: Item, url: String, variantUrl: String? = null): Boolean {\n        if(BlofyOriginalContentLock.activeChild(c))return false")
+patch("DownloadStore.kt","    fun resume(c: Context, id: String) {","    fun resume(c: Context, id: String) {\n        if(BlofyOriginalContentLock.activeChild(c))return")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyChildMediaBoundaryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyChildMediaBoundaryTest {
+    @Test fun unverifiedChildRoutesNeverFallThroughToOrdinaryPlayback(){
+        assertFalse(BlofyOriginalContentLock.childRouteAllowed(true,false))
+        assertTrue(BlofyOriginalContentLock.childRouteAllowed(true,true))
+        assertTrue(BlofyOriginalContentLock.childRouteAllowed(false,false))
+        assertTrue(BlofyOriginalContentLock.childRouteAllowed(false,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CHILD_MEDIA_BOUNDARY=VERIFIED_ORIGINAL_ROUTE_ONLY,GUARD_BEFORE_CACHE,LEGACY_OFFLINE_DENIED,NEW_CHILD_DOWNLOADS_AND_RESUMES_DENIED,ACTIVATION_STILL_BLOCKED")
