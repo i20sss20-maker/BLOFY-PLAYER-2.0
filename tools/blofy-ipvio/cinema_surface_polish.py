@@ -4177,7 +4177,7 @@ internal class BlofyAliasCache(private val capacity:Int=512) {
     data class Entry(val id:String,val title:String,val keys:List<String>,val kind:String)
     private var scope=""
     private val entries=object:LinkedHashMap<String,Entry>(32,.75f,true){
-        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Entry>?)=size>capacity
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,BlofyAliasCache.Entry>?)=size>capacity
     }
     private fun reset(s:String){if(scope!=s){entries.clear();scope=s}}
     @Synchronized fun remember(s:String,id:String,title:String,aliases:List<String>,kind:String=""){
