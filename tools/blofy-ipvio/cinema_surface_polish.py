@@ -6499,3 +6499,35 @@ class BlofyChildProfileTransitionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CHILD_PROFILE_TRANSITIONS=VERIFIED_DESTINATION_PIN,ONE_SHOT_SELECTION,NO_DIRECT_SWITCH,PROTECTED_SETTINGS,ACTIVATION_STILL_BLOCKED")
+
+
+# Legacy update compatibility only; leave original child and content PIN
+# release blockers in place. Do not expose additional profiles or routes.
+patch("BlofyOriginalUpgradeGuard.kt", "    fun reason(c:Context):Reason? {", '''    internal fun registryIds(raw:String?):List<Int>? {
+        val parts=raw?.split(',')?:return null
+        if(parts.size !in 1..8)return null
+        val ids=parts.map{it.trim().toIntOrNull()?.takeIf{n->n>=0}?:return null}
+        return ids.takeIf{it.distinct().size==it.size}
+    }
+
+    fun reason(c:Context):Reason? {''')
+patch("BlofyOriginalUpgradeGuard.kt",'''            val ids=target.getString("ids","")?.split(",")?.mapNotNull{it.toIntOrNull()}?:emptyList()''','''            val ids=registryIds(target.getString("ids",null))?:return Reason.PROFILE_MAPPING''')
+patch("MainActivity.kt", "        runCatching{BlofyLegacySettings.importEquivalent(this)}\n", "")
+patch("MainActivity.kt", '''        val deferredKids=getSharedPreferences("ipvio_profiles",MODE_PRIVATE).getInt("legacy_deferred_kids",0)''','''        runCatching{BlofyLegacySettings.importEquivalent(this)}
+        val deferredKids=getSharedPreferences("ipvio_profiles",MODE_PRIVATE).getInt("legacy_deferred_kids",0)''')
+patch("BlofyLegacyProfilePlan.kt",'''        if(target.contains("ids"))return // never replace a populated profile registry''','''        if(target.contains("ids")||target.all.keys.any{it.startsWith("legacy_id_")})return
+        // Never replace a populated or partially persisted profile identity registry.''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalUpgradeGuardTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor='class BlofyOriginalUpgradeGuardTest{'
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,anchor+'''
+    @Test fun invalidOrDuplicateRegistryIdsAreNotSilentlyDropped(){
+        assertEquals(listOf(0,2,17),BlofyOriginalUpgradeGuard.registryIds("0,2,17"))
+        assertNull(BlofyOriginalUpgradeGuard.registryIds(null))
+        for(raw in listOf("", "0,", "0,0", "0,-1", "0,bad", "0,2147483648", "0,1,2,3,4,5,6,7,8")){
+            assertNull(raw,BlofyOriginalUpgradeGuard.registryIds(raw))
+        }
+    }
+'''),encoding="utf-8")
+print("BLOFY_LEGACY_COMPAT=STRICT_REGISTRY_IDS,NO_PARTIAL_IDENTITY_OVERWRITE,SETTINGS_AFTER_UPGRADE_GUARD")
