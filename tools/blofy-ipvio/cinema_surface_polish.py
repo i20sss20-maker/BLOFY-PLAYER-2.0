@@ -4159,3 +4159,101 @@ t=t.replace("text-align:left;border:0;background:#121b31","text-align:start;bord
 t=t.replace("ipvio_code","blofy_connect_code")
 p.write_text(t,encoding="utf-8")
 print("BLOFY_SEARCH_VOICE=SELECTED_LANGUAGE,DEVICE_RECOGNIZER,LOCALIZED_KEYS,RTL_PHONE_BROWSER")
+
+
+
+# Local alternate-name search from already verified central metadata. Never
+# send a keystroke to a provider, never index an unverified identity, and
+# never resurrect items filtered out by the existing catalog/parental logic.
+(src/"BlofySearchAliases.kt").write_text('''package com.ipvio.stream
+
+import android.content.Context
+
+internal class BlofyAliasCache(private val capacity:Int=512) {
+    data class Entry(val id:String,val title:String,val keys:List<String>)
+    private var scope=""
+    private val entries=object:LinkedHashMap<String,Entry>(32,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Entry>?)=size>capacity
+    }
+    private fun reset(s:String){if(scope!=s){entries.clear();scope=s}}
+    @Synchronized fun remember(s:String,id:String,title:String,aliases:List<String>){
+        reset(s)
+        val keys=aliases.take(24).map(::fold).filter{it.length in 3..160}.distinct()
+        if(keys.isNotEmpty())entries[id]=Entry(id,title,keys)
+    }
+    @Synchronized fun match(s:String,q:String):List<Entry>{
+        reset(s)
+        val k=fold(q)
+        if(k.length<3)return emptyList()
+        return entries.values.filter{e->e.keys.any{it.contains(k)}}.take(6)
+    }
+    companion object{
+        fun fold(value:String):String=SearchIndex.norm(value)
+            .replace("ـ","").replace('ى','ي').replace('ی','ي').replace('ک','ك')
+            .replace('أ','ا').replace('إ','ا').replace('آ','ا').trim()
+    }
+}
+
+internal object BlofySearchAliases {
+    private val cache=BlofyAliasCache()
+    fun scope():String=Profiles.active.toString()+":"+PlaylistStore.dbKey+":"+System.identityHashCode(PlaylistStore.channels)
+    fun remember(stamp:String,item:Item,aliases:List<String>){
+        if(stamp!=scope()||DemoMode.active||item.kind==Kind.LIVE)return
+        cache.remember(stamp,item.id,item.title,aliases)
+    }
+    fun resolve(c:Context,idx:SearchIndex,q:String,movies:List<Item>,series:List<Item>):Pair<List<Item>,List<Item>>{
+        if(DemoMode.active||PlaylistStore.loading)return movies to series
+        val stamp=scope()
+        val hits=cache.match(stamp,q)
+        if(hits.isEmpty())return movies to series
+        val m=movies.toMutableList()
+        val s=series.toMutableList()
+        for((title,entries) in hits.groupBy{it.title}.entries.take(3)){
+            if(stamp!=scope())return movies to series
+            val ids=entries.map{it.id}.toSet()
+            val db=SearchDb.find(c,title)
+            val found=db?:idx.find(title).let{it.first to it.second}
+            m.addAll(found.first.filter{it.id in ids})
+            s.addAll(found.second.filter{it.id in ids})
+        }
+        return if(stamp==scope())m.distinctBy{it.id} to s.distinctBy{it.id} else movies to series
+    }
+}
+''',encoding="utf-8")
+patch("BlofyCentralServices.kt","        val key=detailKey(item,native)\n        return detailLocks", "        val key=detailKey(item,native)\n        val blofyAliasScope=BlofySearchAliases.scope()\n        return detailLocks")
+patch("BlofyCentralServices.kt","            val cast=people(\"cast\",\"character\")",'''            BlofySearchAliases.remember(blofyAliasScope,item,
+                listOfNotNull(text(t,"title",160),text(t,"originalTitle",160),
+                    imdb?.let{text(it,"title",160)},imdb?.let{text(it,"originalTitle",160)})+
+                    names(t,"alternativeTitles")+names(t,"aliases"))
+            val cast=people("cast","character")''')
+patch("SearchScreen.kt",'''                val m = db?.first ?: m0
+                val s = db?.second ?: s0''','''                val (m,s)=BlofySearchAliases.resolve(ctx,idx,q,db?.first?:m0,db?.second?:s0)''')
+patch("RemoteHub.kt","                val (m0, s0, l) = SearchCache.build(PrivateCats.visible(all)).find(text)","                val idx=SearchCache.build(PrivateCats.visible(all))\n                val (m0,s0,l)=idx.find(text)")
+patch("RemoteHub.kt",'''                val m = db?.first ?: m0
+                val s = db?.second ?: s0''','''                val (m,s)=appCtx?.let{BlofySearchAliases.resolve(it,idx,text,db?.first?:m0,db?.second?:s0)}
+                    ?:((db?.first?:m0) to (db?.second?:s0))''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAliasCacheTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyAliasCacheTest {
+    @Test fun alternateTitlesStayWithinTheirOwnCatalog(){
+        val cache=BlofyAliasCache(2)
+        cache.remember("catalog1","12","Fixture title",listOf("مَدينة","İstanbul","Amélie"))
+        assertEquals("12",cache.match("catalog1","مدينة").single().id)
+        assertEquals("12",cache.match("catalog1","istanbul").single().id)
+        assertEquals("12",cache.match("catalog1","amelie").single().id)
+        assertTrue(cache.match("catalog2","مدينة").isEmpty())
+        assertTrue(cache.match("catalog1","مدينة").isEmpty())
+    }
+    @Test fun cacheIsBoundedAndShortQueriesDoNotExpand(){
+        val cache=BlofyAliasCache(1)
+        cache.remember("s","a","One",listOf("مدينة"))
+        cache.remember("s","b","Two",listOf("مدينة"))
+        assertEquals("b",cache.match("s","مدينة").single().id)
+        assertTrue(cache.match("s","م").isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_SEARCH_ALIASES=VERIFIED_METADATA_ONLY,BOUNDED_LOCAL_CACHE,TV_AND_PHONE,NO_BACKGROUND_PROVIDER_REQUESTS")
