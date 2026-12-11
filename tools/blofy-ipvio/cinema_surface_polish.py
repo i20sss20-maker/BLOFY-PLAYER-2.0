@@ -4737,3 +4737,114 @@ patch("DetailScreen.kt","        if (heroFocused && !embedded) repeat(4) { delay
 patch("DetailScreen.kt",'''                        .onFocusChanged { if (it.hasFocus && !embedded) scope.launch { listState.animateScrollToItem(EP_PANE) } }''','''                        // The parent LazyColumn brings the focused episode pane into view.
                         // Do not compete with the inner list's focus scrolling.''')
 print("BLOFY_5904=FIXED_PHYSICAL_SEEK_ORDER,RTL_TRACK_PANEL_KEYS,CHRONOLOGICAL_TIMESTAMPS,AR_EN_KEYBOARD_AND_VOICE,DETAIL_SCROLL_CONFLICT_REMOVED")
+
+
+
+# Consolidated browsing: one rating policy for cards and filters, distinguish
+# unknown ratings from zero, and cancel obsolete scans cooperatively.
+p=src/"BrowseScreen.kt"
+t=p.read_text(encoding="utf-8")
+def bp(old,new,count=1):
+    global t
+    assert t.count(old)==count,(old,t.count(old))
+    t=t.replace(old,new)
+bp("    var minRi by mutableIntStateOf(0)","    var minRi by mutableIntStateOf(0)\n    var ratingSource by mutableIntStateOf(0)")
+bp("val lang: String? = null)","val lang: String? = null, val ratingSource:Int=0)")
+a=t.index("private fun blofySourceScore(")
+b=t.index("\n}",a)+2
+t=t[:a]+'''private fun blofySourceScore(i:Item,sort:Int):Double? {
+    val m=MetaRepo.cached(i)
+    val verified=m?.takeIf{it.checked&&it.tmdbId>0}
+    val poster=BlofyCentralServices.cachedPosterScores(i,m)
+    val imdb=BlofyBrowseRating.valid(poster?.imdb)?:BlofyBrowseRating.valid(verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+    val tmdb=BlofyBrowseRating.valid(poster?.tmdb)?:BlofyBrowseRating.valid(verified?.rating)
+    return BlofyBrowseRating.score(imdb,tmdb,sort)
+}'''+t[b:]
+bp("        val r = blofySourceScore(i,k.sort) ?: 0.0","        val r = if(minR>0) blofySourceScore(i,when(k.ratingSource){1->9;2->10;else->2}) ?: 0.0 else 0.0")
+bp("ver, state.source, state.lang)","ver, state.source, state.lang,state.ratingSource)")
+bp("state.genre, state.country, state.source, state.lang)","state.genre, state.country, state.source, state.lang,state.ratingSource)")
+bp("state.minRi = 0; state.yearFrom","state.minRi = 0; state.ratingSource=0; state.yearFrom",3)
+# A new filter request must never render a previous result as if it were
+# the new result; keyed state resets immediately. Debounce rapid changes.
+bp("val listOrNull by produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, req, key, dbRetry) {","val listOrNull by androidx.compose.runtime.key(req,key,dbRetry){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, req, key, dbRetry) {")
+bp("        value = withContext(Dispatchers.Default) {\n            // T-108 (F46)","        delay(150)\n        value = withContext(Dispatchers.Default) {\n            // T-108 (F46)")
+bp("}.also { state.lastKey = key; state.lastList = it; state.lastReq = req }\n    }\n    val list =","}.also { state.lastKey = key; state.lastList = it; state.lastReq = req }\n    } }\n    val list =")
+# Do not transfer focus away from the filter when its result arrives.
+bp("        if (!ready) return@LaunchedEffect\n        LastFocus.pending","        if (!ready || inFilters || inSidebar) return@LaunchedEffect\n        LastFocus.pending")
+# Do not poll for five seconds and then reset the wrong grid.
+bp('''        var w = 0
+        while (state.lastKey != key && w < 5000) { delay(50); w += 50 }
+        if (BrowsePrefs.cinema) { listState.scrollToItem(0) } else { runCatching { gridState.scrollToItem(0) } }
+    }
+
+    LaunchedEffect(jumpFirst)''','''    }
+    LaunchedEffect(ready,key,req) {
+        if(ready&&inFilters&&list.isNotEmpty()){
+            if(BrowsePrefs.cinema)listState.scrollToItem(0) else gridState.scrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(jumpFirst)''')
+bp('''                        DropdownTile("Rating", RATING_LABELS[state.minRi], RATING_LABELS, state.minRi, active = state.minRi != 0, icon = FIcon.Rating) { state.minRi = it }''','''                        val ratings= listOf(if(Lang.code()=="ar")"الكل" else "All")+RATING_LABELS.drop(1)
+                        DropdownTile(if(Lang.code()=="ar")"التقييم" else "Rating",ratings[state.minRi],ratings,state.minRi,active=state.minRi!=0,icon=FIcon.Rating){state.minRi=it}
+                    }
+                    item {
+                        val sources=listOf(if(Lang.code()=="ar")"تلقائي" else "Auto","IMDb","TMDB")
+                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it}''')
+# Keep genre beside the year even on large libraries where metadata is
+# incomplete. Do not invent genres for entries without metadata.
+a=t.index("                    if (genres.isNotEmpty()) item {")
+b=t.index("                    if (countries.isNotEmpty()) item {",a)
+genre=t[a:b]
+genre=genre.replace("if (genres.isNotEmpty()) item {","item {")
+genre=genre.replace('val go = listOf("Alle") + genres','val allGenre=if(Lang.code()=="ar")"كل التصنيفات" else "All genres"\n                        val go=listOf(allGenre)+genres')
+genre=genre.replace('DropdownTile("Genre", state.genre ?: "Alle",','DropdownTile(if(Lang.code()=="ar")"التصنيف" else "Genre", state.genre ?: allGenre,')
+t=t[:a]+t[b:]
+a=t.index("                    // #27: opened from a category:")
+t=t[:a]+genre+t[a:]
+bp('Text(if (ready) "${list.size} Titel" else "Lade …", color = Muted, fontSize = 16.sp)','Text(if(ready) "${list.size} "+(if(Lang.code()=="ar")"عنوان" else "titles") else if(Lang.code()=="ar")"جاري تطبيق الفلاتر…" else "Applying filters…",color=Muted,fontSize=16.sp,raw=true)')
+# Rating source selection changes the score for the generic rating sorts.
+bp("blofySourceScore(it,k.sort) ?: -1.0","blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0",2)
+bp("blofySourceScore(it,k.sort) ?: 99.0","blofySourceScore(it,BlofyBrowseRating.sortForSource(k.ratingSource)) ?: 99.0",2)
+p.write_text(t,encoding="utf-8")
+(src/"BlofyBrowseRating.kt").write_text('''package com.ipvio.stream
+internal object BlofyBrowseRating{
+    fun valid(v:Double?):Double?=v?.takeIf{it.isFinite()&&it>0&&it<=10}
+    fun sortForSource(source:Int):Int=when(source){1->9;2->10;else->2}
+    fun score(imdb:Double?,tmdb:Double?,sort:Int):Double?=when(sort){
+        9->valid(imdb)
+        10->valid(tmdb)
+        else->valid(imdb)?:valid(tmdb)
+    }
+}
+''',encoding="utf-8")
+patch("BrowseDb.kt","private fun runPass(cat: Catalog, ids: IntArray, pass: Pass): IntArray","private suspend fun runPass(cat: Catalog, ids: IntArray, pass: Pass): IntArray")
+patch("BrowseDb.kt","        while (from < ids.size) {\n            val to = minOf(from + 500, ids.size)","        while (from < ids.size) {\n            kotlinx.coroutines.yield()\n            val to = minOf(from + 500, ids.size)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyBrowseRatingTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyBrowseRatingTest{
+    @Test fun ratingSourceNeverSubstitutesAnotherSource(){
+        assertEquals(8.4,BlofyBrowseRating.score(8.4,8.7,9)!!,0.001)
+        assertEquals(8.7,BlofyBrowseRating.score(8.4,8.7,10)!!,0.001)
+        assertNull(BlofyBrowseRating.score(null,8.7,9))
+        assertNull(BlofyBrowseRating.score(8.4,null,10))
+        assertNull(BlofyBrowseRating.score(Double.NaN,0.0,2))
+        assertEquals(10,BlofyBrowseRating.sortForSource(2))
+    }
+}
+''',encoding="utf-8")
+
+# Internet first for the phone remote. Local-only is retained as a
+# deliberate fallback if the central session cannot be started.
+patch("RemoteUi.kt","    val server = remember { RemoteHub.start(ctx) }",'''    val internet=BlofyCentralConnect.ENABLED&&!DemoMode.active&&!PlaylistStore.loading&&PlaylistStore.channels.isNotEmpty()
+    LaunchedEffect(internet){
+        if(internet){RemoteHub.stop();RemoteUi.show=false;BlofyInternetRemote.start()}
+    }
+    if(internet)return
+    val server = remember { RemoteHub.start(ctx) }''')
+# The home screen must distinguish loading from a genuinely live-only
+# playlist. Do not expose stale data across profile or subscription changes.
+patch("HomeScreen.kt","if (movies.isEmpty() && series.isEmpty()) {","if (movies.isEmpty() && series.isEmpty() && !PlaylistStore.loading && !computing) {")
+print("BLOFY_BROWSE=RATING_SOURCE_FILTER,CACHE_ONLY_SCORES,KEYED_RESULTS,CANCELLABLE_DB_SCAN,GENRE_NEXT_TO_YEAR,INTERNET_REMOTE_FIRST")
