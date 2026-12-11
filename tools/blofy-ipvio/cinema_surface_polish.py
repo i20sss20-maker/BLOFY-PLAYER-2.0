@@ -4930,3 +4930,26 @@ print("BLOFY_5906_METADATA=SEASON_SCOPED_STATE,UNIQUE_EPISODE_IDENTITY,EXACT_POS
 # 59.0.7: alias lookups respect media kind and current private-category policy;
 # an empty cache-only poster response cannot evict a still-valid positive entry.
 print("BLOFY_5907=ALIAS_KIND_ISOLATION,VISIBLE_INDEX_ONLY,PRIVATE_ID_GUARD,POSITIVE_RATING_CACHE_RETENTION")
+
+# 59.0.8: an interrupted protected BLOFY import is not a user-entered M3U
+# address. Preserve the stored draft, but do not expose it in manual forms.
+patch("AddPlaylistScreen.kt","    val pend = remember { PlaylistStore.pending(ctx) }",'''    val blofyPending = remember { PlaylistStore.pending(ctx) }
+    val pend = remember(blofyPending) {
+        blofyPending?.takeUnless { BlofyPaidLibrary.reserved(it.url) }
+    }
+    LaunchedEffect(blofyPending){
+        if(blofyPending?.url?.let(BlofyPaidLibrary::reserved)==true){
+            blofyCodeOpen=true
+        }
+    }''')
+# The current credential store supports one protected BLOFY identity. Keep
+# the existing guard: a second redemption must not overwrite that identity.
+# Explain the distinction between a saved identity and a new code.
+patch("BlofyNativeFeatures.kt",'''error=btext("يوجد اشتراك محفوظ على هذا الجهاز. اختر استعادة الاشتراك المحفوظ دون إعادة استخدام الكود.",
+                            "A saved subscription exists on this device. Choose Restore saved subscription instead of redeeming again.")''','''error=btext("يوجد اشتراك BLOFY محفوظ. الاستعادة تفتح الاشتراك السابق فقط؛ إضافة كود BLOFY ثانٍ غير مدعومة بعد. لم يُستخدم الكود الجديد.",
+                            "A BLOFY subscription is already saved. Restore opens the previous subscription only; adding a second BLOFY code is not supported yet. The new code was not redeemed.")''')
+# A failed optional migration must not crash an otherwise verified restore.
+# Keep the legacy rows intact for a subsequent explicit restore.
+patch("BlofyAccountAdapter.kt",'''            catch(_:Exception){Diag.note("BLOFY legacy library retained; migration not applied")}''','''            catch(_:Exception){Diag.note("BLOFY legacy library retained; migration not applied")}
+            catch(_:OutOfMemoryError){Diag.note("BLOFY legacy library retained; migration stopped for memory")}''')
+print("BLOFY_5908_LOGIN=PROTECTED_PENDING_HIDDEN_FROM_M3U,EXPLICIT_SINGLE_ACCOUNT_LIMIT,LEGACY_ROWS_RETAINED_ON_MEMORY_PRESSURE")
