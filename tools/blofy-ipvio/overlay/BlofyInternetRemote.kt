@@ -170,6 +170,46 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                         }
                                     }
                                 }
+                                "inspect"->{
+                                    episodeHandles.clear()
+                                    val item=handles[cmd.value]
+                                    val rows=JSONArray()
+                                    // Explicit phone request only. Do not consume a
+                                    // provider connection while a viewer is watching.
+                                    if(item!=null&&item.kind==Kind.SERIES&&valid()&&
+                                        BlofyInternetRemote.visible(ctx,item)&&!AppNav.playing&&!Mem.heapTight(.70)){
+                                        val full=try{
+                                            withTimeoutOrNull(25000L){withContext(BgWork.io){LazySeries.load(ctx,item)}}
+                                        }catch(e:CancellationException){throw e}catch(_:Exception){null}
+                                        if(full!=null&&valid()&&!AppNav.playing&&BlofyInternetRemote.visible(ctx,item)){
+                                            val seasons=withContext(BgWork.io){
+                                                val eps=full.episodes
+                                                val counts=java.util.TreeMap<Int,MutableSet<Int>>()
+                                                if(eps.size<=20000&&!LazySeries.isStub(full)){
+                                                    for((index,ep) in eps.withIndex()){
+                                                        if(index%128==0)kotlinx.coroutines.yield()
+                                                        if(ep.season in 0..999&&ep.num in 1..99999)
+                                                            counts.getOrPut(ep.season){HashSet()}.add(ep.num)
+                                                    }
+                                                }
+                                                JSONArray().apply{
+                                                    counts.entries.take(16).forEach{(number,episodes)->
+                                                        put(JSONObject().put("number",number).put("count",episodes.size))
+                                                    }
+                                                }
+                                            }
+                                            if(valid()&&BlofyInternetRemote.visible(ctx,item)&&seasons.length()>0){
+                                                handles[cmd.value]=full
+                                                val title=item.title.replace(Regex("[\\p{Cc}]")," ").trim().take(120)
+                                                val row=JSONObject().put("handle",cmd.value).put("kind","series")
+                                                    .put("title",title.ifBlank{"Series"}).put("seasons",seasons)
+                                                item.year?.takeIf{it in 1888..2100}?.let{row.put("year",it)}
+                                                rows.put(row)
+                                            }
+                                        }
+                                    }
+                                    if(valid())BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                }
                                 "episodes"->{
                                     episodeHandles.clear()
                                     val parts=cmd.value.split(":")
