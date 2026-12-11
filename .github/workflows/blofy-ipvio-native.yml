@@ -1,10 +1,11 @@
-name: BLOFY STREAM internal release verification
+name: BLOFY CONNECT isolated integration verification
 on:
   push:
-    branches: [dev/blofy-stream-final]
+    branches: [dev/blofy-connect-integration-stage]
     paths:
       - .github/workflows/blofy-ipvio-native.yml
       - tools/blofy-ipvio/**
+      - tools/blofy-connect/**
   workflow_dispatch:
     inputs:
       build_preview:
@@ -15,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blofy-stream-final
+  group: blofy-connect-integration-stage
   cancel-in-progress: true
 jobs:
   build:
@@ -39,6 +40,14 @@ jobs:
           java-version: '21'
       - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: gradle/actions/setup-gradle@v6
+      - name: Central pairing contract
+        run: |
+          node --check blofy/tools/blofy-connect/pairing-broker.mjs
+          node --check blofy/tools/blofy-connect/pairing-router.mjs
+          node --check blofy/tools/blofy-connect/pairing-edge.mjs
+          node --check blofy/tools/blofy-connect/pairing-edge-http.mjs
+          node --check blofy/tools/blofy-connect/web/connect.js
+          node blofy/tools/blofy-connect/pairing-contract.test.mjs
       - name: Check patch script syntax
         run: python -m py_compile blofy/tools/blofy-ipvio/*.py
       - name: Change brand and palette only, preserve upstream layouts
