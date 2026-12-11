@@ -36,6 +36,7 @@ jobs:
           node --check blofy/tools/blofy-connect/pairing-edge-http.mjs
           node --check blofy/tools/blofy-connect/web/connect.js
           node blofy/tools/blofy-connect/pairing-contract.test.mjs
+          node blofy/tools/blofy-ipvio/metadata-stage/person-filmography.test.mjs
       - name: Check patch script syntax
         run: python -m py_compile blofy/tools/blofy-ipvio/*.py
       - name: Change brand and palette only, preserve upstream layouts
