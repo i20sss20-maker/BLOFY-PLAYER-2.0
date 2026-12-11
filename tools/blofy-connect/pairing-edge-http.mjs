@@ -19,7 +19,7 @@ const route=makeRouter(broker,brokerSecret,equal);
 const edge=makeEdge({origin,edgeSecret,brokerSecret,equal,digest,random:()=>randomBytes(32).toString("hex"),limit:(...a)=>broker.limit(...a),route});
 const page=await readFile(new URL("./web/index.html",import.meta.url));
 const script=await readFile(new URL("./web/connect.js",import.meta.url));
-const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'","Permissions-Policy":"camera=(), microphone=(), geolocation=()","Connection":"close"};
+const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src https://image.tmdb.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'","Permissions-Policy":"camera=(), microphone=(), geolocation=()","Connection":"close"};
 const server=createServer(async(req,res)=>{
   function write(status,data,type="application/json; charset=utf-8",cookie){
     if(res.destroyed)return;
