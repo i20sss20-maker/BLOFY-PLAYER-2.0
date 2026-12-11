@@ -5252,3 +5252,61 @@ patch("BlofyCentralServices.kt","    private data class PosterEntry(val value:Po
     }
     private data class PosterEntry(val value:PosterScores?,val until:Long)''')
 print("BLOFY_5910=OFF_MAIN_ADAPTIVE_PROBES,NO_IMAGE_LOADER_CHURN,BOUNDED_RATING_IDENTITY_MEMO")
+
+# The base Home shelves remain usable immediately. Whole-database Top/Trend
+# enrichment is optional and must not compete with navigation or playback.
+patch("HomeScreen.kt",'''        value = withContext(BgWork.io) { runCatching { HomeDb.lists(data, trend, noAdult) { topRated(it) } }.getOrNull() } ?: value''','''        if(!BlofyRefreshAdmission.awaitHeavy())return@produceState
+        try{
+            val next=withContext(BgWork.io){HomeDb.lists(data,trend,noAdult){topRated(it)}}
+            if(next!=null)value=next
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY optional home enrichment unavailable")}
+        catch(_:OutOfMemoryError){Diag.note("BLOFY optional home enrichment stopped for memory")}''')
+# Abort optional top-list scans between SQLite batches when the foreground
+# player starts or heap pressure rises, without publishing partial results.
+patch("Catalog.kt","    fun byMks(mks: Collection<String>): List<Item> {","    fun byMks(mks: Collection<String>,check:()->Unit={}): List<Item> {")
+patch("Catalog.kt","        for ((kind, keys) in byKind) for (chunk in CatalogLogic.chunks(keys)) {\n            rows.addAll(query(CatalogLogic.byMergeKeysSql","        for ((kind, keys) in byKind) for (chunk in CatalogLogic.chunks(keys)) {\n            check()\n            rows.addAll(query(CatalogLogic.byMergeKeysSql")
+patch("Catalog.kt","        rows.sortBy { it.rowid }\n        return rows.mapNotNull { item(it) }","        check()\n        rows.sortBy { it.rowid }\n        return rows.mapNotNull { item(it) }")
+patch("HomeDb.kt","        val keys = MetaRepo.knownKeys()","""        fun check(){
+            if(AppNav.playing||PlaylistStore.catalogBusy||Mem.heapTight(.75))
+                throw IllegalStateException("Optional home scan deferred")
+        }
+        check()
+        val keys = MetaRepo.knownKeys()""")
+patch("HomeDb.kt","cat.byMks(keys).filter(shown)","cat.byMks(keys,::check).filter(shown)")
+patch("HomeDb.kt","        val topS = top(rows(withMeta, Kind.SERIES))","        check()\n        val topS = top(rows(withMeta, Kind.SERIES))")
+patch("HomeDb.kt","            cat.byLib(CatalogLogic.libHash(tv, n)","            check()\n            cat.byLib(CatalogLogic.libHash(tv, n)")
+patch("HomeDb.kt","cat.byMks(mks).filter(shown)","cat.byMks(mks,::check).filter(shown)")
+patch("HomeDb.kt","        return Lists(topM, topS, trendItems).also { last = key to it }","        check()\n        return Lists(topM, topS, trendItems).also { last = key to it }")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyFirstFrameGuardTest{
+    @Test fun pauseOrBufferingDoesNotCountAsMissingVideo(){
+        val g=BlofyFirstFrameGuard()
+        assertFalse(g.observe("a",1000,true))
+        assertFalse(g.observe("a",20000,false))
+        assertFalse(g.observe("a",21000,true))
+        assertFalse(g.observe("a",35999,true))
+        assertTrue(g.observe("a",36000,true))
+        assertFalse(g.observe("a",60000,true))
+    }
+    @Test fun renderedVideoNeverTriggersFirstFrameRecovery(){
+        val g=BlofyFirstFrameGuard()
+        g.rendered("a")
+        assertFalse(g.observe("a",1000,true))
+        assertFalse(g.observe("a",50000,true))
+    }
+    @Test fun recoveryIsBoundedAcrossSources(){
+        val g=BlofyFirstFrameGuard()
+        for(k in listOf("a","b")){
+            assertFalse(g.observe(k,1000,true))
+            assertTrue(g.observe(k,16000,true))
+        }
+        assertFalse(g.observe("c",1000,true))
+        assertFalse(g.observe("c",30000,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_5910_HOME=BASE_SHELVES_FIRST,OPTIONAL_SCAN_PRESSURE_CHECKPOINTS,FIRST_FRAME_REGRESSION_TESTS")
