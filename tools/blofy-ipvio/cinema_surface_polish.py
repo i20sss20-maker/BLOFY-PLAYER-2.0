@@ -6012,3 +6012,106 @@ class BlofyNetworkQaTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_QA_OPT_IN=LEAKCANARY_DEBUG_PROPERTY,MOCKWEBSERVER_JVM_TESTS")
+chmark module, disabled by default. The existing
+# fasttest build is non-debuggable, optimized and uses the private test ID.
+# No production APK or signature is involved.
+qa=Path(sys.argv[1])
+p=qa/"settings.gradle.kts"
+with p.open("a",encoding="utf-8") as out:
+    out.write('\nif (providers.gradleProperty("blofyBenchmarkQa").orNull == "true") include(":blofybenchmark")\n')
+p=qa/"app/build.gradle.kts"
+t=p.read_text(encoding="utf-8")
+anchor='    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")'
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    if (providers.gradleProperty("blofyBenchmarkQa").orNull == "true") {
+        add("fasttestImplementation", "androidx.profileinstaller:profileinstaller:1.4.1")
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+p=qa/"app/src/fasttest/AndroidManifest.xml"
+p.parent.mkdir(parents=True,exist_ok=True)
+assert not p.exists()
+p.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application><profileable android:shell="true" /></application>
+</manifest>
+''',encoding="utf-8")
+p=qa/"blofybenchmark/build.gradle.kts"
+p.parent.mkdir(parents=True,exist_ok=True)
+p.write_text('''plugins {
+    id("com.android.test") version "9.4.1"
+}
+android {
+    namespace = "tv.blofy.performance.qa"
+    compileSdk { version = release(37) }
+    defaultConfig {
+        minSdk = 28
+        targetSdk = 37
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    targetProjectPath = ":app"
+    buildTypes {
+        create("fasttest") {
+            isDebuggable = true
+            matchingFallbacks += listOf("release")
+        }
+    }
+}
+androidComponents {
+    beforeVariants(selector().all()) {
+        it.enable = it.buildType == "fasttest"
+    }
+}
+dependencies {
+    implementation("androidx.benchmark:benchmark-macro-junit4:1.4.1")
+    implementation("androidx.test.ext:junit:1.2.1")
+    implementation("androidx.test:runner:1.6.2")
+    implementation("androidx.test.uiautomator:uiautomator:2.3.0")
+}
+''',encoding="utf-8")
+p=qa/"blofybenchmark/src/main/AndroidManifest.xml"
+p.parent.mkdir(parents=True,exist_ok=True)
+p.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" />',encoding="utf-8")
+p=qa/"blofybenchmark/src/main/java/tv/blofy/performance/qa/BlofyDeviceBenchmark.kt"
+p.parent.mkdir(parents=True,exist_ok=True)
+p.write_text('''package tv.blofy.performance.qa
+
+import androidx.benchmark.macro.*
+import androidx.benchmark.macro.junit4.MacrobenchmarkRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class BlofyDeviceBenchmark {
+    @get:Rule val benchmark = MacrobenchmarkRule()
+    private val target = "tv.blofy.player.v2.stream.test"
+
+    @Test fun coldStartup() = benchmark.measureRepeated(
+        packageName=target,
+        metrics=listOf(StartupTimingMetric()),
+        compilationMode=CompilationMode.Partial(),
+        iterations=5,
+        startupMode=StartupMode.COLD,
+        setupBlock={pressHome()}
+    ){startActivityAndWait()}
+
+    // Safe directional smoke test; no clicks, logins, purchases or data wipes.
+    @Test fun remoteNavigation() = benchmark.measureRepeated(
+        packageName=target,
+        metrics=listOf(FrameTimingMetric()),
+        compilationMode=CompilationMode.Partial(),
+        iterations=5,
+        setupBlock={pressHome();startActivityAndWait()}
+    ){
+        repeat(8){
+            device.pressDPadDown()
+            device.pressDPadUp()
+            device.pressDPadLeft()
+            device.pressDPadRight()
+        }
+        check(device.currentPackageName==target)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_DEVICE_BENCHMARK=OPT_IN_ISOLATED_FASTTEST,STARTUP_TIMING,REMOTE_FRAME_TIMING")
