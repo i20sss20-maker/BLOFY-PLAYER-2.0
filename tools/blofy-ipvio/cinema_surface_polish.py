@@ -4603,3 +4603,137 @@ class BlofyLoginFeedbackTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_5903_LOGIN=TOP_LEVEL_QR_ONLY,PREFILL_WITHOUT_REDEEM,LOCAL_FORM_ONLY,ACTIVATION_COMPOSITION_RETAINED,EXPLICIT_RESTORE,SAFE_ERROR_STAGES")
+
+
+
+# 59.0.4 physical TV navigation: the media timeline is always chronological
+# left-to-right, but localized menus keep their logical RTL layout.
+patch("PlayerScreen.kt",'''                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                                    PRoundButton(enabled = if (arch) archPrev != null else hasPrev,''','''                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                                ){
+                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                                    PRoundButton(enabled = if (arch) archPrev != null else hasPrev,''')
+patch("PlayerScreen.kt",'''                                        PlayerIcon(PIcon.NextEp, it)
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                                    if (arch) {''','''                                        PlayerIcon(PIcon.NextEp, it)
+                                    }
+                                }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                                    if (arch) {''')
+patch("PlayerControls.kt",'''fun PTimeRow(pos: () -> Long, dur: () -> Long) {
+    Row(''','''fun PTimeRow(pos: () -> Long, dur: () -> Long) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+    ){
+    Row(''')
+patch("PlayerControls.kt",'''        Text("−" + fmtTime((dur() - pos()).coerceAtLeast(0L)), color = PT.T2, fontSize = 16.sp, style = TNUM, maxLines = 1)
+    }
+}''','''        Text("−" + fmtTime((dur() - pos()).coerceAtLeast(0L)), color = PT.T2, fontSize = 16.sp, style = TNUM, maxLines = 1)
+    }
+    }
+}''')
+(src/"BlofyPlayerDirections.kt").write_text('''package com.ipvio.stream
+internal object BlofyPlayerDirections{
+    fun towardSubtitles(rtl:Boolean):Int=if(rtl)-1 else 1
+    fun towardAudio(rtl:Boolean):Int=-towardSubtitles(rtl)
+    // Playback time never follows language direction.
+    fun seekDelta(right:Boolean):Int=if(right)1 else -1
+}
+''',encoding="utf-8")
+p=src/"PlayerPanels.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("fun BoxScope.TracksPanel(")
+b=t.index("private class EpRow",a)
+part=t[a:b]
+old='''    val audio = remember(ver) { collectTracks(player, C.TRACK_TYPE_AUDIO) }'''
+assert part.count(old)==1
+part=part.replace(old,'''    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
+    val towardSubs=if(BlofyPlayerDirections.towardSubtitles(rtl)<0) Key.DirectionLeft else Key.DirectionRight
+    val towardAudio=if(BlofyPlayerDirections.towardAudio(rtl)<0) Key.DirectionLeft else Key.DirectionRight
+    val focusScope=rememberCoroutineScope()
+'''+old)
+old='''    PPanelFrame(680.dp, "Audio & Untertitel", "Links schließt das Menü  ·  Rechts wechselt zu den Untertiteln") {'''
+assert part.count(old)==1
+part=part.replace(old,'''    fun focusSubs(){
+        focusScope.launch{
+            subsState.scrollToItem(subsSel.coerceIn(0,subs.size))
+            withFrameNanos{}
+            runCatching{subsFocus.requestFocus()}
+        }
+    }
+    fun focusAudio(){
+        focusScope.launch{
+            if(audio.isNotEmpty())audioState.scrollToItem(0)
+            withFrameNanos{}
+            runCatching{audioFocus.requestFocus()}
+        }
+    }
+    val hint=if(Lang.code()=="ar"){
+        if(rtl)"يسار: الترجمة · يمين: إغلاق القائمة" else "يمين: الترجمة · يسار: إغلاق القائمة"
+    }else if(rtl)"Left: subtitles · Right: close" else "Right: subtitles · Left: close"
+    PPanelFrame(680.dp, "Audio & Untertitel", hint) {''')
+for old,new in [
+    ('Key.DirectionLeft -> { onClose(); true }','towardAudio -> { onClose(); true }'),
+    ('Key.DirectionRight -> { runCatching { subsFocus.requestFocus() }; true }','towardSubs -> { focusSubs(); true }'),
+    ('Key.DirectionLeft -> { runCatching { audioFocus.requestFocus() }; true }','towardAudio -> { focusAudio(); true }'),
+    ('Key.DirectionRight -> true','towardSubs -> true'),
+    ('e.key == Key.DirectionLeft) { onClose(); true }','e.key == towardAudio) { onClose(); true }'),
+    ('e.key == Key.DirectionRight) { onSearch(); true }','e.key == towardSubs) { onSearch(); true }'),
+    ('e.key == Key.DirectionRight) { onStyle(); true }','e.key == towardSubs) { onStyle(); true }')
+]:
+    assert part.count(old)==(2 if "e.key == Key.DirectionLeft" in old else 1),(old,part.count(old))
+    part=part.replace(old,new)
+t=t[:a]+part+t[b:]
+p.write_text(t,encoding="utf-8")
+patch("PlayerScreen.kt","repeatSeek(if (k == Key.DirectionRight) 1 else -1)","repeatSeek(BlofyPlayerDirections.seekDelta(k==Key.DirectionRight))")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPlayerDirectionsTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPlayerDirectionsTest{
+    @Test fun chronologicalSeekNeverMirrors(){
+        assertEquals(-1,BlofyPlayerDirections.seekDelta(false))
+        assertEquals(1,BlofyPlayerDirections.seekDelta(true))
+    }
+    @Test fun physicalMenuDirectionsFollowActualColumns(){
+        assertEquals(-1,BlofyPlayerDirections.towardSubtitles(true))
+        assertEquals(1,BlofyPlayerDirections.towardAudio(true))
+        assertEquals(1,BlofyPlayerDirections.towardSubtitles(false))
+        assertEquals(-1,BlofyPlayerDirections.towardAudio(false))
+    }
+}
+''',encoding="utf-8")
+
+# Search input is deliberately restricted to the two requested layouts.
+# Unicode matching of the existing catalogue remains unrestricted.
+patch("SearchScreen.kt",'private val KB_LANGS = listOf("en","ar","fr","de","es","tr","fa","ru")','private val KB_LANGS = listOf("en","ar")')
+patch("SearchScreen.kt",'private val KB_LANG_LABELS = listOf("EN","عربي","FR","DE","ES","TR","فارسی","РУ")','private val KB_LANG_LABELS = listOf("EN","عربي")')
+# Use the active input language for the device recognizer, defaulting to
+# the same language selection as the two-layout keyboard.
+patch("BlofySearchLanguage.kt",'''    private val tags=mapOf("en" to "en-US","ar" to "ar-SA","fr" to "fr-FR",
+        "de" to "de-DE","es" to "es-ES","tr" to "tr-TR","fa" to "fa-IR","ru" to "ru-RU")
+    fun voiceTag(selected:String?,fallback:String):String=tags[selected]?:fallback''','''    private val tags=mapOf("en" to "en-US","ar" to "ar-SA")
+    fun voiceTag(selected:String?,fallback:String):String=tags[selected]?:if(fallback.startsWith("ar",true))"ar-SA" else "en-US"''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySearchLanguageTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofySearchLanguageTest{
+    @Test fun onlyArabicAndEnglishVoiceInputs(){
+        assertEquals("ar-SA",BlofySearchLanguage.voiceTag("ar","en-US"))
+        assertEquals("en-US",BlofySearchLanguage.voiceTag("en","ar-SA"))
+        assertEquals("ar-SA",BlofySearchLanguage.voiceTag("ru","ar-SA"))
+        assertEquals("en-US",BlofySearchLanguage.voiceTag(null,"ja-JP"))
+    }
+}
+''',encoding="utf-8")
+# Avoid a burst of forced scroll-to-top operations competing with D-pad
+# navigation. Compose's focus bring-into-view remains responsible.
+patch("DetailScreen.kt","        if (heroFocused && !embedded) repeat(4) { delay(70); listState.scrollToItem(0) }","        // No forced scroll: preserve physical D-pad bring-into-view.")
+patch("DetailScreen.kt",'''                        .onFocusChanged { if (it.hasFocus && !embedded) scope.launch { listState.animateScrollToItem(EP_PANE) } }''','''                        // The parent LazyColumn brings the focused episode pane into view.
+                        // Do not compete with the inner list's focus scrolling.''')
+print("BLOFY_5904=FIXED_PHYSICAL_SEEK_ORDER,RTL_TRACK_PANEL_KEYS,CHRONOLOGICAL_TIMESTAMPS,AR_EN_KEYBOARD_AND_VOICE,DETAIL_SCROLL_CONFLICT_REMOVED")
