@@ -3900,7 +3900,7 @@ def search_input_patch(old,new,count):
     global t
     assert t.count(old)==count,(old,t.count(old))
     t=t.replace(old,new)
-search_input_patch('private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكطة","ذئءؤرزوىظ")', '''private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكط","ظزروةىئءؤأإآ")
+search_input_patch('private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكطة","ذئءؤرزوىظ")', '''private val KB_ARABIC = listOf("ضصثقفغعهخحجد","شسيبلاتنمكط","ظذزروةىئءؤأإآ")
 private val KB_LANGS = listOf("en","ar","fr","de","es","tr","fa","ru")
 private val KB_LANG_LABELS = listOf("EN","عربي","FR","DE","ES","TR","فارسی","РУ")
 private fun blofyKeyboardRows(language:Int):List<String> = when(KB_LANGS[language]){
@@ -3993,12 +3993,12 @@ internal object BlofyPairingLifetime {
 }
 ''',encoding="utf-8")
 patch("PhoneImport.kt","    val code: String = PhoneImportLogic.newCode(SecureRandom())",'''    val code: String = PhoneImportLogic.newCode(SecureRandom())
-    private val blofyCreated=android.os.SystemClock.elapsedRealtime()
+    private val blofyCreated=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
     @Volatile private var blofyRevoked=false
     var blofyRemoteOnly=false
     var blofyScopeValid:(()->Boolean)?=null
     fun blofyPairingValid():Boolean=!blofyRevoked&&(!blofyRemoteOnly||
-        (BlofyPairingLifetime.valid(blofyCreated,android.os.SystemClock.elapsedRealtime())&&blofyScopeValid?.invoke()==true))''')
+        (BlofyPairingLifetime.valid(blofyCreated,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()))&&blofyScopeValid?.invoke()==true))''')
 patch("PhoneImport.kt","    fun stop() { runCatching { server?.close() }; server = null }","    fun stop() { if(blofyRemoteOnly)blofyRevoked=true; runCatching { server?.close() }; server = null }")
 patch("PhoneImport.kt","    private fun codeOk(given: String?): Int = when {","    private fun codeOk(given: String?): Int = when {\n        !blofyPairingValid() -> 403")
 patch("PhoneImport.kt","        val r: Reply = when (h.method + \" \" + h.path) {",'''        val r: Reply = when {
