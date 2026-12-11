@@ -88,7 +88,9 @@ internal object BlofyNetwork {
                     1->null
                     2->cronet(ctx)?.let{CronetDataSource.Factory(it,executor).setConnectionTimeoutMs(10_000).setReadTimeoutMs(15_000)}
                     3->OkHttpDataSource.Factory(ok)
-                    else->cronet(ctx)?.let{CronetDataSource.Factory(it,executor).setConnectionTimeoutMs(10_000).setReadTimeoutMs(15_000)}?:OkHttpDataSource.Factory(ok)
+                    // Auto never initializes a second networking engine on the first media open.
+                    // Reuse the pooled HTTP client; explicit Cronet remains available in settings.
+                    else->OkHttpDataSource.Factory(ok)
                 }
                 if(preferred==null)return openWith(fallback,s)
                 return try{openWith(DefaultDataSource.Factory(ctx,preferred),s)}catch(e:IOException){
