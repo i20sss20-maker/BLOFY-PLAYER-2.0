@@ -14,6 +14,8 @@ Object.assign(words.en,{expired:"Pairing expired. Open a new code on your TV.",r
 Object.assign(words.ar,{seekBack:"رجوع 10 ثوانٍ",seekForward:"تقديم 10 ثوانٍ",mute:"كتم / إلغاء الكتم"});
 Object.assign(words.en,{seekBack:"Back 10 seconds",seekForward:"Forward 10 seconds",mute:"Toggle mute"});
 Object.assign(words.ar,{overview:"نبذة عن العمل"});Object.assign(words.en,{overview:"About this title"});
+Object.assign(words.ar,{seasons:"المواسم المحمّلة على التلفزيون",season:"الموسم",episodes:"حلقة",openSeries:"افتح المسلسل على التلفزيون لاختيار الحلقة."});
+Object.assign(words.en,{seasons:"Seasons loaded on TV",season:"Season",episodes:"episodes",openSeries:"Open the series on your TV to choose an episode."});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
@@ -101,6 +103,15 @@ function display(items){
   if(typeof item.overview==="string"&&item.overview.trim()&&item.overview.length<=360){
    const d=document.createElement("details"),summary=document.createElement("summary"),p=document.createElement("p");
    summary.textContent=t("overview");p.textContent=item.overview;d.append(summary,p);card.append(d);
+  }
+  if(item.kind==="series"&&Array.isArray(item.seasons)&&item.seasons.length){
+   const d=document.createElement("details"),summary=document.createElement("summary"),list=document.createElement("div");
+   summary.textContent=t("seasons");list.className="season-list";
+   for(const season of item.seasons.slice(0,16)){
+    if(!season||!Number.isInteger(season.number)||!Number.isInteger(season.count)||season.count<1)continue;
+    const row=document.createElement("span");row.textContent=t("season")+" "+season.number+" · "+season.count+" "+t("episodes");list.append(row);
+   }
+   const note=document.createElement("p");note.textContent=t("openSeries");d.append(summary,list,note);card.append(d);
   }
   box.append(card);
  }
