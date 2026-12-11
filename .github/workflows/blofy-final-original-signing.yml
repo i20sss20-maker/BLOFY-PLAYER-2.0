@@ -18,6 +18,11 @@ on:
         description: Actual highest versionCode already deployed to customers
         required: true
         type: string
+      owner_qa_only:
+        description: Isolated fresh-device QA only; migration and public release remain BLOCKED
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -87,6 +92,7 @@ jobs:
           path: verified-source
       - name: Prepare exact corresponding source and require all static gates
         env:
+          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
           PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
         shell: bash
         run: |
@@ -96,7 +102,9 @@ jobs:
           # Do not rewrite version, package, signing guard, or migration policy
           # after verification. A stale version fails this gate and needs a new
           # source and candidate verification run.
-          python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json"
+          qa=()
+          if [[ "$OWNER_QA_ONLY" == true ]]; then qa+=(--owner-qa-only); fi
+          python blofy/scripts/blofy-final-source-gate.py ipvio --previous-version-code "$PREVIOUS_VERSION" --json "$RUNNER_TEMP/blofy-source-gate.json" "${qa[@]}"
       - name: Preserve pre-sign decision even if blocked
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
@@ -115,6 +123,7 @@ jobs:
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest assembleRelease
       - name: Verify original signer and sign privately
         env:
+          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
           BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
           BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
           BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
@@ -139,15 +148,22 @@ jobs:
           mkdir -p owner-delivery
           "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --out "$work/candidate.apk" "$work/aligned.apk"
           "$tools/zipalign" -c -P 16 4 "$work/candidate.apk"
-          python blofy/scripts/blofy-final-release-audit.py --apk "$work/candidate.apk" --source-root ipvio --build-tools "$tools" --previous-version-code "$PREVIOUS_VERSION"
+          qa=()
+          if [[ "$OWNER_QA_ONLY" == true ]]; then qa+=(--owner-qa-only); fi
+          python blofy/scripts/blofy-final-release-audit.py --apk "$work/candidate.apk" --source-root ipvio --build-tools "$tools" --previous-version-code "$PREVIOUS_VERSION" "${qa[@]}"
           python blofy/tools/blofy-ipvio/verify_arm_apk.py "$work/candidate.apk"
-          cp "$work/candidate.apk" owner-delivery/BLOFY-STREAM-OWNER-VERIFY.apk
-          (cd owner-delivery && sha256sum BLOFY-STREAM-OWNER-VERIFY.apk > SHA256SUMS)
+          filename=BLOFY-STREAM-OWNER-VERIFY.apk
+          if [[ "$OWNER_QA_ONLY" == true ]]; then
+            filename=BLOFY-STREAM-ISOLATED-QA-NOT-FOR-UPGRADE.apk
+            printf '%s\n' 'ISOLATED OWNER QA ONLY' 'PUBLIC RELEASE BLOCKED' 'LEGACY INSTALLATION UPGRADE BLOCKED' 'Use a separate fresh emulator or spare test device. Do not install over the existing app or clear existing data.' > owner-delivery/READ-ME-FIRST.txt
+          fi
+          cp "$work/candidate.apk" "owner-delivery/$filename"
+          (cd owner-delivery && sha256sum "$filename" > SHA256SUMS)
           tar --exclude=.git --exclude=.gradle --exclude=build -czf owner-delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
           printf '%s\n' 'OWNER_ONLY=YES' 'PUBLICATION=NO' 'PHYSICAL_DEVICE_ACCEPTANCE=NOT_EVALUATED' 'PRODUCTION_SUBSCRIPTION_ACCEPTANCE=NOT_EVALUATED'
       - uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-STREAM-owner-only-signed-verification
+          name: ${{ inputs.owner_qa_only && 'BLOFY-STREAM-isolated-QA-NOT-FOR-UPGRADE' || 'BLOFY-STREAM-owner-only-signed-verification' }}
           path: owner-delivery/
           if-no-files-found: error
           retention-days: 7
