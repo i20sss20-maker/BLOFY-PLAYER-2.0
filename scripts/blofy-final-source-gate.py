@@ -43,12 +43,45 @@ def check(root, previous):
     add("license_and_notice",all((root/p).is_file() for p in ("LICENSE","BLOFY-NOTICE.md")))
     return checks
 
+OWNER_QA_KNOWN_BLOCKERS = {
+    "no_adult_only_migration", "no_known_child_or_content_pin_blocker"
+}
+
+def owner_qa_permitted(root, checks):
+    # Never authorize public release. Only permit original-signature lab QA
+    # if the two acknowledged migration gaps are the ONLY failing checks
+    # and the runtime guard still refuses affected legacy installations.
+    blockers = {name for name, ok in checks.items() if not ok}
+    if blockers != OWNER_QA_KNOWN_BLOCKERS:
+        return False
+    src = root / "app/src/main/java/com/ipvio/stream"
+    try:
+        guard = (src / "BlofyOriginalUpgradeGuard.kt").read_text(encoding="utf-8")
+        activity = (src / "MainActivity.kt").read_text(encoding="utf-8")
+        plan = (src / "BlofyLegacyProfilePlan.kt").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return all(x in guard for x in (
+        'if(!BlofyAccountGate.originalSigner(c))return Reason.SIGNER',
+        'if(!global.isNullOrBlank())return Reason.CONTENT_PIN',
+        'if(adults.isEmpty())return Reason.CHILD_POLICY',
+        'if(children.any{it.slot in ids||target.contains("legacy_id_"+it.slot)})return Reason.CHILD_POLICY',
+        'catch(_:Exception){Reason.INVALID_RECORD}'
+    )) and all(x in plan for x in (
+        'if(!globalPin.isNullOrBlank())return emptyList()',
+        'if(plan.rows.singleOrNull{it.slot==plan.active}?.kids!=false)return emptyList()',
+        'return plan.rows.filterNot{it.kids}'
+    )) and bool(re.search(
+        r'BlofyOriginalUpgradeGuard\.reason\(this\)\?\.let\{[^}]*setContentView\(BlofyOriginalUpgradeGuard\.screen\(this,it\)\)\s*return\s*\}',
+        activity, re.S))
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source",type=Path)
     ap.add_argument("--previous-version-code",required=True,type=int,
                     help="Actual deployed versionCode, not a guessed value")
     ap.add_argument("--json",type=Path)
+    ap.add_argument("--owner-qa-only",action="store_true",help="Explicit isolated lab QA; never a public release")
     args=ap.parse_args()
     if args.previous_version_code<1 or not (args.source/"app/build.gradle.kts").is_file():
         print("INVALID_INPUT=YES")
@@ -64,10 +97,16 @@ def main():
             "production_subscription_acceptance":"NOT_EVALUATED",
             "original_data_migration_acceptance":"NOT_EVALUATED",
             "release_approved":False,"signing_performed":False}
+    qa_ok=bool(args.owner_qa_only and owner_qa_permitted(args.source,checks))
+    report["isolated_owner_qa_permitted"]=qa_ok
+    report["legacy_installation_upgrade_approved"]=False
     if args.json:
         args.json.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print("SOURCE_GATE="+report["source_gate"])
     print("OWNER_RELEASE_APPROVED=NO")
+    if args.owner_qa_only:
+        print("ISOLATED_OWNER_QA_GATE="+("PASS" if qa_ok else "BLOCKED"))
+        return 0 if qa_ok else 1
     return 1 if blockers else 0
 
 if __name__=="__main__":
