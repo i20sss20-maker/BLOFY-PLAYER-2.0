@@ -1232,9 +1232,11 @@ patch("PlaylistStore.kt",'''            f.delete()
         }
     }''')
 patch("PlaylistStore.kt",'''        if (gzTmp.exists() && gzTmp.length() > 0) { gz.delete(); gzTmp.renameTo(gz) }
-        rawFile(c, u).delete(); infoFile(c, u).delete()''','''        if(gzTmp.exists()&&gzTmp.length()>0){
-            android.system.Os.rename(gzTmp.absolutePath,gz.absolutePath)
-        }
+        rawFile(c, u).delete(); infoFile(c, u).delete()''','''        // A missing or empty compressed candidate is not a committed backup.
+        // Preserve the raw source and its resume information in that case.
+        if(!gzTmp.isFile||gzTmp.length()==0L)return
+        java.io.RandomAccessFile(gzTmp,"rw").use{it.fd.sync()}
+        android.system.Os.rename(gzTmp.absolutePath,gz.absolutePath)
         rawFile(c,u).delete();infoFile(c,u).delete()''')
 patch("PlaylistStore.kt",'''                writeCache(c, u, parsed.items, urls, order, parsed.counts, parsed.bytes, b.hidden)
                 saveTypeCounts''','''                writeCache(c,u,parsed.items,urls,order,parsed.counts,parsed.bytes,b.hidden,requireDurable=true)
