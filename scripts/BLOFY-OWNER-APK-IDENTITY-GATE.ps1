@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][string]$CandidateApk,
+    [string]$CandidateApk = '',
+    [ValidateRange(0,2100000000)][long]$PlannedVersionCode = 0,
     [string]$Serial = '',
     [string]$SdkRoot = ''
 )
@@ -23,8 +24,11 @@ $tools=Get-ChildItem -LiteralPath $buildTools -Directory | Where-Object {
 if (-not $tools) { throw 'Android SDK build-tools with apksigner and aapt required.' }
 $signer=Join-Path $tools.FullName 'apksigner.bat'
 $aapt=Join-Path $tools.FullName 'aapt.exe'
-$candidate=(Resolve-Path -LiteralPath $CandidateApk).Path
-if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'Candidate APK not found.' }
+$candidate=''
+if ($CandidateApk) {
+    $candidate=(Resolve-Path -LiteralPath $CandidateApk).Path
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'Candidate APK not found.' }
+}
 if (-not $Serial) {
     $devices=@(& $adb devices | Where-Object { $_ -match '^\S+\s+device\s*$' } | ForEach-Object { ($_ -split '\s+')[0] })
     if ($devices.Count -ne 1) { throw 'One authorized QA device required, or specify -Serial.' }
@@ -59,6 +63,22 @@ try {
     & $adb -s $Serial pull $remote $installed | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installed)) { throw 'Installed base APK could not be read.' }
     $old=Read-ApkIdentity $installed
+    if ($old.name -ne $Package -or $old.debug) { throw 'Installed APK is not the original non-debuggable package.' }
+    if ($old.digests.Count -ne 1 -or $old.digests[0] -cne $OriginalCert) { throw 'Installed APK does not match the pinned original BLOFY signer.' }
+    if (-not $candidate) {
+        Write-Output 'INSTALLED_ORIGINAL_IDENTITY=PASS'
+        Write-Output ('INSTALLED_VERSION_CODE='+$old.code)
+        Write-Output ('ANDROID_SDK='+((& $adb -s $Serial shell getprop ro.build.version.sdk | Out-String).Trim()))
+        Write-Output 'INSTALL_PERFORMED=NO'
+        if ($PlannedVersionCode -gt 0) {
+            Write-Output ('PLANNED_VERSION_CODE='+$PlannedVersionCode)
+            if ($PlannedVersionCode -le $old.code) { throw 'Planned version must exceed installed version. Update source and reverify before building.' }
+            Write-Output 'PLANNED_VERSION_ORDER=PASS'
+        }
+        Write-Output 'CANDIDATE_APK_CHECK=NOT_RUN'
+        Write-Output 'NOTE=One-device observation only; the owner must separately confirm the highest deployed versionCode.'
+        return
+    }
     $new=Read-ApkIdentity $candidate
     if ($old.name -ne $Package -or $new.name -ne $Package) { throw 'Production package identity mismatch.' }
     if ($old.debug -or $new.debug) { throw 'Debuggable APK is not accepted by this release gate.' }
