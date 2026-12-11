@@ -109,10 +109,26 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                 val k=when(item.kind){Kind.MOVIE->"movie";Kind.SERIES->"series";Kind.LIVE->"live"}
                                                 val row=JSONObject().put("handle",h).put("title",item.title.take(120)).put("kind",k)
                                                 item.year?.takeIf{it in 1888..2100}?.let{row.put("year",it)}
+                                                // Cache-only: never contact a metadata provider from the remote loop.
+                                                if(item.kind!=Kind.LIVE){
+                                                    val m=MetaRepo.cached(item)
+                                                    val poster=BlofyCentralServices.cachedPosterScores(item,m)?.artwork.orEmpty()
+                                                        .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
+                                                    if(poster!=null)row.put("poster",poster)
+                                                }
                                                 rows.put(row)
                                             }
                                         }
-                                        BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                        // Older gateways do not accept poster fields. Retry only the
+                                        // result publication, never a playback or activation command.
+                                        if(!BlofyCentralConnect.publish(s,cmd.seq,rows)&&valid()){
+                                            var hadPoster=false
+                                            for(i in 0 until rows.length()){
+                                                val row=rows.optJSONObject(i)?:continue
+                                                if(row.has("poster")){row.remove("poster");hadPoster=true}
+                                            }
+                                            if(hadPoster)BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                        }
                                     }
                                 }
                                 "select"->{
