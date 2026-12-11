@@ -6192,3 +6192,19 @@ print("BLOFY_ADAPTIVE_PAGE_PREFETCH=FOCUS_FIRST,BOUNDED_PRESSURE_WINDOW,STALE_RE
 # indentation detected by Android Lint.
 patch("PlayerScreen.kt",'                                        add(MenuEntry(8, "Sleep-Timer", if (sleepIdx == 0) "Aus" else SLEEP_MIN[sleepIdx].toString() + " min", true))','                        add(MenuEntry(8, "Sleep-Timer", if (sleepIdx == 0) "Aus" else SLEEP_MIN[sleepIdx].toString() + " min", true))')
 print("BLOFY_LINT_FIRST_FIX=SLEEP_TIMER_INDENTATION")
+
+# Android Lint: resolve Compose lifecycle findings without suppressing them.
+patch("LoadingOverlay.kt","NumberFormat.getIntegerInstance(Locale.getDefault()).format(total)","NumberFormat.getIntegerInstance(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]).format(total)")
+patch("BrowseScreen.kt","Modifier.focusRequester(chipReq.getOrPut(id) { FocusRequester() })","Modifier.focusRequester(remember(chipReq,id) { chipReq.getOrPut(id) { FocusRequester() } })")
+patch("PlayerGuide.kt","val req = blockReqs.getOrPut(e.start) { FocusRequester() }","val req = remember(blockReqs,e.start) { blockReqs.getOrPut(e.start) { FocusRequester() } }")
+patch("PlayerPanels.kt","val req = if (i == focusIdx) focus else reqs.getOrPut(i) { FocusRequester() }","val req = if (i == focusIdx) focus else remember(reqs,i) { reqs.getOrPut(i) { FocusRequester() } }")
+patch("LiveTab.kt","remember { LiveQuality.init(ctx) }","remember(ctx) { LiveQuality.init(ctx); true }")
+# Kotlin Unicode escapes preserve BOM trimming semantics without invisible
+# literal BOM characters in the source file.
+patch("ListImport.kt",'\uFEFF',r'\uFEFF',count=2)
+patch("XtreamLogic.kt",'\uFEFF',r'\uFEFF')
+# ComponentActivity's dispatchKeyEvent override is the framework delegation
+# path. Suppress only this inherited API annotation on the override, not
+# RestrictedApi elsewhere or any runtime permission/authorization check.
+patch("MainActivity.kt","    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {","    @android.annotation.SuppressLint(\"RestrictedApi\")\n    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {")
+print("BLOFY_LINT_COMPOSE_FIXES=OBSERVABLE_LOCALE,REMEMBERED_FOCUS,NON_UNIT_INITIALIZATION,ESCAPED_BOM,SCOPED_FRAMEWORK_OVERRIDE")
