@@ -120,6 +120,9 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                                 if(item.kind!=Kind.LIVE){
                                                     val m=MetaRepo.cached(item)
                                                     val scores=BlofyCentralServices.cachedPosterScores(item,m)
+                                                    val detail=BlofyCentralServices.cachedDetail(item,m)?.meta
+                                                    val summary=detail?.overview?.replace(Regex("[\\p{Cc}]")," ")?.trim()?.take(360)
+                                                    if(!summary.isNullOrBlank()&&!summary.contains("://"))row.put("overview",summary)
                                                     scores?.imdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("imdb",it)}
                                                     scores?.tmdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("tmdb",it)}
                                                     val poster=(scores?.artwork.orEmpty()+listOfNotNull(m?.poster,item.logo))
@@ -135,7 +138,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit){
                                             var hadPoster=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
-                                                for(key in listOf("poster","imdb","tmdb"))if(row.has(key)){row.remove(key);hadPoster=true}
+                                                for(key in listOf("poster","imdb","tmdb","overview"))if(row.has(key)){row.remove(key);hadPoster=true}
                                             }
                                             if(hadPoster)BlofyCentralConnect.publish(s,cmd.seq,rows)
                                         }
