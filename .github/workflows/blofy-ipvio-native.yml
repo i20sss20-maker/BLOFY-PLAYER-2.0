@@ -64,8 +64,8 @@ jobs:
               if s.count(old)!=count: raise RuntimeError(f'Anchor drift {path}: {old}')
               p.write_text(s.replace(old,new))
           replace('app/build.gradle.kts','applicationId = "com.ipvio.stream"','applicationId = "tv.blofy.player.v2.stream"')
-          replace('app/build.gradle.kts','versionCode = 22','versionCode = 2000143')
-          replace('app/build.gradle.kts','versionName = "1.5.6"','versionName = "59.0.0-OWNER-QA"')
+          replace('app/build.gradle.kts','versionCode = 22','versionCode = 2000144')
+          replace('app/build.gradle.kts','versionName = "1.5.6"','versionName = "59.0.1-OWNER-QA"')
           replace('app/build.gradle.kts','manifestPlaceholders["appLabel"] = "IPVIO Stream"','manifestPlaceholders["appLabel"] = "BLOFY STREAM"',3)
           replace('app/src/main/res/values/strings.xml','>IPVIO Stream<','>BLOFY STREAM<')
           replace('app/src/main/java/com/ipvio/stream/Look.kt','const val BRAND_GREEN = 0x4ADE80','const val BRAND_GREEN = 0x9333EA')
@@ -154,9 +154,13 @@ jobs:
           # Existing activation remains restricted to the original package AND signer.
           p.write_text(s.replace('private const val RELEASE_APPROVED=false','private const val RELEASE_APPROVED=true'))
           central=p.parent/'BlofyCentralConnect.kt'
-          assert 'const val ENABLED=false' in central.read_text()
+          c=central.read_text()
+          assert c.count('const val ENABLED=false')==1
+          assert 'private const val ORIGIN="https://blofyplayer.com"' in c
+          # Public gateway contract passed during owner-authorized cutover.
+          central.write_text(c.replace('const val ENABLED=false','const val ENABLED=true'))
           PY
-          printf '\nOwner QA: original package, manual activation gated by original signer; internet pairing disabled pending TLS deployment. No production publication.\n' >> ipvio/BLOFY-NOTICE.md
+          printf '\nOwner QA: original package, manual activation gated by original signer; internet pairing enabled after owner gateway cutover; physical device validation pending. No production publication.\n' >> ipvio/BLOFY-NOTICE.md
       - name: Preserve corresponding source
         run: |
           mkdir -p delivery
@@ -192,17 +196,17 @@ jobs:
             echo UNEXPECTED_SIGNATURE; exit 1
           fi
           mkdir -p owner-delivery
-          apk=owner-delivery/BLOFY-STREAM-59.0.0-OWNER-UNSIGNED.apk
+          apk=owner-delivery/BLOFY-STREAM-59.0.1-OWNER-UNSIGNED.apk
           "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$apk"
           "$bt/zipalign" -c -P 16 4 "$apk"
           "$bt/aapt" dump badging "$apk" > owner-delivery/badging.txt
-          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000143' versionName='59.0.0-OWNER-QA'" owner-delivery/badging.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000144' versionName='59.0.1-OWNER-QA'" owner-delivery/badging.txt
           if grep -q '^application-debuggable' owner-delivery/badging.txt; then exit 1; fi
           python blofy/tools/blofy-ipvio/verify_arm_apk.py "$apk"
-          printf '%s\n' "source_commit=$GITHUB_SHA" 'package=tv.blofy.player.v2.stream' 'version_code=2000143' 'version_name=59.0.0-OWNER-QA' 'signed=false' 'production_release=false' 'runtime_certified=false' 'central_connect_enabled=false' 'manual_activation_original_signer_only=true' > owner-delivery/BUILD-IDENTITY.txt
-          (cd owner-delivery && sha256sum BLOFY-STREAM-59.0.0-OWNER-UNSIGNED.apk > SHA256SUMS)
+          printf '%s\n' "source_commit=$GITHUB_SHA" 'package=tv.blofy.player.v2.stream' 'version_code=2000144' 'version_name=59.0.1-OWNER-QA' 'signed=false' 'production_release=false' 'runtime_certified=false' 'central_connect_enabled=true' 'manual_activation_original_signer_only=true' > owner-delivery/BUILD-IDENTITY.txt
+          (cd owner-delivery && sha256sum BLOFY-STREAM-59.0.1-OWNER-UNSIGNED.apk > SHA256SUMS)
       - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-STREAM-59-OWNER-UNSIGNED
+          name: BLOFY-STREAM-5901-OWNER-UNSIGNED
           path: owner-delivery/
