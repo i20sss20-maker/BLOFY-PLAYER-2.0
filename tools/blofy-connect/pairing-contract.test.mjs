@@ -38,6 +38,14 @@ for(const poster of ["https://example.com/a.jpg","https://image.tmdb.org/t/p/w18
 }
 check(call("/tv/results",{token:T,seq,items:[art]},"tv","a").body.published,true);
 check(call("/phone/results",{token:P},"phone","b").body.items,[art]);
+const series={...art,kind:"series",seasons:[{number:1,count:8},{number:2,count:10}]};
+check(call("/tv/results",{token:T,seq,items:[series]},"tv","a").body.published,true);
+check(call("/phone/results",{token:P},"phone","b").body.items,[series]);
+for(const seasons of [[{number:1,count:0}],[{number:1,count:8},{number:1,count:9}],[{number:1,count:8,url:"private"}]]){
+  check(call("/tv/results",{token:T,seq,items:[{...series,seasons}]},"tv","a").status,400);
+}
+check(call("/tv/results",{token:T,seq,items:[{...item,seasons:series.seasons}]},"tv","a").status,400);
+
 check(call("/tv/results",{token:T,seq,items:[item]},"tv","a").body.published,true);
 check(call("/phone/results",{token:P},"phone","b").body.items,[item]);
 check(call("/phone/send",{token:P,message:{type:"select",value:"e".repeat(64)}},"phone","b").status,400);
