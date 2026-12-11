@@ -5736,3 +5736,71 @@ for old,new in [
 part=part.replace('Text("OK = ansehen  ·  halten = Favorit  ·  Links = Kategorien",','Text(if(rtl)"OK = مشاهدة · ضغط مطوّل = المفضلة · يمين = الفئات" else "OK = Watch · Hold = Favorite · Left = Categories",raw=true,')
 p.write_text(t[:a]+part+t[b:],encoding="utf-8")
 print("BLOFY_CONSOLIDATED_LIVE_DPAD=RTL_LIBRARY,RTL_PLAYER_OVERLAY,ACTUAL_FOCUS_RETRY")
+
+# Consolidated device compatibility: cap() was waiting for the synchronized
+# MediaCodec scan, blocking clicks on the exact weak TV boxes we want to help.
+# Publish a completed capability snapshot, do not block the caller.
+patch("Playback.kt","""    @Volatile private var done = false
+    var displayHeight = 0
+        private set
+    var hevc4k = false
+        private set""","""    @Volatile private var done = false
+    private val scanning=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile var displayHeight = 0
+        private set
+    @Volatile var hevc4k = false
+        private set
+    @Volatile private var decoderSummary="PENDING"
+    fun codecReport():String=if(done)decoderSummary else "PENDING"
+    fun ready():Boolean=done""")
+patch("Playback.kt","""        if (done) return
+        val app = c.applicationContext
+        Thread({ runCatching { init(app) } }, "device-caps").start()""","""        if(done||!scanning.compareAndSet(false,true))return
+        val app=c.applicationContext
+        try{
+            Thread({
+                try{init(app)}catch(_:Exception){}finally{scanning.set(false)}
+            },"blofy-device-caps").start()
+        }catch(_:Exception){scanning.set(false)}""")
+p=src/"Playback.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("        hevc4k = runCatching {")
+b=t.index("        done = true",a)
+t=t[:a]+'''        val types=listOf("video/avc","video/hevc","video/x-vnd.on2.vp9","video/av01")
+        val codecs=runCatching{MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList()}.getOrNull()
+        val support=linkedMapOf<String,Pair<Boolean,Boolean>>()
+        if(codecs!=null){
+            for(type in types){
+                var uhd=false
+                var eight=false
+                for(ci in codecs){
+                    if(ci.isEncoder)continue
+                    val mime=ci.supportedTypes.firstOrNull{it.equals(type,true)}?:continue
+                    val hardware=if(Build.VERSION.SDK_INT>=29)ci.isHardwareAccelerated
+                        else !ci.name.startsWith("OMX.google.",true)&&!ci.name.startsWith("c2.android.",true)&&
+                            !ci.name.startsWith("OMX.ffmpeg.",true)
+                    if(!hardware)continue
+                    val caps=runCatching{ci.getCapabilitiesForType(mime).videoCapabilities}.getOrNull()?:continue
+                    uhd=uhd||runCatching{caps.areSizeAndRateSupported(3840,2160,30.0)}.getOrDefault(false)
+                    eight=eight||runCatching{caps.areSizeAndRateSupported(7680,4320,30.0)}.getOrDefault(false)
+                    if(uhd&&eight)break
+                }
+                support[type]=uhd to eight
+            }
+        }
+        hevc4k=support["video/hevc"]?.first==true
+        decoderSummary=if(codecs==null)"UNKNOWN" else types.map{type->
+            val v=support[type]?: (false to false)
+            type.substringAfter('/')+":4K30="+v.first+",8K30="+v.second
+        }.joinToString(";")
+'''+t[b:]
+p.write_text(t,encoding="utf-8")
+patch("Playback.kt","""        DeviceCaps.init(c)
+        return QualityLogic.cap(quality, QualityLogic.deviceMax(DeviceCaps.displayHeight, DeviceCaps.hevc4k, learnedCap))""","""        DeviceCaps.initAsync(c)
+        // Unknown capability is not proof of unsupported video. Prefer
+        // conservative automatic selection until the first snapshot is ready.
+        val maximum=if(DeviceCaps.ready())QualityLogic.deviceMax(DeviceCaps.displayHeight,DeviceCaps.hevc4k,learnedCap)
+            else if(learnedCap in 1..3)learnedCap else 3
+        return QualityLogic.cap(quality,maximum)""")
+patch("BlofyHealth.kt","            \"ramMiB=\"+Mem.totalMb(c),","            \"ramMiB=\"+Mem.totalMb(c),\n            \"hardwareDecoderDeclared=\"+DeviceCaps.codecReport(),")
+print("BLOFY_CONSOLIDATED_DEVICE=NONBLOCKING_CAPABILITY_SCAN,SINGLE_WORKER,DECLARED_4K8K30_CODEC_REPORT")
