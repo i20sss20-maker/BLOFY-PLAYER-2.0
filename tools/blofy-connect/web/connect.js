@@ -10,11 +10,14 @@ const words={
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
-const status=k=>el("status").textContent=t(k);
+let statusKey="";
+const status=k=>{statusKey=k;el("status").textContent=t(k)||"";el("status").dataset.state=k};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
  el("language").textContent=lang==="ar"?"English":"العربية";
+ if(statusKey)status(statusKey);
+ el("query").placeholder=lang==="ar"?"اسم الفيلم أو المسلسل أو القناة":"Movie, series or channel";
 }
 el("language").onclick=()=>{lang=lang==="ar"?"en":"ar";language()};
 language();
@@ -55,14 +58,23 @@ async function claim(data){
 el("claim").onclick=()=>{
  const code=digits(el("pin").value.trim());
  if(!/^[0-9]{6}$/.test(code)){status("invalid");return}
- claim({code});
+ if(!el("claim").disabled)claim({code});
 };
+el("pin").addEventListener("input",()=>{el("pin").value=digits(el("pin").value).replace(/[^0-9]/g,"").slice(0,6)});
+el("pin").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();el("claim").click()}});
+el("subscription").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();el("sendCode").click()}});
 function display(rows){
  const box=el("results");box.replaceChildren();
  if(!rows.length){box.textContent=t("empty");return}
  for(const item of rows){
   if(!/^[a-f0-9]{64}$/.test(item.handle)||typeof item.title!=="string")continue;
-  const b=document.createElement("button");b.textContent=item.title+(item.year?" · "+item.year:"");
+  const b=document.createElement("button");b.type="button";
+  const label=document.createElement("span");label.className="result-name";
+  const name=document.createElement("strong");name.textContent=item.title;name.dir="auto";label.append(name);
+  const meta=document.createElement("small");meta.className="result-meta";
+  const kind={movie:["فيلم","Movie"],series:["مسلسل","Series"],live:["قناة مباشرة","Live TV"]}[item.kind];
+  meta.textContent=(kind?kind[lang==="ar"?0:1]:"")+(item.year?" · "+item.year:"");
+  label.append(meta);b.append(label);
   b.onclick=async()=>{try{await send("select",item.handle);status("chosen")}catch{status("error")}};
   box.append(b);
  }
@@ -112,7 +124,7 @@ el("sendCode").onclick=async()=>{
  catch{status("error")} // no replay; delivery may already have occurred
 };
 el("disconnect").onclick=async()=>{
- const current=token;reset();
+ const current=token;reset();statusKey="";el("status").textContent="";delete el("status").dataset.state;
  if(current){try{await api("/phone/revoke",{token:current})}catch{}}
 };
 window.setInterval(poll,2500);
