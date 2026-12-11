@@ -3979,3 +3979,52 @@ patch("RemoteUi.kt",'"Suche und starte Filme, Serien und Sender am Handy. Handy 
 patch("RemoteUi.kt",'PillButton("Schließen", Modifier.focusRequester(focus), light = true) { close() }','''PillButton(if(Lang.code()=="ar")"إغلاق النافذة" else "Close window", Modifier.focusRequester(focus), light = true) { close() }
             if(server!=null) PillButton(if(Lang.code()=="ar")"فصل الجوال وإلغاء الرمز" else "Disconnect phone and revoke code") { RemoteHub.stop(); close() }''')
 print("BLOFY_CONNECT_LOCAL=SIX_DIGIT_CODE,QR,EXPLICIT_DISCONNECT,AR_EN,NO_PUBLIC_PORT")
+
+
+
+# Expiring, profile-scoped local remote sessions. Use monotonic time so
+# changing the wall clock cannot extend a pairing. Other import workflows
+# keep their existing lifecycle; this restriction is opt-in for RemoteHub.
+(src/"BlofyPairingLifetime.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyPairingLifetime {
+    const val WINDOW_MS=30L*60L*1000L
+    fun valid(start:Long,now:Long):Boolean=now>=start&&now-start<WINDOW_MS
+}
+''',encoding="utf-8")
+patch("PhoneImport.kt","    val code: String = PhoneImportLogic.newCode(SecureRandom())",'''    val code: String = PhoneImportLogic.newCode(SecureRandom())
+    private val blofyCreated=android.os.SystemClock.elapsedRealtime()
+    @Volatile private var blofyRevoked=false
+    var blofyRemoteOnly=false
+    var blofyScopeValid:(()->Boolean)?=null
+    fun blofyPairingValid():Boolean=!blofyRevoked&&(!blofyRemoteOnly||
+        (BlofyPairingLifetime.valid(blofyCreated,android.os.SystemClock.elapsedRealtime())&&blofyScopeValid?.invoke()==true))''')
+patch("PhoneImport.kt","    fun stop() { runCatching { server?.close() }; server = null }","    fun stop() { if(blofyRemoteOnly)blofyRevoked=true; runCatching { server?.close() }; server = null }")
+patch("PhoneImport.kt","    private fun codeOk(given: String?): Int = when {","    private fun codeOk(given: String?): Int = when {\n        !blofyPairingValid() -> 403")
+patch("PhoneImport.kt","        val r: Reply = when (h.method + \" \" + h.path) {",'''        val r: Reply = when {
+            blofyRemoteOnly&&!blofyPairingValid()->html(403,"Pairing expired. Reopen BLOFY CONNECT on the TV.")
+            else->when (h.method + " " + h.path) {''')
+patch("PhoneImport.kt","        // Read the rest of an unread body (e.g. a file sent with a wrong code): if the socket closes while the phone is","        }\n        // Read the rest of an unread body (e.g. a file sent with a wrong code): if the socket closes while the phone is")
+patch("RemoteHub.kt","        server?.let { if (active) return it }","        server?.let { if (active&&it.blofyPairingValid()) return it else stop() }\n        val blofyProfile=Profiles.active\n        val blofyCatalogue=PlaylistStore.dbKey")
+patch("RemoteHub.kt","        if (!s.start()) return null",'''        s.blofyRemoteOnly=true
+        s.blofyScopeValid={Profiles.active==blofyProfile&&PlaylistStore.dbKey==blofyCatalogue}
+        if (!s.start()) return null
+        main.postDelayed({if(server===s)stop()},BlofyPairingLifetime.WINDOW_MS)''')
+patch("RemoteUi.kt",'                QrImage(addr, 280.dp)','''                QrImage(addr, 280.dp)
+                Text(if(Lang.code()=="ar")"الرمز صالح لمدة تصل إلى 30 دقيقة." else "Code valid for up to 30 minutes.",color=Muted,fontSize=14.sp)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPairingLifetimeTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyPairingLifetimeTest {
+    @Test fun expiryIsBoundedAndClockRollbackIsRejected(){
+        val start=5000L
+        assertTrue(BlofyPairingLifetime.valid(start,start))
+        assertTrue(BlofyPairingLifetime.valid(start,start+BlofyPairingLifetime.WINDOW_MS-1))
+        assertFalse(BlofyPairingLifetime.valid(start,start+BlofyPairingLifetime.WINDOW_MS))
+        assertFalse(BlofyPairingLifetime.valid(start,start-1))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PAIRING_LIFETIME=30_MINUTES,MONOTONIC_CLOCK,PROFILE_AND_CATALOG_SCOPE,REVOKE")
