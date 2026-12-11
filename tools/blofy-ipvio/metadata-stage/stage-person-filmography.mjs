@@ -3,6 +3,7 @@
 // Refuse source drift and never overwrite the input or an existing candidate.
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 const oldCall="const d=await get('/person/'+id,{language:'ar-SA'},signal);";
 const oldReturn="return {id,name:str(d.name,120),biography,birthday:str(d.birthday,20),placeOfBirth:str(d.place_of_birth,200),profileUrl:image(d.profile_path,'w342')};";
 const newReturn=`const titles=[];
@@ -27,9 +28,11 @@ export function stage(source){
   const a=exactly(source,oldCall,"const d=await get('/person/'+id,{language:'ar-SA',append_to_response:'combined_credits'},signal);");
   return exactly(a,oldReturn,newReturn);
 }
-const [input,output]=process.argv.slice(2);
-if(!input||!output||path.resolve(input)===path.resolve(output))throw Error('Separate input and output required');
-const source=fs.readFileSync(input,'utf8');
-const candidate=stage(source);
-fs.writeFileSync(output,candidate,{flag:'wx',mode:0o600});
-console.log('PERSON_FILMOGRAPHY_CANDIDATE_WRITTEN; PRODUCTION_UNCHANGED');
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+  const [input,output]=process.argv.slice(2);
+  if(!input||!output||path.resolve(input)===path.resolve(output))throw Error('Separate input and output required');
+  const source=fs.readFileSync(input,'utf8');
+  const candidate=stage(source);
+  fs.writeFileSync(output,candidate,{flag:'wx',mode:0o600});
+  console.log('PERSON_FILMOGRAPHY_CANDIDATE_WRITTEN; PRODUCTION_UNCHANGED');
+}
