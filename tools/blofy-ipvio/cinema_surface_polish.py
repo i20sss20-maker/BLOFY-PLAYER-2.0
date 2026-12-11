@@ -5553,3 +5553,66 @@ patch("BrowseScreen.kt","""if (db != null) facetsOf(db.items+req.items.filterNot
                         .distinct().sortedDescending().map{it.toString()})
             }""")
 print("BLOFY_CONSOLIDATED_BROWSE=STALE_PAGE_GUARD,COOPERATIVE_FACET_SCAN,COMPACT_FACET_MERGE")
+
+# Central detail responses carry localized genre strings, whereas the
+# native index uses stable TMDB genre IDs. Normalize only known aliases,
+# never infer a genre from a provider title or invent a missing genre.
+(src/"BlofyGenreAliases.kt").write_text('''package com.ipvio.stream
+internal object BlofyGenreAliases{
+    private fun key(s:String)=s.trim().lowercase(java.util.Locale.ROOT)
+    private val names=mapOf(
+        "Action" to listOf("action","أكشن","اكشن","حركة"),
+        "Abenteuer" to listOf("adventure","مغامرة","مغامرات"),
+        "Komödie" to listOf("comedy","كوميديا","كوميدي"),
+        "Krimi" to listOf("crime","جريمة","جرائم"),
+        "Dokumentation" to listOf("documentary","وثائقي","وثائقية"),
+        "Drama" to listOf("drama","دراما"),
+        "Familie" to listOf("family","عائلي","عائلة"),
+        "Fantasy" to listOf("fantasy","فانتازيا","خيال"),
+        "Historie" to listOf("history","historical","تاريخ","تاريخي"),
+        "Horror" to listOf("horror","رعب"),
+        "Musik" to listOf("music","موسيقى","موسيقي"),
+        "Mystery" to listOf("mystery","غموض"),
+        "Romantik" to listOf("romance","romantic","رومانسية","رومانسي"),
+        "Sci-Fi" to listOf("science fiction","sci-fi","خيال علمي"),
+        "Thriller" to listOf("thriller","إثارة","اثارة","تشويق"),
+        "Krieg" to listOf("war","حرب","حربي"),
+        "Western" to listOf("western","ويسترن","غرب أمريكي","غربي"),
+        "Animation" to listOf("animation","رسوم متحركة","أنيميشن","انيميشن"),
+        "Anime" to listOf("anime","أنمي","انمي"),
+        "Kinder" to listOf("kids","أطفال","اطفال"),
+        "Reality" to listOf("reality","واقع"),
+        "Soap" to listOf("soap"),
+        "Talk" to listOf("talk"),
+        "Nachrichten" to listOf("news","أخبار","اخبار")
+    ).flatMap{(name,aliases)->(aliases+name).map{key(it) to name}}.toMap()
+    fun canonical(raw:String):List<String>{
+        val k=key(raw)
+        return when(k){
+            "action & adventure","أكشن ومغامرات","حركة ومغامرة"->listOf("Action","Abenteuer")
+            "sci-fi & fantasy","خيال علمي وفانتازيا"->listOf("Sci-Fi","Fantasy")
+            "war & politics","حرب وسياسة"->listOf("Krieg")
+            else->listOfNotNull(names[k])
+        }
+    }
+    fun categories(m:Meta):List<String> = (Genres.categoriesOf(m)+m.genres.flatMap(::canonical)).distinct()
+}
+''',encoding="utf-8")
+patch("BrowseScreen.kt","if(m!=null){g.addAll(Genres.categoriesOf(m));g.addAll(m.genres);c.addAll(m.countries)}","if(m!=null){g.addAll(BlofyGenreAliases.categories(m));c.addAll(m.countries)}")
+patch("BrowseScreen.kt","blofyFacetMeta(i)?.let{Genres.categoriesOf(it).contains(k.genre)||it.genres.contains(k.genre)}","blofyFacetMeta(i)?.let{BlofyGenreAliases.categories(it).contains(k.genre)}")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyGenreAliasesTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyGenreAliasesTest{
+    @Test fun sourcesUseTheSameGenreKey(){
+        assertEquals(listOf("Action"),BlofyGenreAliases.canonical("أكشن"))
+        assertEquals(listOf("Action"),BlofyGenreAliases.canonical("Action"))
+        assertEquals(listOf("Komödie"),BlofyGenreAliases.canonical("Comedy"))
+        assertEquals(listOf("Komödie"),BlofyGenreAliases.canonical("كوميديا"))
+        assertEquals(listOf("Sci-Fi","Fantasy"),BlofyGenreAliases.canonical("Sci-Fi & Fantasy"))
+        assertTrue(BlofyGenreAliases.canonical("unrecognized provider bucket").isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CONSOLIDATED_GENRES=CANONICAL_SOURCE_KEYS,NO_INVENTED_GENRES,AR_EN_ALIAS_TEST")
