@@ -412,12 +412,23 @@ internal object BlofyCentralServices {
             val locale=if(Lang.code()=="ar")"ar" else "en"
             val key=id to locale
             persons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id).put("locale",locale))?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("id")==id}?:return@withLock null
             val name=text(d,"name",120)?:return@withLock null
+            // Optional verified server filmography. Old gateways still return
+            // the profile alone; never infer credits from names or artwork.
+            val films=d.optJSONArray("titles")
+            val titles=(0 until minOf(films?.length()?:0,120)).mapNotNull{n->
+                val row=films?.optJSONObject(n)?:return@mapNotNull null
+                val mid=row.optInt("tmdbId").takeIf{it>0}?:return@mapNotNull null
+                val tv=when(row.optString("kind")){"series"->true;"movie"->false;else->return@mapNotNull null}
+                val title=text(row,"title",200)?:return@mapNotNull null
+                val year=row.optInt("year").takeIf{it in 1888..2100}?.toString()
+                Ref(mid,tv,title,text(row,"originalTitle",200),year,tmdbImage(row,"posterUrl"))
+            }.distinctBy{it.isTv to it.tmdbId}
             PersonInfo(id,name,text(d,"biography",5000),tmdbImage(d,"profileUrl"),
-                text(d,"birthday",20),text(d,"placeOfBirth",200),null,emptyList()).also{
+                text(d,"birthday",20),text(d,"placeOfBirth",200),text(d,"department",80),titles).also{
                 persons[key]=(SystemClock.elapsedRealtime()+300_000L) to it
             }
         }
@@ -442,7 +453,7 @@ internal object BlofyCentralServices {
         val key=Triple(id,number,locale)
         return seasonLock.withLock {
             seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
-            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number).put("locale",locale),pauseInspection=pauseInspection)?:return@withLock null
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection)?:return@withLock null
             if(root.optString("status")!="ready"||root.optString("source")!="tmdb")return@withLock null
             val d=root.optJSONObject("data")?.takeIf{it.optInt("tmdbId")==id&&it.optInt("season",-1)==number}?:return@withLock null
             val rows=d.optJSONArray("episodes")
