@@ -4257,3 +4257,32 @@ class BlofyAliasCacheTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_SEARCH_ALIASES=VERIFIED_METADATA_ONLY,BOUNDED_LOCAL_CACHE,TV_AND_PHONE,NO_BACKGROUND_PROVIDER_REQUESTS")
+
+
+
+# Central activation UI uses the same code form as manual sign-in. Keep
+# server-dependent functionality disabled until gateway qualification.
+for name in ("BlofyCentralConnect.kt","BlofyCentralActivationDialog.kt"):
+    (src/name).write_bytes((Path(__file__).parent/"overlay"/name).read_bytes())
+p=src/"BlofyNativeFeatures.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("internal fun BlofyCodeForm(")
+b=t.index("internal fun BlofyAiDialog(",a)
+form=t[a:b]
+old='    var code by remember { mutableStateOf("") }'
+assert form.count(old)==1
+form=form.replace(old,old+'''
+    var centralCodeOpen by remember { mutableStateOf(false) }
+    if(centralCodeOpen) BlofyCentralActivationDialog(
+        onCode={incoming->code=incoming},
+        onClose={centralCodeOpen=false}
+    )''')
+old='        Field(code, { code = it.take(64); error = "" }, btext("كود الاشتراك","Subscription code"), password = true)'
+assert form.count(old)==1
+form=form.replace(old,old+'''
+        if(BlofyCentralConnect.ENABLED&&BlofyNativeBridge.adapter!=null){
+            ListButton(btext("الدخول من الجوال · QR","Sign in with phone · QR"),
+                Modifier.fillMaxWidth(),center=true){if(!busy)centralCodeOpen=true}
+        }''')
+p.write_text(t[:a]+form+t[b:],encoding="utf-8")
+print("BLOFY_CENTRAL_ACTIVATION=STAGED,QR_AND_PIN,TV_APPROVAL,EXISTING_REDEMPTION_GATE")
