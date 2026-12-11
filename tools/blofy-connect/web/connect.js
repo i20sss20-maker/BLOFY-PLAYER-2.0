@@ -9,11 +9,13 @@ const words={
 };
 Object.assign(words.ar,{welcome:"تلفزيونك في جوالك",intro:"افتح الربط من التلفزيون، ثم أدخل الرمز أو امسح رمز QR.",activationTitle:"تفعيل اشتراكك",remoteTitle:"التحكم بالتشغيل",remoteNote:"أرسل أوامر التشغيل إلى التلفزيون.",libraryTitle:"مكتبة التلفزيون",all:"الكل",movie:"أفلام",series:"مسلسلات",live:"مباشر",privacy:"ربط خاص · بموافقة التلفزيون",commandSent:"تم إرسال الأمر للتلفزيون.",retry:"تعذر إرسال الطلب. حاول مجددًا.",filteredEmpty:"لا توجد نتائج من هذا النوع ضمن النتائج الحالية.",selecting:"جاري إرسال الاختيار…",prompt:"اكتب حرفين أو أكثر للبحث."});
 Object.assign(words.en,{welcome:"Your TV in your hands",intro:"Open pairing on your TV, then enter the code or scan its QR code.",activationTitle:"Activate your subscription",remoteTitle:"Playback controls",remoteNote:"Send playback commands to your TV.",libraryTitle:"TV library",all:"All",movie:"Movies",series:"Series",live:"Live",privacy:"Private pairing · approved on your TV",commandSent:"Command sent to TV.",retry:"Request failed. Try again.",filteredEmpty:"No matches of this type in the current results.",selecting:"Sending selection…",prompt:"Enter at least two characters."});
+Object.assign(words.ar,{expired:"انتهت جلسة الربط. افتح رمزًا جديدًا من التلفزيون.",reconnecting:"جاري إعادة الاتصال بالتلفزيون…",limited:"طلبات كثيرة. حاول بعد قليل.",codeUnavailable:"الرمز منتهي أو مستخدم. اطلب رمزًا جديدًا من التلفزيون.",resultExpired:"انتهت صلاحية نتيجة البحث. ابحث مجددًا.",searchTimeout:"لم تصل نتائج من التلفزيون. أعد البحث.",activationUnknown:"لم يتم تأكيد استلام الكود. تحقق من التلفزيون قبل إعادة التفعيل."});
+Object.assign(words.en,{expired:"Pairing expired. Open a new code on your TV.",reconnecting:"Reconnecting to your TV…",limited:"Too many requests. Try again shortly.",codeUnavailable:"This code has expired or was used. Request a new code on your TV.",resultExpired:"Search results expired. Search again.",searchTimeout:"No results received from the TV. Try searching again.",activationUnknown:"Code delivery was not confirmed. Check your TV before activating again."});
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
-let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false;
-const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=k==="pending"?"pending":(["error","retry","invalid"].includes(k)?"error":"ready")};
+let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0;
+const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
@@ -35,14 +37,15 @@ async function api(path,body){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
  try{
   const r=await fetch(root+path,{method:"POST",headers:{"Content-Type":"application/json","X-BLOFY-Connect-Client":"1"},credentials:"same-origin",cache:"no-store",redirect:"error",signal:controller.signal,body:JSON.stringify(body)});
-  if(!r.ok)throw new Error(String(r.status));
-  const data=await r.json();
-  if(data.ok!==true)throw new Error("invalid_response");
+  const data=await r.json().catch(()=>null);
+  if(!r.ok){const error=new Error("request_failed");error.status=r.status;error.code=typeof data?.error==="string"?data.error:"";throw error}
+  if(data?.ok!==true)throw new Error("invalid_response");
   return data;
  }finally{clearTimeout(timer)}
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
+ pollAfter=0;searchDeadline=0;resultUntil=0;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -58,7 +61,7 @@ async function claim(data){
   if(!/^[a-f0-9]{64}$/.test(d.phoneToken))throw Error("invalid_response");
   token=d.phoneToken;el("pair").hidden=true;el("disconnect").hidden=false;el("pin").value="";
   status("pending");poll();
- }catch{if(my===epoch){reset();status("error")}}
+ }catch(e){if(my===epoch){reset();status(e.status===409?"codeUnavailable":e.status===429?"limited":"error")}}
 }
 el("claim").onclick=()=>{
  const code=digits(el("pin").value.trim());
@@ -81,7 +84,7 @@ function display(items){
    if(selectionBusy||resultState!=="ready")return;
    const my=epoch,revision=queryRevision;selectionBusy=true;display(rows);status("selecting");
    try{await send("select",item.handle);if(my===epoch&&revision===queryRevision)status("chosen")}
-   catch{if(my===epoch&&revision===queryRevision)status("retry")}
+   catch(e){if(my===epoch&&revision===queryRevision)commandFailure(e,"resultExpired")}
    finally{if(my===epoch){selectionBusy=false;display(rows)}}
   };
   box.append(b);
@@ -92,24 +95,36 @@ el("filters").onclick=e=>{
  if(!["all","movie","series","live"].includes(value))return;
  kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));display(rows);
 };
+function commandFailure(e,fallback="retry"){
+ if(e.status===401||e.status===403){reset();status("expired")}
+ else if(e.status===429)status("limited");
+ else if(e.code==="invalid_command"&&fallback==="resultExpired"){rows=[];resultState="resultExpired";display(rows);status("resultExpired")}
+ else status(fallback==="resultExpired"?"retry":fallback);
+}
 async function send(type,value){
  if(!token)throw Error("no_session");
  return api("/phone/send",{token,message:{type,value}});
 }
 async function poll(){
- if(!token||polling)return;
+ if(!token||polling||Date.now()<pollAfter)return;
  polling=true;const my=epoch,current=token;
  try{
   const d=await api("/phone/status",{token:current});if(my!==epoch)return;
   failures=0;
+  if(statusKey==="reconnecting"||statusKey==="limited")status("ready");
   if(!d.approved){status("pending");return}
   if(mode===null){mode=d.mode;if(!["remote","activate"].includes(mode))throw Error("invalid_mode");status("ready");el(mode).hidden=false}
+  if(resultState==="ready"&&Date.now()>=resultUntil){rows=[];resultState="resultExpired";display(rows)}
+  if(resultState==="searching"&&searchDeadline&&Date.now()>=searchDeadline){lastSeq=0;resultState="searchTimeout";display(rows)}
   if(mode==="remote"&&lastSeq>shownSeq){
    const results=await api("/phone/results",{token:current});
-   if(my===epoch&&results.ready&&results.seq===lastSeq){shownSeq=results.seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";display(rows)}
+   if(my===epoch&&results.ready&&results.seq===lastSeq){shownSeq=results.seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows)}
   }
  }catch(e){
-  if(my===epoch&&(e.message==="401"||e.message==="403"||++failures>=3)){reset();status("error")}
+  if(my===epoch){
+   if(e.status===401||e.status===403){reset();status("expired")}
+   else{failures++;pollAfter=Date.now()+(e.status===429?30000:Math.min(30000,2000*2**Math.min(failures,4)));status(e.status===429?"limited":"reconnecting")}
+  }
  }finally{polling=false}
 }
 // Serialize search requests so an earlier query cannot arrive after a newer one.
@@ -122,7 +137,7 @@ async function drainSearch(){
    if(job.my!==epoch||job.rev!==queryRevision)continue;
    try{
     const d=await send("search",job.q);
-    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;poll()}
+    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;poll()}
    }catch{if(job.my===epoch&&job.rev===queryRevision){resultState="retry";display(rows)}}
   }
  }finally{searchWorker=false}
@@ -130,7 +145,7 @@ async function drainSearch(){
 el("query").oninput=()=>{
  clearTimeout(queryTimer);
  const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
- searchQueue=null;rows=[];lastSeq=0;shownSeq=0;resultState=q.length<2?"prompt":"searching";display(rows);
+ searchQueue=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState=q.length<2?"prompt":"searching";display(rows);
  if(q.length<2)return;
  queryTimer=setTimeout(()=>{if(my===epoch&&rev===queryRevision){searchQueue={q,my,rev};drainSearch()}},350);
 };
@@ -139,7 +154,7 @@ el("controls").onclick=async e=>{
  if(!c||controlBusy)return;
  const my=epoch;controlBusy=true;el("controls").querySelectorAll("button").forEach(b=>b.disabled=true);
  try{await send("control",c);if(my===epoch)status("commandSent")}
- catch{if(my===epoch)status("retry")}
+ catch(e){if(my===epoch)commandFailure(e)}
  finally{if(my===epoch){controlBusy=false;el("controls").querySelectorAll("button").forEach(b=>b.disabled=false)}}
 };
 el("sendCode").onclick=async()=>{
@@ -149,7 +164,7 @@ el("sendCode").onclick=async()=>{
  submitted=true;el("sendCode").disabled=true;el("subscription").value="";
  const my=epoch;
  try{await send("activation_code",code);if(my===epoch)status("sent")}
- catch{if(my===epoch)status("error")} // no replay; delivery may already have occurred
+ catch(e){if(my===epoch)commandFailure(e,"activationUnknown")} // no replay; delivery may already have occurred
 };
 el("disconnect").onclick=async()=>{
  const current=token;reset();
