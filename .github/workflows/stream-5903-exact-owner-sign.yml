@@ -1,0 +1,120 @@
+name: BLOFY STREAM 59.0.3 private exact owner signing
+on:
+  push:
+    branches: [release/stream-56-0-14-cinema-owner-signed-20261207]
+    paths: ['.github/workflows/stream-5903-exact-owner-sign.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: stream-5903-exact-owner-sign
+  cancel-in-progress: false
+jobs:
+  sign-exact:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/release/stream-56-0-14-cinema-owner-signed-20261207'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: c3ecf56bff8192eab445a2f144321ab1fdfdfabe
+      NATIVE_RUN: '48758171711'
+      EXPECTED_CERT: C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E
+    steps:
+      - name: Verify exact successful build and immutable artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Pin the exact source and build workflow; never sign a failed or unrelated artifact.
+          ready=0
+          for attempt in $(seq 1 80); do
+            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN")"
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .head_branch=="fix/blofy-5903-protected-upgrade" and .workflow_id==447412790 and .event=="push"' <<< "$data" >/dev/null
+            if jq -e '.status=="completed"' <<< "$data" >/dev/null; then
+              jq -e '.conclusion=="success"' <<< "$data" >/dev/null || { echo "::error::Pinned build failed"; exit 1; }
+              ready=1
+              break
+            fi
+            sleep 30
+          done
+          test "$ready" = 1
+          entry="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN/artifacts" | jq -cer '[.artifacts[] | select(.name=="BLOFY-STREAM-5903-OWNER-UNSIGNED" and .expired==false)] | if length==1 then .[0] else error("Expected exactly one unsigned candidate") end')"
+          ARTIFACT_ID="$(jq -er '.id | tostring' <<< "$entry")"
+          ARCHIVE_DIGEST="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | sub("^sha256:";"")' <<< "$entry")"
+          printf 'ARTIFACT_ID=%s\nARCHIVE_DIGEST=%s\n' "$ARTIFACT_ID" "$ARCHIVE_DIGEST" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$SOURCE_SHA" --arg digest "sha256:$ARCHIVE_DIGEST" --argjson run "$NATIVE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-STREAM-5903-OWNER-UNSIGNED"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/candidate.zip"
+          echo "$ARCHIVE_DIGEST  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          mkdir candidate
+          unzip -q "$RUNNER_TEMP/candidate.zip" -d candidate
+          cd candidate
+          apk=BLOFY-STREAM-59.0.3-OWNER-UNSIGNED.apk
+          test -f "$apk"
+          test "$(find . -type f -name '*.apk' | wc -l)" -eq 1
+          test "$(wc -l < SHA256SUMS)" -eq 1
+          grep -Eq "^[a-f0-9]{64}  $apk$" SHA256SUMS
+          sha256sum -c SHA256SUMS
+          for line in "source_commit=$SOURCE_SHA" 'package=tv.blofy.player.v2.stream' 'version_code=2000146' 'version_name=59.0.3-OWNER-QA' 'signed=false' 'production_release=false' 'runtime_certified=false' 'central_connect_enabled=true' 'manual_activation_original_signer_only=true'; do
+            grep -Fxq "$line" BUILD-IDENTITY.txt
+          done
+      - name: Install pinned signing tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+      - name: Sign only the pinned APK with the original STREAM certificate
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for required in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            test -n "${!required:-}" || { echo "::error::Owner signing secret unavailable: $required"; exit 1; }
+          done
+          umask 077
+          ks="$RUNNER_TEMP/blofy-5903-owner.keystore"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -cd 'A-Za-z0-9+/=' | base64 -d > "$ks"
+          cert="$(keytool -exportcert -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$cert" = "$EXPECTED_CERT"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          input=candidate/BLOFY-STREAM-59.0.3-OWNER-UNSIGNED.apk
+          "$tools/aapt" dump badging "$input" > "$RUNNER_TEMP/input-badging.txt"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000146' versionName='59.0.3-OWNER-QA'" "$RUNNER_TEMP/input-badging.txt"
+          ! grep -Fq application-debuggable "$RUNNER_TEMP/input-badging.txt"
+          if "$tools/apksigner" verify "$input" >/dev/null 2>&1; then echo 'UNEXPECTED_SIGNED_INPUT'; exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$input"
+          mkdir signed
+          output=signed/BLOFY-STREAM-59.0.3-OWNER-SIGNED.apk
+          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "$output" "$input"
+          "$tools/apksigner" verify --verbose --print-certs "$output" > signed/SIGNATURES.txt
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' signed/SIGNATURES.txt)" -eq 1
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' signed/SIGNATURES.txt | tr -d '[:space:]-:' | tr '[:lower:]' '[:upper:]')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 4 "$output"
+          "$tools/aapt" dump badging "$output" > signed/BADGING.txt
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000146' versionName='59.0.3-OWNER-QA'" signed/BADGING.txt
+          ! grep -Fq application-debuggable signed/BADGING.txt
+          unzip -tq "$output"
+          unzip -Z1 "$output" > "$RUNNER_TEMP/apk-entries.txt"
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -q "^lib/$abi/.*[.]so$" "$RUNNER_TEMP/apk-entries.txt"
+          done
+          printf '%s\n' "source_commit=$SOURCE_SHA" "native_run=$NATIVE_RUN" "artifact_id=$ARTIFACT_ID" "certificate_sha256=$actual" 'central_connect_enabled=true' 'production_release=false' 'runtime_certified=false' > signed/IDENTITY.txt
+          (cd signed && sha256sum BLOFY-STREAM-59.0.3-OWNER-SIGNED.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo 'ORIGINAL_STREAM_CERTIFICATE=VERIFIED'
+      - name: Upload private signed artifact without publishing to customers
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-STREAM-5903-OWNER-SIGNED
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/blofy-5903-owner.keystore"
