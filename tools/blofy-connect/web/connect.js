@@ -82,6 +82,9 @@ function display(items){
    b.append(icon,image);
   }
   copy.className="result-copy";title.textContent=item.title;meta.textContent=t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
+  const scores=document.createElement("small");scores.className="result-scores";
+  for(const key of ["imdb","tmdb"]){const value=item[key];if(typeof value==="number"&&Number.isFinite(value)&&value>0&&value<=10){const badge=document.createElement("span");badge.className="score-"+key;badge.textContent=(key==="imdb"?"IMDb":"TMDB")+" "+value.toFixed(1);scores.append(badge)}}
+  if(scores.childNodes.length)copy.append(scores);
   arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");if(!icon.parentNode)b.append(icon);b.append(copy,arrow);
   b.disabled=selectionBusy;
   b.onclick=async()=>{
