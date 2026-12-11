@@ -5819,3 +5819,35 @@ patch("BrowseScreen.kt","""    for ((index,i) in items.withIndex()) {
         if(CatPlaceholder.isPlaceholder(i)||PrivateCats.isPrivateId(i.id)||!visible(i))continue
         val m=blofyFacetMeta(i)""")
 print("BLOFY_CONSOLIDATED_FACETS=PROFILE_PRIVATE_POLICY_SCOPED,REAL_VISIBLE_CARDS_ONLY")
+
+# Device evidence: ANR, native crash and low-memory process exits. This
+# bounds another retained object graph, not a claim about the native crash.
+patch("LazySeries.kt","""    private fun rememberLoaded(id:String,item:Item,stamp:Long){
+        synchronized(done){if(generation==stamp)done[id]=Hit(item,System.currentTimeMillis())}
+    }""","""    private fun rememberLoaded(id:String,item:Item,stamp:Long){
+        val now=System.currentTimeMillis()
+        synchronized(done){
+            if(generation!=stamp)return
+            done.entries.removeAll{now-it.value.at>=MAX_AGE}
+            done[id]=Hit(item,now)
+            val budget=if(Mem.heapTight(.65))1500L else 6000L
+            var episodes=done.values.sumOf{it.item.episodes.size.toLong()}
+            val iterator=done.entries.iterator()
+            while(episodes>budget&&done.size>1&&iterator.hasNext()){
+                val entry=iterator.next()
+                if(entry.key==id)continue
+                episodes-=entry.value.item.episodes.size.toLong()
+                iterator.remove()
+            }
+        }
+    }
+    // Retain the most recent loaded series so a detail/episode screen does
+    // not lose its working set. Older lists can be loaded again on demand.
+    fun trimLoaded(){
+        synchronized(done){
+            val iterator=done.entries.iterator()
+            while(done.size>1&&iterator.hasNext()){iterator.next();iterator.remove()}
+        }
+    }""")
+patch("Mem.kt","        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }","        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }\n        runCatching { LazySeries.trimLoaded() }")
+print("BLOFY_DEVICE_EVIDENCE=BOUNDED_SERIES_EPISODE_CACHE,KEEP_ACTIVE_SERIES_ON_TRIM")
