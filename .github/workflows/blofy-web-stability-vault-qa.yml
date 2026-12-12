@@ -25,5 +25,7 @@ jobs:
         run: node --check app.js
       - name: Run isolated SQLite vault regression tests
         run: bun test saved-account-vault.test.mjs
+      - name: Run isolated HTTP integration
+        run: bun test saved-account-http.test.mjs
       - name: Parse server and resolve local imports without execution
         run: bun build server.ts --target=bun --outdir="${RUNNER_TEMP}/blofy-web-qa"
