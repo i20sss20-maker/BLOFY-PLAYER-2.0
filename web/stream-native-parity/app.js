@@ -57,6 +57,7 @@ function browserConnectionCopy(online){
 }
 function setDeviceInput(mode){
  if(mode!=='remote'&&mode!=='touch'&&mode!=='mouse')return;
+ if(document.documentElement.getAttribute('data-blofy-input')===mode&&S.keyboardMode===(mode==='remote'))return;
  S.keyboardMode=mode==='remote';
  if(document.documentElement)document.documentElement.setAttribute('data-blofy-input',mode);
  if(mode!=='remote'){
@@ -160,9 +161,31 @@ function useProfile(id,legacy){
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function enc(s){return encodeURIComponent(String(s==null?'':s))}
 function urlPic(raw){if(Array.isArray(raw))raw=raw[0];if(typeof raw!=='string')return '';var s=raw.trim();if(!/^https?:\/\/[^\s<>]+$/i.test(s))return '';if(/[?&](username|password|token|api_key|auth)=/i.test(s))return '';if(s.slice(0,5)==='http:')s='https:'+s.slice(5);return s}
+function tmdbArt(raw){
+ if(typeof raw!=='string'||!/^\/[A-Za-z0-9_-]{1,100}\.(jpg|jpeg|png|webp)$/i.test(raw))return '';
+ return 'https://image.tmdb.org/t/p/w342'+raw
+}
+function cardRatings(x){
+ x=x||{};
+ function numeric(v){
+  if(typeof v!=='number'&&typeof v!=='string')return '';
+  if(typeof v==='string'&&!/^\d{1,2}(?:\.\d+)?$/.test(v.trim()))return '';
+  var n=Number(v);return isFinite(n)&&n>0&&n<=10?n.toFixed(1):''
+ }
+ var imdb=numeric(x.imdb_rating)||numeric(x.imdbRating)||numeric(x.imdb_score);
+ var tmdb=numeric(x.tmdb_rating)||numeric(x.tmdbRating)||numeric(x.tmdb_score)||numeric(x.vote_average);
+ return {imdb:imdb,tmdb:tmdb,source:(!imdb&&!tmdb)?numeric(x.rating):''}
+}
+function ratingMarkup(x){
+ var r=cardRatings(x),out=[];
+ if(r.imdb)out.push('<span style="color:#f5c518">IMDb '+r.imdb+'</span>');
+ if(r.tmdb)out.push('<span style="color:#40d9cf">TMDB '+r.tmdb+'</span>');
+ if(r.source)out.push('<span>★ '+r.source+'</span>');
+ return out.length?'<span class="poster-ratings" style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px">'+out.join('')+'</span>':''
+}
 function artCandidates(x){
  if(!x)return [];
- var arr=[x.stream_icon,x.cover_big,x.cover,x.movie_image,x.poster,x.poster_url,x.thumbnail,x.icon,x.backdrop,x.backdrop_path],seen={},result=[];
+ var arr=[x.stream_icon,x.cover_big,x.cover,x.movie_image,x.poster,x.poster_url,x.thumbnail,x.icon,x.backdrop,x.backdrop_path,x.poster_path,tmdbArt(x.poster_path),tmdbArt(x.backdrop_path)],seen={},result=[];
  for(var i=0;i<arr.length&&result.length<4;i++){
   var p=urlPic(arr[i]);if(p&&!seen[p]){seen[p]=true;result.push(p)}
  }
@@ -596,7 +619,7 @@ function posterCard(item,kind){
  var id=itemId(item,kind),name=title(item),key=kind+':'+id,mark=S.watch[key],percent=mark&&mark.duration>0?Math.round(100*mark.position/mark.duration):0;
  return '<button class="poster" data-details="'+esc(kind)+':'+esc(id)+'" title="'+esc(name)+'">'+
  '<span class="poster-art">'+safeImg(item)+'<span class="no-poster">'+esc(name)+'</span><span class="poster-badge">'+(kind==='series'?'مسلسل':kind==='movie'?'فيلم':'مباشر')+'</span></span>'+
- '<span class="poster-caption"><strong>'+esc(name)+'</strong><span class="poster-category">'+esc(posterCategory(item,kind))+'</span>'+(percent>3&&percent<95?'<span>متابعة • '+percent+'٪</span>':'')+'</span></button>'
+ '<span class="poster-caption"><strong>'+esc(name)+'</strong>'+ratingMarkup(item)+'<span class="poster-category">'+esc(posterCategory(item,kind))+'</span>'+(percent>3&&percent<95?'<span>متابعة • '+percent+'٪</span>':'')+'</span></button>'
 }
 function shelves(items,kind){return '<div class="h-scroll">'+items.slice(0,22).map(function(x){return posterCard(x,kind)}).join('')+'</div>'}
 function home(){
@@ -849,14 +872,18 @@ function enrichPosters(kind,source,force){
   posterRecovery={epoch:S.accountEpoch,queue:[],pending:{},cache:{},order:[],active:0};
  var state=posterRecovery;
  function current(){return S.accountEpoch===state.epoch&&posterRecovery===state}
- function apply(item,key,cover,genre,force){
+ function apply(item,key,cover,genre,force,ratings){
   if(!current())return;
   if(cover&&(force||!art(item)))item.movie_image=cover;
-  if(genre&&!posterCategory(item,kind))item.genre=genre;
+  var itemKind=key.split(':')[0];
+  if(genre&&!posterCategory(item,itemKind))item.genre=genre;
+  if(ratings){if(ratings.imdb)item.imdb_rating=ratings.imdb;if(ratings.tmdb)item.tmdb_rating=ratings.tmdb;if(ratings.source&&!item.rating)item.rating=ratings.source}
   var buttons=document.querySelectorAll('[data-details]');
   for(var j=0;j<buttons.length;j++){
    if(buttons[j].getAttribute('data-details')!==key)continue;
-   var label=buttons[j].querySelector('.poster-category');if(label&&genre)label.textContent=posterCategory(item,kind);
+   var label=buttons[j].querySelector('.poster-category');if(label&&genre)label.textContent=posterCategory(item,itemKind);
+   var caption=buttons[j].querySelector('.poster-caption'),markup=ratingMarkup(item);
+   if(caption&&markup){var prior=caption.querySelector('.poster-ratings');if(prior)prior.outerHTML=markup;else{var heading=caption.querySelector('strong');if(heading)heading.insertAdjacentHTML('afterend',markup)}}
    var holder=buttons[j].querySelector('.poster-art');
    if(cover&&holder&&!holder.querySelector('img')&&holder.getAttribute('data-art-failed')!==cover){
     var image=document.createElement('img');
@@ -865,9 +892,9 @@ function enrichPosters(kind,source,force){
    }
   }
  }
- function remember(key,cover,genre,ttl){
+ function remember(key,cover,genre,ttl,ratings){
   var old=state.order.indexOf(key);if(old>=0)state.order.splice(old,1);
-  state.cache[key]={cover:cover,genre:genre,until:Date.now()+ttl};state.order.push(key);
+  state.cache[key]={cover:cover,genre:genre,ratings:ratings,until:Date.now()+ttl};state.order.push(key);
   while(state.order.length>128)delete state.cache[state.order.shift()];
  }
  function pump(){
@@ -879,29 +906,30 @@ function enrichPosters(kind,source,force){
     api('GET','/api/catalog?action='+action+enc(task.id),null,function(st,res){
      if(!current())return;
      state.active--;delete state.pending[task.key];
-     var cover='',genre='';
+     var cover='',genre='',ratings={imdb:'',tmdb:'',source:''};
      if(st===200&&res){
       var data=res.info||res.movie_data||res;
       var candidates=[data,res.movie_data||{},res.info||{},res];
       for(var k=0;k<candidates.length;k++){
-       var d=candidates[k];if(!cover)cover=urlPic(d.movie_image||d.cover_big||d.cover||d.poster||d.poster_path||d.stream_icon||d.backdrop_path||'');if(!genre)genre=posterCategory(d,task.kind)
+       var d=candidates[k];if(!cover)cover=art(d);if(!genre)genre=posterCategory(d,task.kind);var score=cardRatings(d);ratings.imdb=ratings.imdb||score.imdb;ratings.tmdb=ratings.tmdb||score.tmdb;ratings.source=ratings.source||score.source
       }
      }
      // Failed metadata reads are retryable instead of permanently hiding
      // artwork. Successful covers are reused only inside this account.
-     remember(task.key,cover,genre,cover||genre?300000:30000);
-     if(cover||genre)for(var i=0;i<task.items.length;i++)apply(task.items[i],task.key,cover,genre,task.force);
+     var hasRatings=ratings.imdb||ratings.tmdb||ratings.source;
+     remember(task.key,cover,genre,cover||genre||hasRatings?300000:30000,ratings);
+     if(cover||genre||hasRatings)for(var i=0;i<task.items.length;i++)apply(task.items[i],task.key,cover,genre,task.force,ratings);
      pump();
     });
    })(job)
   }
  }
- var candidates=source.filter(function(x){return force||!art(x)||!posterCategory(x,kind)}).slice(0,16);
+ var candidates=source.filter(function(x){var ratings=cardRatings(x);return force||!art(x)||!posterCategory(x,kind)||(!ratings.imdb&&!ratings.tmdb&&!ratings.source)}).slice(0,16);
  for(var i=0;i<candidates.length;i++){
   var item=candidates[i],id=itemId(item,kind);
   if(!id||id.length>128)continue;
   var key=kind+':'+id,hit=state.cache[key];
-  if(hit&&hit.until>Date.now()){apply(item,key,hit.cover,hit.genre,force);continue}
+  if(hit&&hit.until>Date.now()){apply(item,key,hit.cover,hit.genre,force,hit.ratings);continue}
   if(state.pending[key]){
    if(state.pending[key].items.length<16)state.pending[key].items.push(item);
    if(force)state.pending[key].force=true;
@@ -6096,13 +6124,19 @@ function directional(e){
    return
   }
  }
+ // First measure the focused control, then avoid style/ancestor queries for
+ // candidates that cannot beat the best geometric score.
  var nodes=document.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex="-1"])'),arr=[];
- for(var i=0;i<nodes.length;i++){
-  var node=nodes[i],r=node.getBoundingClientRect();
-  if(r.width>0&&r.height>0&&node.tabIndex>=0&&(!node.closest||!node.closest('[hidden],[aria-hidden="true"],[inert]'))&&getComputedStyle(node).visibility!=='hidden')arr.push({node:node,x:r.left+r.width/2,y:r.top+r.height/2})
- }
  var active=document.activeElement,from=null;
- for(var j=0;j<arr.length;j++)if(arr[j].node===active){from=arr[j];break}
+ if(active&&active!==document.body&&active.tabIndex>=0){
+  var originRect=active.getBoundingClientRect();
+  if(originRect.width>0&&originRect.height>0)from={node:active,x:originRect.left+originRect.width/2,y:originRect.top+originRect.height/2}
+ }
+ if(from)for(var i=0;i<nodes.length;i++){
+  var node=nodes[i];if(node===active||node.tabIndex<0)continue;
+  var r=node.getBoundingClientRect();
+  if(r.width>0&&r.height>0)arr.push({node:node,x:r.left+r.width/2,y:r.top+r.height/2})
+ }
  if(!from){
   var preferred=document.querySelector('.cat-item.selected,.hero-actions .btn,.episode-row,.poster,.channel-item,.story,.detail-actions .btn,.player-actions .btn')||document.querySelector('.rail-link.active');
   if(preferred){preferred.focus();e.preventDefault()}return
@@ -6115,7 +6149,7 @@ function directional(e){
   var primary=(code===37||code===39)?Math.abs(dx):Math.abs(dy);
   var secondary=(code===37||code===39)?Math.abs(dy):Math.abs(dx);
   var metric=primary+secondary*2.7;
-  if(metric<score){best=n;score=metric}
+  if(metric<score&&(!n.node.closest||!n.node.closest('[hidden],[aria-hidden="true"],[inert]'))&&getComputedStyle(n.node).visibility!=='hidden'){best=n;score=metric}
  }
  if(best){
   try{best.node.focus({preventScroll:true})}catch(err){best.node.focus()}
