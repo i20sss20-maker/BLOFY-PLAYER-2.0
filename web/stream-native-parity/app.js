@@ -241,7 +241,7 @@ window.addEventListener('storage',function(e){
 function login(message){
  clearOfflineGrant();
  closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;
- S.accountEpoch++;S.downloadPending=null;resetCatalogRefresh();
+ S.accountEpoch++;resetPosterWork();S.downloadPending=null;resetCatalogRefresh();
  cleanupPlayer();S.route='login';S.userVerified=false;S.history=[];
  S.profileKey='';S.library={};S.watch={};S.favoriteItems={};S.recentSearches=[];S.lastPlaybackDiag=null;S.lastLongPlaybackTest=null;
  S.loaded={};S.cats={};S.pages={};S.item=null;S.episodes=null;S.episodesSeriesId='';S.selectedSeason='';S.detailInfo=null;S.views={};S.aiTurns=[];S.aiBusy=false;S.aiToken++;S.aiSearchTitle=null;
@@ -432,7 +432,7 @@ function pushBrowserStep(route,opts){
  }catch(e){}
 }
 function navigate(route,opts,replace){
- if(route!==S.route){closeWebParentalDialog();S.parentalGrant=null}
+ if(route!==S.route){resetPosterWork();closeWebParentalDialog();S.parentalGrant=null}
  if(S.route==='downloads'||S.route==='offline')closeOfflineVideo();
  if(S.route==='search'&&route!=='search')cancelSearch();
  if(route!==S.route)rememberView();
@@ -865,6 +865,15 @@ function changeCatalogCategory(kind,category){
 
 var posterRecovery=null;
 var posterObservers={};
+function resetPosterWork(){
+ Object.keys(posterObservers||{}).forEach(function(k){posterObservers[k].observer.disconnect()});
+ posterObservers={};
+ if(!posterRecovery)return;
+ var previous=posterRecovery;
+ posterRecovery=null;
+ (previous.requests||[]).slice().forEach(function(xhr){try{xhr.abort()}catch(e){}});
+ if(previous.epoch===S.accountEpoch)posterRecovery={epoch:previous.epoch,queue:[],pending:{},cache:previous.cache,order:previous.order,active:0,requests:[]};
+}
 function observePosterMetadata(kind,items){
  if(typeof IntersectionObserver!=='function'||typeof WeakMap!=='function'||typeof Map!=='function'){enrichPosters(kind,items.slice(0,16));return}
  var epoch=S.accountEpoch,route=S.route,old=posterObservers[kind];
@@ -886,7 +895,7 @@ function enrichPosters(kind,source,force){
  // Share a small recovery queue across category renders and page loads.
  // Account changes invalidate every queued item and all remembered covers.
  if(!posterRecovery||posterRecovery.epoch!==S.accountEpoch)
-  posterRecovery={epoch:S.accountEpoch,queue:[],pending:{},cache:{},order:[],active:0};
+  posterRecovery={epoch:S.accountEpoch,queue:[],pending:{},cache:{},order:[],active:0,requests:[]};
  var state=posterRecovery;
  function current(){return S.accountEpoch===state.epoch&&posterRecovery===state}
  function apply(item,key,cover,genre,force,ratings){
@@ -920,7 +929,8 @@ function enrichPosters(kind,source,force){
    var job=state.queue.shift();state.active++;
    (function(task){
     var action=task.kind==='movie'?'get_vod_info&vod_id=':'get_series_info&series_id=';
-    api('GET','/api/catalog?action='+action+enc(task.id),null,function(st,res){
+    var xhr=api('GET','/api/catalog?action='+action+enc(task.id),null,function(st,res){
+     var index=state.requests.indexOf(xhr);if(index>=0)state.requests.splice(index,1);
      if(!current())return;
      state.active--;delete state.pending[task.key];
      var cover='',genre='',ratings={imdb:'',tmdb:'',source:''};
@@ -938,6 +948,7 @@ function enrichPosters(kind,source,force){
      if(cover||genre||hasRatings)for(var i=0;i<task.items.length;i++)apply(task.items[i],task.key,cover,genre,task.force,ratings);
      pump();
     });
+    if(xhr&&xhr.readyState!==4)state.requests.push(xhr);
    })(job)
   }
  }
