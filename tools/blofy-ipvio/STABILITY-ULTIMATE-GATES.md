@@ -46,3 +46,10 @@ No PASS for an unexecuted test. Source build is not runtime evidence. Require ac
 - https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview
 - https://netflixtechblog.com/bringing-rich-experiences-to-memory-constrained-tv-devices-6de771eabb16
 - https://netflixtechblog.com/fixing-performance-regressions-before-they-happen-eab2602b86fe
+
+## Device evidence received 2026-12-12T09:48:16Z
+- Installed 59.0.14-OWNER-QA, versionCode 2000157, minSdk 26, targetSdk 37, AOSP TV x86 Android 16 / SDK 36, 2,020,256 KiB total RAM.
+- Historical exits (21 records): 11 ANR (reason 6), 5 LOW_MEMORY (reason 3), 3 SIGNALED (reason 5: status 6 twice and 9 once), 1 EXIT_SELF, 1 PACKAGE_UPDATED. No timestamps per record in supplied output; cannot tie all entries to this APK version or the live screen. Empty crash buffer is not evidence of no crashes.
+- No process at sampling time; no per-process memory or frames. MemAvailable 1,100,220 KiB is a post-exit device snapshot, not a peak. Original certificate still not verified.
+- P01 diagnostic patch initially failed generated-source anchor assertion in run 48959573275. Corrected in 98339bedd2ecf88ea01d0da12d80b1790bb7cfc8, preserving latest-exit health semantics. New verification required.
+- Next: live sample of PID, process PSS/RSS, Java/native/graphics and frame counters around one reproduction; collect timestamped exits, correlate ANR stack if accessible. P01 remains IN PROGRESS.
