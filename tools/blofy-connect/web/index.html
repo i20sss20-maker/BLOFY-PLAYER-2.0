@@ -25,8 +25,15 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin:22px 0}#discon
 <input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" dir="ltr" placeholder="000000">
 <button id="claim" class="wide" data-i="claim">ربط</button></section>
 <div id="statusBox" class="status" data-state="idle" hidden><span class="dot" aria-hidden="true"></span><p id="status" role="status" aria-live="polite"></p></div>
-<section id="activate" hidden><h2 data-i="activationTitle">تفعيل اشتراكك</h2><label for="subscription" data-i="sub">كود اشتراكك الحالي</label>
+<section id="activate" hidden><h2 data-i="activationTitle">تفعيل اشتراكك</h2>
+<div id="subscriptionTypes" class="chips" hidden><button type="button" data-type="code" aria-pressed="true">BLOFY</button><button type="button" data-type="xtream" aria-pressed="false">Xtream</button><button type="button" data-type="m3u" aria-pressed="false">M3U</button></div>
+<div id="codeFields"><label for="subscription" data-i="sub">كود اشتراكك الحالي</label>
 <input id="subscription" type="password" autocomplete="off" maxlength="64" dir="ltr">
+</div><div id="xtreamFields" hidden>
+<label for="xtHost" data-i="xtHost">عنوان السيرفر</label><input id="xtHost" type="url" dir="ltr" maxlength="512" autocomplete="off" placeholder="https://example.com">
+<label for="xtUser" data-i="xtUser">اسم المستخدم</label><input id="xtUser" dir="ltr" maxlength="256" autocomplete="off">
+<label for="xtPass" data-i="xtPass">كلمة المرور</label><input id="xtPass" type="password" dir="ltr" maxlength="256" autocomplete="off">
+</div><div id="m3uFields" hidden><label for="m3uUrl" data-i="m3uUrl">رابط M3U</label><input id="m3uUrl" type="password" dir="ltr" maxlength="1400" autocomplete="off"></div>
 <button id="sendCode" class="wide" data-i="send">إرسال للتلفزيون</button>
 <p data-i="subNote">يتم التفعيل على التلفزيون فقط، ولا يتم إنشاء اشتراك جديد.</p></section>
 <div id="remote" hidden>

@@ -26,7 +26,7 @@ class PairingBroker {
     if(++v.n>max)this.fail("rate_limited");
   }
   create(mode,clientKey){
-    if(!["remote","activate"].includes(mode))this.fail("invalid_mode");
+    if(!["remote","activate","activate_v2"].includes(mode))this.fail("invalid_mode");
     this.limit("create:"+clientKey,6);
     if(this.sessions.size>=this.capacity)this.fail("busy");
     let code;for(let i=0;i<32;i++){const p=this.pin();if(!/^[0-9]{6}$/.test(p))this.fail("bad_rng");if(!this.codes.has(p)){code=p;break}}
@@ -60,11 +60,25 @@ class PairingBroker {
     this.limit("phone:"+t,60);
     if(!message||typeof message!=="object"||Array.isArray(message))this.fail("invalid_command");
     let value;
-    if(s.mode==="activate"){
-      if(message.type!=="activation_code"||typeof message.value!=="string"||
-        !/^(?:[0-9]{8,12}|[A-F0-9]{24}|BC-[A-Za-z0-9_-]{24})$/.test(message.value))this.fail("invalid_command");
+    if(s.mode==="activate"||s.mode==="activate_v2"){
       if(s.seq!==0)this.fail("activation_already_submitted");
-      value=message.value;
+      if(message.type==="activation_code"&&typeof message.value==="string"&&/^(?:[0-9]{8,12}|[A-F0-9]{24}|BC-[A-Za-z0-9_-]{24})$/.test(message.value)){
+        value=message.value;
+      }else if(s.mode==="activate_v2"&&message.type==="external_draft"){
+        if(typeof message.value!=="string"||Buffer.byteLength(message.value)>1800)this.fail("invalid_command");
+        let d;try{d=JSON.parse(message.value)}catch{this.fail("invalid_command")}
+        const clean=(v,max)=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+        const address=(v,hostOnly)=>{
+          if(!clean(v,hostOnly?512:1400))return false;
+          try{const u=new URL(v);return ["http:","https:"].includes(u.protocol)&&!u.username&&!u.password&&!u.hash&&(!hostOnly||!u.search)&&u.hostname!=="blofyplayer.com"}catch{return false}
+        };
+        if(!d||Array.isArray(d)||typeof d!=="object")this.fail("invalid_command");
+        if(d.kind==="xtream"&&Object.keys(d).length===4&&address(d.host,true)&&clean(d.user,256)&&clean(d.pass,256))
+          value=JSON.stringify({kind:"xtream",host:d.host,user:d.user,pass:d.pass});
+        else if(d.kind==="m3u"&&Object.keys(d).length===2&&address(d.url,false))
+          value=JSON.stringify({kind:"m3u",url:d.url});
+        else this.fail("invalid_command");
+      }else this.fail("invalid_command");
     }else if(message.type==="search"){
       if(typeof message.value!=="string"||message.value.length>80||/[\x00-\x1f]/.test(message.value))this.fail("invalid_command");
       value=message.value;

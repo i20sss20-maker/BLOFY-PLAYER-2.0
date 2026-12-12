@@ -20,6 +20,16 @@ Object.assign(words.ar,{episode:"حلقة",episodeBack:"العودة لنتائ�
 Object.assign(words.en,{episode:"Episode",episodeBack:"Back to search results",previousPage:"Previous",nextPage:"Next",episodeUnavailable:"Episodes unavailable. Open the series on your TV."});
 Object.assign(words.ar,{inspectSeries:"تحميل المواسم والحلقات",seriesUnavailable:"تعذر تحميل المواسم الآن. أوقف المشاهدة على التلفزيون ثم أعد البحث.",inspectBack:"العودة للبحث"});
 Object.assign(words.en,{inspectSeries:"Load seasons and episodes",seriesUnavailable:"Seasons unavailable. Stop playback on the TV, then search again.",inspectBack:"Back to search"});
+Object.assign(words.ar,{xtHost:"عنوان السيرفر",xtUser:"اسم المستخدم",xtPass:"كلمة المرور",m3uUrl:"رابط M3U",invalidDraft:"تحقق من بيانات الاشتراك والرابط.",draftSent:"أُرسلت البيانات. راجعها وأكد الدخول على التلفزيون."});
+Object.assign(words.en,{xtHost:"Server address",xtUser:"Username",xtPass:"Password",m3uUrl:"M3U URL",invalidDraft:"Check the subscription details and URL.",draftSent:"Details sent. Review and confirm sign-in on TV."});
+let subscriptionType="code";
+function chooseSubscription(type){
+ subscriptionType=type;
+ for(const [key,id] of [["code","codeFields"],["xtream","xtreamFields"],["m3u","m3uFields"]])el(id).hidden=key!==type;
+ el("subscriptionTypes").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.type===type)));
+}
+function clearDraft(){for(const id of ["subscription","xtHost","xtUser","xtPass","m3uUrl"])el(id).value=""}
+el("subscriptionTypes").onclick=e=>{const type=e.target.closest("button")?.dataset.type;if(!submitted&&["code","xtream","m3u"].includes(type)){clearDraft();chooseSubscription(type)}};
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
 const t=k=>words[lang][k];
@@ -59,7 +69,7 @@ function reset(){
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
  el("activate").hidden=true;el("remote").hidden=true;el("disconnect").hidden=true;
- el("pair").hidden=false;el("subscription").value="";el("query").value="";el("results").replaceChildren();
+ el("pair").hidden=false;clearDraft();chooseSubscription("code");el("subscriptionTypes").hidden=true;el("query").value="";el("results").replaceChildren();
  el("claim").disabled=false;el("sendCode").disabled=false;
 }
 async function claim(data){
@@ -161,7 +171,7 @@ async function poll(){
   failures=0;
   if(statusKey==="reconnecting"||statusKey==="limited")status("ready");
   if(!d.approved){status("pending");return}
-  if(mode===null){mode=d.mode;if(!["remote","activate"].includes(mode))throw Error("invalid_mode");status("ready");el(mode).hidden=false}
+  if(mode===null){mode=d.mode;if(!["remote","activate","activate_v2"].includes(mode))throw Error("invalid_mode");status("ready");el(mode==="activate_v2"?"activate":mode).hidden=false;el("subscriptionTypes").hidden=mode!=="activate_v2"}
   if(resultState==="ready"&&Date.now()>=resultUntil){rows=[];resultState="resultExpired";display(rows)}
   if(resultState==="searching"&&searchDeadline&&Date.now()>=searchDeadline){lastSeq=0;resultState="searchTimeout";display(rows)}
   if(mode==="remote"&&lastSeq>shownSeq){
@@ -222,11 +232,17 @@ el("controls").onclick=async e=>{
 };
 el("sendCode").onclick=async()=>{
  if(submitted)return;
- const code=normalize(el("subscription").value);
- if(!code){status("invalid");return}
- submitted=true;el("sendCode").disabled=true;el("subscription").value="";
+ let type="activation_code",value=normalize(el("subscription").value);
+ if(subscriptionType!=="code"&&mode==="activate_v2"){
+  type="external_draft";
+  const d=subscriptionType==="xtream"?{kind:"xtream",host:el("xtHost").value.trim(),user:el("xtUser").value,pass:el("xtPass").value}:{kind:"m3u",url:el("m3uUrl").value.trim()};
+  const address=d.host||d.url;
+  try{const u=new URL(address);if(!["http:","https:"].includes(u.protocol)||u.username||u.password||u.hash||(d.kind==="xtream"&&(!d.user||!d.pass||u.search)))throw Error("invalid");value=JSON.stringify(d);if(new TextEncoder().encode(value).length>1800)throw Error("size")}catch{status("invalidDraft");return}
+ }
+ if(!value){status("invalid");return}
+ submitted=true;el("sendCode").disabled=true;clearDraft();
  const my=epoch;
- try{await send("activation_code",code);if(my===epoch)status("sent")}
+ try{await send(type,value);if(my===epoch)status(type==="external_draft"?"draftSent":"sent")}
  catch(e){if(my===epoch)commandFailure(e,"activationUnknown")} // no replay; delivery may already have occurred
 };
 el("disconnect").onclick=async()=>{

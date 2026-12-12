@@ -67,7 +67,7 @@ internal object BlofyCentralConnect {
             })
         }
     suspend fun create(mode:String):Session? {
-        if(mode!="remote"&&mode!="activate")return null
+        if(mode!="remote"&&mode!="activate"&&mode!="activate_v2")return null
         val k=key()
         val o=post("/tv/create",k,JSONObject().put("mode",mode))?:return null
         val owner=o.optString("ownerToken");val qr=o.optString("qrToken")
@@ -88,8 +88,9 @@ internal object BlofyCentralConnect {
     suspend fun take(s:Session):Command? {
         val o=post("/tv/take",s.key,body(s))?.optJSONObject("command")?:return null
         val seq=o.optLong("seq");val type=o.optString("type");val value=o.optString("value")
-        if(seq<=0||value.length>160)return null
+        if(seq<=0||value.toByteArray(Charsets.UTF_8).size>(if(s.mode=="activate_v2"&&type=="external_draft")1800 else 160))return null
         if(s.mode=="activate"&&type!="activation_code")return null
+        if(s.mode=="activate_v2"&&type !in setOf("activation_code","external_draft"))return null
         if(s.mode=="remote"&&type !in setOf("search","select","control","episodes","inspect"))return null
         return Command(seq,type,value)
     }

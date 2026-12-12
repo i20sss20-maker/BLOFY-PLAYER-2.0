@@ -23,7 +23,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** QR sign-in only supplies the existing form with a code. The person at the
  * TV must still press Sign in; existing signer and saved-account gates apply. */
 @Composable
-internal fun BlofyCentralActivationDialog(onCode:(String)->Unit,onClose:()->Unit){
+internal fun BlofyCentralActivationDialog(onCode:(String)->Unit,onClose:()->Unit,onExternal:((org.json.JSONObject)->Unit)?=null){
     val scope=rememberCoroutineScope()
     var session by remember{mutableStateOf<BlofyCentralConnect.Session?>(null)}
     var pending by remember{mutableStateOf(false)}
@@ -41,7 +41,7 @@ internal fun BlofyCentralActivationDialog(onCode:(String)->Unit,onClose:()->Unit
         var owned:BlofyCentralConnect.Session?=null
         try{
             status=tr("جاري إنشاء رمز الربط…","Creating pairing code…")
-            val s=BlofyCentralConnect.create("activate")
+            val s=BlofyCentralConnect.create(if(onExternal!=null)"activate_v2" else "activate")
             if(s==null){status=tr("خدمة الربط غير متاحة. استخدم الدخول اليدوي.","Pairing unavailable. Use manual sign-in.");return@LaunchedEffect}
             owned=s;session=s
             status=tr("امسح الباركود أو أدخل الرقم من جوالك.","Scan the QR or enter the number on your phone.")
@@ -61,6 +61,10 @@ internal fun BlofyCentralActivationDialog(onCode:(String)->Unit,onClose:()->Unit
                     if(approved){
                         val command=BlofyCentralConnect.take(s)
                         if(command!=null){
+                            if(command.type=="external_draft"&&onExternal!=null){
+                                val draft=runCatching{org.json.JSONObject(command.value)}.getOrNull()
+                                if(draft!=null){finished=true;onExternal(draft);onClose();break}
+                            }
                             val code=BlofyCodeInput.normalize(command.value)
                             if(command.type=="activation_code"&&code!=null){
                                 finished=true;onCode(code);onClose();break

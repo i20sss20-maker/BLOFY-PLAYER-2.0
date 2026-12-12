@@ -7570,3 +7570,47 @@ patch("BlofyLoginFeedback.kt",'''            "CATALOG_LOAD"->"تعذر تحمي�
             "CATALOG_EMPTY"->"لم تظهر عناصر المكتبة بعد الاستعادة." to "No catalog entries displayed after restore."''')
 patch("BlofyLoginFeedback.kt",'''"SESSION_EPOCH","CATALOG_LOAD","BUSY"''','''"SESSION_EPOCH","CATALOG_LOAD","CATALOG_AUTH","CATALOG_DOWNLOAD","CATALOG_PARSE","CATALOG_STORAGE","CATALOG_MEMORY","CATALOG_PROFILE","CATALOG_SELECTION","CATALOG_SCOPE","CATALOG_EMPTY","BUSY"''')
 print("BLOFY_XIAOMI_RESTORE_CANDIDATE=NO_REPEAT_PENDING_ADD,SCOPED_VISIBLE_LIBRARY,SAFE_FAILURE_STAGE")
+
+# Central pairing v2: phone supplies draft fields only. Existing local
+# validation and explicit TV confirmation retain ownership of the import.
+patch("AddPlaylistScreen.kt",'''        onClose={blofyPhoneConnect=false}
+    )''','''        onClose={blofyPhoneConnect=false},
+        onExternal={draft->
+            val kind=draft.optString("kind")
+            val h=draft.optString("host");val u=draft.optString("user");val p=draft.optString("pass")
+            val m=draft.optString("url")
+            val candidate=when(kind){
+                "xtream"->PlaylistStore.xtreamUrl(h,u,p)
+                "m3u"->PlaylistLogic.normalizeUrl(m)
+                else->null
+            }
+            if(candidate!=null&&!BlofyPaidLibrary.reserved(candidate)&&
+                (candidate.startsWith("https://")||candidate.startsWith("http://"))){
+                stalker=false;manual=true;blofyCodeOpen=false;blofyPhonePanel=false;blofyIncomingCode=""
+                xtream=kind=="xtream"
+                if(xtream){host=h;user=u;pass=p;url=""}
+                else{url=m;host="";user="";pass=""}
+                PlaylistStore.error=null
+            }else PlaylistStore.error=entryText("بيانات الربط غير صالحة.","Invalid pairing details.")
+        }
+    )''')
+# The existing account store handles multiple external playlists. Add a
+# bounded settings page with explicit active selection and no new cap.
+patch("SettingsHub.kt",'''    PlaylistStore.lists.forEachIndexed { i, pl ->
+        val isActive = i == PlaylistStore.active''','''    var accountPage by remember{mutableIntStateOf(0)}
+    val accountPages=maxOf(1,(PlaylistStore.lists.size+9)/10)
+    val pageNow=accountPage.coerceIn(0,accountPages-1)
+    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        PillButton(if(Lang.code()=="ar")"+ إضافة اشتراك" else "+ Add subscription",light=true){onAdd()}
+        if(pageNow>0)SmallPill(if(Lang.code()=="ar")"السابق" else "Previous"){accountPage=pageNow-1}
+        Text((pageNow+1).toString()+" / "+accountPages,color=Muted,raw=true)
+        if(pageNow+1<accountPages)SmallPill(if(Lang.code()=="ar")"التالي" else "Next"){accountPage=pageNow+1}
+    }
+    PlaylistStore.lists.drop(pageNow*10).take(10).forEachIndexed { offset, pl ->
+        val i=pageNow*10+offset
+        val isActive = i == PlaylistStore.active''')
+patch("SettingsHub.kt",'''            SmallPill("Bearbeiten") { editing = i }''','''            if(!isActive)SmallPill(if(Lang.code()=="ar")"اختيار" else "Select"){
+                if(!PlaylistStore.loading&&!AppNav.playing)PlaylistStore.switchAsync(ctx,i)
+            }
+            SmallPill("Bearbeiten") { editing = i }''')
+print("BLOFY_ACCOUNT_MANAGEMENT_CANDIDATE=PHONE_XTREAM_M3U_DRAFT,TV_CONFIRMATION,PAGED_SAVED_PLAYLIST_SELECTION")

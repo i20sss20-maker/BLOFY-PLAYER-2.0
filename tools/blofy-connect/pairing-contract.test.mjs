@@ -1,3 +1,4 @@
+import {createBroker as createDraftBroker} from "./pairing-broker.mjs";
 import assert from "node:assert/strict";
 import { PairingBroker } from "./pairing-broker.mjs";
 import { makeRouter } from "./pairing-router.mjs";
@@ -100,3 +101,22 @@ check(call("/tv/approve",{token:denied.ownerToken,allow:false},"tv","a").body.ap
 check(call("/phone/status",{token:deniedPhone.phoneToken},"phone","b").status,401);
 console.log("BLOFY_CONNECT_CONTRACT_CHECKS="+checks);
 console.log("PRODUCTION_NETWORK_USED=NO");
+
+
+// Backward-compatible activation mode, explicit approval and one-shot draft.
+{
+ const b=createDraftBroker();
+ const s=b.create("activate_v2","tv-draft");
+ const p=b.claim({code:s.pairingCode},"phone-draft");
+ const payload={type:"external_draft",value:JSON.stringify({kind:"xtream",host:"https://example.invalid",user:"test",pass:"test"})};
+ let denied=false;try{b.send(p.phoneToken,payload)}catch{denied=true}
+ if(!denied)throw Error("draft accepted before approval");
+ b.approve(s.ownerToken,true);
+ denied=false;try{b.send(p.phoneToken,{type:"external_draft",value:JSON.stringify({kind:"m3u",url:"file:///private"})})}catch{denied=true}
+ if(!denied)throw Error("invalid draft accepted");
+ b.send(p.phoneToken,payload);
+ if(b.take(s.ownerToken)?.type!=="external_draft"||b.take(s.ownerToken)!==null)throw Error("draft delivery");
+ denied=false;try{b.send(p.phoneToken,payload)}catch{denied=true}
+ if(!denied)throw Error("draft replay accepted");
+ b.revoke(s.ownerToken);
+}
