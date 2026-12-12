@@ -7800,3 +7800,66 @@ class BlofyCastMergeTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_XIAOMI_CINEMA_CANDIDATE=RTL_CONTRAST,CAST_BEFORE_FACTS,VERIFIED_CAST_MERGE,LAZY_CAST_STABILITY,VERIFIED_POSTER_FALLBACK")
+
+
+# ARM TV field report: moderate adaptive pressure can suppress every
+# automatic trailer even when heap headroom is safe. Retain the critical
+# pressure shutdown and the explicit memory-trim guard.
+patch("DevicePerf.kt","    val automaticPreviewAllowed:Boolean get()=pressure==0","""    val automaticPreviewAllowed:Boolean get()=pressure==0
+    val cinematicPreviewAllowed:Boolean get()=BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)
+    val cinematicPreviewConstrained:Boolean get()=pressure==1||reduceVisuals""")
+(src/"BlofyTrailerAdmission.kt").write_text('''package com.ipvio.stream
+internal object BlofyTrailerAdmission{
+    fun allowed(pressure:Int,moderateHeap:Boolean,highHeap:Boolean,trim:Boolean):Boolean=
+        !trim&&!highHeap&&pressure<2&&(pressure==0||!moderateHeap)
+}
+''',encoding="utf-8")
+patch("TrailerPreview.kt","!Mem.previewPressure && !Mem.heapTight(.78) && DevicePerf.automaticPreviewAllowed","DevicePerf.cinematicPreviewAllowed")
+# Autoplay with sound is often rejected by a WebView. Start the official
+# iframe muted, then use the existing state-1 audio preference handler.
+# No direct video extraction and no alternate media sources.
+patch("TrailerLogic.kt",'''"+(if(sound)"" else "&mute=1") else "") + lang''','''&mute=1" else "") + lang''')
+# Log eligibility once per change using only fixed reason labels.
+patch("TrailerPreview.kt","    // A new run (focus back on the header, back from the background) starts the trailer again after the delay",'''    LaunchedEffect(active,resumed,windowFocused,PlaylistStore.loading,AppNav.playing,run){
+        if(active)Diag.note("BLOFY cinematic preview admission="+when{
+            !resumed->"LIFECYCLE"
+            !windowFocused->"WINDOW_FOCUS"
+            PlaylistStore.loading->"CATALOG_LOADING"
+            AppNav.playing->"FULL_PLAYBACK"
+            !run->"RESOURCE_GUARD"
+            else->"READY"
+        })
+    }
+    // A new run (focus back on the header, back from the background) starts the trailer again after the delay''')
+# A constrained TV receives a longer startup deadline and a shorter
+# optional preview session; the full player and all audio options remain.
+patch("TrailerPreview.kt","        delay(PREVIEW_ATTEMPT_MS)","        delay(if(DevicePerf.cinematicPreviewConstrained)15_000L else PREVIEW_ATTEMPT_MS)")
+patch("TrailerPreview.kt","        delay(180_000L)\n        done=true","        delay(if(DevicePerf.cinematicPreviewConstrained)60_000L else 180_000L)\n        done=true")
+# Ignore callbacks from a WebView destroyed during a retry or handoff.
+patch("TrailerPreview.kt","                            val msg = m?.message()","                            if(holder[0]!==this@apply)return true\n                            val msg = m?.message()")
+# Ensure the holder is installed before the first page is loaded.
+patch("TrailerPreview.kt",'''                    loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)
+                    holder[0] = this''','''                    holder[0] = this
+                    loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyTrailerAdmissionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyTrailerAdmissionTest{
+    @Test fun moderatePressureWithHeadroomAllowsOnePreview(){
+        assertTrue(BlofyTrailerAdmission.allowed(1,false,false,false))
+        assertFalse(BlofyTrailerAdmission.allowed(1,true,false,false))
+        assertFalse(BlofyTrailerAdmission.allowed(2,false,false,false))
+        assertFalse(BlofyTrailerAdmission.allowed(0,false,true,false))
+        assertFalse(BlofyTrailerAdmission.allowed(0,false,false,true))
+    }
+    @Test fun officialPreviewStartsMutedButManualPlayerIsUnchanged(){
+        val key="abcdefghijk"
+        val preview=TrailerLogic.embedHtml(key,preview=true,sound=true)!!
+        assertTrue(preview.contains("&mute=1"))
+        assertTrue(preview.contains("func:'unMute'"))
+        assertFalse(TrailerLogic.embedHtml(key,preview=false)!!.contains("&mute=1"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_XIAOMI_PREVIEW_CANDIDATE=MODERATE_PRESSURE_ADMISSION,MUTED_AUTOPLAY_THEN_PREFERENCE,BOUNDED_RETRY,SAFE_REASON")
