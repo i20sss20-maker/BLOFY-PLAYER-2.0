@@ -8260,3 +8260,44 @@ patch("BlofyOriginalUpgradeGuard.kt","            if(adults.any{r->r.slot !in id
 (src/"BlofyMigrationIdentity.kt").write_text("package com.ipvio.stream\n\n/** A published legacy mapping must contain exactly the authorized projection.\n * Newly created local profiles may exist, but must not claim legacy namespaces. */\ninternal object BlofyMigrationIdentity{\n    fun matches(rows:List<BlofyLegacyProfilePlan.Row>,ids:List<Int>,prefs:Map<String,*>):Boolean{\n        if(rows.isEmpty()||ids.size!=ids.distinct().size)return false\n        if(rows.map{it.slot}.distinct().size!=rows.size||rows.map{it.oldId}.distinct().size!=rows.size)return false\n        val expected=rows.associate{\"legacy_id_\"+it.slot to it.oldId}\n        val actual=prefs.filterKeys{it.startsWith(\"legacy_id_\")}\n        if(expected!=actual)return false\n        return rows.all{it.slot in ids&&\n            (prefs[\"legacy_guest_\"+it.slot]?:false)==it.guest}\n    }\n}",encoding="utf-8")
 (Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyMigrationIdentityTest.kt").write_text("package com.ipvio.stream\nimport org.junit.Assert.*\nimport org.junit.Test\nclass BlofyMigrationIdentityTest{\n    private val main=BlofyLegacyProfilePlan.Row(\"main\",0,\"Main\",false,false,true)\n    private val guest=BlofyLegacyProfilePlan.Row(\"guest\",2,\"Guest\",false,true,false)\n    private val mapping=mapOf(\"legacy_id_0\" to \"main\",\"legacy_id_2\" to \"guest\",\"legacy_guest_2\" to true)\n    @Test fun validProjectionAllowsUnmappedNewProfile(){\n        assertTrue(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0,2,9),mapping))\n    }\n    @Test fun foreignOrDuplicateMappingIsDenied(){\n        assertFalse(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0,2,9),mapping+(\"legacy_id_9\" to \"kids\")))\n        assertFalse(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0,2,9),mapping+(\"legacy_id_2\" to \"main\")))\n        assertFalse(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0,2,2),mapping))\n    }\n    @Test fun guestFlagAndMissingProfileAreDenied(){\n        assertFalse(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0,2),mapping- \"legacy_guest_2\"))\n        assertFalse(BlofyMigrationIdentity.matches(listOf(main,guest),listOf(0),mapping))\n    }\n}",encoding="utf-8")
 print("BLOFY_R218=PROTECTION_READBACK_BEFORE_REGISTRY,EXACT_LEGACY_MAPPING,NO_NAMESPACE_ALIAS,RESTRICTED_UPGRADE_GATE_RETAINED,REGRESSION_TESTS")
+
+
+# R219: reject any deferred child namespace, including stray child-policy flags.
+# Keep the child/global-PIN activation gates intact until runtime parity is proven.
+patch("BlofyOriginalUpgradeGuard.kt",'''                if(children.any{it.slot in ids||target.contains("legacy_id_"+it.slot)})return Reason.CHILD_POLICY''','''                if(!BlofyDeferredChildGuard.reserved(children,ids,target.all))return Reason.CHILD_POLICY
+                if(target.getInt("legacy_deferred_kids",-1)!=children.size)return Reason.PROFILE_MAPPING''')
+(src/"BlofyDeferredChildGuard.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyDeferredChildGuard {
+    fun reserved(children:List<BlofyLegacyProfilePlan.Row>,ids:List<Int>,prefs:Map<String,*>):Boolean {
+        if(children.any{!it.kids}||children.map{it.slot}.distinct().size!=children.size)return false
+        return children.none{r->
+            r.slot in ids||prefs.containsKey("legacy_id_"+r.slot)||
+                prefs.containsKey("legacy_guest_"+r.slot)||prefs.containsKey("legacy_kids_"+r.slot)
+        }
+    }
+}
+''',encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyDeferredChildGuardTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyDeferredChildGuardTest {
+    private val child=BlofyLegacyProfilePlan.Row("kids",1,"Kids",true,false,true)
+    @Test fun reservedChildRemainsUnavailable(){
+        assertTrue(BlofyDeferredChildGuard.reserved(listOf(child),listOf(0,2),mapOf("legacy_id_0" to "main")))
+        assertFalse(BlofyDeferredChildGuard.reserved(listOf(child),listOf(0,1),emptyMap<String,Any>()))
+    }
+    @Test fun strayNamespaceFlagsCannotActivateDeferredChild(){
+        for(prefix in listOf("legacy_id_","legacy_guest_","legacy_kids_")){
+            assertFalse(prefix,BlofyDeferredChildGuard.reserved(listOf(child),listOf(0),mapOf(prefix+"1" to false)))
+        }
+    }
+    @Test fun invalidProjectionIsDenied(){
+        assertFalse(BlofyDeferredChildGuard.reserved(listOf(child,child),listOf(0),emptyMap<String,Any>()))
+        assertFalse(BlofyDeferredChildGuard.reserved(listOf(child.copy(kids=false)),listOf(0),emptyMap<String,Any>()))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_R219=DEFERRED_CHILD_NAMESPACE_GUARD,DEFERRED_COUNT_READBACK,NO_CHILD_OR_GLOBAL_PIN_GATE_RELAXATION")
