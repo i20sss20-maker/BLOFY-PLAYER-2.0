@@ -8569,3 +8569,101 @@ class BlofyPolicyRecheckTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_R224=CONTENT_POLICY_RECHECK_AFTER_DB_READ,STALE_SCOPE_DENIAL,RESTRICTED_UPGRADE_GATE_RETAINED")
+
+
+# R225: cancel obsolete large filter sorts inside the primitive merge pass,
+# not just before/after the entire sort. Preserve exact ordering and ties.
+p=src/"BrowseDbLogic.kt"
+t=p.read_text(encoding="utf-8")
+import re
+pattern=r'(fun sortByKeys\(\s*ids\s*:\s*IntArray\s*,\s*keys\s*:\s*DoubleArray\s*,\s*desc\s*:\s*Boolean)(\s*\)\s*:\s*IntArray\s*\{)'
+t,n=re.subn(pattern,r'\1, checkpoint:()->Unit={}\2',t)
+assert n==1,"Unexpected sortByKeys signature"
+p.write_text(t,encoding="utf-8")
+patch("BrowseDbLogic.kt",'''        val n=ids.size
+        if(n<=1)return ids.copyOf()
+        var idx=IntArray(n){it}''','''        checkpoint()
+        val n=ids.size
+        if(n<=1)return ids.copyOf()
+        var idx=IntArray(n){it}''')
+patch("BrowseDbLogic.kt",'''                while(a<mid&&b<end){
+                    val left=idx[a]''','''                while(a<mid&&b<end){
+                    if((out and 4095)==0)checkpoint()
+                    val left=idx[a]''')
+patch("BrowseDbLogic.kt",'''                while(a<mid)tmp[out++]=idx[a++]
+                while(b<end)tmp[out++]=idx[b++]''','''                while(a<mid){
+                    if((out and 4095)==0)checkpoint()
+                    tmp[out++]=idx[a++]
+                }
+                while(b<end){
+                    if((out and 4095)==0)checkpoint()
+                    tmp[out++]=idx[b++]
+                }''')
+patch("BrowseDbLogic.kt","        return IntArray(n){ids[idx[it]]}","        checkpoint()\n        return IntArray(n){i->if((i and 4095)==0)checkpoint();ids[idx[i]]}")
+patch("BrowseDb.kt","        val sorted = if(keys!=null)BrowseDbLogic.sortByKeys(out,keys,pass.desc) else out",'''        val sortJob=kotlinx.coroutines.currentCoroutineContext()
+        val sorted=if(keys!=null)BrowseDbLogic.sortByKeys(out,keys,pass.desc){sortJob.ensureActive()} else out''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyFilterCancellationTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CancellationException
+
+class BlofyFilterCancellationTest {
+    @Test fun obsoleteLargeSortStopsWithinMergePass(){
+        val n=300001
+        val ids=IntArray(n){it+1}
+        val keys=DoubleArray(n){(it%47).toDouble()}
+        var checks=0
+        val result=runCatching{
+            BrowseDbLogic.sortByKeys(ids,keys,true){
+                if(++checks==5)throw CancellationException("obsolete")
+            }
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(5,checks)
+        assertArrayEquals(IntArray(n){it+1},ids)
+    }
+    @Test fun checkpointsDoNotChangeOrdering(){
+        val ids=intArrayOf(3,2,1,4)
+        val keys=doubleArrayOf(1.0,2.0,2.0,0.0)
+        assertArrayEquals(intArrayOf(2,1,3,4),BrowseDbLogic.sortByKeys(ids,keys,true){})
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_R225=COOPERATIVE_FILTER_SORT_CANCELLATION,300001_ROW_FIXTURE,UNCHANGED_FILTER_ORDER")
+
+# R226: prefer known dimensions over incomplete/unknown resolution data,
+# and cover UHD tracks without changing automatic adaptation or forcing
+# unsupported formats.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyQualityChoiceTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun unknownAndTiesRemainStable(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun uhdSelectionUsesRealSupportedFormats(){
+        assertEquals(2,BlofyQualityChoice.best(listOf(f(1920,1080,9000000),
+            f(3840,2160,12000000),f(7680,4320,24000000))))
+        assertEquals(1,BlofyQualityChoice.best(listOf(f(0,2160,99000000),
+            f(3840,2160,12000000),f(1920,1080,50000000))))
+        assertEquals(1,BlofyQualityChoice.best(listOf(f(3840,2160,8000000,Float.NaN),
+            f(3840,2160,8000000,50f))))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_R226=UHD_TRACK_CHOICE_REGRESSION,NO_FORCED_UNSUPPORTED_FORMAT,FIELD_QUALITY_NOT_VERIFIED")
+
+# R227: malformed optional artwork budgets must not propagate NaN into
+# Coil initialization. Keep the existing device/heap-specific ceilings.
+patch("BlofyArtworkBudget.kt","        return requested.coerceIn(0.0,limit)","        return if(requested.isFinite())requested.coerceIn(0.0,limit) else 0.0")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyArtworkBudgetTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun neverIncreaseExistingLowerBudget(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun malformedBudgetNeverProducesInvalidCacheSize(){
+        assertEquals(0.0,BlofyArtworkBudget.cacheFraction(Double.NaN,256*mib),0.00001)
+        assertEquals(0.0,BlofyArtworkBudget.cacheFraction(Double.POSITIVE_INFINITY,256*mib),0.00001)
+        assertEquals(0.0,BlofyArtworkBudget.cacheFraction(-1.0,256*mib),0.00001)
+        assertEquals(1,BlofyArtworkBudget.decoders(0,0))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_R227=SAFE_ARTWORK_BUDGET,DEVICE_HEAP_CEILINGS_RETAINED,NO_VIDEO_QUALITY_CAP")
