@@ -6714,7 +6714,7 @@ patch("BlofyCinemaPresentation.kt",'''                            var loaded by 
 # Use one consistent full cast shelf instead of repeating a cramped
 # three-person row in the hero. Preserve person pages and cast restore focus.
 patch("DetailScreen.kt","                        if(showActions && !embedded) BlofyQuickCast(credits?.cast.orEmpty(),item.id,onPerson)\n","")
-patch("CastUi.kt",'''        Text("Besetzung", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)''','''        Text(if(Lang.code()=="ar")"طاقم التمثيل" else "Cast", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,raw=true)''')
+# Cast shelf title is already localized by premium_features.py.
 # Match the actual stable lazy-list key instead of jumping to the last
 # section (which can be unrelated or dynamically absent).
 patch("DetailScreen.kt",'''            listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
@@ -6782,3 +6782,70 @@ class BlofyPartialPosterRetryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_DETAIL=FOCUSABLE_FACTS,FOCUSABLE_BRANDS,ONE_CAST_SHELF,BOUNDED_MATCHING,PARTIAL_RATING_RETRY")
+
+
+# Actor filmography: match provider DB by exact verified TMDB kind and ID
+# before title fallback. Never build a full-library index on large TV lists.
+patch("CastUi.kt",'''            val find: (Ref) -> Item? = DbMatch.finder() ?: LibMatch.indexFor(all).let { idx -> { r: Ref -> idx.find(r) } }
+            val list=i.titles.map{r->FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,find(r)?.takeIf(::visible))}''','''            val catalog=PlaylistStore.catalogNow()
+            val exact=HashMap<Pair<Boolean,Int>,Item>()
+            val requested=i.titles.take(120)
+            if(catalog!=null){
+                for(tv in listOf(false,true)){
+                    val kind=if(tv)Kind.SERIES else Kind.MOVIE
+                    for(ids in requested.filter{it.isTv==tv}.map{it.tmdbId}.filter{it>0}.distinct().chunked(40)){
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if(Mem.heapTight(.75))break
+                        catalog.blofyByTmdb(kind,ids).filter(::visible).forEach{row->
+                            if(row.tmdb>0)exact.putIfAbsent(tv to row.tmdb,row)
+                        }
+                    }
+                }
+            }
+            val find: (Ref)->Item? = DbMatch.finder() ?: if(catalog==null&&PlaylistStore.dbKey==null&&all.size<=30_000&&!Mem.heapTight(.72)){
+                val idx=LibMatch.indexFor(all)
+                {r:Ref->idx.find(r)}
+            }else {_:Ref->null}
+            val list=requested.map{r->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val match=exact[r.isTv to r.tmdbId]?:if(!Mem.heapTight(.75))find(r)?.takeIf(::visible) else null
+                FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,match)
+            }''')
+# Kotlin's trailing lambda syntax needs an explicit expression separator
+# when a local index is followed by a function value.
+patch("CastUi.kt",'''                val idx=LibMatch.indexFor(all)
+                {r:Ref->idx.find(r)}''','''                val idx=LibMatch.indexFor(all)
+                val lookup:(Ref)->Item?={r->idx.find(r)}
+                lookup''')
+p=src/"CastUi.kt"
+t=p.read_text(encoding="utf-8")
+if "import kotlinx.coroutines.ensureActive\n" not in t:
+    t=t.replace("import kotlinx.coroutines.Dispatchers\n","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.ensureActive\n",1)
+p.write_text(t,encoding="utf-8")
+patch("CastUi.kt",'''    val entries by androidx.compose.runtime.key(ref.id,ref.from,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult){
+        produceState(emptyList<FilmoEntry>(),info,all,PrivateCats.version,Parental.hideAdult){''','''    val matchedEntries by androidx.compose.runtime.key(ref.id,ref.from,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult){
+        produceState<List<FilmoEntry>?>(null,info,all,PrivateCats.version,Parental.hideAdult){
+        value=null
+        try{''')
+patch("CastUi.kt",'''            else list
+        }
+    }
+    }
+    val owned = entries.mapNotNull { it.item }.distinctBy{it.id}''','''            else list
+        }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){value=info?.titles.orEmpty().take(120).map{r->FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,null)}}
+        catch(_:OutOfMemoryError){value=emptyList();Diag.note("BLOFY optional filmography matching stopped for memory")}
+    }
+    }
+    val entries=matchedEntries.orEmpty()
+    val owned = entries.mapNotNull { it.item }.distinctBy{it.id}''')
+patch("CastUi.kt",'''                    else -> FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,loaded&&(info==null||info?.titles.isNullOrEmpty()))''','''                    else -> if(!loaded||matchedEntries==null){
+                        Text(if(Lang.code()=="ar")"جاري مطابقة الأعمال مع مكتبتك…" else "Matching filmography with your library…",color=Muted,fontSize=16.sp,raw=true)
+                    }else FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,info==null||info?.titles.isNullOrEmpty())''')
+patch("CastUi.kt",'''    val tabNames = listOf("Übersicht", "Filmografie")''','''    val tabNames=if(Lang.code()=="ar")listOf("نظرة عامة","الأعمال") else listOf("Overview","Filmography")''')
+patch("CastUi.kt",'''                    Text("Biografie", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)''','''                    Text(if(Lang.code()=="ar")"السيرة الذاتية" else "Biography", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,raw=true)''')
+patch("CastUi.kt",'''if(i.titles.isNotEmpty())FactRow("Titel",i.titles.size.toString())''','''if(i.titles.isNotEmpty())FactRow(if(Lang.code()=="ar")"عدد الأعمال" else "Titles",i.titles.size.toString())''')
+patch("CastUi.kt",'''        shown.isEmpty() -> Text("Keine Titel für diesen Filter.", color = Muted, fontSize = 16.sp)''','''        shown.isEmpty() -> Text(if(Lang.code()=="ar")"لا توجد أعمال لهذا التصنيف." else "No titles for this filter.",color=Muted,fontSize=16.sp,raw=true)''')
+patch("CastUi.kt",'''                Text("Nicht in der Playlist", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)''','''                Text(if(Lang.code()=="ar")"غير مطابق في مكتبتك" else "Not matched in your library",color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,raw=true)''')
+print("BLOFY_FIELD_PERSON=EXACT_TMDB_KIND_MATCH,BOUNDED_LOOKUP,LOADING_NOT_ZERO,ARABIC_LABELS")
