@@ -1,5 +1,8 @@
 name: BLOFY 59.0.15 original-signature isolated owner QA
 on:
+  push:
+    branches: [dev/blofy-stream-stability-ultimate]
+    paths: [.github/workflows/blofy-final-original-signing.yml]
   workflow_dispatch:
     inputs:
       verified_source_run_id:
@@ -31,7 +34,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   owner-candidate:
-    if: github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && inputs.owner_qa_only
+    # One explicitly requested isolated QA run; ordinary future pushes do not sign.
+    # Production environment approval and original keystore verification remain mandatory.
+    if: github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && ((github.event_name == 'workflow_dispatch' && inputs.owner_qa_only) || (github.event_name == 'push' && github.event.head_commit.message == 'ci(signing): request isolated owner QA signing for verified run 49033091228'))
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 50
@@ -56,10 +61,10 @@ jobs:
       - name: Require an exact successful internal build
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id || '49033091228' }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49033091228' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '6cdba45438c1c3acd77444204c8f42e1d40e57ca' }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -129,13 +134,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: BLOFY-IPVIO-corresponding-source
-          run-id: ${{ inputs.verified_run_id }}
+          run-id: ${{ inputs.verified_run_id || '49033091228' }}
           github-token: ${{ github.token }}
           path: verified-source
       - name: Prepare exact corresponding source and require all static gates
         env:
-          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          OWNER_QA_ONLY: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -160,13 +165,13 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
-        if: ${{ !inputs.owner_qa_only }}
+        if: ${{ github.event_name != 'push' && !inputs.owner_qa_only }}
       - name: Download exact already-verified unsigned QA artifact (no rebuild)
-        if: ${{ inputs.owner_qa_only }}
+        if: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49033091228' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '6cdba45438c1c3acd77444204c8f42e1d40e57ca' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -190,7 +195,7 @@ jobs:
           )
           echo EXACT_UNSIGNED_QA_ARTIFACT=VERIFIED
       - name: Re-test and build original-package unsigned APK
-        if: ${{ !inputs.owner_qa_only }}
+        if: ${{ github.event_name != 'push' && !inputs.owner_qa_only }}
         working-directory: ipvio
         shell: bash
         run: |
@@ -203,12 +208,12 @@ jobs:
           ./gradlew --no-daemon assembleRelease
       - name: Verify original signer and sign privately
         env:
-          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
+          OWNER_QA_ONLY: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
           BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
           BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
           BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
           BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -251,7 +256,7 @@ jobs:
           printf '%s\n' 'OWNER_ONLY=YES' 'PUBLICATION=NO' 'PHYSICAL_DEVICE_ACCEPTANCE=NOT_EVALUATED' 'PRODUCTION_SUBSCRIPTION_ACCEPTANCE=NOT_EVALUATED'
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.owner_qa_only && 'BLOFY-STREAM-isolated-QA-NOT-FOR-UPGRADE' || 'BLOFY-STREAM-owner-only-signed-verification' }}
+          name: ${{ (github.event_name == 'push' || inputs.owner_qa_only) && 'BLOFY-STREAM-isolated-QA-NOT-FOR-UPGRADE' || 'BLOFY-STREAM-owner-only-signed-verification' }}
           path: owner-delivery/
           if-no-files-found: error
           retention-days: 7
