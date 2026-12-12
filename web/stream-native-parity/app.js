@@ -144,7 +144,7 @@ function useProfile(id,legacy){
  if(!/^[a-f0-9]{24}$/.test(String(id||'')))return false;
  migrateLegacyProfile(id,legacy);
  var changed=S.profileKey!==id;
- if(changed){S.accountEpoch++;cancelSearch();resetPosterWork();if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
+ if(changed){S.accountEpoch++;S.hlsForceCompatibility={};S.hlsForceUltra={};S.previewHlsCompatibility={};cancelSearch();resetPosterWork();if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
  S.profileKey=id;
  S.library=readJson(profileStorageKey('favorites'),{});
  S.watch=readJson(profileStorageKey('watch'),{});
@@ -3119,6 +3119,9 @@ function adaptLiveBuffer(record,engine,now,waiting,preview){
  engine.config.liveSyncDurationCount=profile.sync;
  return next
 }
+function explicitCodecFailure(mediaCode,detail){
+ return Number(mediaCode)===3||Number(mediaCode)===4||/^(bufferAddCodecError|manifestIncompatibleCodecsError)$/i.test(String(detail||''))
+}
 function liveRecoveryAllowed(paused,hidden,offline,external){
  return !paused&&!hidden&&!offline&&!external
 }
@@ -3154,7 +3157,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  var modeKey=kind+':'+id+':'+extension+':'+track;
  // Thumbnail previews must never start an expensive UHD software encoder.
  var ultra=!preview&&!!(S.hlsForceUltra&&S.hlsForceUltra[modeKey]);
- var compat=ultra||!!(S.hlsForceCompatibility&&S.hlsForceCompatibility[modeKey]);
+ var compat=ultra||!!(preview?(S.previewHlsCompatibility&&S.previewHlsCompatibility[modeKey]):(S.hlsForceCompatibility&&S.hlsForceCompatibility[modeKey]));
  // Each opening gets an independent, non-authentication playback SID.
  // A viewer sharing an activation code can no longer stop a different
  // viewer's same-channel feed while restarting or switching engines.
@@ -3252,10 +3255,13 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
  function setCompatibility(force,automatic,forceUltra){
   var nextUltra=!!(force&&forceUltra);
   if(!alive()||kind!=='live'||(compat===!!force&&ultra===nextUltra))return false;
-  if(!S.hlsForceCompatibility)S.hlsForceCompatibility={};
-  if(!S.hlsForceUltra)S.hlsForceUltra={};
-  S.hlsForceCompatibility[modeKey]=!!force&&!nextUltra;
-  S.hlsForceUltra[modeKey]=nextUltra;
+  if(preview){if(!S.previewHlsCompatibility)S.previewHlsCompatibility={};S.previewHlsCompatibility[modeKey]=!!force}
+  else{
+   if(!S.hlsForceCompatibility)S.hlsForceCompatibility={};
+   if(!S.hlsForceUltra)S.hlsForceUltra={};
+   if(force&&!nextUltra)S.hlsForceCompatibility[modeKey]=true;else delete S.hlsForceCompatibility[modeKey];
+   if(nextUltra)S.hlsForceUltra[modeKey]=true;else delete S.hlsForceUltra[modeKey];
+  }
   status(automatic?'تعذر فك ترميز الوضع السابق؛ جار تشغيل توافق 1080p…':
     nextUltra?'جار اختبار 4K من المصدر الحقيقي؛ الأداء يعتمد على الشاشة والاتصال…':
     force?'جار التحويل إلى تشغيل متوافق مع التلفزيون…':'جار العودة لجودة المصدر الأصلية…');
@@ -3307,13 +3313,11 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
    state.stats.lastRecoveryAt=Date.now();
    recordLiveIncident('reconnect')
   }
-  // Recovery order: original-native -> original MSE -> bounded compatibility.
-  // Do not sacrifice upstream 4K on the first TV decoder stall.
-  if(record.ultra&&record.recoveryAttempt>=1&&setCompatibility(true,true))return;
+  // Network and progress stalls do not prove a decoder failure. Preserve the
+  // selected source quality; compatibility is reserved for explicit media errors.
   if(!record.engine&&record.recoveryAttempt>=1&&window.MediaSource&&window.MediaSource.isTypeSupported){
    S.preferMseHls=true;
   }
-  if(!record.compat&&record.recoveryAttempt>=2&&setCompatibility(true,true))return;
   if(record.startupTimer)clearTimeout(record.startupTimer);
   if(record.stallTimer)clearTimeout(record.stallTimer);
   if(record.progressWatchdog)clearInterval(record.progressWatchdog);
@@ -3364,11 +3368,12 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
   record.videoModeProbed=true;
   var cachedInfo=record.admissionVideoInfo;
   (cachedInfo?Promise.resolve(cachedInfo):fetch(manifest,{method:'GET',credentials:'same-origin',cache:'no-store'}).then(function(response){
-   if(!response.ok)return null;
-   return {
+   var result=response.ok?{
     mode:response.headers.get('x-blofy-video-mode')||'',
     source:response.headers.get('x-blofy-source-resolution')||''
-   }
+   }:null;
+   if(response.body&&response.body.cancel){try{var cancelled=response.body.cancel();if(cancelled&&cancelled.catch)cancelled.catch(function(){})}catch(e){}}
+   return result
   })).then(function(info){
    if(!info||!alive())return;
    record.videoMode=info.mode;
@@ -3453,7 +3458,8 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
   var unsupported=mediaError===4||mediaError===3;
   // Some VIDAA browsers advertise native HLS but cannot actually decode it.
   // Prefer the verified MSE engine on the codec fallback where available.
-  if(unsupported&&window.MediaSource&&window.MediaSource.isTypeSupported)S.preferMseHls=true;
+  var canTryOriginalMse=unsupported&&!record.engine&&!S.preferMseHls&&window.MediaSource&&window.MediaSource.isTypeSupported;
+  if(canTryOriginalMse){S.preferMseHls=true;recoverConnection();return}
   if(unsupported&&setCompatibility(true,true))return;
   if(unsupported&&window.MediaSource&&window.MediaSource.isTypeSupported){
    S.preferMseHls=true;
@@ -3764,7 +3770,7 @@ function playHls(video,kind,id,extension,track,statusElement,preview,recoveryAtt
      if(!preview)recordLiveIncident('decoder_error');
      record.retries++;status('جار إعادة تهيئة الفيديو…');try{engine.recoverMediaError()}catch(e){};return;
     }
-    if(detail.type===window.Hls.ErrorTypes.MEDIA_ERROR&&setCompatibility(true,true))return;
+    if(detail.type===window.Hls.ErrorTypes.MEDIA_ERROR&&explicitCodecFailure(video.error&&video.error.code,detail.details)&&setCompatibility(true,true))return;
     recoverConnection()
    });
    engine.attachMedia(video);engine.loadSource(manifest)
