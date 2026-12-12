@@ -23,6 +23,7 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: blofy-consolidated-source-${{ github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && github.sha || github.ref }}
   cancel-in-progress: true
@@ -216,3 +217,16 @@ jobs:
         run: |
           test -z "$(find ipvio -type f -name '*.apk' -not -path '*/.git/*' -print -quit)"
           echo APK_BUILT=NO
+
+  # Only this branch, only after all source checks pass. No signing secrets,
+  # no production deployment, no device changes.
+  unsigned-owner-candidate:
+    needs: source-check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate'
+    uses: ./.github/workflows/blofy-ipvio-native.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      build_preview: true
+      from_source_gate: true
