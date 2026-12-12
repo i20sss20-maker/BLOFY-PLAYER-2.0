@@ -8333,3 +8333,134 @@ t=t.replace(anchor,'''    @Test fun foreignPolicyFlagsAndChildProjectionAreDenie
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_R220=EXACT_LEGACY_POLICY_FLAGS,NO_LOCAL_PROFILE_ALIAS,ADULT_PROJECTION_ONLY,REGRESSION_TESTS")
+
+
+# R221-R222: prepare an independently encrypted, profile-scoped session
+# registry. No production redemption, selection or legacy gate is changed.
+(src/"BlofySessionVault.kt").write_text('''package com.ipvio.stream
+
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Candidate storage contract. Never use this as authorization without
+ * online verification and selection-aware media integration. */
+internal object BlofySessionVault {
+    private val bearerFormat=Regex("v1\\\\.[0-9a-f-]{36}\\\\.[A-Za-z0-9_-]{43}")
+    private val slotFormat=Regex("[0-9]{1,10}:[0-9a-f]{64}")
+    class Entry(val bearer:String,val activated:Long,val expires:Long,val denied:Boolean)
+    private fun epoch(value:Long):Long?=when(value){
+        in 1_500_000_000L..4_102_444_800L->value*1000L
+        in 1_500_000_000_000L..4_102_444_800_000L->value
+        else->null
+    }
+    private fun valid(e:Entry):Boolean{
+        val a=epoch(e.activated)?:return false
+        val b=epoch(e.expires)?:return false
+        return bearerFormat.matches(e.bearer)&&a<b&&
+            (e.activated<10_000_000_000L)==(e.expires<10_000_000_000L)
+    }
+    fun slot(profile:Int,bearer:String):String{
+        require(profile>=0&&bearerFormat.matches(bearer))
+        val hash=MessageDigest.getInstance("SHA-256")
+            .digest(("blofy-vault-v1:"+bearer).toByteArray(StandardCharsets.UTF_8))
+            .joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+        return "$profile:$hash"
+    }
+    private fun aad(slot:String):ByteArray{
+        require(slotFormat.matches(slot))
+        return ("blofy-session-vault-v1:"+slot).toByteArray(StandardCharsets.UTF_8)
+    }
+    fun seal(profile:Int,e:Entry,key:SecretKey):ByteArray{
+        require(valid(e))
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,key)
+        require(cipher.iv.size==12)
+        cipher.updateAAD(aad(slot(profile,e.bearer)))
+        val payload=listOf(e.bearer,e.activated.toString(),e.expires.toString(),if(e.denied)"1" else "0")
+            .joinToString("|").toByteArray(StandardCharsets.UTF_8)
+        return cipher.iv+cipher.doFinal(payload)
+    }
+    fun open(profile:Int,slot:String,packed:ByteArray,key:SecretKey):Entry?=runCatching{
+        require(profile>=0&&slot.startsWith("$profile:")&&packed.size in 29..512)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,packed.copyOfRange(0,12)))
+        cipher.updateAAD(aad(slot))
+        val fields=String(cipher.doFinal(packed.copyOfRange(12,packed.size)),StandardCharsets.UTF_8).split('|')
+        require(fields.size==4&&fields[3] in listOf("0","1"))
+        val e=Entry(fields[0],fields[1].toLong(),fields[2].toLong(),fields[3]=="1")
+        require(valid(e)&&slot(profile,e.bearer)==slot)
+        e
+    }.getOrNull()
+    fun locallyValid(e:Entry,now:Long):Boolean{
+        if(!valid(e)||e.denied)return false
+        return now in (epoch(e.activated)?:return false) until (epoch(e.expires)?:return false)
+    }
+}
+''',encoding="utf-8")
+# Android persistence uses the existing Keystore cipher key. The legacy
+# session remains authoritative; this candidate never removes or replaces it.
+patch("BlofyDeviceIdentity.kt","    @Synchronized fun validSaved(c:Context):Local.Saved?",'''    private fun vaultPrefs(c:Context)=c.applicationContext.getSharedPreferences(
+        "blofy_session_vault_candidate_v1",Context.MODE_PRIVATE)
+    @Synchronized internal fun stageVaultEntry(c:Context,profile:Int,e:BlofySessionVault.Entry):Boolean=runCatching{
+        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return false
+        val slot=BlofySessionVault.slot(profile,e.bearer)
+        val p=vaultPrefs(c)
+        val secret=key(false)
+        // Preserve existing bytes, including unreadable/denied sessions.
+        if(p.contains(slot))return false
+        val sealed=Base64.encodeToString(BlofySessionVault.seal(profile,e,secret),Base64.NO_WRAP)
+        if(!p.edit().putString(slot,sealed).commit())return false
+        val read=p.getString(slot,null)?:return false
+        val restored=BlofySessionVault.open(profile,slot,Base64.decode(read,Base64.NO_WRAP),secret)?:return false
+        restored.bearer==e.bearer&&restored.activated==e.activated&&restored.expires==e.expires&&restored.denied==e.denied
+    }.getOrDefault(false)
+    @Synchronized fun validSaved(c:Context):Local.Saved?''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionVaultTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+import javax.crypto.spec.SecretKeySpec
+
+class BlofySessionVaultTest {
+    private val key=SecretKeySpec(ByteArray(32){7},"AES")
+    private val now=1_800_000_000_000L
+    private fun entry(n:Int,denied:Boolean=false)=BlofySessionVault.Entry(
+        "v1.00000000-0000-0000-0000-"+n.toString().padStart(12,'0')+"."+"a".repeat(43),
+        now-1000,now+1000,denied)
+    @Test fun independentEncryptedSessionsOverOneHundred(){
+        val entries=(0 until 120).map{entry(it)}
+        val rows=entries.associate{e->BlofySessionVault.slot(0,e.bearer) to BlofySessionVault.seal(0,e,key)}
+        assertEquals(120,rows.size)
+        entries.forEach{e->
+            val slot=BlofySessionVault.slot(0,e.bearer)
+            val restored=BlofySessionVault.open(0,slot,rows.getValue(slot),key)
+            assertEquals(e.bearer,restored?.bearer)
+            assertTrue(BlofySessionVault.locallyValid(requireNotNull(restored),now))
+            assertFalse(slot.contains(e.bearer))
+        }
+    }
+    @Test fun ciphertextCannotBeMovedAcrossAccountsOrProfiles(){
+        val e=entry(1)
+        val bytes=BlofySessionVault.seal(0,e,key)
+        assertNull(BlofySessionVault.open(0,BlofySessionVault.slot(0,entry(2).bearer),bytes,key))
+        assertNull(BlofySessionVault.open(1,BlofySessionVault.slot(1,e.bearer),bytes,key))
+        assertNull(BlofySessionVault.open(0,BlofySessionVault.slot(0,e.bearer),bytes,SecretKeySpec(ByteArray(32){8},"AES")))
+        bytes[bytes.lastIndex]=(bytes.last().toInt() xor 1).toByte()
+        assertNull(BlofySessionVault.open(0,BlofySessionVault.slot(0,e.bearer),bytes,key))
+    }
+    @Test fun deniedExpiredAndMixedEpochNeverAuthorize(){
+        assertFalse(BlofySessionVault.locallyValid(entry(1,true),now))
+        assertFalse(BlofySessionVault.locallyValid(entry(1),now+1000))
+        val e=entry(1)
+        assertFalse(BlofySessionVault.locallyValid(BlofySessionVault.Entry(e.bearer,e.activated/1000,e.expires,false),now))
+        val denied=entry(1,true)
+        val restored=BlofySessionVault.open(0,BlofySessionVault.slot(0,denied.bearer),
+            BlofySessionVault.seal(0,denied,key),key)
+        assertTrue(requireNotNull(restored).denied)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_R221_R222=STAGED_ENCRYPTED_SESSION_VAULT,PROFILE_ACCOUNT_AAD,120_SESSION_FIXTURE,LEGACY_STATE_UNCHANGED,REDEMPTION_GATE_RETAINED")
