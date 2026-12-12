@@ -2200,7 +2200,7 @@ function settingsScreen(){
   cleanupPlayer();var deadline=Date.now()+3500;
   function openSwitch(){
    if(pendingMediaStops>0&&Date.now()<deadline){setTimeout(openSwitch,100);return}
-   accountSwitching=false;login('اختر اشتراكًا محفوظًا أو أضف اشتراكًا جديدًا. اشتراكك السابق يبقى محفوظًا.');
+   accountSwitching=false;if(!switchButton.isConnected||S.route!=='settings')return;login('اختر اشتراكًا محفوظًا أو أضف اشتراكًا جديدًا. اشتراكك السابق يبقى محفوظًا.');
   }
   openSwitch()
  };
@@ -2277,7 +2277,12 @@ function settingsScreen(){
  }
  document.getElementById('logout').onclick=function(){
   if(S.loggingOut)return;
-  S.loggingOut=true;clearOfflineGrant();
+  if(webParentalRecord()){webParentalPrompt(false,performLogout);return}
+  performLogout()
+ };
+ function performLogout(){
+  if(S.loggingOut||S.route!=='settings')return;
+  S.loggingOut=true;
   var button=document.getElementById('logout');if(button)button.disabled=true;
   // Close the video while the authenticated cookie is still valid. In-flight
   // stop requests otherwise arrive after logout and get a 401, leaking a
@@ -2285,8 +2290,9 @@ function settingsScreen(){
   cleanupPlayer();
   var deadline=Date.now()+3500;
   function finishLogout(){
+   if(!button||!button.isConnected||S.route!=='settings'){S.loggingOut=false;return}
    if(pendingMediaStops>0&&Date.now()<deadline){setTimeout(finishLogout,100);return}
-   api('POST','/api/logout',{},function(st){S.loggingOut=false;if(savedLoginEnabled){if(st===200){reloadSavedLogin();return}if(button)button.disabled=false;setStatus('تعذر تسجيل الخروج، حاول مرة أخرى.',true);return}login('تم تسجيل الخروج')})
+   api('POST','/api/logout',{},function(st){S.loggingOut=false;if(st!==200){if(button)button.disabled=false;setStatus('تعذر تسجيل الخروج، حاول مرة أخرى.',true);return}clearOfflineGrant();if(savedLoginEnabled){reloadSavedLogin();return}login('تم تسجيل الخروج')})
   }
   finishLogout()
  }
