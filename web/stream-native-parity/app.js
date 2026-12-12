@@ -123,7 +123,7 @@ function profileSave(name,value){if(S.profileKey)writeJson(profileStorageKey(nam
 function migrateLegacyProfile(id,legacy){
  if(!/^[a-f0-9]{24}$/.test(String(id||''))||
   !/^[a-f0-9]{24}$/.test(String(legacy||''))||id===legacy)return;
- var names=['favorites','favoriteItems','watch','recentSearches','lastPlaybackDiag','lastLongPlaybackTest'];
+ var names=['favorites','favoriteItems','watch','recentSearches','lastPlaybackDiag','lastLongPlaybackTest','parentalLocal','parentalLocalAttempts','smartPerformance','pictureFit','autoNextEpisode'];
  for(var i=0;i<names.length;i++){
   var newKey='blofy_web_profile_v1:'+id+':'+names[i];
   var oldKey='blofy_web_profile_v1:'+legacy+':'+names[i];
@@ -133,7 +133,9 @@ function migrateLegacyProfile(id,legacy){
    if(localStorage.getItem(newKey)!==null)continue;
    var oldValue=localStorage.getItem(oldKey);
    if(oldValue===null||oldValue.length>220000)continue;
-   JSON.parse(oldValue);
+   var parsed=JSON.parse(oldValue);
+   if(names[i]==='parentalLocal'&&!validWebParentalRecord(parsed))continue;
+   if(names[i]==='parentalLocalAttempts'&&!validWebParentalAttempts(parsed))continue;
    localStorage.setItem(newKey,oldValue)
   }catch(e){}
  }
@@ -142,7 +144,7 @@ function useProfile(id,legacy){
  if(!/^[a-f0-9]{24}$/.test(String(id||'')))return false;
  migrateLegacyProfile(id,legacy);
  var changed=S.profileKey!==id;
- if(changed){S.accountEpoch++;if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
+ if(changed){S.accountEpoch++;resetPosterWork();if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
  S.profileKey=id;
  S.library=readJson(profileStorageKey('favorites'),{});
  S.watch=readJson(profileStorageKey('watch'),{});
@@ -2073,10 +2075,13 @@ function checkCatalogVersion(){
  })
 }
 // Local browser parental control. No PIN is transmitted to the server.
+function validWebParentalRecord(rec){return !!(rec&&/^[a-f0-9]{32}$/.test(rec.salt||'')&&/^[a-f0-9]{64}$/.test(rec.hash||'')&&Array.isArray(rec.live)&&rec.live.length<=1000&&rec.live.every(function(id){return typeof id==='string'&&/^[1-9][0-9]{0,14}$/.test(id)}))}
 function webParentalRecord(){
  var rec=S.profileKey?readJson(profileStorageKey('parentalLocal'),null):null;
- return rec&&/^[a-f0-9]{32}$/.test(rec.salt||'')&&/^[a-f0-9]{64}$/.test(rec.hash||'')&&Array.isArray(rec.live)?rec:null
+ return validWebParentalRecord(rec)?rec:null
 }
+function validWebParentalAttempts(rec){return !!(rec&&Number.isInteger(rec.count)&&rec.count>=0&&rec.count<5&&Number.isFinite(rec.until)&&rec.until>=0&&rec.until<=Date.now()+60000)}
+function webParentalAttemptRecord(){var rec=S.profileKey?readJson(profileStorageKey('parentalLocalAttempts'),null):null;return validWebParentalAttempts(rec)?rec:null}
 function webParentalCrypto(){return !!(window.crypto&&crypto.subtle&&crypto.getRandomValues&&window.TextEncoder)}
 function webPinHash(pin,salt){
  if(!webParentalCrypto())return Promise.reject(Error('unsupported'));
@@ -2121,16 +2126,16 @@ function webParentalPrompt(setup,done){
   e.preventDefault();if(!current()||submit.disabled){if(!current())close();return}
   var pin=inputs[0].value;
   if(!/^\d{4,8}$/.test(pin)||setup&&pin!==inputs[1].value){notice.textContent=setup?'أدخل الرمز نفسه مرتين (4–8 أرقام).':'أدخل 4–8 أرقام.';return}
-  var limit=S.parentalAttempts;
-  if(!setup&&limit&&limit.epoch===epoch&&limit.until>Date.now()){notice.textContent='محاولات كثيرة؛ أعد المحاولة بعد دقيقة.';return}
+  var limit=webParentalAttemptRecord();
+  if(!setup&&limit&&limit.until>Date.now()){notice.textContent='محاولات كثيرة؛ أعد المحاولة بعد دقيقة.';return}
   var salt=rec&&rec.salt;
   if(setup){salt=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)),function(b){return ('0'+b.toString(16)).slice(-2)}).join('')}
   submit.disabled=true;inputs[0].value='';if(setup)inputs[1].value='';
   webPinHash(pin,salt).then(function(hash){
    if(!current()){close();return}
    if(setup){var saved={salt:salt,hash:hash,live:rec?rec.live.slice():[]};profileSave('parentalLocal',saved);var check=webParentalRecord();if(!check||check.hash!==saved.hash||check.salt!==saved.salt){notice.textContent='تعذر حفظ إعدادات الحماية على هذا الجهاز.';submit.disabled=false;return}close();done();return}
-   if(hash!==rec.hash){var attempts=limit&&limit.epoch===epoch?(limit.count||0)+1:1;S.parentalAttempts={epoch:epoch,count:attempts>=5?0:attempts,until:attempts>=5?Date.now()+60000:0};notice.textContent='رمز غير صحيح.';submit.disabled=false;inputs[0].focus();return}
-   S.parentalAttempts=null;close();done()
+   if(hash!==rec.hash){var attempts=limit?(limit.count||0)+1:1;S.parentalAttempts={epoch:epoch,count:attempts>=5?0:attempts,until:attempts>=5?Date.now()+60000:0};profileSave('parentalLocalAttempts',{count:S.parentalAttempts.count,until:S.parentalAttempts.until});notice.textContent='رمز غير صحيح.';submit.disabled=false;inputs[0].focus();return}
+   S.parentalAttempts=null;profileSave('parentalLocalAttempts',{count:0,until:0});close();done()
   }).catch(function(){if(current()){notice.textContent='تعذر التحقق من الرمز.';submit.disabled=false}else close()})
  };
  inputs[0].focus()
@@ -2165,6 +2170,11 @@ function settingsScreen(){
  });
  switchButton.onclick=function(){
   if(accountSwitching)return;
+  if(webParentalRecord()){webParentalPrompt(false,openAccountSwitch);return}
+  openAccountSwitch()
+ };
+ function openAccountSwitch(){
+  if(accountSwitching||S.route!=='settings')return;
   accountSwitching=true;switchButton.disabled=true;
   cleanupPlayer();var deadline=Date.now()+3500;
   function openSwitch(){
