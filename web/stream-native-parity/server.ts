@@ -58,8 +58,13 @@ function migrateVault(req,id){
 }
 const COOKIE_AGE=34560000; // Browser maximum ~400 days; upstream entitlement still controls access.
 function readCookie(req,name){const row=String(req.headers.get('cookie')||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(name+'='));return row?row.slice(name.length+1):''}
-function token(req){return unseal(readCookie(req,'bv_session'))}
-function savedToken(req,mode){return LOGIN_MODES.includes(mode)?unseal(readCookie(req,'bv_saved_'+mode)):null}
+function token(req){const t=unseal(readCookie(req,'bv_session'));if(!t||!stableAccountProfileKey(t,KEY))return null;
+ // A browser with a vault must still own the session slot. A delayed cookie
+ // response cannot resurrect an account already removed from that vault.
+ if(accountVault&&readCookie(req,'bv_vault')){const id=vaultId(req);if(!id)return null;try{const row=accountVault.read(id,stableAccountProfileKey(t,KEY));if(!row||row.token!==t)return null}catch{return null}}
+ return t
+}
+function savedToken(req,mode){const t=LOGIN_MODES.includes(mode)?unseal(readCookie(req,'bv_saved_'+mode)):null;return t&&stableAccountProfileKey(t,KEY)?t:null}
 function activeMode(req){const mode=readCookie(req,'bv_active_mode');return LOGIN_MODES.includes(mode)?mode:'code'}
 function sessionCookie(name,value,age){return name+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+age}
 function multiCookieJson(status,body,cookies){const response=json(status,body);for(const cookie of cookies)response.headers.append('Set-Cookie',cookie);return response}
@@ -71,7 +76,7 @@ function loginResponse(req,body,newToken,mode,oldAge=2592000){
   try{
    if(!existing)migrateVault(req,id);
    const slot=accountVault.save(id,mode,newToken);
-   return multiCookieJson(200,body,[sessionCookie('bv_vault',seal('vault-v1:'+id),COOKIE_AGE),sessionCookie('bv_last_slot',seal('vault-slot-v1:'+id+':'+slot),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE),...LOGIN_MODES.map(m=>sessionCookie('bv_saved_'+m,'',0))]);
+   return vaultLoginCookies(body,id,slot,newToken,mode);
   }catch(e){if(!existing){try{accountVault.clear(id)}catch{}}return json(e instanceof Error&&e.message==='vault_full'?409:503,{ok:false,error:e instanceof Error&&e.message==='vault_full'?'vault_full':'vault_unavailable'})}
  }
  const old=token(req),previous=activeMode(req),cookies=[];
@@ -79,6 +84,7 @@ function loginResponse(req,body,newToken,mode,oldAge=2592000){
  cookies.push(sessionCookie('bv_saved_'+mode,seal(newToken),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE));
  return multiCookieJson(200,body,cookies)
 }
+function vaultLoginCookies(body,id,slot,t,mode){return multiCookieJson(200,body,[sessionCookie('bv_vault',seal('vault-v1:'+id),COOKIE_AGE),sessionCookie('bv_last_slot',seal('vault-slot-v1:'+id+':'+slot),COOKIE_AGE),sessionCookie('bv_session',seal(t),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE),...LOGIN_MODES.map(m=>sessionCookie('bv_saved_'+m,'',0))])}
 function closeAccountMedia(t){if(!t)return;const download=activeVodDownloadTokens.get(externalAccountKey('Bearer '+t));if(download)download.abort();revokeExternal('Bearer '+t)}
 
 function auth(req){const t=token(req);return t?{'Authorization':'Bearer '+t,'Accept':'application/json','Cache-Control':'no-store'}:null}
@@ -288,8 +294,15 @@ if((p==='/api/saved-logins/switch'||p==='/api/saved-logins/restore')&&method==='
   if(session.active!==true||!profileKey)return json(401,{error:'saved_session_inactive'});
   // A revoked or expired session is never revived by a saved browser cookie.
   if(session.expiresAt!=null){const expiry=typeof session.expiresAt==='number'?session.expiresAt:Date.parse(String(session.expiresAt));if(!Number.isFinite(expiry)||expiry<=Date.now())return json(401,{error:'saved_session_inactive'})}
+  const body={ok:true,profileKey,expiresAt:session.expiresAt??null,legacyProfileKey:legacyTokenProfileKey(candidate,KEY)};
+  if(id){
+   const current=accountVault.read(id,profileKey);
+   if(!current||current.token!==candidate||current.mode!==mode)return json(409,{ok:false,error:'saved_account_changed'});
+   if(old&&old!==candidate)closeAccountMedia(old);
+   return vaultLoginCookies(body,id,profileKey,candidate,mode)
+  }
   if(old&&old!==candidate)closeAccountMedia(old);
-  return loginResponse(req,{ok:true,profileKey,expiresAt:session.expiresAt??null,legacyProfileKey:legacyTokenProfileKey(candidate,KEY)},candidate,mode)
+  return loginResponse(req,body,candidate,mode)
  }catch{return json(503,{error:'saved_session_unavailable'})}
 }
 if((p==='/api/saved-logins/rename'||p==='/api/saved-logins/remove')&&method==='POST'){
