@@ -144,7 +144,7 @@ function useProfile(id,legacy){
  if(!/^[a-f0-9]{24}$/.test(String(id||'')))return false;
  migrateLegacyProfile(id,legacy);
  var changed=S.profileKey!==id;
- if(changed){S.accountEpoch++;resetPosterWork();if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
+ if(changed){S.accountEpoch++;cancelSearch();resetPosterWork();if(offlineTransfer)offlineTransfer.ctrl.abort();closeOfflineVideo();S.downloadPending=null;S.plotCache=[];closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;resetCatalogRefresh()}
  S.profileKey=id;
  S.library=readJson(profileStorageKey('favorites'),{});
  S.watch=readJson(profileStorageKey('watch'),{});
@@ -243,7 +243,7 @@ window.addEventListener('storage',function(e){
 function login(message){
  clearOfflineGrant();
  closeWebParentalDialog();S.parentalGrant=null;S.parentalAttempts=null;
- S.accountEpoch++;resetPosterWork();S.downloadPending=null;resetCatalogRefresh();
+ S.accountEpoch++;cancelSearch();resetPosterWork();S.downloadPending=null;resetCatalogRefresh();
  cleanupPlayer();S.route='login';S.userVerified=false;S.history=[];
  S.profileKey='';S.library={};S.watch={};S.favoriteItems={};S.recentSearches=[];S.lastPlaybackDiag=null;S.lastLongPlaybackTest=null;
  S.loaded={};S.cats={};S.pages={};S.item=null;S.episodes=null;S.episodesSeriesId='';S.selectedSeason='';S.detailInfo=null;S.views={};S.aiTurns=[];S.aiBusy=false;S.aiToken++;S.aiSearchTitle=null;
@@ -1785,7 +1785,7 @@ function searchScreen(){
   var buttons=target.querySelectorAll('[data-recent-search]');
   for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){
    var q=this.getAttribute('data-recent-search'),input=document.getElementById('search-input');
-   input.value=q;input.focus();var token=++S.searchToken;searchNow(q,token)
+   cancelSearch();input.value=q;input.focus();var token=++S.searchToken;searchNow(q,token)
   }
  }
  function setSearchKind(kind){
@@ -1795,8 +1795,8 @@ function searchScreen(){
   for(var i=0;i<filters.length;i++){
    filters[i].className='chip'+(filters[i].getAttribute('data-search-kind')===kind?' primary':'')
   }
-  var q=document.getElementById('search-input').value.trim(),token=++S.searchToken;
-  if(q.length>=2)searchNow(q,token)
+  cancelSearch();var q=document.getElementById('search-input').value.trim().slice(0,75),token=++S.searchToken;
+  if(q.length>=2)searchNow(q,token);else{document.getElementById('search-result').innerHTML='';document.getElementById('search-status').textContent='اكتب حرفين على الأقل'}
  }
  var filters=document.querySelectorAll('[data-search-kind]');
  for(var i=0;i<filters.length;i++)filters[i].onclick=function(){setSearchKind(this.getAttribute('data-search-kind'))};
@@ -1830,6 +1830,7 @@ function searchScreen(){
 function searchNow(q,token){
  if(token!==S.searchToken||S.route!=='search')return;
  var epoch=S.accountEpoch;
+ resetPosterWork();
  function current(){return token===S.searchToken&&S.route==='search'&&epoch===S.accountEpoch}
  var old=S.searchRequests||[];S.searchRequests=[];
  for(var j=0;j<old.length;j++)try{old[j].abort()}catch(e){}
@@ -1845,14 +1846,20 @@ function searchNow(q,token){
    var cards=responses[kind];count+=cards.length;
    return cards.map(function(item){return posterCard(item,kind)}).join('')+(more[kind]?'<button class="btn secondary search-more" data-search-more="'+kind+'">المزيد من '+(kind==='movie'?'الأفلام':kind==='series'?'المسلسلات':'القنوات')+'</button>':'')
   }).join('');
+  var focused=S.keyboardMode&&output.contains(document.activeElement)?focusIdentity(document.activeElement):null;
   output.innerHTML=html||(pending===0?'<div class="empty-state">'+(failed?'تعذر البحث في بعض الأقسام، حاول مرة أخرى.':'لم يتم العثور على نتائج لهذا البحث.')+'</div>':'');
+  if(focused){var previous=findFocus(focused);if(previous&&output.contains(previous)){try{previous.focus({preventScroll:true})}catch(e){previous.focus()}}}
+  kinds.forEach(function(k){if(k!=='live'&&responses[k].length)observePosterMetadata(k,responses[k])});
   var buttons=output.querySelectorAll?output.querySelectorAll('[data-search-more]'):[];
   for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){var k=this.getAttribute('data-search-more'),offset=more[k];if(!offset)return;delete more[k];pending++;draw();load(k,offset)};
   status.textContent=(count?'تم العثور على '+count+' نتيجة':pending?'جار البحث':failed?'تعذر البحث':'لا توجد نتائج')+(pending?' • استكمال باقي المكتبة…':failed&&count?' • بعض نتائج البحث قد تكون من المكتبة المحمّلة فقط':'')
  }
+ var normalizedQuery=aiTitleKey(q),queryWords=normalizedQuery.split(' '),scoreCache=typeof WeakMap==='function'?new WeakMap():null;
  function score(item){
-  var query=aiTitleKey(q),words=query.split(' '),names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
+  if(scoreCache&&scoreCache.has(item))return scoreCache.get(item);
+  var query=normalizedQuery,words=queryWords,names=[item.name,item.title,item.original_name,item.original_title,item.name_ar,item.name_en,item.title_ar,item.title_en].map(aiTitleKey),best=0;
   names.forEach(function(name){if(name===query)best=Math.max(best,1000);else if(name.indexOf(query+' ')===0)best=Math.max(best,800);else if((' '+name+' ').indexOf(' '+query+' ')>=0)best=Math.max(best,650);else if(name.indexOf(query)>=0)best=Math.max(best,500);else if(words.every(function(w){return name.indexOf(w)>=0}))best=Math.max(best,300)});
+  if(scoreCache&&item&&typeof item==='object')scoreCache.set(item,best);
   return best
  }
  function cachedMatches(k){
@@ -1873,7 +1880,7 @@ function searchNow(q,token){
    if(!current())return;
    pending--;
    if(st===200&&p){
-    var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return true;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
+    var seen=Object.create(null);responses[k]=responses[k].concat(p.items.slice(0,48)).filter(function(item){var id=String((k==='series'?(item.series_id||item.id):(item.stream_id||item.id))||'');if(!id)return false;if(seen[id])return false;seen[id]=true;return true}).sort(function(a,b){return score(b)-score(a)});
     if(p.hasMore&&Number(p.nextOffset)>offset&&Number(p.nextOffset)<=960)more[k]=Number(p.nextOffset);
     S.loaded[keyOf(k,'search')]={items:responses[k]};
    }else{
