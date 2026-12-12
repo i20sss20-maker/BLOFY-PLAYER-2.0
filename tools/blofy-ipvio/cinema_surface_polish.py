@@ -9067,3 +9067,50 @@ t=t.replace(anchor,'''    @Test fun globalPolicyCannotFallThroughToUnverifiedMed
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_GLOBAL_POLICY_ROUTE_BOUNDARY=DENY_UNVERIFIED_MEDIA_AND_DOWNLOADS,ORIGINAL_UPGRADE_GATE_RETAINED")
+
+
+# Staged protection inventory is not an activation marker. Revalidate
+# the original source on repeat runs, including upgrades from the old
+# rows-only staging format. Never replace a conflicting staged identity.
+patch("BlofyLegacyProfilePlan.kt",'''        if(staged.contains("rows"))return
+        val result=plan''','''        val result=plan''')
+patch("BlofyLegacyProfilePlan.kt",'''        check(staged.edit().putString("rows",a.toString()).putInt("active",result.active)
+            .putInt("validated_child_count_v1",inventory.entries.count{it.child})
+            .putInt("validated_pin_count_v1",inventory.entries.count{it.protected})
+            .putBoolean("validated_global_pin_v1",inventory.globalPin).commit())''','''        val serialized=a.toString()
+        if(staged.contains("rows")&&
+            !BlofyProtectionInventory.sameStagedIdentity(
+                staged.getString("rows",null),staged.getInt("active",-1),
+                serialized,result.active))return
+        // An existing identity can acquire the new validation markers only
+        // when its complete ordered representation and selected slot match.
+        val children=inventory.entries.count{it.child}
+        val pins=inventory.entries.count{it.protected}
+        check(staged.edit().putString("rows",serialized).putInt("active",result.active)
+            .putInt("validated_child_count_v1",children)
+            .putInt("validated_pin_count_v1",pins)
+            .putBoolean("validated_global_pin_v1",inventory.globalPin).commit())
+        check(BlofyProtectionInventory.sameStagedIdentity(
+            staged.getString("rows",null),staged.getInt("active",-1),serialized,result.active))
+        check(staged.getInt("validated_child_count_v1",-1)==children&&
+            staged.getInt("validated_pin_count_v1",-1)==pins&&
+            staged.contains("validated_global_pin_v1")&&
+            staged.getBoolean("validated_global_pin_v1",false)==inventory.globalPin)''')
+patch("BlofyProtectionInventory.kt","    data class Entry(val slot:Int,val child:Boolean,val protected:Boolean)",'''    fun sameStagedIdentity(stored:String?,storedActive:Int,expected:String,expectedActive:Int):Boolean=
+        !stored.isNullOrBlank()&&stored==expected&&expectedActive>=0&&storedActive==expectedActive
+    data class Entry(val slot:Int,val child:Boolean,val protected:Boolean)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyProtectionInventoryTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun completeProtectionInventoryRetainsActiveChildAndGlobalPin(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun existingStagedRowsRequireExactIdentityAndActiveSlot(){
+        assertTrue(BlofyProtectionInventory.sameStagedIdentity("rows-a",1,"rows-a",1))
+        assertFalse(BlofyProtectionInventory.sameStagedIdentity("rows-a",0,"rows-a",1))
+        assertFalse(BlofyProtectionInventory.sameStagedIdentity("rows-b",1,"rows-a",1))
+        assertFalse(BlofyProtectionInventory.sameStagedIdentity(null,1,"rows-a",1))
+        assertFalse(BlofyProtectionInventory.sameStagedIdentity("",1,"",1))
+        assertFalse(BlofyProtectionInventory.sameStagedIdentity("rows-a",-1,"rows-a",-1))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_PROTECTION_STAGE_READBACK=EXACT_EXISTING_IDENTITY,LEGACY_MARKER_UPGRADE,VERIFIED_COUNTS,NO_ACTIVATION")
