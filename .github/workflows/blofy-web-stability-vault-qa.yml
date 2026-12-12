@@ -12,7 +12,7 @@ jobs:
   vault-qa:
     if: github.ref == 'refs/heads/dev/blofy-web-stability-repair'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web/stream-native-parity
@@ -29,3 +29,14 @@ jobs:
         run: bun test saved-account-http.test.mjs
       - name: Parse server and resolve local imports without execution
         run: bun build server.ts --target=bun --outdir="${RUNNER_TEMP}/blofy-web-qa"
+      - name: Install pinned browser QA dependency
+        run: bun install
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Test real browser against local fixtures
+        run: |
+          bun local-preview.mjs > "${RUNNER_TEMP}/blofy-preview.log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 30); do curl -fsS http://127.0.0.1:8731/health && break; sleep 1; done
+          bunx playwright test local-preview.spec.mjs --workers=1 --reporter=line
