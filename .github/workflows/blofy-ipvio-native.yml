@@ -6,6 +6,18 @@ on:
       - .github/workflows/blofy-ipvio-native.yml
       - tools/blofy-ipvio/**
       - tools/blofy-connect/**
+  workflow_call:
+    inputs:
+      build_preview:
+        required: true
+        type: boolean
+      from_source_gate:
+        required: true
+        type: boolean
+      highest_deployed_version_code:
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       build_preview:
@@ -35,10 +47,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OWNER_MAX: ${{ inputs.highest_deployed_version_code }}
           BUILD_PREVIEW: ${{ inputs.build_preview }}
+          FROM_SOURCE_GATE: ${{ inputs.from_source_gate }}
         run: |
           set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$BUILD_PREVIEW" = true
+          if [[ "$FROM_SOURCE_GATE" == true ]]; then
+            test "$GITHUB_EVENT_NAME" = push
+            test "$GITHUB_WORKFLOW" = "BLOFY consolidated source checks (NO APK)"
+            echo STABILITY_SOURCE_GATE=CALLER_DEPENDENCY
+            echo OWNER_QA_FRESH_DEVICE_ONLY=YES
+            echo PRODUCTION_APPROVED=NO
+            exit 0
+          fi
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
           [[ "$OWNER_MAX" =~ ^[0-9]{1,10}$ ]]
           test "$OWNER_MAX" -ge 2000157
           test "$OWNER_MAX" -lt 2000158
