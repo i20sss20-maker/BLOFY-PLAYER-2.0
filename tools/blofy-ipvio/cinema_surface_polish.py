@@ -7731,3 +7731,72 @@ patch("BrowseScreen.kt","        if(facetHit!=null)return@produceState\n        
 # for every card in a genre-only or policy-only filter pass.
 patch("BrowseScreen.kt","            yearInRange(k.year, yearOf(i)) &&","            (k.year==yearKey(0,0)||yearInRange(k.year,yearOf(i))) &&")
 print("BLOFY_XIAOMI_BROWSE_CANDIDATE=COMPACT_LANGUAGE_QUERY,CONSISTENT_GENRE_COUNTRY_META,NO_UNUSED_YEAR_LOOKUP,DEFER_OPTIONAL_FACETS")
+
+
+# Xiaomi field feedback: a readable, stable detail layout, before optional
+# production facts. Preserve existing LazyColumn, navigation and actions.
+patch("DetailScreen.kt",'''        val shades=if(rtl) listOf(Color.Transparent,Bg.copy(alpha=.48f),Bg.copy(alpha=.91f)) else listOf(Bg.copy(alpha=.91f),Bg.copy(alpha=.48f),Color.Transparent)
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(shades)))''','''        val ink=Color(0xFF090A10)
+        val shades=if(rtl) arrayOf(0f to Color.Transparent,.30f to ink.copy(alpha=.12f),.52f to ink.copy(alpha=.80f),.78f to ink.copy(alpha=.95f),1f to ink)
+            else arrayOf(0f to ink,.22f to ink.copy(alpha=.95f),.48f to ink.copy(alpha=.80f),.70f to ink.copy(alpha=.12f),1f to Color.Transparent)
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(*shades)))''')
+patch("DetailScreen.kt","widthIn(max = dpx(980)).padding(bottom = dpx(18)), verticalArrangement = Arrangement.spacedBy(dpx(12))","widthIn(max = dpx(800)).padding(bottom = dpx(24)), verticalArrangement = Arrangement.spacedBy(dpx(16))")
+# The first cast shelf must be ahead of facts, awards and collections.
+# Move its exact existing item, retaining restoration keys and callbacks.
+p=src/"DetailScreen.kt"
+t=p.read_text(encoding="utf-8")
+cast_lines=[l for l in t.splitlines(keepends=True) if 'if (c.cast.isNotEmpty()) item(key = "cast")' in l]
+assert len(cast_lines)==1,("cast item",len(cast_lines))
+cast=cast_lines[0]
+t=t.replace(cast,"",1)
+anchor='            if (showActions && !embedded && item.kind != Kind.LIVE && !DemoMode.active && meta?.checked == true)\n                item(key = "blofy_production_facts")'
+assert t.count(anchor)==1,("facts anchor",t.count(anchor))
+t=t.replace(anchor,'            credits?.let { c ->\n'+cast+'            }\n'+anchor,1)
+p.write_text(t,encoding="utf-8")
+# Keep server order and native-only credits. Fill missing images/roles by
+# verified person ID only; never attach a photograph by name alone.
+(src/"BlofyCastMerge.kt").write_text('''package com.ipvio.stream
+internal object BlofyCastMerge{
+    fun people(primary:List<Person>,secondary:List<Person>):List<Person>{
+        val out=LinkedHashMap<Int,Person>()
+        for(p in primary+secondary){
+            val previous=out[p.id]
+            out[p.id]=if(previous==null)p else previous.copy(
+                photo=previous.photo?:p.photo,role=previous.role?.takeIf{it.isNotBlank()}?:p.role)
+        }
+        return out.values.toList()
+    }
+}
+''',encoding="utf-8")
+patch("DetailScreen.kt","central.cast.ifEmpty{native.cast},central.directors.ifEmpty{native.directors},native.similar","BlofyCastMerge.people(central.cast,native.cast),BlofyCastMerge.people(central.directors,native.directors),native.similar")
+patch("BlofyCentralServices.kt","return (0 until minOf(arr.length(),32)).mapNotNull{ index->","return (0 until minOf(arr.length(),if(key==\"cast\")120 else 64)).mapNotNull{ index->")
+patch("CastUi.kt","val s by animateFloatAsState(if (f) focusScale(1.08f) else 1f, label = \"person\")","val s by animateFloatAsState(if (f&&!DevicePerf.reduceVisuals&&!Mem.heapTight(.72)) focusScale(1.04f) else 1f, label = \"person\")")
+patch("CastUi.kt","modifier.width(132.dp).graphicsLayer","modifier.width(144.dp).graphicsLayer")
+patch("CastUi.kt","Modifier.size(124.dp,150.dp).clip","Modifier.size(132.dp,166.dp).clip")
+# Avoid repeating cast deduplication every focus recomposition.
+patch("CastUi.kt","    if (cast.isEmpty()) return\n    Column(Modifier.padding(top = 30.dp)) {","    if (cast.isEmpty()) return\n    val people=remember(cast){cast.distinctBy{it.id}}\n    Column(Modifier.padding(top = 24.dp)) {")
+patch("CastUi.kt",'title+" · "+cast.distinctBy{it.id}.size','title+" · "+people.size')
+patch("CastUi.kt","items(cast.distinctBy { it.id }, key = { it.id })","items(people, key = { it.id })")
+# Reuse verified detail metadata when a visible poster has an already
+# matched detail in the exact cache. Do not issue full details requests
+# per poster and do not guess a missing series identity.
+patch("BlofyCinemaPresentation.kt","    val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating","    val known=base?.takeIf{it.checked&&it.tmdbId>0}\n    val detail=if(fetched?.imdb==null||fetched.tmdb==null)BlofyCentralServices.cachedDetail(item,base)?.meta?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)} else null\n    val imdb=fetched?.imdb?:detail?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.imdbRating")
+patch("BlofyCinemaPresentation.kt","    val tmdb=fetched?.tmdb?:base?.takeIf{it.checked&&it.tmdbId>0}?.rating","    val tmdb=fetched?.tmdb?:detail?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.rating")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCastMergeTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyCastMergeTest{
+    @Test fun mergeKeepsOrderAndOnlyMatchesById(){
+        val p=Person(1,"Actor",null,null)
+        val q=Person(2,"Actor","Other role","other.jpg")
+        val enriched=p.copy(role="Lead",photo="portrait.jpg")
+        val merged=BlofyCastMerge.people(listOf(p),listOf(q,enriched))
+        assertEquals(listOf(1,2),merged.map{it.id})
+        assertEquals("portrait.jpg",merged[0].photo)
+        assertEquals("Lead",merged[0].role)
+        assertEquals("other.jpg",merged[1].photo)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_XIAOMI_CINEMA_CANDIDATE=RTL_CONTRAST,CAST_BEFORE_FACTS,VERIFIED_CAST_MERGE,LAZY_CAST_STABILITY,VERIFIED_POSTER_FALLBACK")
