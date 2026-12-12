@@ -59,18 +59,30 @@ def owner_qa_permitted(root, checks):
         guard = (src / "BlofyOriginalUpgradeGuard.kt").read_text(encoding="utf-8")
         activity = (src / "MainActivity.kt").read_text(encoding="utf-8")
         plan = (src / "BlofyLegacyProfilePlan.kt").read_text(encoding="utf-8")
+        deferred = (src / "BlofyDeferredChildGuard.kt").read_text(encoding="utf-8")
     except OSError:
         return False
     return all(x in guard for x in (
         'if(!BlofyAccountGate.originalSigner(c))return Reason.SIGNER',
         'if(!global.isNullOrBlank())return Reason.CONTENT_PIN',
         'if(adults.isEmpty())return Reason.CHILD_POLICY',
-        'if(children.any{it.slot in ids||target.contains("legacy_id_"+it.slot)})return Reason.CHILD_POLICY',
+        'if(!BlofyDeferredChildGuard.reserved(children,ids,target.all))return Reason.CHILD_POLICY',
+        'if(target.getInt("legacy_deferred_kids",-1)!=children.size)return Reason.PROFILE_MAPPING',
+        'val floor=BlofyDeferredChildGuard.allocationFloor(target.all)?:return Reason.PROFILE_MAPPING',
+        'if(target.getInt("next_profile_id",0)<plan.rows.size)return Reason.PROFILE_MAPPING',
+        'if(!BlofyMigrationIdentity.matches(adults,ids,target.all))return Reason.PROFILE_MAPPING',
         'catch(_:Exception){Reason.INVALID_RECORD}'
     )) and all(x in plan for x in (
         'if(!globalPin.isNullOrBlank())return emptyList()',
         'if(plan.rows.singleOrNull{it.slot==plan.active}?.kids!=false)return emptyList()',
         'return plan.rows.filterNot{it.kids}'
+    )) and all(x in deferred for x in (
+        'if(children.any{!it.kids}||children.map{it.slot}.distinct().size!=children.size)return false',
+        'return children.none{r->',
+        'r.slot in ids||prefs.containsKey("legacy_id_"+r.slot)||',
+        'prefs.containsKey("legacy_guest_"+r.slot)||prefs.containsKey("legacy_kids_"+r.slot)',
+        'if(count !in 0..8)return null',
+        'return floor.takeIf{it in 1..8&&it>=count}'
     )) and bool(re.search(
         r'BlofyOriginalUpgradeGuard\.reason\(this\)\?\.let\{[^}]*setContentView\(BlofyOriginalUpgradeGuard\.screen\(this,it\)\)\s*return\s*\}',
         activity, re.S))
