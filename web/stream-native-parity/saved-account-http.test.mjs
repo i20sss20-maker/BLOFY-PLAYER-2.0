@@ -11,7 +11,7 @@ test('HTTP integration: migration, two accounts, switch, restore, isolation, exp
  const dir=mkdtempSync(join(tmpdir(),'blofy-http-qa-'));
  const originalFetch=globalThis.fetch,originalServe=Bun.serve;
  const oldEnv={...process.env};
- let handler,upstreamStatus=200,requests=0,unexpected=0,expiry=()=>Date.now()+3600000;
+ let handler,upstreamStatus=200,requests=0,unexpected=0,expiry=()=>Date.now()+3600000,sessionBarrier=null;
  const accounts=new Map([[token(1),true],[token(2),true],[token(3),true]]);
  try{
   Object.assign(process.env,{VIDAA_SESSION_KEY:'17'.repeat(32),BLOFY_WEB_SAVED_LOGIN_QA:'1',BLOFY_WEB_MULTI_ACCOUNT_QA:'1',BLOFY_WEB_VAULT_PATH:join(dir,'vault.sqlite'),BLOFY_WEB_VAULT_ORIGIN:origin,BLOFY_WEB_SYNTHETIC_ONLY:'0',RAILWAY_ENVIRONMENT_NAME:'',RAILWAY_PROJECT_ID:''});
@@ -26,6 +26,7 @@ test('HTTP integration: migration, two accounts, switch, restore, isolation, exp
    }
    if(u.origin==='https://blofyplayer.com'&&u.pathname==='/api/v1/stream/app/session'){
     const t=new Headers(init.headers).get('authorization')?.slice(7);
+    if(sessionBarrier&&sessionBarrier.token===t){const barrier=sessionBarrier;sessionBarrier=null;barrier.enter();await barrier.release;}
     if(upstreamStatus!==200)return Response.json({ok:false},{status:upstreamStatus});
     return Response.json({ok:true,active:accounts.get(t)===true,expiresAt:expiry()});
    }
@@ -88,6 +89,19 @@ test('HTTP integration: migration, two accounts, switch, restore, isolation, exp
   assert.equal((await call('/api/saved-logins/switch',{slot:a},{jar:legacy})).status,401);
   expiry=()=>new Date(Date.now()+3600000).toISOString();
   assert.equal((await call('/api/saved-logins/switch',{slot:a},{jar:legacy})).status,200);
+  const staleCookies=new Map(legacy);
+  // Hold the entitlement response while another tab deletes the target.
+  let enter,release;
+  const entered=new Promise(r=>enter=r),released=new Promise(r=>release=r);
+  sessionBarrier={token:token(3),enter,release:released};
+  const delayedJar=new Map(legacy);
+  const delayed=call('/api/saved-logins/switch',{slot:stableAccountProfileKey(token(3),key)},{jar:delayedJar});
+  await entered;
+  assert.equal((await call('/api/saved-logins/remove',{slot:stableAccountProfileKey(token(3),key)},{jar:legacy})).status,200);
+  release();assert.equal((await delayed).status,409);
+  assert.equal((await call('/api/saved-logins',undefined,{jar:legacy})).body.accounts.length,1);
+  assert.equal((await call('/api/logout',{},{jar:legacy})).status,200);
+  assert.equal((await call('/api/session',undefined,{jar:staleCookies})).status,401);
   assert.equal(unexpected,0);
  }finally{
   globalThis.fetch=originalFetch;Bun.serve=originalServe;
