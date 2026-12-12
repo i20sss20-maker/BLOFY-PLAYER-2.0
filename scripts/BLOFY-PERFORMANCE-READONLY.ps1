@@ -56,6 +56,40 @@ foreach ($line in $qa) {
     }
 }
 $rows.Add('QA_NUMERIC_RECORDS=' + $qaCount)
+
+$rows.Add('=== SAVED ACCOUNT RESTORE (FIXED LABELS ONLY) ===')
+$allowed = 'RESTORED|LOAD_FAILED|BUSY|SAVED_ACCOUNT|SAVED_UNAVAILABLE|SESSION_EPOCH|SESSION_INACTIVE|SESSION_UNAVAILABLE|CATALOG_LOAD|CATALOG_AUTH|CATALOG_DOWNLOAD|CATALOG_PARSE|CATALOG_STORAGE|CATALOG_MEMORY|CATALOG_PROFILE|CATALOG_SELECTION|CATALOG_SCOPE|CATALOG_EMPTY|CONNECTION'
+$restoreCount = 0
+$restoreLog = Invoke-Adb @('logcat','-d','-s','BLOFY-RESTORE:I','IPVIO-PL:I','BLOFY-PL:I','*:S')
+foreach ($line in $restoreLog | Select-Object -Last 5000) {
+    if ($line -match ('(?:result=|recovery:\s*)(' + $allowed + ')\s*
+$rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+)) {
+        $rows.Add('RESTORE_RESULT=' + $Matches[1])
+        $restoreCount++
+    } elseif ($line -match 'recovery_rows:\s*unsupported_extension=(\d+)\s*
+$rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) {
+        $rows.Add('UNSUPPORTED_ROWS=' + $Matches[1])
+    }
+}
+$rows.Add('RESTORE_RECORDS=' + $restoreCount)
+if ($restoreCount -eq 0) {
+    $rows.Add('RESTORE_EVIDENCE=NOT_AVAILABLE_ON_INSTALLED_BUILD_OR_NOT_REPRODUCED')
+}
+
 $rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
 $rows.Add('NO_APP_DATA_CHANGED=YES')
 $rows.Add('NO_APK_BUILT=YES')
