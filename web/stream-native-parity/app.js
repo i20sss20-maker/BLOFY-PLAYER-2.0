@@ -4557,15 +4557,6 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  };
  refreshFavoriteButton();
  var qualityButton=document.getElementById('player-quality');
- if(qualityButton)qualityButton.onclick=function(){
-  var engine=S.play&&S.play.engine,levels=engine&&engine.levels||[];
-  if(!engine||!levels.length){playerStatus('المصدر يحدد جودة الفيديو؛ لا توجد دقات متعددة قابلة للاختيار.');return}
-  var playback=S.play,channel=String(state.id);
-  function chooseQuality(index){if(S.playerView!==state||S.play!==playback||String(state.id)!==channel||playback.engine!==engine)return;try{engine.currentLevel=index;qualityButton.title=index<0?'جودة تلقائية':'جودة '+(levels[index].height?levels[index].height+'p':'المستوى '+(index+1));refreshVideoResolution()}catch(err){playerStatus('تعذر تغيير جودة هذا المصدر.')}}
-  var options=[{name:'تلقائي',selected:engine.autoLevelEnabled===true||Number(engine.currentLevel)<0,select:function(){chooseQuality(-1)}}];
-  levels.slice(0,32).forEach(function(level,index){var name=level.height?level.height+'p':'المستوى '+(index+1);if(Number(level.bitrate)>0)name+=' • '+(Number(level.bitrate)/1000000).toFixed(1)+' Mbps';options.push({name:name,selected:engine.autoLevelEnabled!==true&&Number(engine.currentLevel)===index,select:function(){chooseQuality(index)}})});
-  showPlayerChoices('جودة الفيديو',options,qualityButton)
- };
  var infoToggle=document.getElementById('player-info-toggle');
  if(infoToggle)infoToggle.onclick=function(){
   var panel=document.getElementById('player-info-panel');if(!panel)return;
@@ -5653,6 +5644,8 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
  if(qualityButton)qualityButton.onclick=function(){
   // The native-like TV quality panel can explicitly switch H.264 source-copy
   // to the bounded compatible encoder when an older VIDAA decoder rejects it.
+  var playback=S.play,channel=String(state.id),epoch=S.accountEpoch;
+  function qualityCurrent(){return S.route==='player'&&S.playerView===state&&S.play===playback&&S.accountEpoch===epoch&&String(state.id)===channel}
   if(isLive&&state.setHlsCompatibility){
    var modeKey='live:'+state.id+':ts:0';
    var ultra=!!(S.hlsForceUltra&&S.hlsForceUltra[modeKey]);
@@ -5661,13 +5654,13 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    var sourceH=source?Number(source.split('x')[1])||0:0;
    var choices=[
     {name:'جودة المصدر الأصلية • 4K/8K إذا توفرت ودعم الجهاز',selected:!forced,
-     select:function(){state.setHlsCompatibility(false)}},
+     select:function(){if(qualityCurrent())state.setHlsCompatibility(false)}},
     {name:'متوافق مع التلفزيون • حتى 1080p دون تكبير الصورة',selected:forced&&!ultra,
-     select:function(){state.setHlsCompatibility(true)}}
+     select:function(){if(qualityCurrent())state.setHlsCompatibility(true)}}
    ];
    if(sourceH>=2100){
     choices.push({name:'تجربة 4K • تحويل حتى 2160p (محرك واحد، قد يكون أبطأ)',selected:ultra,
-     select:function(){state.setHlsCompatibility(true,true)}})
+     select:function(){if(qualityCurrent())state.setHlsCompatibility(true,true)}})
    }
    showPlayerChoices('جودة تشغيل البث • المصدر '+(source||'غير محدد'),choices,this);
    return
@@ -5677,12 +5670,17 @@ function openPlayer(kind,id,extension,name,from,replacePlayerHistory){
    var width=Number(video.videoWidth)||0,height=Number(video.videoHeight)||0;
    playerStatus('دقة الفيديو المعروضة: '+(width&&height?width+'×'+height:'بانتظار بيانات المصدر')+'؛ لا تتوفر دقات إضافية للاختيار لهذا التشغيل.');return
   }
+  function chooseLevel(index,level){
+   if(!qualityCurrent()||!playback||playback.engine!==engine||(index>=0&&(!engine.levels||engine.levels[index]!==level)))return;
+   try{engine.currentLevel=index;playerStatus(index<0?'جودة تلقائية':'تم طلب '+(level.height?level.height+'p':'المستوى '+(index+1))+'؛ الدقة الفعلية تظهر بعد استقرار الفيديو.');refreshVideoResolution()}catch(e){playerStatus('تعذر تغيير جودة هذا المصدر.',true)}
+  }
   var options=[{name:'تلقائي',selected:engine.autoLevelEnabled!==false,
-   select:function(){engine.currentLevel=-1;playerStatus('جودة تلقائية')}}];
-  for(var i=0;i<levels.length;i++)(function(level,index){
+   select:function(){chooseLevel(-1,null)}}];
+  for(var i=0;i<Math.min(levels.length,32);i++)(function(level,index){
    var name=level.height?level.height+'p':('الجودة '+(index+1));
+   if(Number(level.bitrate)>0)name+=' • '+(Number(level.bitrate)/1000000).toFixed(1)+' Mbps';
    options.push({name:name,selected:engine.autoLevelEnabled===false&&engine.currentLevel===index,
-    select:function(){engine.currentLevel=index;playerStatus('جودة '+name)}})
+    select:function(){chooseLevel(index,level)}})
   })(levels[i],i);
   showPlayerChoices('جودة الفيديو',options,this)
  };
