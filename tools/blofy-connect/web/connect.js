@@ -31,7 +31,7 @@ function chooseSubscription(type){
 function clearDraft(){for(const id of ["subscription","xtHost","xtUser","xtPass","m3uUrl"])el(id).value=""}
 el("subscriptionTypes").onclick=e=>{const type=e.target.closest("button")?.dataset.type;if(!submitted&&["code","xtream","m3u"].includes(type)){clearDraft();chooseSubscription(type)}};
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
-let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0;
+let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0,lastPollAt=0;
 const t=k=>words[lang][k];
 let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null,inspectView=false;
 const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
@@ -64,7 +64,7 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- pollAfter=0;searchDeadline=0;resultUntil=0;episodeView=null;inspectView=false;
+ pollAfter=0;lastPollAt=0;searchDeadline=0;resultUntil=0;episodeView=null;inspectView=false;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -111,7 +111,7 @@ function display(items){
   const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
   icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉",episode:"▶"}[item.kind];icon.setAttribute("aria-hidden","true");
   if(typeof item.poster==="string"&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(item.poster)){
-   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=item.poster;icon.hidden=true;icon.after(image);
+   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=item.poster.replace(/\/t\/p\/(?:w500|w780|original)\//,'/t/p/w185/');image.width=72;image.height=104;icon.hidden=true;icon.after(image);
    b.append(icon,image);
   }
   copy.className="result-copy";title.textContent=item.title;meta.textContent=item.kind==="episode"?t("season")+" "+item.season+" · "+t("episode")+" "+item.episode:t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
@@ -122,10 +122,10 @@ function display(items){
   b.disabled=selectionBusy;
   b.onclick=async()=>{
    if(selectionBusy||resultState!=="ready")return;
-   const my=epoch,revision=queryRevision;selectionBusy=true;display(rows);status("selecting");
+   const my=epoch,revision=queryRevision;selectionBusy=true;setResultBusy(true);status("selecting");
    try{await send("select",item.handle);if(my===epoch&&revision===queryRevision)status("chosen")}
    catch(e){if(my===epoch&&revision===queryRevision)commandFailure(e,"resultExpired")}
-   finally{if(my===epoch){selectionBusy=false;display(rows)}}
+   finally{if(my===epoch){selectionBusy=false;setResultBusy(false)}}
   };
   const card=document.createElement("article");card.className="result-card";card.append(b);
   if(typeof item.overview==="string"&&item.overview.trim()&&item.overview.length<=360){
@@ -153,6 +153,7 @@ el("filters").onclick=e=>{
  if(!["all","movie","series","live"].includes(value))return;
  kind=value;el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===kind)));if(episodeView||inspectView){el("query").oninput()}else display(rows);
 };
+function setResultBusy(busy){el("results").querySelectorAll(".result-card>button,.season-list button").forEach(b=>b.disabled=busy)}
 function commandFailure(e,fallback="retry"){
  if(e.status===401||e.status===403){reset();status("expired")}
  else if(e.status===429)status("limited");
@@ -164,9 +165,22 @@ async function send(type,value){
  return api("/phone/send",{token,message:{type,value}});
 }
 async function poll(){
- if(!token||polling||Date.now()<pollAfter)return;
- polling=true;const my=epoch,current=token;
+ const now=Date.now();
+ if(!token||polling||now<pollAfter)return;
+ const waiting=mode==="remote"&&lastSeq>shownSeq&&resultState==="searching";
+ if(now-lastPollAt<(waiting?1000:2500))return;
+ lastPollAt=now;
+ polling=true;const my=epoch,current=token,seq=lastSeq,revision=queryRevision;
  try{
+  // A pending query needs only the authenticated result endpoint, not a
+  // second sequential status round trip. Existing broker limits stay intact.
+  if(waiting&&now<searchDeadline){
+   const results=await api("/phone/results",{token:current});
+   if(my!==epoch||revision!==queryRevision||seq!==lastSeq)return;
+   failures=0;pollAfter=0;
+   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows)}
+   return;
+  }
   const d=await api("/phone/status",{token:current});if(my!==epoch)return;
   failures=0;
   if(statusKey==="reconnecting"||statusKey==="limited")status("ready");
@@ -174,10 +188,7 @@ async function poll(){
   if(mode===null){mode=d.mode;if(!["remote","activate","activate_v2"].includes(mode))throw Error("invalid_mode");status("ready");el(mode==="activate_v2"?"activate":mode).hidden=false;el("subscriptionTypes").hidden=mode!=="activate_v2"}
   if(resultState==="ready"&&Date.now()>=resultUntil){rows=[];resultState="resultExpired";display(rows)}
   if(resultState==="searching"&&searchDeadline&&Date.now()>=searchDeadline){lastSeq=0;resultState="searchTimeout";display(rows)}
-  if(mode==="remote"&&lastSeq>shownSeq){
-   const results=await api("/phone/results",{token:current});
-   if(my===epoch&&results.ready&&results.seq===lastSeq){shownSeq=results.seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows)}
-  }
+
  }catch(e){
   if(my===epoch){
    if(e.status===401||e.status===403){reset();status("expired")}
@@ -195,7 +206,7 @@ async function drainSearch(){
    if(job.my!==epoch||job.rev!==queryRevision)continue;
    try{
     const d=await send(job.type||"search",job.q);
-    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;poll()}
+    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;lastPollAt=0;poll()}
    }catch{if(job.my===epoch&&job.rev===queryRevision){resultState="retry";display(rows)}}
   }
  }finally{searchWorker=false}
@@ -220,7 +231,7 @@ el("query").oninput=()=>{
  const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
  searchQueue=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState=q.length<2?"prompt":"searching";display(rows);
  if(q.length<2)return;
- queryTimer=setTimeout(()=>{if(my===epoch&&rev===queryRevision){searchQueue={q,my,rev};drainSearch()}},350);
+ queryTimer=setTimeout(()=>{if(my===epoch&&rev===queryRevision){searchQueue={q,my,rev};drainSearch()}},250);
 };
 el("controls").onclick=async e=>{
  const c=e.target.closest("button")?.dataset.command;
@@ -251,7 +262,7 @@ el("disconnect").onclick=async()=>{
 };
 el("pin").addEventListener("keydown",e=>{if(e.key==="Enter"&&!el("claim").disabled)el("claim").click()});
 el("subscription").addEventListener("keydown",e=>{if(e.key==="Enter"&&!el("sendCode").disabled)el("sendCode").click()});
-window.setInterval(poll,2000);
+window.setInterval(poll,500);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll()});
 const hash=new URLSearchParams(location.hash.slice(1)),qr=hash.get("qr");
 history.replaceState(null,"",location.pathname);
