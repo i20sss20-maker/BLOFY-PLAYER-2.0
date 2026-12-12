@@ -129,8 +129,13 @@ internal object BlofyQuality {
         Thread({
             runCatching{
                 val am=app.getSystemService(ActivityManager::class.java)?:return@runCatching
-                val hit=am.getHistoricalProcessExitReasons(app.packageName,0,3).firstOrNull()?:return@runCatching
-                Diag.note("BLOFY previous exit: reason="+hit.reason+" pssKiB="+hit.pss+" rssKiB="+hit.rss)
+                // Keep bounded historical evidence; no description, trace, title, URL or account data.
+                // Timestamp separates a fresh crash from an older exit seen again after restart.
+                val exits=am.getHistoricalProcessExitReasons(app.packageName,0,3)
+                for(hit in exits){
+                    Diag.note("BLOFY previous exit: reason="+hit.reason+" pssKiB="+hit.pss+" rssKiB="+hit.rss+
+                        " timestampMs="+hit.timestamp+" status="+hit.status+" importance="+hit.importance)
+                }
             }
         },"blofy-exit-reason").start()
     }
