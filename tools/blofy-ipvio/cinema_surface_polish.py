@@ -7301,11 +7301,8 @@ patch("MainActivity.kt","    LaunchedEffect(Unit) { runCatching { MetaRepo.loadI
     }''')
 # Crash handler installation is process-scoped, not per Activity instance.
 # Otherwise every recreation wraps the previous handler again.
-patch("Mem.kt",'''    private const val PREFS = "ipvio_crash"
-
-    fun install(ctx: Context) {
-        val app = ctx.applicationContext''','''    private const val PREFS = "ipvio_crash"
-    private var installed=false
+patch("Mem.kt",'''    fun install(ctx: Context) {
+        val app = ctx.applicationContext''','''    private var installed=false
 
     @Synchronized fun install(ctx: Context) {
         if(installed)return
