@@ -9375,3 +9375,67 @@ patch("BlofyAccountAdapter.kt","            verified=account\n            if(sco
             withContext(Dispatchers.IO){BlofyDeviceIdentity.finishAdditionalPaid(c,scope,url)}
             if(scope==0&&restoreLegacy){''')
 print("BLOFY_ADDITIONAL_CODE_ENTRY=EXPLICIT_REDEMPTION,PRIMARY_RETAINED,SECONDARY_PENDING_RECOVERY,EXTERNAL_RESPONSE_PRESERVED,ORIGINAL_RELEASE_GATE_CLOSED")
+
+
+# Owner restore must distinguish a competing loader from a failed catalogue,
+# and must not let one malformed upstream media row kill a large library.
+patch("PlaylistStore.kt",'''        ask: Boolean = true, resumed: Boolean = false, startup: Boolean = false
+    ): Boolean {''','''        ask: Boolean = true, resumed: Boolean = false, startup: Boolean = false,
+        ownerRestore:Boolean=false
+    ): Boolean {''')
+patch("PlaylistStore.kt",'''        if(startup&&skipNetworkWhenCached&&!save)loadLock.lock() else if(!loadLock.tryLock())return false
+        try {''','''        val profile=Profiles.active
+        if(ownerRestore){
+            val deadline=android.os.SystemClock.elapsedRealtime()+5000L
+            while(!loadLock.tryLock()){
+                if(Profiles.active!=profile||AppNav.playing||
+                    android.os.SystemClock.elapsedRealtime()>=deadline){
+                    lastRecoveryIssue="BUSY"
+                    return false
+                }
+                kotlinx.coroutines.delay(100L)
+            }
+        }else if(startup&&skipNetworkWhenCached&&!save)loadLock.lock()
+        else if(!loadLock.tryLock()){lastRecoveryIssue="BUSY";return false}
+        try {
+            if(ownerRestore&&(profile!=Profiles.active||AppNav.playing)){
+                lastRecoveryIssue=if(profile!=Profiles.active)"CATALOG_PROFILE" else "BUSY"
+                return false
+            }''')
+patch("BlofyAccountAdapter.kt",'''        val ok=alreadyShown||PlaylistStore.load(c,url,save=!committed,skipNetworkWhenCached=restoreLegacy,ask=false)''','''        val ok=alreadyShown||PlaylistStore.load(c,url,save=!committed,skipNetworkWhenCached=restoreLegacy,
+            ask=false,ownerRestore=restoreLegacy)''')
+patch("BlofyPaidRoutes.kt","    private fun id(value:String):String {",'''    internal fun catalogExtension(raw:String?):String?{
+        val clean=raw?.trim()?.trimStart('.')?.lowercase(java.util.Locale.ROOT).orEmpty()
+        return if(clean.isBlank())"mp4" else clean.takeIf{it in extensions}
+    }
+    private fun id(value:String):String {''')
+patch("BlofyPaidCatalog.kt","            var written=0L","            var written=0L\n            var unsupported=0L")
+patch("BlofyPaidCatalog.kt",'''                    Kind.MOVIE->paths.media(BlofyPaidRoutes.Media.MOVIE,identifier,
+                        row["container_extension"]?.trim()?.trimStart('.')?.takeIf{it.isNotBlank()}?:"mp4")''','''                    Kind.MOVIE->{
+                        val ext=BlofyPaidRoutes.catalogExtension(row["container_extension"])
+                        if(ext==null){unsupported++;return@rows}
+                        paths.media(BlofyPaidRoutes.Media.MOVIE,identifier,ext)
+                    }''')
+patch("BlofyPaidCatalog.kt",'''            if(cats.isNotEmpty()&&written==0L)throw IOException("Incomplete "+kind.name+" catalogue")''','''            if(unsupported>0)PlaylistDiag.log("recovery_rows","unsupported_extension="+unsupported)
+            if(cats.isNotEmpty()&&written==0L)throw IOException("Incomplete "+kind.name+" catalogue")''')
+patch("BlofyPaidCatalog.kt",'''                            val media=paths.media(BlofyPaidRoutes.Media.SERIES,mediaId,
+                                ext?.trim()?.trimStart('.')?.takeIf{it.isNotBlank()}?:"mp4")''','''                            val extension=BlofyPaidRoutes.catalogExtension(ext)?:continue
+                            val media=paths.media(BlofyPaidRoutes.Media.SERIES,mediaId,extension)''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCatalogExtensionTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyCatalogExtensionTest{
+    @Test fun recognizedFormatsRemainExactAndMalformedRowsCannotCreateRoutes(){
+        assertEquals("mp4",BlofyPaidRoutes.catalogExtension(null))
+        assertEquals("mp4",BlofyPaidRoutes.catalogExtension(""))
+        assertEquals("mkv",BlofyPaidRoutes.catalogExtension(" .MKV "))
+        assertEquals("ts",BlofyPaidRoutes.catalogExtension("ts"))
+        for(raw in listOf("m3u8","flv","mp4?x=1","../mp4","https://example.invalid/a.mp4")){
+            assertNull(BlofyPaidRoutes.catalogExtension(raw))
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_OWNER_RESTORE=BOUNDED_LOADER_ACQUISITION,BUSY_DIAGNOSTIC,ROW_LEVEL_UNSUPPORTED_FORMAT_ISOLATION,NO_AUTH_BYPASS")
