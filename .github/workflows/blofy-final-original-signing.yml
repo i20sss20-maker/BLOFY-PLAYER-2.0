@@ -36,7 +36,10 @@ jobs:
   owner-candidate:
     # One explicitly requested isolated QA run; ordinary future pushes do not sign.
     # Production environment approval and original keystore verification remain mandatory.
-    if: github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && ((github.event_name == 'workflow_dispatch' && inputs.owner_qa_only) || (github.event_name == 'push' && github.event.head_commit.message == 'ci(signing): request isolated owner QA signing for verified run 49033091228'))
+    if: >-
+      github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.owner_qa_only) ||
+      (github.event_name == 'push' && github.event.head_commit.message == 'ci(signing): retry exact isolated owner QA after YAML repair'))
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 50
