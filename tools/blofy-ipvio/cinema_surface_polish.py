@@ -7184,3 +7184,90 @@ patch("PlaylistStore.kt",'''        val gz = gzFile(c, u)
         if (!useGz || !gz.exists()) return Local.NONE''')
 patch("PlaylistStore.kt","            writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden)","            writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden, requireDurable = true)")
 print("BLOFY_STABILITY_P05_CANDIDATE=KEEP_WINDOW_MARKER,COMMIT_DB_STATE,RETAIN_COMPRESSED_RECOVERY,LOCAL_WINDOW_REBUILD")
+
+
+# P06 candidate: subscription replacement is committed before retiring the
+# previous local library. If saving fails, retain the old account and files.
+patch("PlaylistStore.kt",'''        lists[i] = PL(lists[i].name, u)
+        multi = (multi - key(old)) + (if (shown) setOf(key(u)) else emptySet())
+        extras.remove(old)
+        deleteFiles(c, old)
+        PlaylistRefresh.clear(c, old)
+        prefs(c).edit().remove(backupKey(old)).apply()
+        persist(c)''','''        val oldEntry=lists[i]
+        val oldMulti=multi
+        lists[i]=PL(oldEntry.name,u)
+        multi=(multi-key(old))+(if(shown)setOf(key(u)) else emptySet())
+        try{
+            persist(c)
+        }catch(e:Exception){
+            lists[i]=oldEntry
+            multi=oldMulti
+            runCatching{persist(c)}
+            if(e is CancellationException)throw e
+            Diag.note("BLOFY subscription replacement save failed")
+            return if(Lang.code()=="ar")"تعذر حفظ الاشتراك الجديد؛ بقي الاشتراك السابق." else "Could not save the replacement subscription; the previous one was retained."
+        }
+        extras.remove(old)
+        deleteFiles(c,old)
+        PlaylistRefresh.clear(c,old)
+        prefs(c).edit().remove(backupKey(old)).apply()''')
+# A failed pending-job cleanup must not invalidate an account that was
+# already committed. The saved-account startup guard takes precedence.
+patch("PlaylistStore.kt","        e.commit()   // straight to disk: a crash right afterwards must not lose anything",'''        val committed=e.commit()
+        if(!committed){
+            Diag.note("BLOFY pending subscription state write failed")
+            if(v!=null)throw IOException("Could not save pending subscription")
+        }''')
+# A pending import whose account is already saved may be residue from a
+# crash between persisting the account and clearing the pending record.
+# Do not suppress cache read-ahead for the committed account.
+patch("PlaylistStore.kt","            if (pending(c)?.autoResume == true) return   // the add screen continues loading instead","            // A committed account wins over an interrupted pending add.\n            // savedUrl above already proves that a saved account exists.")
+# Restore the in-memory selection after a failed account persistence,
+# without deleting either account's data.
+patch("PlaylistStore.kt","    fun activate(c: Context, i: Int) { ensure(c); if (i in lists.indices) { active = i; persist(c) } }",'''    fun activate(c:Context,i:Int){
+        ensure(c)
+        if(i !in lists.indices)return
+        val before=active
+        active=i
+        try{persist(c)}catch(e:Exception){
+            active=before
+            runCatching{persist(c)}
+            throw e
+        }
+    }''')
+# A crash during an explicit removal must not leave a still-saved account
+# pointing at already-deleted cache files. Keep selection by identity.
+patch("PlaylistStore.kt",'''        deleteFiles(c, lists[i].url)
+        PlaylistRefresh.clear(c, lists[i].url)
+        prefs(c).edit().remove(backupKey(lists[i].url)).apply()
+        if (adding == lists[i].url) adding = null
+        extras.remove(lists[i].url)
+        multi = multi - key(lists[i].url)
+        lists.removeAt(i)
+        active = active.coerceIn(0, maxOf(lists.size - 1, 0))
+        persist(c)''','''        val removed=lists[i]
+        val oldActive=active
+        val oldMulti=multi
+        multi=multi-key(removed.url)
+        lists.removeAt(i)
+        active=when{
+            lists.isEmpty()->0
+            i<oldActive->oldActive-1
+            else->oldActive.coerceIn(0,lists.lastIndex)
+        }
+        try{persist(c)}catch(e:Exception){
+            lists.add(i,removed)
+            active=oldActive
+            multi=oldMulti
+            runCatching{persist(c)}
+            if(e is CancellationException)throw e
+            Diag.note("BLOFY subscription removal save failed")
+            return
+        }
+        deleteFiles(c,removed.url)
+        PlaylistRefresh.clear(c,removed.url)
+        prefs(c).edit().remove(backupKey(removed.url)).apply()
+        if(adding==removed.url)adding=null
+        extras.remove(removed.url)''')
+print("BLOFY_STABILITY_P06_CANDIDATE=COMMIT_BEFORE_CLEANUP,KEEP_ACTIVE_IDENTITY,PENDING_RECOVERY,NO_CREDENTIAL_FORMAT_CHANGE")
