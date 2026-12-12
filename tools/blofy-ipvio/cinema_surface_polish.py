@@ -6897,3 +6897,49 @@ patch("LiveTab.kt",'''    LaunchedEffect(Unit) {
         if(LastFocus.pending!=id)return@LaunchedEffect
         val i = list.indexOfFirst { it.id == id }''')
 print("BLOFY_STABILITY_P02_CANDIDATE=LIVE_GENRE_OFF_MAIN,CANCELLABLE,PROFILE_SCOPED,NO_CHANNEL_CAP")
+
+
+# P02: keep bundling semantics identical, but run large channel groups off
+# the UI thread. The screen owns the result; no extra global result cache.
+patch("LiveBundle.kt","package com.ipvio.stream\n","package com.ipvio.stream\n\nimport kotlinx.coroutines.ensureActive\n")
+patch("LiveBundle.kt","    private fun bundleNow(items: List<Item>): Result {",'''    suspend fun bundleForLiveTab(items:List<Item>):Result{
+        val context=kotlinx.coroutines.currentCoroutineContext()
+        return bundleNow(items){context.ensureActive()}
+    }
+
+    private fun bundleNow(items: List<Item>, checkpoint: () -> Unit = {}): Result {''')
+patch("LiveBundle.kt","        for (i in items) {\n            val base = baseName(i.title)",'''        for ((index,i) in items.withIndex()) {
+            if(index % 128 == 0)checkpoint()
+            val base = baseName(i.title)''')
+patch("LiveBundle.kt","        for (g in groups.values) {\n            if (g.size == 1)",'''        for ((index,g) in groups.values.withIndex()) {
+            if(index % 128 == 0)checkpoint()
+            if (g.size == 1)''')
+patch("LiveBundle.kt","            val sorted = g.sortedByDescending { rank(it.title, it.quality) }",'''            // Compute each rank once; stable ordering still resolves ties by input order.
+            val ranked=g.mapIndexed{index,item->
+                if(index % 128 == 0)checkpoint()
+                item to rank(item.title,item.quality)
+            }
+            val sorted=ranked.sortedByDescending{it.second}.map{it.first}''')
+patch("LiveBundle.kt","        return Result(out, variants)","        checkpoint()\n        return Result(out, variants)")
+patch("LiveTab.kt","    val bundled = remember(rawList, bundleOn) { if (bundleOn) LiveBundleLogic.bundle(rawList) else null }",'''    val bundleState=remember(rawList,bundleOn,sel,genreProfile,genreCatalog,genrePolicy,srcK){
+        mutableStateOf<LiveBundleLogic.Result?>(null)
+    }
+    LaunchedEffect(bundleState){
+        if(bundleOn&&rawList.isNotEmpty()){
+            try{
+                bundleState.value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){
+                    LiveBundleLogic.bundleForLiveTab(rawList)
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){Diag.note("BLOFY live bundling unavailable")}
+        }
+    }
+    val bundled=bundleState.value''')
+# Restore once the actual grouped list is ready, rather than restoring a
+# raw variant that can disappear when the grouping result is published.
+patch("LiveTab.kt","    LaunchedEffect(restoreId,if(LiveGenre.isGenreKey(sel))list else null) {","    LaunchedEffect(restoreId,bundleState,bundled,if(LiveGenre.isGenreKey(sel))genres else null) {")
+patch("LiveTab.kt","        if(LastFocus.pending!=id)return@LaunchedEffect\n        val i = list.indexOfFirst { it.id == id }","        if(LastFocus.pending!=id)return@LaunchedEffect\n        if(bundleOn&&rawList.isNotEmpty()&&bundled==null)return@LaunchedEffect\n        val i = list.indexOfFirst { it.id == id }")
+# Own channel lists need only their saved ids, not an entire-library map.
+patch("LiveTab.kt","    val byIdLazy = remember(live) { lazy { LiveListCache.byId.get(live) { live.associateBy { it.id } } } }\n","")
+patch("LiveTab.kt","        curList != null -> ChannelListLogic.resolve(curList, byIdLazy.value)","        curList != null -> remember(curList,live){ScreenCacheLogic.inOrder(curList.ids,live){it.id}}")
+print("BLOFY_STABILITY_P02_BUNDLE=OFF_MAIN,CANCELLABLE,STABLE_RANK,NO_FULL_ID_MAP")
