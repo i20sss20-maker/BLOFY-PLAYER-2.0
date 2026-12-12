@@ -7526,3 +7526,47 @@ class BlofyUltimateBatchTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_STABILITY_P10_P19_BATCH=BOUNDED_SEARCH,WRAPPED_HTTP_STATUS,PLAYER_CLEANUP,FIRST_FRAME_GUARD,CODEC_SCAN,OPTIONAL_INDEX_QUEUE,EXPIRED_RATING_EVICTION,VARIANT_FOCUS,STILL_PRESSURE_GATE,REGRESSION_TESTS")
+
+
+# Field report on Xiaomi: verified saved account fails CATALOG_LOAD and
+# the single-identity guard refuses a second code. Do not overwrite or
+# redeem another identity as a workaround. Restore an already selected
+# account without restarting the pending-add transaction.
+patch("BlofyAccountAdapter.kt","        val ok=alreadyShown||PlaylistStore.load(c,url,save=true,skipNetworkWhenCached=restoreLegacy,ask=false)",'''        val committed=restoreLegacy&&PlaylistStore.savedUrl(c)==url
+        val ok=alreadyShown||PlaylistStore.load(c,url,save=!committed,skipNetworkWhenCached=restoreLegacy,ask=false)''')
+# Do not turn a cache miss during an explicit recovery into a successful
+# login without a matching visible catalogue. Only safe fixed labels.
+patch("BlofyAccountAdapter.kt",'''        if(!ok||scope!=Profiles.active||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url){lastIssue="CATALOG_LOAD";return false}''','''        if(!ok||scope!=Profiles.active||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||!PlaylistStore.hasData){
+            lastIssue=when{
+                scope!=Profiles.active->"CATALOG_PROFILE"
+                !ok->PlaylistStore.lastRecoveryIssue
+                PlaylistStore.savedUrl(c)!=url->"CATALOG_SELECTION"
+                PlaylistStore.shownUrl!=url->"CATALOG_SCOPE"
+                else->"CATALOG_EMPTY"
+            }
+            PlaylistDiag.log("recovery",lastIssue)
+            return false
+        }''')
+patch("PlaylistStore.kt","    private suspend fun loadInner(c: Context, url: String, save: Boolean, skipNetworkWhenCached: Boolean, ask: Boolean, resumed: Boolean, startup: Boolean = false): Boolean {",'''    @Volatile internal var lastRecoveryIssue="CATALOG_LOAD"
+        private set
+    private suspend fun loadInner(c: Context, url: String, save: Boolean, skipNetworkWhenCached: Boolean, ask: Boolean, resumed: Boolean, startup: Boolean = false): Boolean {
+        lastRecoveryIssue="CATALOG_LOAD"''')
+patch("PlaylistStore.kt",'''            error=if(Lang.code()=="ar")"الاشتراك غير متاح. لم تتغير المكتبة المحفوظة."''','''            lastRecoveryIssue="CATALOG_AUTH"
+            error=if(Lang.code()=="ar")"الاشتراك غير متاح. لم تتغير المكتبة المحفوظة."''')
+patch("PlaylistStore.kt","                BlofyHealth.networkLoad()\n                val (src, cs)",'''                lastRecoveryIssue="CATALOG_DOWNLOAD"
+                BlofyHealth.networkLoad()
+                val (src, cs)''')
+patch("PlaylistStore.kt","                val b = build(c, u, src, false, cs, ask, gzTmp, forceAsk)","                lastRecoveryIssue=\"CATALOG_PARSE\"\n                val b = build(c, u, src, false, cs, ask, gzTmp, forceAsk)")
+patch("PlaylistStore.kt","                phase = \"Playlist wird gespeichert …\"","                lastRecoveryIssue=\"CATALOG_STORAGE\"\n                phase = \"Playlist wird gespeichert …\"")
+patch("PlaylistStore.kt","                PlaylistDiag.log(\"load failed\", e.javaClass.simpleName)","                if(e is ParseStop)lastRecoveryIssue=\"CATALOG_MEMORY\"\n                PlaylistDiag.log(\"recovery\",lastRecoveryIssue)\n                PlaylistDiag.log(\"load failed\", e.javaClass.simpleName)")
+patch("PlaylistStore.kt","                PlaylistDiag.log(\"load failed\", \"OutOfMemoryError\")","                lastRecoveryIssue=\"CATALOG_MEMORY\"\n                PlaylistDiag.log(\"recovery\",lastRecoveryIssue)\n                PlaylistDiag.log(\"load failed\", \"OutOfMemoryError\")")
+patch("BlofyLoginFeedback.kt",'''            "CATALOG_LOAD"->"تعذر تحميل المكتبة بعد التحقق من الاشتراك. حاول الاستعادة." to "Catalog could not load after verification. Try restore."''','''            "CATALOG_LOAD"->"تعذر تحميل المكتبة بعد التحقق من الاشتراك. حاول الاستعادة." to "Catalog could not load after verification. Try restore."
+            "CATALOG_AUTH"->"تعذر التحقق من صلاحية جلسة المكتبة." to "Catalog session unavailable."
+            "CATALOG_DOWNLOAD"->"تعذر تنزيل بيانات المكتبة. الاشتراك محفوظ." to "Catalog download failed. Subscription retained."
+            "CATALOG_PARSE"->"تعذر قراءة بيانات المكتبة. الاشتراك محفوظ." to "Catalog parsing failed. Subscription retained."
+            "CATALOG_STORAGE"->"تعذر حفظ المكتبة على الجهاز." to "Catalog storage failed."
+            "CATALOG_MEMORY"->"الذاكرة المتاحة لا تكفي لاستعادة المكتبة." to "Insufficient memory to restore catalog."
+            "CATALOG_PROFILE","CATALOG_SELECTION","CATALOG_SCOPE"->"تعذر مطابقة المكتبة مع الاشتراك النشط." to "Catalog identity or selection mismatch."
+            "CATALOG_EMPTY"->"لم تظهر عناصر المكتبة بعد الاستعادة." to "No catalog entries displayed after restore."''')
+patch("BlofyLoginFeedback.kt",'''"SESSION_EPOCH","CATALOG_LOAD","BUSY"''','''"SESSION_EPOCH","CATALOG_LOAD","CATALOG_AUTH","CATALOG_DOWNLOAD","CATALOG_PARSE","CATALOG_STORAGE","CATALOG_MEMORY","CATALOG_PROFILE","CATALOG_SELECTION","CATALOG_SCOPE","CATALOG_EMPTY","BUSY"''')
+print("BLOFY_XIAOMI_RESTORE_CANDIDATE=NO_REPEAT_PENDING_ADD,SCOPED_VISIBLE_LIBRARY,SAFE_FAILURE_STAGE")
