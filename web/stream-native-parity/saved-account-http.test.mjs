@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createCipheriv,randomBytes} from 'node:crypto';
+import {stableAccountProfileKey} from './web-profile-key.mjs';
 const origin='https://blofy-qa.invalid';
 const token=n=>'v1.12345678-1234-4234-8234-'+String(n).padStart(12,'0')+'.'+'A'.repeat(43);
 test('HTTP integration: migration, two accounts, switch, restore, isolation, expiry and logout',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'blofy-http-qa-'));
  const originalFetch=globalThis.fetch,originalServe=Bun.serve;
  const oldEnv={...process.env};
- let handler,upstreamStatus=200,requests=0,unexpected=0;
+ let handler,upstreamStatus=200,requests=0,unexpected=0,expiry=()=>Date.now()+3600000;
  const accounts=new Map([[token(1),true],[token(2),true],[token(3),true]]);
  try{
   Object.assign(process.env,{VIDAA_SESSION_KEY:'17'.repeat(32),BLOFY_WEB_SAVED_LOGIN_QA:'1',BLOFY_WEB_MULTI_ACCOUNT_QA:'1',BLOFY_WEB_VAULT_PATH:join(dir,'vault.sqlite'),BLOFY_WEB_VAULT_ORIGIN:origin,BLOFY_WEB_SYNTHETIC_ONLY:'0',RAILWAY_ENVIRONMENT_NAME:'',RAILWAY_PROJECT_ID:''});
@@ -25,7 +27,7 @@ test('HTTP integration: migration, two accounts, switch, restore, isolation, exp
    if(u.origin==='https://blofyplayer.com'&&u.pathname==='/api/v1/stream/app/session'){
     const t=new Headers(init.headers).get('authorization')?.slice(7);
     if(upstreamStatus!==200)return Response.json({ok:false},{status:upstreamStatus});
-    return Response.json({ok:true,active:accounts.get(t)===true,expiresAt:Date.now()+3600000});
+    return Response.json({ok:true,active:accounts.get(t)===true,expiresAt:expiry()});
    }
    unexpected++;throw Error('unexpected outbound request blocked');
   };
@@ -67,6 +69,25 @@ test('HTTP integration: migration, two accounts, switch, restore, isolation, exp
   assert.equal((await call('/api/logout',{})).status,200);assert.equal(jar.size,0);
   assert.equal((await call('/api/saved-logins',{},{jar:other})).status,404);
   assert.equal((await call('/api/saved-logins',undefined,{jar:other})).body.accounts.length,1);
+  // Actual legacy cookies: use the previous AES-GCM wire format with synthetic keys.
+  const legacy=new Map(),key=Buffer.from('17'.repeat(32),'hex');
+  function legacySeal(t){
+   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+   const data=Buffer.concat([cipher.update(t,'utf8'),cipher.final()]);
+   return Buffer.concat([iv,cipher.getAuthTag(),data]).toString('base64url')
+  }
+  legacy.set('bv_session',legacySeal(token(1)));legacy.set('bv_active_mode','code');
+  legacy.set('bv_saved_xtream',legacySeal(token(3)));
+  assert.deepEqual((await call('/api/saved-logins',undefined,{jar:legacy})).body.modes,['code','xtream']);
+  const migrated=await call('/api/saved-logins/switch',{mode:'xtream'},{jar:legacy});
+  assert.equal(migrated.status,200);
+  assert.equal(migrated.body.profileKey,stableAccountProfileKey(token(3),key));
+  assert.equal(legacy.has('bv_saved_xtream'),false);assert.equal(legacy.has('bv_vault'),true);
+  assert.equal((await call('/api/saved-logins',undefined,{jar:legacy})).body.accounts.length,2);
+  expiry=()=>Date.now()-1000;
+  assert.equal((await call('/api/saved-logins/switch',{slot:a},{jar:legacy})).status,401);
+  expiry=()=>new Date(Date.now()+3600000).toISOString();
+  assert.equal((await call('/api/saved-logins/switch',{slot:a},{jar:legacy})).status,200);
   assert.equal(unexpected,0);
  }finally{
   globalThis.fetch=originalFetch;Bun.serve=originalServe;
