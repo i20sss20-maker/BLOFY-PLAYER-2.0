@@ -9034,3 +9034,36 @@ class BlofyProtectionInventoryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROTECTION_INVENTORY=EXACT_ORIGINAL_PIN_MAPPING,CHILD_AND_GLOBAL_POLICY_STAGING,NO_CREDENTIAL_EXPORT,UPGRADE_GATE_RETAINED")
+
+
+# Close the global-policy route boundary before any eventual protected
+# upgrade. Unlike the ordinary adult filter, the original global content
+# PIN cannot be evaluated against an unknown external/local media route.
+patch("BlofyOriginalContentLock.kt",'''    fun routeAllowed(c:Context,raw:String):Boolean =
+        childRouteAllowed(activeChild(c),applies(c,raw))''','''    internal fun protectedRouteAllowed(child:Boolean,globalPin:Boolean,verifiedOriginalRoute:Boolean):Boolean=
+        childRouteAllowed(child||globalPin,verifiedOriginalRoute)
+    fun hasGlobalPolicy(c:Context):Boolean=
+        c.packageName==BlofyAccountGate.ORIGINAL_PACKAGE&&runCatching{
+            !c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE)
+                .getString("pin_hash",null).isNullOrBlank()
+        }.getOrDefault(true)
+    fun routeAllowed(c:Context,raw:String):Boolean=runCatching{
+        protectedRouteAllowed(activeChild(c),hasGlobalPolicy(c),applies(c,raw))
+    }.getOrDefault(false)''')
+patch("DownloadStore.kt","        if(BlofyOriginalContentLock.activeChild(c))return false","        if(BlofyOriginalContentLock.activeChild(c)||BlofyOriginalContentLock.hasGlobalPolicy(c))return false")
+patch("DownloadStore.kt","        if(BlofyOriginalContentLock.activeChild(c))return","        if(BlofyOriginalContentLock.activeChild(c)||BlofyOriginalContentLock.hasGlobalPolicy(c))return")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyChildMediaBoundaryTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun unverifiedChildRoutesNeverFallThroughToOrdinaryPlayback(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun globalPolicyCannotFallThroughToUnverifiedMedia(){
+        for(child in listOf(false,true)){
+            assertFalse(BlofyOriginalContentLock.protectedRouteAllowed(child,true,false))
+            assertTrue(BlofyOriginalContentLock.protectedRouteAllowed(child,true,true))
+        }
+        assertTrue(BlofyOriginalContentLock.protectedRouteAllowed(false,false,false))
+        assertFalse(BlofyOriginalContentLock.protectedRouteAllowed(true,false,false))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_GLOBAL_POLICY_ROUTE_BOUNDARY=DENY_UNVERIFIED_MEDIA_AND_DOWNLOADS,ORIGINAL_UPGRADE_GATE_RETAINED")
