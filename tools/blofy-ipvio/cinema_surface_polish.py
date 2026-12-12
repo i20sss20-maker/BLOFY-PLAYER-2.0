@@ -9528,3 +9528,45 @@ class BlofyRestoreEvidenceTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_RESTORE_ENTRY=BOUNDED_BACKGROUND_CONTENTION,NO_BUSY_SHORT_CIRCUIT,SAFE_RESULT_LABEL,NO_RELEASE_GATE_CHANGE")
+
+
+# Person page: isolate independent provider failures; never cache a partial
+# failure as the person's complete filmography. Database matching remains
+# scoped to the visible subscription and explicit parental/privacy filters.
+patch("CastUi.kt",'''            val central=BlofyCentralServices.person(ref.id)
+            if(central!=null)info=central
+            if(MetaRepo.enabled())CreditsRepo.person(ref.id)?.let{native->''','''            val central=try{BlofyCentralServices.person(ref.id)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){null}
+            if(central!=null){
+                val previous=info
+                info=if(previous==null)central else central.copy(
+                    titles=(central.titles+previous.titles).distinctBy{it.isTv to it.tmdbId})
+            }
+            val nativeResult=if(MetaRepo.enabled())try{CreditsRepo.person(ref.id)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){null}
+            else null
+            nativeResult?.let{native->''')
+patch("CastUi.kt",'''            val requested=i.titles.take(120)''','''            val requested=i.titles.distinctBy{it.isTv to it.tmdbId}.take(240)''')
+patch("CastUi.kt",'''                        if(Mem.heapTight(.75))break
+                        catalog.blofyByTmdb(kind,ids).filter(::visible).forEach{row->
+                            if(row.tmdb>0)exact.putIfAbsent(tv to row.tmdb,row)
+                        }''','''                        if(Mem.heapTight(.75))break
+                        val matches=try{catalog.blofyByTmdb(kind,ids)}
+                            catch(e:kotlinx.coroutines.CancellationException){throw e}
+                            catch(_:Exception){emptyList()}
+                        matches.filter(::visible).forEach{row->
+                            if(row.tmdb>0)exact.putIfAbsent(tv to row.tmdb,row)
+                        }''')
+patch("CastUi.kt",'''                val match=exact[r.isTv to r.tmdbId]?:if(!Mem.heapTight(.75))find(r)?.takeIf(::visible) else null''','''                val match=exact[r.isTv to r.tmdbId]?:if(!Mem.heapTight(.75)){
+                    try{find(r)?.takeIf(::visible)}
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){null}
+                }else null''')
+patch("CastUi.kt",'''                Text(if(Lang.code()=="ar")"غير مطابق في مكتبتك" else "Not matched in your library",color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,raw=true)''','''                Text(if(Lang.code()=="ar")"لم يتم تأكيد المطابقة" else "Library match unconfirmed",color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,raw=true)''')
+# For non-live playback allow more buffer on devices with headroom, while
+# maintaining a bounded target on low-memory TVs and unchanged live settings.
+patch("BlofyOriginalBuffer.kt",'''            intArrayOf(if(constrained)8_000 else 15_000,if(constrained)28_000 else 50_000,1_500,3_000,bytes)''','''            intArrayOf(if(constrained)12_000 else 22_000,if(constrained)35_000 else 60_000,1_500,
+                if(constrained)5_000 else 7_000,bytes)''')
+print("BLOFY_PERSON_AND_VOD=INDEPENDENT_PROVIDER_ERRORS,PARTIAL_MATCH_RECOVERY,UNCONFIRMED_NOT_ABSENT,LONGER_VOD_REBUFFER_WINDOW,UNCHANGED_LIVE_MEMORY_LIMIT")
