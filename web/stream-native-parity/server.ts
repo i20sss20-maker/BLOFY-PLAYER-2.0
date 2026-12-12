@@ -49,7 +49,8 @@ const VAULT_PATH=String(Bun.env.BLOFY_WEB_VAULT_PATH||'');
 const VAULT_ORIGIN=String(Bun.env.BLOFY_WEB_VAULT_ORIGIN||'');
 if(VAULT_ENABLED&&(!KEY||!VAULT_PATH.startsWith('/')||!/^https:\/\/[^/]+$/.test(VAULT_ORIGIN)))throw new Error('VAULT_CONFIGURATION_REQUIRED');
 const accountVault=VAULT_ENABLED?createSavedAccountVault(new Database(VAULT_PATH),KEY):null;
-function vaultId(req){const value=unseal(readCookie(req,'bv_vault'));return value&&/^[a-f0-9]{64}$/.test(value)?value:null}
+function vaultId(req){const value=unseal(readCookie(req,'bv_vault'));return value&&/^vault-v1:[a-f0-9]{64}$/.test(value)?value.slice(9):null}
+function lastVaultSlot(req,id){const value=unseal(readCookie(req,'bv_last_slot'));const prefix='vault-slot-v1:'+id+':';return value&&value.startsWith(prefix)&&/^[a-f0-9]{24}$/.test(value.slice(prefix.length))?value.slice(prefix.length):null}
 function vaultMutationAllowed(req){return req.headers.get('origin')===VAULT_ORIGIN&&/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||'')}
 function migrateVault(req,id){
  for(const mode of LOGIN_MODES){const t=savedToken(req,mode);if(t&&stableAccountProfileKey(t,KEY))accountVault.save(id,mode,t)}
@@ -69,8 +70,8 @@ function loginResponse(req,body,newToken,mode,oldAge=2592000){
   const existing=vaultId(req),id=existing||accountVault.createId();
   try{
    if(!existing)migrateVault(req,id);
-   accountVault.save(id,mode,newToken);
-   return multiCookieJson(200,body,[sessionCookie('bv_vault',seal(id),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE),...LOGIN_MODES.map(m=>sessionCookie('bv_saved_'+m,'',0))]);
+   const slot=accountVault.save(id,mode,newToken);
+   return multiCookieJson(200,body,[sessionCookie('bv_vault',seal('vault-v1:'+id),COOKIE_AGE),sessionCookie('bv_last_slot',seal('vault-slot-v1:'+id+':'+slot),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE),...LOGIN_MODES.map(m=>sessionCookie('bv_saved_'+m,'',0))]);
   }catch(e){if(!existing){try{accountVault.clear(id)}catch{}}return json(e instanceof Error&&e.message==='vault_full'?409:503,{ok:false,error:e instanceof Error&&e.message==='vault_full'?'vault_full':'vault_unavailable'})}
  }
  const old=token(req),previous=activeMode(req),cookies=[];
@@ -260,7 +261,7 @@ if(p==='/api/logout'&&method==='POST'){
  if(accountVault){if(!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});const id=vaultId(req);if(id){try{accountVault.clear(id)}catch{return json(503,{error:'vault_unavailable'})}}}
  closeAccountMedia(token(req));
  for(const mode of LOGIN_MODES)closeAccountMedia(savedToken(req,mode));
- return multiCookieJson(200,{ok:true},['bv_session','bv_active_mode','bv_vault',...LOGIN_MODES.map(mode=>'bv_saved_'+mode)].map(name=>sessionCookie(name,'',0)))
+ return multiCookieJson(200,{ok:true},['bv_session','bv_active_mode','bv_vault','bv_last_slot',...LOGIN_MODES.map(mode=>'bv_saved_'+mode)].map(name=>sessionCookie(name,'',0)))
 }
 if(p==='/api/saved-logins'&&method==='GET'){
  if(!SAVED_LOGIN)return json(404,{error:'not_found'});
@@ -268,22 +269,25 @@ if(p==='/api/saved-logins'&&method==='GET'){
  if(accountVault){const id=vaultId(req);if(id){try{return json(200,{active:current?active:null,activeSlot:current?stableAccountProfileKey(current,KEY):null,accounts:accountVault.list(id),limit:accountVault.limit,modes:[]})}catch{return json(503,{error:'vault_unavailable'})}}}
  return json(200,{active:current?active:null,modes:LOGIN_MODES.filter(mode=>!!savedToken(req,mode)||(mode===active&&!!current))})
 }
-if(p==='/api/saved-logins/switch'&&method==='POST'){
+if((p==='/api/saved-logins/switch'||p==='/api/saved-logins/restore')&&method==='POST'){
  if(!SAVED_LOGIN)return json(404,{error:'not_found'});
  if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))return json(400,{error:'invalid_payload'});
  const input=await readBoundedJson(req,256);
  if(!input.ok)return json(400,{error:'invalid_payload'});
- const old=token(req),id=accountVault?vaultId(req):null;
+ const old=token(req),id=accountVault?vaultId(req):null,restore=p.endsWith('/restore');
+ if(restore&&(!id||old))return json(old?409:404,{error:old?'session_present':'saved_login_missing'});
  let mode=input.value.mode,candidate=null;
  if(accountVault&&!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});
- if(id){if(typeof input.value.slot!=='string'||!/^[a-f0-9]{24}$/.test(input.value.slot))return json(400,{error:'invalid_payload'});try{const entry=accountVault.read(id,input.value.slot);if(entry){mode=entry.mode;candidate=entry.token}}catch{return json(503,{error:'vault_unavailable'})}}
+ if(id){const slot=restore?lastVaultSlot(req,id):input.value.slot;if(typeof slot!=='string'||!/^[a-f0-9]{24}$/.test(slot))return json(restore?404:400,{error:restore?'saved_login_missing':'invalid_payload'});try{const entry=accountVault.read(id,slot);if(entry){mode=entry.mode;candidate=entry.token}}catch{return json(503,{error:'vault_unavailable'})}}
  else{if(!LOGIN_MODES.includes(mode))return json(400,{error:'invalid_payload'});candidate=savedToken(req,mode)||(mode===activeMode(req)?old:null)}
  if(!candidate)return json(404,{error:'saved_login_missing'});
  try{
   const check=await fetch(ORIGIN+'/api/v1/stream/app/session',{headers:{Authorization:'Bearer '+candidate,Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(10000)});
-  if(!check.ok){try{await check.body?.cancel()}catch{};return json(check.status===401||check.status===403?401:503,{error:'saved_session_unavailable'})}
+  if(!check.ok){try{await check.body?.cancel()}catch{};return json(check.status===401||check.status===403?401:check.status===429?429:503,{error:check.status===401||check.status===403?'saved_session_inactive':'saved_session_unavailable'})}
   const session=await check.json(),profileKey=stableAccountProfileKey(candidate,KEY);
-  if(!session.active||!profileKey)return json(401,{error:'saved_session_inactive'});
+  if(session.active!==true||!profileKey)return json(401,{error:'saved_session_inactive'});
+  // A revoked or expired session is never revived by a saved browser cookie.
+  if(session.expiresAt!=null){const expiry=typeof session.expiresAt==='number'?session.expiresAt:Date.parse(String(session.expiresAt));if(!Number.isFinite(expiry)||expiry<=Date.now())return json(401,{error:'saved_session_inactive'})}
   if(old&&old!==candidate)closeAccountMedia(old);
   return loginResponse(req,{ok:true,profileKey,expiresAt:session.expiresAt??null,legacyProfileKey:legacyTokenProfileKey(candidate,KEY)},candidate,mode)
  }catch{return json(503,{error:'saved_session_unavailable'})}
