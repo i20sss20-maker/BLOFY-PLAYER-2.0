@@ -8878,3 +8878,40 @@ t=t.replace(anchor,'''    @Test fun realSwitchPreflightRequiresUnchangedSelectio
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_SWITCH_RUNTIME=SERIALIZED_SELECTION,ONLINE_PAID_STATUS,EXACT_PRIOR_SELECTION,REVOCATION_PERSISTENCE,NO_NEW_REDEMPTION_AUTHORITY")
+
+
+# Recovery of renewed subscriptions: local expiry or a previously recorded
+# denial must not prevent asking the authoritative server about the exact
+# saved identity. This is a status-only path; cached playback still requires
+# validSaved and an accepted online response.
+patch("BlofyPaidLibrary.kt",'''        val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            forPlaylist(c,raw)
+        }?:return false''','''        val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            val local=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved
+            local?.takeIf{matchesStatusRoute(raw,it.bearer)}
+        }?:return false''')
+patch("BlofyPaidLibrary.kt","    suspend fun verifySwitch(c:Context,raw:String):Boolean{",'''    internal fun matchesStatusRoute(raw:String,bearer:String):Boolean=runCatching{
+        val url=raw.toHttpUrlOrNull()?:return false
+        BlofyPaidRoutes.matchesPlaylist(url,bearer)
+    }.getOrDefault(false)
+    suspend fun verifySwitch(c:Context,raw:String):Boolean{''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPaidSwitchRecoveryTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyPaidSwitchRecoveryTest {
+    private val a="v1.00000000-0000-0000-0000-000000000000."+"a".repeat(43)
+    private val b=a.dropLast(1)+"b"
+    @Test fun statusOnlyRecoveryAcceptsExactSavedAccountRoute(){
+        val route=BlofyPaidRoutes.playlist(a).toString()
+        assertTrue(BlofyPaidLibrary.matchesStatusRoute(route,a))
+        assertFalse(BlofyPaidLibrary.matchesStatusRoute(route,b))
+        assertFalse(BlofyPaidLibrary.matchesStatusRoute(route,"invalid"))
+        assertFalse(BlofyPaidLibrary.matchesStatusRoute(route+"?extra=1",a))
+        assertFalse(BlofyPaidLibrary.matchesStatusRoute(route.replace("https://","http://"),a))
+        assertFalse(BlofyPaidLibrary.matchesStatusRoute("https://example.invalid/",a))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_SWITCH_RENEWAL_RECOVERY=EXACT_SAVED_IDENTITY_STATUS_ONLY,NO_LOCAL_EXPIRY_BYPASS,FINAL_VALID_SESSION_REQUIRED")
