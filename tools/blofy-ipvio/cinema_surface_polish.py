@@ -7299,24 +7299,7 @@ patch("MainActivity.kt","    LaunchedEffect(Unit) { runCatching { MetaRepo.loadI
         delay(15_000L)
         if(BlofyRefreshAdmission.awaitHeavy())withContext(Dispatchers.IO){General.cleanupLegacy(ctx)}
     }''')
-# Crash handler installation is process-scoped, not per Activity instance.
-# Otherwise every recreation wraps the previous handler again.
-patch("Mem.kt",'''    fun install(ctx: Context) {
-        val app = ctx.applicationContext''','''    private var installed=false
-
-    @Synchronized fun install(ctx: Context) {
-        if(installed)return
-        val app = ctx.applicationContext''')
-patch("Mem.kt",'''            prev?.uncaughtException(t, e)
-        }
-    }
-
-    fun last(ctx: Context)''','''            prev?.uncaughtException(t, e)
-        }
-        installed=true
-    }
-
-    fun last(ctx: Context)''')
+# The process-scoped crash-handler guard already exists in premium_features.py.
 print("BLOFY_STABILITY_P07_CANDIDATE=SINGLE_CACHE_READ,OPTIONAL_INDEX_AFTER_LIBRARY,DEFER_HOUSEKEEPING,ONE_CRASH_HANDLER")
 
 
@@ -7365,3 +7348,52 @@ class BlofyAdaptiveWindowBudgetTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_STABILITY_P08_CANDIDATE=HEAP_AWARE_DB_WINDOW,IDLE_TOPUP,NO_LIBRARY_COUNT_LIMIT")
+
+
+# P09 candidate: independent refresh timestamps for every saved subscription,
+# including inherited schedules. The old general timestamp was shared by
+# unrelated playlists and could suppress a due refresh after account changes.
+patch("PlaylistRefresh.kt",'''    fun lastFor(c: Context, url: String): Long =
+        if (PlaylistRefreshLogic.hasOwnPlan(get(c, url))) prefs(c).getLong("t_" + key(url), 0L) else General.lastRefresh
+
+    fun markFor(c: Context, url: String) {
+        if (PlaylistRefreshLogic.hasOwnPlan(get(c, url))) prefs(c).edit().putLong("t_" + key(url), System.currentTimeMillis()).apply()
+        else General.markRefreshed(c)
+    }''','''    fun lastFor(c:Context,url:String):Long=prefs(c).getLong("t_"+key(url),0L)
+
+    fun markFor(c:Context,url:String){
+        prefs(c).edit().putLong("t_"+key(url),System.currentTimeMillis()).apply()
+        if(!PlaylistRefreshLogic.hasOwnPlan(get(c,url))&&PlaylistStore.savedUrl(c)==url)
+            General.markRefreshed(c)
+    }''')
+# Due work is identified by URL, not an index that can become stale while
+# another subscription is added, removed or selected.
+patch("PlaylistStore.kt",'''        val due = lists.indices.filter { i ->
+            i != active && PlaylistRefreshLogic.otherDue(PlaylistRefresh.get(c, lists[i].url), PlaylistRefresh.lastFor(c, lists[i].url), now, General.zone())
+        }
+        for (i in due) {
+            if (AppNav.playing||loading||Mem.heapTight(.78)) return
+            val url=lists.getOrNull(i)?.url?:continue
+            if(BlofyRefreshAdmission.admit(c,url))refreshOtherNow(c,i)
+        }''','''        val due=lists.toList().mapIndexedNotNull{i,entry->
+            entry.url.takeIf{i!=active&&PlaylistRefreshLogic.otherDue(PlaylistRefresh.get(c,it),PlaylistRefresh.lastFor(c,it),now,General.zone())}
+        }
+        for(url in due){
+            if(!BlofyRefreshAdmission.canRunHeavy())return
+            val i=lists.indexOfFirst{it.url==url}
+            if(i<0||i==active)continue
+            if(!PlaylistRefreshLogic.otherDue(PlaylistRefresh.get(c,url),PlaylistRefresh.lastFor(c,url),System.currentTimeMillis(),General.zone()))continue
+            if(BlofyRefreshAdmission.admit(c,url))refreshOtherNow(c,i)
+        }''')
+# Use the refreshed URL rather than an old numeric index to decide whether
+# a now-displayed secondary catalogue should be reapplied.
+patch("PlaylistStore.kt","                if (PlaylistRefreshLogic.hasOwnPlan(PlaylistRefresh.get(c, u))) PlaylistRefresh.markFor(c, u)\n                if (isShown(i)) { extras.remove(u); applyMulti(c) }",'''                PlaylistRefresh.markFor(c,u)
+                val current=lists.indexOfFirst{it.url==u}
+                if(current>=0&&current!=active&&isShown(current)){extras.remove(u);applyMulti(c)}''')
+# Revalidate foreground admission immediately before starting network work.
+# Do not interrupt the explicit user import or first load with no local copy.
+patch("PlaylistStore.kt","        if(preserveVisibleCatalog&&usedCache&&(AppNav.playing||Mem.heapTight(.78)))return false",'''        if(preserveVisibleCatalog&&usedCache&&(AppNav.playing||Mem.heapTight(.72)||!Calm.isCalm(5_000L))){
+            BlofyHealth.refreshDeferred()
+            return false
+        }''')
+print("BLOFY_STABILITY_P09_CANDIDATE=PER_SUBSCRIPTION_REFRESH_CLOCK,REVALIDATE_DUE_IDENTITY,IDLE_RECHECK")
