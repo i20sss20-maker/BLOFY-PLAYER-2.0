@@ -8667,3 +8667,66 @@ t=t.replace(anchor,'''    @Test fun malformedBudgetNeverProducesInvalidCacheSize
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_R227=SAFE_ARTWORK_BUDGET,DEVICE_HEAP_CEILINGS_RETAINED,NO_VIDEO_QUALITY_CAP")
+
+
+# Verified vault lifecycle: reconcile an already staged snapshot only
+# after the authoritative single-session store confirms the same bearer.
+# Do not use the candidate store to authorize playback or code redemption.
+patch("BlofySessionVault.kt","    fun locallyValid(e:Entry,now:Long):Boolean{",'''    fun sameActivation(a:Entry,b:Entry):Boolean=
+        valid(a)&&valid(b)&&a.bearer==b.bearer&&a.activated==b.activated
+    fun locallyValid(e:Entry,now:Long):Boolean{''')
+patch("BlofyDeviceIdentity.kt",'''        // Exact repeated staging is harmless; never overwrite existing bytes.
+        if(p.contains(slot)){
+            val encoded=p.getString(slot,null)?:return false
+            if(encoded.length>1024)return false
+            val prior=BlofySessionVault.open(profile,slot,Base64.decode(encoded,Base64.NO_WRAP),secret)?:return false
+            return BlofySessionVault.sameSnapshot(prior,e)
+        }''','''        // A verified expiry renewal or server denial may change the
+        // snapshot, but never the original activation identity.
+        if(p.contains(slot)){
+            val encoded=p.getString(slot,null)?:return false
+            if(encoded.length>1024)return false
+            val prior=BlofySessionVault.open(profile,slot,Base64.decode(encoded,Base64.NO_WRAP),secret)?:return false
+            if(BlofySessionVault.sameSnapshot(prior,e))return true
+            if(!BlofySessionVault.sameActivation(prior,e))return false
+        }''')
+patch("BlofyDeviceIdentity.kt",'''        val slot=BlofySessionVault.slot(profile,e.bearer)
+        val p=vaultPrefs(c)''','''        val current=read(c) as? Local.Saved?:return false
+        val authoritative=prefs(c)
+        if(profile!=0||Profiles.active!=profile||current.bearer!=e.bearer||
+            authoritative.getLong("activated_at",0L)!=e.activated||
+            authoritative.getLong("expires_at",0L)!=e.expires||
+            authoritative.getBoolean("server_denied_v1",false)!=e.denied)return false
+        val slot=BlofySessionVault.slot(profile,e.bearer)
+        val p=vaultPrefs(c)''')
+patch("BlofyDeviceIdentity.kt",'''        return prefs(c).edit().putBoolean("server_denied_v1",true).commit()
+    }''','''        val persisted=prefs(c).edit().putBoolean("server_denied_v1",true).commit()
+        if(persisted&&Profiles.active==0){
+            // Keep the candidate snapshot in sync if it already exists.
+            // No new slot is created on a denial, and failures cannot
+            // undo the authoritative denial.
+            runCatching{
+                val p=prefs(c)
+                val slot=BlofySessionVault.slot(0,bearer)
+                if(vaultPrefs(c).contains(slot))stageVaultEntry(c,0,
+                    BlofySessionVault.Entry(bearer,p.getLong("activated_at",0L),
+                        p.getLong("expires_at",0L),true))
+            }
+        }
+        return persisted
+    }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionVaultTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun deniedExpiredAndMixedEpochNeverAuthorize(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun reconciliationIsBoundToTheOriginalActivation(){
+        val a=entry(1)
+        assertTrue(BlofySessionVault.sameActivation(a,entry(1,true)))
+        assertTrue(BlofySessionVault.sameActivation(a,BlofySessionVault.Entry(a.bearer,a.activated,a.expires+1000,false)))
+        assertFalse(BlofySessionVault.sameActivation(a,entry(2)))
+        assertFalse(BlofySessionVault.sameActivation(a,BlofySessionVault.Entry(a.bearer,a.activated-1,a.expires,false)))
+        assertFalse(BlofySessionVault.sameActivation(a,BlofySessionVault.Entry(a.bearer,a.activated,a.activated,true)))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_VAULT_LIFECYCLE=AUTHORITATIVE_IDENTITY_RECHECK,VERIFIED_RENEWAL,STAGED_DENIAL_SYNC,NO_MULTI_CODE_GATE_CHANGE")
