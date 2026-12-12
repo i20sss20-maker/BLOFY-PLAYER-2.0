@@ -6039,6 +6039,8 @@ function clickHandler(event){
  }
  if(more){loadMore(more);return}
  if(node.getAttribute('data-sort')){
+  var catalogRoot=document.getElementById('catalog-root');if(!catalogRoot||catalogRoot.getAttribute('data-rendered-category')!==(S.cat[S.kind]||'all')||catalogRoot.querySelector('[aria-busy="true"]'))return;
+  resetPosterWork();
   S.sort=S.sort==='source'?'new':S.sort==='new'?'alpha':'source';
   renderCategoryItems(S.kind,currentListing());return
  }
@@ -6184,51 +6186,45 @@ function directional(e){
  // Keep Up/Down inside the category rail in DOM order, including rows
  // below the viewport. Geometric navigation can jump into another pane.
  var focused=document.activeElement;
- if((code===38||code===40)&&focused&&focused.matches&&focused.matches('.cat-item[data-cat]')&&focused.parentElement){
-  var cats=Array.prototype.slice.call(focused.parentElement.querySelectorAll('.cat-item[data-cat]:not([disabled])')).filter(function(node){
-   return node.tabIndex>=0&&node.getClientRects().length>0&&getComputedStyle(node).visibility!=='hidden'&&
-    (!node.closest||!node.closest('[hidden],[aria-hidden="true"],[inert]'))
-  });
-  var index=cats.indexOf(focused),next=index+(code===38?-1:1);
-  if(index>=0){
-   e.preventDefault();
-   // At either edge, stay in the category rail; Left/Right still changes panes.
-   if(next<0||next>=cats.length)return;
-   try{cats[next].focus({preventScroll:true})}catch(err){cats[next].focus()}
-   try{cats[next].scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){cats[next].scrollIntoView(false)}
-   return
+ // Long vertical rails are ordered lists; walk adjacent siblings rather than measuring every row on each remote press.
+ if((code===38||code===40)&&focused&&focused.matches&&focused.matches('.channel-item[data-channel],.cat-item[data-cat]')&&focused.parentElement){
+  var selector=focused.matches('.cat-item[data-cat]')?'.cat-item[data-cat]':'.channel-item[data-channel]';
+  var sibling=code===38?focused.previousElementSibling:focused.nextElementSibling;
+  while(sibling){
+   if(sibling.matches(selector)&&!sibling.disabled&&sibling.tabIndex>=0&&sibling.getClientRects().length&&getComputedStyle(sibling).visibility!=='hidden'&&(!sibling.closest||!sibling.closest('[hidden],[aria-hidden="true"],[inert]'))){
+    e.preventDefault();try{sibling.focus({preventScroll:true})}catch(err){sibling.focus()}
+    try{sibling.scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){sibling.scrollIntoView(false)}return
+   }
+   sibling=code===38?sibling.previousElementSibling:sibling.nextElementSibling
   }
+  if(selector.indexOf('.cat-item')===0){e.preventDefault();return}
  }
  // First measure the focused control, then avoid style/ancestor queries for
  // candidates that cannot beat the best geometric score.
- var nodes=document.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex="-1"])'),arr=[];
+ var nodes=document.querySelectorAll('button:not([disabled]),input:not([disabled]),a[href],select:not([disabled]),[tabindex]:not([tabindex="-1"])');
  var active=document.activeElement,from=null;
  if(active&&active!==document.body&&active.tabIndex>=0){
   var originRect=active.getBoundingClientRect();
   if(originRect.width>0&&originRect.height>0)from={node:active,x:originRect.left+originRect.width/2,y:originRect.top+originRect.height/2}
- }
- if(from)for(var i=0;i<nodes.length;i++){
-  var node=nodes[i];if(node===active||node.tabIndex<0)continue;
-  var r=node.getBoundingClientRect();
-  if(r.width>0&&r.height>0)arr.push({node:node,x:r.left+r.width/2,y:r.top+r.height/2})
  }
  if(!from){
   var preferred=document.querySelector('.cat-item.selected,.hero-actions .btn,.episode-row,.poster,.channel-item,.story,.detail-actions .btn,.player-actions .btn')||document.querySelector('.rail-link.active');
   if(preferred){preferred.focus();e.preventDefault()}return
  }
  var best=null,score=1e9;
- for(var k=0;k<arr.length;k++){
-  var n=arr[k],dx=n.x-from.x,dy=n.y-from.y;
-  if(n.node===active)continue;
+ for(var k=0;k<nodes.length;k++){
+  var candidate=nodes[k];if(candidate===active||candidate.tabIndex<0||candidate.disabled)continue;
+  var rect=candidate.getBoundingClientRect();if(rect.width<=0||rect.height<=0)continue;
+  var dx=rect.left+rect.width/2-from.x,dy=rect.top+rect.height/2-from.y;
   if(code===37&&dx>=-3||code===39&&dx<=3||code===38&&dy>=-3||code===40&&dy<=3)continue;
   var primary=(code===37||code===39)?Math.abs(dx):Math.abs(dy);
   var secondary=(code===37||code===39)?Math.abs(dy):Math.abs(dx);
   var metric=primary+secondary*2.7;
-  if(metric<score&&(!n.node.closest||!n.node.closest('[hidden],[aria-hidden="true"],[inert]'))&&getComputedStyle(n.node).visibility!=='hidden'){best=n;score=metric}
+  if(metric<score&&(!candidate.closest||!candidate.closest('[hidden],[aria-hidden="true"],[inert]'))&&getComputedStyle(candidate).visibility!=='hidden'){best=candidate;score=metric}
  }
  if(best){
-  try{best.node.focus({preventScroll:true})}catch(err){best.node.focus()}
-  try{best.node.scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){best.node.scrollIntoView(false)}
+  try{best.focus({preventScroll:true})}catch(err){best.focus()}
+  try{best.scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'})}catch(err){best.scrollIntoView(false)}
   e.preventDefault()
  }
 }
