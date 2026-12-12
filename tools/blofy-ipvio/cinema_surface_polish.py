@@ -8464,3 +8464,58 @@ class BlofySessionVaultTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_R221_R222=STAGED_ENCRYPTED_SESSION_VAULT,PROFILE_ACCOUNT_AAD,120_SESSION_FIXTURE,LEGACY_STATE_UNCHANGED,REDEMPTION_GATE_RETAINED")
+
+
+# R223: after successful online verification and exact catalogue selection,
+# stage the existing main-profile identity without moving the live session.
+# The snapshot is deliberately not an authorization source.
+patch("BlofySessionVault.kt","require(valid(e)&&slot(profile,e.bearer)==slot)","require(valid(e)&&BlofySessionVault.slot(profile,e.bearer)==slot)")
+patch("BlofySessionVault.kt","    fun locallyValid(e:Entry,now:Long):Boolean{",'''    fun sameSnapshot(a:Entry,b:Entry):Boolean=
+        a.bearer==b.bearer&&a.activated==b.activated&&a.expires==b.expires&&a.denied==b.denied
+    fun locallyValid(e:Entry,now:Long):Boolean{''')
+patch("BlofyDeviceIdentity.kt",'''        // Preserve existing bytes, including unreadable/denied sessions.
+        if(p.contains(slot))return false''','''        // Exact repeated staging is harmless; never overwrite existing bytes.
+        if(p.contains(slot)){
+            val encoded=p.getString(slot,null)?:return false
+            if(encoded.length>1024)return false
+            val prior=BlofySessionVault.open(profile,slot,Base64.decode(encoded,Base64.NO_WRAP),secret)?:return false
+            return BlofySessionVault.sameSnapshot(prior,e)
+        }''')
+patch("BlofyDeviceIdentity.kt","        restored.bearer==e.bearer&&restored.activated==e.activated&&restored.expires==e.expires&&restored.denied==e.denied","        BlofySessionVault.sameSnapshot(restored,e)")
+patch("BlofyDeviceIdentity.kt","    @Synchronized fun validSaved(c:Context):Local.Saved?",'''    @Synchronized internal fun stageVerifiedMainSnapshot(c:Context,profile:Int,bearer:String,url:String):Boolean=runCatching{
+        if(profile!=0||Profiles.active!=profile||!BlofyLegacyLibrary.mainProfile(c))return false
+        if(PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||!PlaylistStore.hasData)return false
+        val current=validSaved(c)?:return false
+        if(current.bearer!=bearer||BlofyPaidRoutes.playlist(bearer).toString()!=url)return false
+        val p=prefs(c)
+        val e=BlofySessionVault.Entry(bearer,p.getLong("activated_at",0L),p.getLong("expires_at",0L),
+            p.getBoolean("server_denied_v1",false))
+        if(!BlofySessionVault.locallyValid(e,System.currentTimeMillis()))return false
+        if(Profiles.active!=profile)return false
+        stageVaultEntry(c,profile,e)
+    }.getOrDefault(false)
+    @Synchronized fun validSaved(c:Context):Local.Saved?''')
+patch("BlofyAccountAdapter.kt","            verified=account\n            try{if(restoreLegacy",'''            verified=account
+            if(scope==0&&restoreLegacy){
+                // Readback is optional preparation only. Failure never changes
+                // the authoritative legacy credentials or catalogue selection.
+                withContext(Dispatchers.IO){
+                    BlofyDeviceIdentity.stageVerifiedMainSnapshot(c,scope,account.bearer,url)
+                }
+            }
+            try{if(restoreLegacy''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionVaultTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun deniedExpiredAndMixedEpochNeverAuthorize(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun repeatedStagingRequiresExactSnapshot(){
+        val a=entry(1)
+        assertTrue(BlofySessionVault.sameSnapshot(a,entry(1)))
+        assertFalse(BlofySessionVault.sameSnapshot(a,entry(2)))
+        assertFalse(BlofySessionVault.sameSnapshot(a,entry(1,true)))
+        assertFalse(BlofySessionVault.sameSnapshot(a,BlofySessionVault.Entry(a.bearer,a.activated,a.expires+1,false)))
+        assertFalse(BlofySessionVault.sameSnapshot(a,BlofySessionVault.Entry(a.bearer,a.activated-1,a.expires,false)))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_R223=VERIFIED_MAIN_SESSION_SNAPSHOT,EXACT_CATALOG_SCOPE,IDEMPOTENT_READBACK,NO_AUTHORITY_OR_REDEMPTION_CHANGE")
