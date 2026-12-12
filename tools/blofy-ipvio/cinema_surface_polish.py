@@ -9302,3 +9302,76 @@ class BlofyAdditionalPaidTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_ADDITIONAL_PAID_RUNTIME=ROUTE_INDEXED_ENCRYPTED_STORE,SELECTED_ACCOUNT_MEDIA,SCOPED_STATUS,120_FIXTURES,SECOND_REDEMPTION_BLOCKED_PENDING_SERVER_CONTRACT")
+
+
+# Wire explicit additional-code entry into the isolated session store.
+# The earlier server-source report shows voucher/account-specific binding,
+# but current live database behavior is not yet verified. This candidate
+# remains behind the original package/signature and release gate.
+patch("BlofyDeviceIdentity.kt",'''            !p.contains("parked_bearer_v1")&&!p.contains(PENDING_EXTERNAL)&&
+            read(c) is Local.Saved&&!BlofyLegacyRecovery.hasSaved(c)&&''','''            !p.contains("parked_bearer_v1")&&
+            read(c) is Local.Saved&&!BlofyLegacyRecovery.hasSaved(c)&&''')
+patch("BlofyDeviceIdentity.kt","    @Synchronized private fun additionalEntry(c:Context,profile:Int,raw:String)",'''    private const val PENDING_PAID_ROUTE="pending_paid_route_v1"
+    private const val PENDING_EXTERNAL_PROFILE="pending_external_profile_v1"
+    @Synchronized internal fun canAddAnother(c:Context,profile:Int):Boolean=
+        additionalAllowed(c,profile)&&!prefs(c).contains(PENDING_EXTERNAL)&&
+            !additionalPrefs(c).contains(PENDING_PAID_ROUTE)
+    @Synchronized internal fun pendingAdditionalPaid(c:Context,profile:Int):String?=runCatching{
+        val raw=additionalPrefs(c).getString(PENDING_PAID_ROUTE,null)?:return null
+        raw.takeIf{additionalEntry(c,profile,it)!=null}
+    }.getOrNull()
+    @Synchronized internal fun finishAdditionalPaid(c:Context,profile:Int,raw:String){
+        if(pendingAdditionalPaid(c,profile)==raw)
+            check(additionalPrefs(c).edit().remove(PENDING_PAID_ROUTE).commit())
+    }
+    @Synchronized private fun additionalEntry(c:Context,profile:Int,raw:String)''')
+patch("BlofyDeviceIdentity.kt","private fun writeAdditional(c:Context,profile:Int,raw:String,e:BlofySessionVault.Entry):Boolean=runCatching{","private fun writeAdditional(c:Context,profile:Int,raw:String,e:BlofySessionVault.Entry,pending:Boolean=false):Boolean=runCatching{")
+patch("BlofyDeviceIdentity.kt","        if(Profiles.active!=profile||!p.edit().putString(index,encoded).commit())return false",'''        val edit=p.edit().putString(index,encoded)
+        if(pending){
+            if(p.contains(PENDING_PAID_ROUTE)&&p.getString(PENDING_PAID_ROUTE,null)!=raw)return false
+            edit.putString(PENDING_PAID_ROUTE,raw)
+        }
+        if(Profiles.active!=profile||!edit.commit())return false''')
+patch("BlofyDeviceIdentity.kt","        if(!writeAdditional(c,profile,raw,entry))return null","        if(!writeAdditional(c,profile,raw,entry,pending=true))return null")
+patch("BlofyDeviceIdentity.kt",'''    @Synchronized fun stageExternal(c:Context,url:String){
+        check(!hasAccountState(c))''','''    @Synchronized fun stageExternal(c:Context,url:String,additionalProfile:Int?=null){
+        if(additionalProfile==null)check(!hasAccountState(c))
+        else check(canAddAnother(c,additionalProfile))''')
+patch("BlofyDeviceIdentity.kt",'''        check(prefs(c).edit().putString(PENDING_EXTERNAL,sealed).commit())''','''        val edit=prefs(c).edit().putString(PENDING_EXTERNAL,sealed)
+        if(additionalProfile!=null)edit.putInt(PENDING_EXTERNAL_PROFILE,additionalProfile)
+        check(edit.commit())''')
+patch("BlofyDeviceIdentity.kt",'''        if(read(c)!is Local.Missing||prefs(c).contains("parked_bearer_v1"))return null''','''        val p=prefs(c)
+        if(p.contains("parked_bearer_v1"))return null
+        if(p.contains(PENDING_EXTERNAL_PROFILE)){
+            val profile=p.getInt(PENDING_EXTERNAL_PROFILE,-1)
+            if(!additionalAllowed(c,profile))return null
+        }else if(read(c)!is Local.Missing)return null''')
+patch("BlofyDeviceIdentity.kt",'''        if(pendingExternal(c)==url)check(prefs(c).edit().remove(PENDING_EXTERNAL).commit())''','''        if(pendingExternal(c)==url)check(prefs(c).edit().remove(PENDING_EXTERNAL)
+            .remove(PENDING_EXTERNAL_PROFILE).commit())''')
+patch("BlofyAccountAdapter.kt",'''            if(withContext(Dispatchers.IO){BlofyDeviceIdentity.hasAccountState(c)||BlofyLegacyRecovery.hasSaved(c)}){lastIssue="SAVED_ACCOUNT";return false}''','''            val existing=withContext(Dispatchers.IO){
+                BlofyDeviceIdentity.hasAccountState(c)||BlofyLegacyRecovery.hasSaved(c)
+            }
+            if(existing&&!withContext(Dispatchers.IO){BlofyDeviceIdentity.canAddAnother(c,requestedProfile)}){
+                lastIssue="SAVED_ACCOUNT";return false
+            }''')
+patch("BlofyAccountAdapter.kt",'''                        BlofyDeviceIdentity.save(c,result)
+                        BlofyPaidRoutes.playlist(result.bearer).toString()''','''                        if(existing){
+                            val primary=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved
+                                ?:error("Saved account unavailable")
+                            if(primary.bearer==result.bearer)BlofyPaidRoutes.playlist(primary.bearer).toString()
+                            else BlofyDeviceIdentity.saveAdditionalPaid(c,requestedProfile,result)
+                                ?:error("Additional account could not be saved")
+                        }else{
+                            BlofyDeviceIdentity.save(c,result)
+                            BlofyPaidRoutes.playlist(result.bearer).toString()
+                        }''')
+patch("BlofyAccountAdapter.kt","                        BlofyDeviceIdentity.stageExternal(c,external)","                        BlofyDeviceIdentity.stageExternal(c,external,if(existing)requestedProfile else null)")
+patch("BlofyAccountAdapter.kt",'''            val url=withContext(Dispatchers.IO){
+                if(selected!=null&&BlofyPaidLibrary.reserved(selected)){''','''            val url=withContext(Dispatchers.IO){
+                BlofyDeviceIdentity.pendingAdditionalPaid(c,requestedProfile)?.let{return@withContext it}
+                BlofyDeviceIdentity.pendingExternal(c)?.let{return@withContext it}
+                if(selected!=null&&BlofyPaidLibrary.reserved(selected)){''')
+patch("BlofyAccountAdapter.kt","            verified=account\n            if(scope==0&&restoreLegacy){",'''            verified=account
+            withContext(Dispatchers.IO){BlofyDeviceIdentity.finishAdditionalPaid(c,scope,url)}
+            if(scope==0&&restoreLegacy){''')
+print("BLOFY_ADDITIONAL_CODE_ENTRY=EXPLICIT_REDEMPTION,PRIMARY_RETAINED,SECONDARY_PENDING_RECOVERY,EXTERNAL_RESPONSE_PRESERVED,ORIGINAL_RELEASE_GATE_CLOSED")
