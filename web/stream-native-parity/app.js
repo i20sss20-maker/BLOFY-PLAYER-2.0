@@ -749,7 +749,7 @@ function buildCatalog(kind,listing){
   '<div class="row preview-action-row"><button class="btn" data-preview-play>▶ المعاينة</button><button class="btn secondary" id="preview-audio-toggle" data-preview-audio aria-pressed="false">🔊 تفعيل الصوت</button><button class="btn secondary" data-preview-full>⛶ ملء الشاشة</button><button class="btn secondary" id="live-favorite" data-favorite="">♡ المفضلة</button></div><div class="preview-status" id="live-status"></div>'+
    '<section class="epg-panel" aria-label="دليل برامج القناة"><strong class="epg-heading">دليل البرامج</strong><div id="live-epg" class="epg-content" role="status" aria-live="polite">اختر قناة لعرض البرامج المتوفرة</div></section></div></section>'+
   '</div>';
-  var selected=findItem('live',S.selected)||source[0];
+  var selected=source.find(function(row){return itemId(row,'live')===String(S.selected)})||source[0];
   if(selected)selectChannel(itemId(selected,'live'),true,true);
   // Arrow navigation on a TV changes the highlighted channel as it settles.
   // A short delay avoids opening one transcoder for every rapid D-pad press.
@@ -918,8 +918,10 @@ function observePosterMetadata(kind,items){
   },{rootMargin:'120px'});
   posterObservers[kind]=old;
  }
+ // Disconnect removed cards before observing the current render. Keep the registry weak so detached cards cannot accumulate.
+ old.observer.disconnect();
  var index=new Map();items.forEach(function(item){index.set(kind+':'+itemId(item,kind),item)});
- document.querySelectorAll('.poster[data-details]').forEach(function(card){var item=index.get(card.getAttribute('data-details'));if(item){old.items.set(card,item);old.observer.observe(card)}})
+ document.querySelectorAll('.poster[data-details]').forEach(function(card){var item=index.get(card.getAttribute('data-details'))||old.items.get(card);if(item){old.items.set(card,item);old.observer.observe(card)}})
 }
 function enrichPosters(kind,source,force){
  if(kind!=='movie'&&kind!=='series')return;
@@ -1256,12 +1258,14 @@ function mergeCatalogPage(listing,result,kind){
  // A repeated cursor must never trigger an endless sequence of requests.
  if(!isFinite(nextOffset)||Math.floor(nextOffset)!==nextOffset||nextOffset<offset||
     (result.hasMore&&nextOffset<=offset))return null;
- var seen=Object.create(null);
- for(var i=0;i<listing.items.length;i++)seen[itemId(listing.items[i],kind)]=true;
+ var seen=listing.pageSeen;
+ if(!seen||listing.pageSeenItems!==listing.items){seen=Object.create(null);for(var i=0;i<listing.items.length;i++)seen[itemId(listing.items[i],kind)]=true}
  var next=result.items.filter(function(item){
   var id=itemId(item,kind);if(!id||seen[id])return false;seen[id]=true;return true
  });
- listing.items=listing.items.concat(next);listing.nextOffset=nextOffset;
+ // Append only the new page; avoid copying the full accumulated listing on every request.
+ for(var j=0;j<next.length;j++)listing.items.push(next[j]);
+ listing.pageSeen=seen;listing.pageSeenItems=listing.items;listing.nextOffset=nextOffset;
  // Duplicate-only pages can occur when the source changes during browsing.
  // A forward cursor, not the number of newly unique items, determines whether more exists.
  listing.hasMore=!!result.hasMore;
