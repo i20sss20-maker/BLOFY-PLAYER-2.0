@@ -9283,7 +9283,7 @@ class BlofyAdditionalPaidTest{
         assertEquals(120,map.size)
         for(e in rows){
             val raw=BlofyPaidRoutes.playlist(e.bearer).toString()
-            val record=map.getValue(BlofyAdditionalPaid.index(0,raw))
+            val record=map.getValue(requireNotNull(BlofyAdditionalPaid.index(0,raw)))
             assertFalse(record.contains(e.bearer))
             assertTrue(BlofySessionVault.sameSnapshot(e,requireNotNull(BlofyAdditionalPaid.decode(0,raw,record,key))))
             assertNull(BlofyAdditionalPaid.decode(1,raw,record,key))
