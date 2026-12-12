@@ -8519,3 +8519,53 @@ t=t.replace(anchor,'''    @Test fun repeatedStagingRequiresExactSnapshot(){
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_R223=VERIFIED_MAIN_SESSION_SNAPSHOT,EXACT_CATALOG_SCOPE,IDEMPOTENT_READBACK,NO_AUTHORITY_OR_REDEMPTION_CHANGE")
+
+
+# R224: recheck the legacy profile and content protection policy after a
+# database read. A decision calculated under an obsolete policy is denied.
+# Child and global PIN upgrade activation blockers remain in force.
+patch("BlofyOriginalContentLock.kt","    private fun evaluate(c:Context,clean:HttpUrl):Decision{",'''    internal data class PolicyState(val profile:Int,val child:Boolean,val credential:String?,val scope:String?,val saved:String?,val shown:String?)
+    internal fun samePolicy(before:PolicyState,after:PolicyState):Boolean=before==after
+    private fun policyState(c:Context):PolicyState{
+        val id=profile(c)
+        val child=kids(c,id)
+        val secret=credential(c)
+        val scope=BlofyPaidLibrary.session(c)?.let{BlofyPaidRoutes.playlist(it.bearer).toString()}
+        return PolicyState(id,child,secret,scope,PlaylistStore.savedUrl(c),PlaylistStore.shownUrl)
+    }
+    private fun evaluate(c:Context,clean:HttpUrl):Decision{''')
+patch("BlofyOriginalContentLock.kt",'''        val id=profile(c)
+        val child=kids(c,id)
+        val secret=credential(c)
+        if(secret!=null&&!BlofyLegacyProtectedData.validHash(secret))return Decision.DENY
+        if(child||secret!=null){
+            val expected=BlofyPaidLibrary.session(c)?.let{BlofyPaidRoutes.playlist(it.bearer).toString()}
+            if(!childScopeAllowed(true,expected,PlaylistStore.savedUrl(c),PlaylistStore.shownUrl))return Decision.DENY
+        }
+        val r=record(c,i)''','''        val before=policyState(c)
+        val id=before.profile
+        val child=before.child
+        val secret=before.credential
+        if(secret!=null&&!BlofyLegacyProtectedData.validHash(secret))return Decision.DENY
+        if(child||secret!=null){
+            if(!childScopeAllowed(true,before.scope,before.saved,before.shown))return Decision.DENY
+        }
+        val r=record(c,i)
+        if(!samePolicy(before,policyState(c)))return Decision.DENY''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPolicyRecheckTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyPolicyRecheckTest {
+    @Test fun staleDecisionsCannotSurviveProtectionOrSelectionChanges(){
+        val a=BlofyOriginalContentLock.PolicyState(0,false,null,"a","a","a")
+        assertTrue(BlofyOriginalContentLock.samePolicy(a,a.copy()))
+        for(b in listOf(a.copy(profile=1),a.copy(child=true),a.copy(credential="configured"),
+            a.copy(scope="b"),a.copy(saved="b"),a.copy(shown="b"),a.copy(scope=null))){
+            assertFalse(BlofyOriginalContentLock.samePolicy(a,b))
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_R224=CONTENT_POLICY_RECHECK_AFTER_DB_READ,STALE_SCOPE_DENIAL,RESTRICTED_UPGRADE_GATE_RETAINED")
