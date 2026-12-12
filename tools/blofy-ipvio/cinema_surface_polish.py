@@ -8000,3 +8000,10 @@ class BlofySavedSelectionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_SAVED_ACCOUNT_SELECTION=PROFILE_AND_IDENTITY_GUARD,NO_REDUNDANT_SWITCH,HUNDRED_IDENTITY_FIXTURE")
+
+
+# PERFORMANCE ULTIMATE C01: shorten the lifetime of full-catalog rank buffers.
+# Preserve ranks, row counts, schema and atomic publication. No new library cap.
+patch("CatalogWriter.kt","        val ranks = listOf(titleRank, CatalogLogic.ranksDesc(kindOf, addedOf, rows), CatalogLogic.ranksDesc(kindOf, yearOf, rows))","        // These arrays are only needed to compute NEW and YEAR ranks.\n        // Release each at its last use, before merge/order/index allocations.\n        val newRank = CatalogLogic.ranksDesc(kindOf, addedOf, rows)\n        addedOf = LongArray(0)\n        val yearRank = CatalogLogic.ranksDesc(kindOf, yearOf, rows)\n        yearOf = LongArray(0)\n        kindOf = ByteArray(0)\n        val ranks = listOf(titleRank, newRank, yearRank)")
+patch("CatalogWriter.kt","            writeRanks()\n            val t2 = SystemClock.elapsedRealtime()","            // On heap exhaustion during ranking, discard only the staged writer.\n            // No publication has happened; let the loader handle the failure.\n            try {\n                writeRanks()\n            } catch (e: OutOfMemoryError) {\n                abort()\n                throw e\n            }\n            val t2 = SystemClock.elapsedRealtime()")
+print("BLOFY_PERFORMANCE_CATALOG_RANK_LIFETIME=LAST_USE_RELEASE,STAGED_RANK_OOM_CLEANUP")
