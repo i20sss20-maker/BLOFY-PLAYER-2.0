@@ -6849,3 +6849,51 @@ patch("CastUi.kt",'''if(i.titles.isNotEmpty())FactRow("Titel",i.titles.size.toSt
 patch("CastUi.kt",'''        shown.isEmpty() -> Text("Keine Titel für diesen Filter.", color = Muted, fontSize = 16.sp)''','''        shown.isEmpty() -> Text(if(Lang.code()=="ar")"لا توجد أعمال لهذا التصنيف." else "No titles for this filter.",color=Muted,fontSize=16.sp,raw=true)''')
 patch("CastUi.kt",'''                Text("Nicht in der Playlist", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)''','''                Text(if(Lang.code()=="ar")"غير مطابق في مكتبتك" else "Not matched in your library",color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,raw=true)''')
 print("BLOFY_FIELD_PERSON=EXACT_TMDB_KIND_MATCH,BOUNDED_LOOKUP,LOADING_NOT_ZERO,ARABIC_LABELS")
+
+
+# STABILITY P02 candidate: live genre classification is a full-library regex
+# pass. Move it off the Compose/UI thread and stop obsolete work cooperatively.
+# Keep the original provider categories and channel list visible during the scan.
+patch("LiveGenre.kt","    private val last = ArrayList<Pair<List<Item>, LinkedHashMap<String, List<Item>>>>()",'''    // No global cache publication for a screen job that may become obsolete.
+    suspend fun splitForLiveTab(live:List<Item>):Map<String,List<Item>>{
+        val context=kotlinx.coroutines.currentCoroutineContext()
+        val out=LinkedHashMap<String,List<Item>>()
+        for(g in ALL){
+            val found=ArrayList<Item>()
+            for((index,item) in live.withIndex()){
+                if(index % 128 == 0) context.ensureActive()
+                if(matches(g,item))found.add(item)
+            }
+            if(found.isNotEmpty())out[g.key]=found
+        }
+        context.ensureActive()
+        return out
+    }
+    private val last = ArrayList<Pair<List<Item>, LinkedHashMap<String, List<Item>>>>()''')
+patch("LiveGenre.kt","package com.ipvio.stream\n","package com.ipvio.stream\n\nimport kotlinx.coroutines.ensureActive\n")
+# Reset derived results synchronously on scope change, so an old account or
+# private-category policy cannot flash while the replacement is computed.
+patch("LiveTab.kt","    val genres = remember(live) { LiveGenre.split(live) }",'''    val genreProfile=Profiles.active
+    val genreCatalog=PlaylistStore.dbKey
+    val genrePolicy=PrivateCats.version
+    val genreState=remember(live,genreProfile,genreCatalog,genrePolicy,srcK){
+        mutableStateOf<Map<String,List<Item>>>(emptyMap())
+    }
+    LaunchedEffect(genreState){
+        try{
+            genreState.value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){
+                LiveGenre.splitForLiveTab(live)
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY live genre scan unavailable")}
+    }
+    val genres=genreState.value''')
+# Back from a channel in a computed genre: restore when that genre arrives,
+# without moving focus again after a successful restoration.
+patch("LiveTab.kt",'''    LaunchedEffect(Unit) {
+        val id = restoreId ?: return@LaunchedEffect
+        val i = list.indexOfFirst { it.id == id }''','''    LaunchedEffect(restoreId,if(LiveGenre.isGenreKey(sel))list else null) {
+        val id = restoreId ?: return@LaunchedEffect
+        if(LastFocus.pending!=id)return@LaunchedEffect
+        val i = list.indexOfFirst { it.id == id }''')
+print("BLOFY_STABILITY_P02_CANDIDATE=LIVE_GENRE_OFF_MAIN,CANCELLABLE,PROFILE_SCOPED,NO_CHANNEL_CAP")
