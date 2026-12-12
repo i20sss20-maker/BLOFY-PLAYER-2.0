@@ -6401,7 +6401,17 @@ function bootSession(attempt){
  api('GET','/api/session',null,function(st,data){
   if(S.route!=='boot'||S.userVerified)return;
   if(st===200&&data.active&&useProfile(data.profileKey,data.legacyProfileKey)){S.userVerified=true;rememberOfflineGrant(data.profileKey,data.expiresAt);navigate('home',{},true);warmDesktopHlsAfterAuth();setTimeout(checkCatalogVersion,25000);return}
-  if(st===401||st===403||(st===200&&data.active===false)){login('أدخل كود اشتراك BLOFY STREAM للتفعيل');return}
+  if(st===401||st===403||(st===200&&data.active===false)){
+   if(attempt!==0){login('اختر اشتراكًا محفوظًا أو أدخل كود اشتراك BLOFY STREAM');return}
+   // Restore only the explicitly selected last slot, never another account.
+   api('POST','/api/saved-logins/restore',{},function(status,saved){
+    if(S.route!=='boot'||S.userVerified)return;
+    if(status===200&&saved&&saved.ok&&useProfile(saved.profileKey,saved.legacyProfileKey)){
+     S.userVerified=true;rememberOfflineGrant(saved.profileKey,saved.expiresAt);navigate('home',{},true);warmDesktopHlsAfterAuth();setTimeout(checkCatalogVersion,25000);return
+    }
+    login(status===503||status===429||status===0?'تعذر استعادة الاشتراك مؤقتًا. اشتراكاتك المحفوظة لم تُحذف.':'اختر اشتراكًا محفوظًا أو أدخل كود اشتراك BLOFY STREAM')
+   });return
+  }
   if(attempt<3){setTimeout(function(){if(S.route==='boot'&&!S.userVerified)bootSession(attempt+1)},[1000,2500,5000][attempt]);return}
   app.innerHTML='<div class="login-screen"><div class="login-panel"><div class="login-brand">BLOFY<small>STREAM</small></div><p>تعذر الاتصال مؤقتًا. لم يتم إلغاء اشتراكك.</p><button class="btn" id="retry-session">إعادة المحاولة</button></div></div>';
   document.getElementById('retry-session').onclick=function(){this.disabled=true;bootSession(0)}
