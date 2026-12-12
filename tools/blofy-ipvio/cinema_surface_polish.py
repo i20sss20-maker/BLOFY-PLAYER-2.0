@@ -8915,3 +8915,50 @@ class BlofyPaidSwitchRecoveryTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_SWITCH_RENEWAL_RECOVERY=EXACT_SAVED_IDENTITY_STATUS_ONLY,NO_LOCAL_EXPIRY_BYPASS,FINAL_VALID_SESSION_REQUIRED")
+
+
+# Preserve reserved child namespaces even when an old registry is repaired
+# or the profile allocator's stored high-water mark is lost. A deferred
+# child slot is not available for ordinary local profile creation.
+patch("Profiles.kt",'''        val id=nextId(list.map{it.id},m.getInt("next_profile_id",1))?:return false''','''        val floor=BlofyDeferredChildGuard.allocationFloor(m.all)?:return false
+        val id=nextId(list.map{it.id},maxOf(m.getInt("next_profile_id",1),floor))?:return false''')
+patch("Profiles.kt",'''        val floor=nextId(list.map{it.id},m.getInt("next_profile_id",1))?:return false
+        if(!m.edit().putInt("next_profile_id",floor).commit())return false''','''        val reservedFloor=BlofyDeferredChildGuard.allocationFloor(m.all)?:return false
+        val floor=nextId(list.map{it.id},maxOf(m.getInt("next_profile_id",1),reservedFloor))?:return false
+        if(!m.edit().putInt("next_profile_id",floor).commit())return false''')
+patch("BlofyLegacyProfilePlan.kt",'''            .putInt("legacy_deferred_kids",result.rows.count{it.kids}).commit())''','''            .putInt("legacy_deferred_kids",result.rows.count{it.kids})
+            .putInt("legacy_reserved_floor_v1",result.rows.size).commit())''')
+patch("BlofyDeferredChildGuard.kt",'''internal object BlofyDeferredChildGuard {
+    fun reserved''','''internal object BlofyDeferredChildGuard {
+    // Existing projections already have a validated high-water mark.
+    // Older projections without a new marker reserve all eight original
+    // slots. Never assign a deferred child's number to a new local profile.
+    fun allocationFloor(prefs:Map<String,*>):Int?{
+        if(prefs["legacy_adult_projection_v2"]!=true)return 1
+        val count=prefs["legacy_deferred_kids"] as? Int?:return null
+        if(count !in 0..8)return null
+        val explicit=prefs["legacy_reserved_floor_v1"]
+        if(explicit==null)return if(count>0)8 else 1
+        val floor=explicit as? Int?:return null
+        return floor.takeIf{it in 1..8&&it>=count}
+    }
+    fun reserved''')
+patch("BlofyOriginalUpgradeGuard.kt",'''                if(target.getInt("next_profile_id",0)<plan.rows.size)return Reason.PROFILE_MAPPING''','''                val floor=BlofyDeferredChildGuard.allocationFloor(target.all)?:return Reason.PROFILE_MAPPING
+                if(target.contains("legacy_reserved_floor_v1")&&floor!=plan.rows.size)return Reason.PROFILE_MAPPING
+                if(target.getInt("next_profile_id",0)<plan.rows.size)return Reason.PROFILE_MAPPING''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyDeferredChildGuardTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun reservedChildRemainsUnavailable(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun ordinaryAllocatorCannotReuseDeferredLegacySlots(){
+        val legacy=mapOf("legacy_adult_projection_v2" to true,"legacy_deferred_kids" to 1)
+        assertEquals(8,BlofyDeferredChildGuard.allocationFloor(legacy))
+        assertEquals(3,BlofyDeferredChildGuard.allocationFloor(legacy+("legacy_reserved_floor_v1" to 3)))
+        assertNull(BlofyDeferredChildGuard.allocationFloor(legacy+("legacy_reserved_floor_v1" to 0)))
+        assertNull(BlofyDeferredChildGuard.allocationFloor(legacy+("legacy_reserved_floor_v1" to "3")))
+        assertNull(BlofyDeferredChildGuard.allocationFloor(legacy+("legacy_deferred_kids" to -1)))
+        assertEquals(1,BlofyDeferredChildGuard.allocationFloor(emptyMap<String,Any>()))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_DEFERRED_CHILD_ALLOCATOR=RESERVED_NAMESPACE_FLOOR,LEGACY_COMPATIBILITY,NO_CHILD_ACTIVATION")
