@@ -9114,3 +9114,191 @@ t=t.replace(anchor,'''    @Test fun existingStagedRowsRequireExactIdentityAndAct
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_PROTECTION_STAGE_READBACK=EXACT_EXISTING_IDENTITY,LEGACY_MARKER_UPGRADE,VERIFIED_COUNTS,NO_ACTIVATION")
+
+
+# Multi-code runtime candidate. Preserve the original single-session store,
+# and never migrate legacy watch history to a secondary account. Additional
+# paid identities use a separate route-indexed authenticated store.
+# The existing original-package release gate remains closed. The server
+# binding contract must be confirmed before permitting a second redemption.
+patch("BlofyDeviceIdentity.kt","    @Synchronized fun validSaved(c:Context):Local.Saved?",'''    private fun additionalPrefs(c:Context)=c.applicationContext.getSharedPreferences(
+        "blofy_additional_paid_v1",Context.MODE_PRIVATE)
+    internal fun additionalAllowed(c:Context,profile:Int):Boolean=runCatching{
+        val p=prefs(c)
+        profile>=0&&Profiles.active==profile&&c.packageName==BlofyAccountGate.ORIGINAL_PACKAGE&&
+            BlofyAccountGate.originalSigner(c)&&p.getBoolean("native_created_session_v1",false)&&
+            !p.contains("parked_bearer_v1")&&!p.contains(PENDING_EXTERNAL)&&
+            read(c) is Local.Saved&&!BlofyLegacyRecovery.hasSaved(c)&&
+            !BlofyOriginalContentLock.activeChild(c)&&!BlofyOriginalContentLock.hasGlobalPolicy(c)
+    }.getOrDefault(false)
+    @Synchronized private fun additionalEntry(c:Context,profile:Int,raw:String):BlofySessionVault.Entry?=runCatching{
+        if(!additionalAllowed(c,profile))return null
+        val index=BlofyAdditionalPaid.index(profile,raw)?:return null
+        val encoded=additionalPrefs(c).getString(index,null)?:return null
+        val record=BlofyAdditionalPaid.decode(profile,raw,encoded,key(false))?:return null
+        record.takeIf{Profiles.active==profile}
+    }.getOrNull()
+    @Synchronized private fun writeAdditional(c:Context,profile:Int,raw:String,e:BlofySessionVault.Entry):Boolean=runCatching{
+        if(!additionalAllowed(c,profile))return false
+        val index=BlofyAdditionalPaid.index(profile,raw)?:return false
+        val p=additionalPrefs(c)
+        if(p.contains(index)){
+            val prior=additionalEntry(c,profile,raw)?:return false
+            if(!BlofySessionVault.sameActivation(prior,e))return false
+        }
+        val encoded=BlofyAdditionalPaid.encode(profile,raw,e,key(false))
+        if(Profiles.active!=profile||!p.edit().putString(index,encoded).commit())return false
+        val restored=additionalEntry(c,profile,raw)?:return false
+        BlofySessionVault.sameSnapshot(e,restored)
+    }.getOrDefault(false)
+    @Synchronized internal fun saveAdditionalPaid(c:Context,profile:Int,r:BlofyActivationTransport.Redeemed.Paid):String?=runCatching{
+        if(!additionalAllowed(c,profile))return null
+        val primary=read(c) as? Local.Saved?:return null
+        if(primary.bearer==r.bearer)return null
+        val raw=BlofyPaidRoutes.playlist(r.bearer).toString()
+        val entry=BlofySessionVault.Entry(r.bearer,r.activated,r.expires,false)
+        if(!BlofySessionVault.locallyValid(entry,System.currentTimeMillis()))return null
+        if(!writeAdditional(c,profile,raw,entry))return null
+        raw
+    }.getOrNull()
+    @Synchronized internal fun readForRoute(c:Context,raw:String,validOnly:Boolean):Local.Saved?=runCatching{
+        val primary=read(c) as? Local.Saved
+        if(primary!=null&&BlofyPaidRoutes.playlist(primary.bearer).toString()==raw)
+            return primary.takeIf{!validOnly||isWithinLocalValidity(c)}
+        val profile=Profiles.active
+        val entry=additionalEntry(c,profile,raw)?:return null
+        if(validOnly&&!BlofySessionVault.locallyValid(entry,System.currentTimeMillis()))return null
+        Local.Saved(entry.bearer)
+    }.getOrNull()
+    @Synchronized internal fun confirmForRoute(c:Context,raw:String,bearer:String,expires:Long?):Boolean{
+        val primary=read(c) as? Local.Saved
+        if(primary?.bearer==bearer&&BlofyPaidRoutes.playlist(bearer).toString()==raw)
+            return confirmActive(c,bearer,expires)
+        val profile=Profiles.active
+        val entry=additionalEntry(c,profile,raw)?:return false
+        if(entry.bearer!=bearer)return false
+        val end=BlofySessionEpoch.confirmedExpiry(entry.activated,entry.expires,expires)?:return false
+        return writeAdditional(c,profile,raw,BlofySessionVault.Entry(bearer,entry.activated,end,false))
+    }
+    @Synchronized internal fun denyForRoute(c:Context,raw:String,bearer:String):Boolean{
+        val primary=read(c) as? Local.Saved
+        if(primary?.bearer==bearer&&BlofyPaidRoutes.playlist(bearer).toString()==raw)
+            return recordInactive(c,bearer)
+        val profile=Profiles.active
+        val entry=additionalEntry(c,profile,raw)?:return false
+        if(entry.bearer!=bearer)return false
+        return writeAdditional(c,profile,raw,BlofySessionVault.Entry(bearer,entry.activated,entry.expires,true))
+    }
+    @Synchronized fun validSaved(c:Context):Local.Saved?''')
+(src/"BlofyAdditionalPaid.kt").write_text('''package com.ipvio.stream
+
+import javax.crypto.SecretKey
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/** Route index contains only the non-secret local digest. The authenticated
+ * payload binds the actual bearer to its profile and then verifies the
+ * exact route on every read. No scanning or plaintext token registry. */
+internal object BlofyAdditionalPaid{
+    fun index(profile:Int,raw:String):String?{
+        if(profile<0)return null
+        val u=raw.toHttpUrlOrNull()?:return null
+        val parts=u.pathSegments
+        if(parts.size!=3||parts[0]!="__blofy_local_v1"||parts[1]!="catalog")return null
+        val digest=parts[2]
+        if(!digest.matches(Regex("[0-9a-f]{32}"))||
+            raw!="https://blofyplayer.com/__blofy_local_v1/catalog/"+digest)return null
+        return "p"+profile+":"+digest
+    }
+    fun encode(profile:Int,raw:String,e:BlofySessionVault.Entry,key:SecretKey):String{
+        require(index(profile,raw)!=null&&BlofyPaidRoutes.playlist(e.bearer).toString()==raw)
+        val slot=BlofySessionVault.slot(profile,e.bearer)
+        val bytes=BlofySessionVault.seal(profile,e,key)
+        return slot+"|"+bytes.joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
+    }
+    fun decode(profile:Int,raw:String,record:String,key:SecretKey):BlofySessionVault.Entry?=runCatching{
+        require(index(profile,raw)!=null&&record.length<=1200)
+        val parts=record.split('|')
+        require(parts.size==2&&parts[1].length%2==0&&parts[1].matches(Regex("[0-9a-f]+")))
+        val bytes=ByteArray(parts[1].length/2){i->parts[1].substring(i*2,i*2+2).toInt(16).toByte()}
+        val e=BlofySessionVault.open(profile,parts[0],bytes,key)?:return null
+        e.takeIf{BlofyPaidRoutes.playlist(it.bearer).toString()==raw}
+    }.getOrNull()
+}
+''',encoding="utf-8")
+# Existing importer can authorize a target before it becomes visible.
+# Playback, in contrast, can only use the exact saved and shown account.
+patch("BlofyPaidLibrary.kt",'''    fun session(c:Context):BlofyDeviceIdentity.Local.Saved? {
+        return BlofyDeviceIdentity.validSaved(c)
+    }''','''    fun session(c:Context):BlofyDeviceIdentity.Local.Saved? {
+        val raw=PlaylistStore.savedUrl(c)?:return null
+        if(PlaylistStore.shownUrl!=raw)return null
+        return BlofyDeviceIdentity.readForRoute(c,raw,true)
+    }''')
+patch("BlofyPaidLibrary.kt",'''        val url=raw.toHttpUrlOrNull()?:return null
+        val saved=session(c)?:return null
+        return saved.takeIf{BlofyPaidRoutes.matchesPlaylist(url,it.bearer)}''','''        return BlofyDeviceIdentity.readForRoute(c,raw,true)''')
+patch("BlofyPaidLibrary.kt",'''            val local=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved
+            local?.takeIf{matchesStatusRoute(raw,it.bearer)}''','''            BlofyDeviceIdentity.readForRoute(c,raw,false)''')
+patch("BlofyPaidLibrary.kt","BlofyDeviceIdentity.confirmActive(c,saved.bearer,status.expires)","BlofyDeviceIdentity.confirmForRoute(c,raw,saved.bearer,status.expires)")
+patch("BlofyPaidLibrary.kt","BlofyDeviceIdentity.recordInactive(c,saved.bearer)","BlofyDeviceIdentity.denyForRoute(c,raw,saved.bearer)")
+patch("BlofyScopedPlayback.kt",'''        val saved=BlofyDeviceIdentity.read(context) as? BlofyDeviceIdentity.Local.Saved
+            ?:throw IOException("Subscription unavailable")
+        if(!BlofyDeviceIdentity.isWithinLocalValidity(context))throw IOException("Subscription unavailable")''','''        val saved=BlofyPaidLibrary.session(context)?:throw IOException("Subscription unavailable")''')
+patch("BlofyAccountAdapter.kt",'''            val saved=BlofyDeviceIdentity.read(c) as? BlofyDeviceIdentity.Local.Saved?:return@withContext null
+            saved.takeIf{BlofyPaidRoutes.playlist(it.bearer).toString()==url}''','''            BlofyDeviceIdentity.readForRoute(c,url,false)''')
+patch("BlofyAccountAdapter.kt","BlofyDeviceIdentity.confirmActive(c,account.bearer,status.expires)","BlofyDeviceIdentity.confirmForRoute(c,url,account.bearer,status.expires)")
+patch("BlofyAccountAdapter.kt","BlofyDeviceIdentity.recordInactive(c,account.bearer)","BlofyDeviceIdentity.denyForRoute(c,url,account.bearer)")
+patch("BlofyAccountAdapter.kt","val current=BlofyDeviceIdentity.validSaved(context)","val current=BlofyPaidLibrary.session(context)")
+# Selected paid subscription recovery must not silently return to primary.
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    override suspend fun resumeAndLoad(")
+b=t.index("    private suspend fun load(",a)
+block=t[a:b]
+anchor="            val url=withContext(Dispatchers.IO){"
+assert block.count(anchor)==1
+block=block.replace(anchor,'''            val selected=PlaylistStore.savedUrl(c)
+            val url=withContext(Dispatchers.IO){
+                if(selected!=null&&BlofyPaidLibrary.reserved(selected)){
+                    return@withContext selected.takeIf{BlofyDeviceIdentity.readForRoute(c,it,false)!=null}
+                }''')
+p.write_text(t[:a]+block+t[b:],encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAdditionalPaidTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+import javax.crypto.spec.SecretKeySpec
+
+class BlofyAdditionalPaidTest{
+    private val key=SecretKeySpec(ByteArray(32){11},"AES")
+    private fun entry(n:Int)=BlofySessionVault.Entry(
+        "v1.00000000-0000-0000-0000-"+n.toString().padStart(12,'0')+"."+"a".repeat(43),
+        1800000000000L,1900000000000L,false)
+    @Test fun oneHundredTwentyPaidRoutesHaveIndependentEncryptedRecords(){
+        val rows=(0 until 120).map{entry(it)}
+        val map=rows.associate{e->
+            val raw=BlofyPaidRoutes.playlist(e.bearer).toString()
+            requireNotNull(BlofyAdditionalPaid.index(0,raw)) to BlofyAdditionalPaid.encode(0,raw,e,key)
+        }
+        assertEquals(120,map.size)
+        for(e in rows){
+            val raw=BlofyPaidRoutes.playlist(e.bearer).toString()
+            val record=map.getValue(BlofyAdditionalPaid.index(0,raw))
+            assertFalse(record.contains(e.bearer))
+            assertTrue(BlofySessionVault.sameSnapshot(e,requireNotNull(BlofyAdditionalPaid.decode(0,raw,record,key))))
+            assertNull(BlofyAdditionalPaid.decode(1,raw,record,key))
+        }
+    }
+    @Test fun copiedRecordsCannotAuthorizeAnotherRoute(){
+        val a=entry(1);val b=entry(2)
+        val route=BlofyPaidRoutes.playlist(a.bearer).toString()
+        val other=BlofyPaidRoutes.playlist(b.bearer).toString()
+        val encoded=BlofyAdditionalPaid.encode(0,route,a,key)
+        assertNull(BlofyAdditionalPaid.decode(0,other,encoded,key))
+        assertNull(BlofyAdditionalPaid.decode(0,route+"?x=1",encoded,key))
+        assertNull(BlofyAdditionalPaid.decode(0,route,encoded,SecretKeySpec(ByteArray(32){12},"AES")))
+        assertNull(BlofyAdditionalPaid.decode(0,route,encoded.dropLast(1),key))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_ADDITIONAL_PAID_RUNTIME=ROUTE_INDEXED_ENCRYPTED_STORE,SELECTED_ACCOUNT_MEDIA,SCOPED_STATUS,120_FIXTURES,SECOND_REDEMPTION_BLOCKED_PENDING_SERVER_CONTRACT")
