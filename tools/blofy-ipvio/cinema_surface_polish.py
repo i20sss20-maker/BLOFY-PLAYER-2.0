@@ -7643,8 +7643,16 @@ patch("HomeScreen.kt","    val rowMovies: List<Item> = movies, val rowSeries: Li
 patch("HomeScreen.kt","noAdult: Boolean = false, dbTotal: Int? = null): HomeData {","noAdult: Boolean = false, dbTotal: Int? = null, provisional:Boolean=false): HomeData {")
 patch("HomeScreen.kt","all.associateBy { it.id }, trendItems, genresOk, rm, rs","all.associateBy { it.id }, trendItems, genresOk, rm, rs, provisional")
 patch("HomeScreen.kt","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult){ produceState","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState")
-patch("HomeScreen.kt",'''        value = HomeCache.get(all, order, wantIpvio, verP, trend, noAdult)
-            ?: withContext(Dispatchers.Default) { keepLiveLists(buildHome(all, wantIpvio, trend, noAdult, PlaylistStore.dbVodTotal), HomeCache.last(all,wantIpvio,verP,noAdult)) }.also { HomeCache.put(all, order, wantIpvio, verP, trend, noAdult, it) }''','''        val hit=HomeCache.get(all,order,wantIpvio,verP,trend,noAdult)
+patch("HomeScreen.kt",'''        val existing=HomeCache.get(all,order,wantIpvio,verP,trend,noAdult)
+        if(existing!=null){value=existing;return@produceState}
+        repeat(2){attempt->
+            try{
+                val next=withContext(Dispatchers.Default){keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal),HomeCache.last(all,wantIpvio,verP,noAdult))}
+                HomeCache.put(all,order,wantIpvio,verP,trend,noAdult,next)
+                value=next;return@produceState
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){Diag.note("BLOFY home index failed; retrying without deleting library");if(attempt==0)delay(1500)}
+        }''','''        val hit=HomeCache.get(all,order,wantIpvio,verP,trend,noAdult)
         if(hit!=null){value=hit;return@produceState}
         if(tab==0&&all.size>1500&&(value==null||value?.provisional==true)){
             val first=withContext(Dispatchers.Default){
@@ -7659,13 +7667,19 @@ patch("HomeScreen.kt",'''        value = HomeCache.get(all, order, wantIpvio, ve
             }
         }
         val started=android.os.SystemClock.elapsedRealtime()
-        val full=withContext(Dispatchers.Default){
-            keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal),HomeCache.last(all,wantIpvio,verP,noAdult))
-        }
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        HomeCache.put(all,order,wantIpvio,verP,trend,noAdult,full)
-        value=full
-        Diag.note("BLOFY home full rows ready ms="+(android.os.SystemClock.elapsedRealtime()-started))''')
+        repeat(2){attempt->
+            try{
+                val full=withContext(Dispatchers.Default){
+                    keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal),HomeCache.last(all,wantIpvio,verP,noAdult))
+                }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                HomeCache.put(all,order,wantIpvio,verP,trend,noAdult,full)
+                value=full
+                Diag.note("BLOFY home full rows ready ms="+(android.os.SystemClock.elapsedRealtime()-started))
+                return@produceState
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){Diag.note("BLOFY home index failed; library retained");if(attempt==0)delay(1500)}
+        }''')
 # Provisional results cannot trigger whole-database work or background
 # warmup; other tabs have a separate producer and never use the sample.
 patch("HomeScreen.kt","        if (PlaylistStore.dbKey == null || data.byId.isEmpty()) { value = null; return@produceState }","        if (data.provisional || PlaylistStore.dbKey == null || data.byId.isEmpty()) { value = null; return@produceState }")
@@ -7689,3 +7703,31 @@ class BlofyHomeFirstRowsTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_XIAOMI_HOME_CANDIDATE=PROVISIONAL_HOME_ROWS,FULL_CATALOG_RETAINED,SEPARATE_TAB_SCOPE,DEFER_ENRICHMENT")
+
+
+# Xiaomi browse report: language choices do not require decoding all cards
+# with metadata. Read the compact counts already stored in the database.
+patch("BrowseDb.kt","    private fun readNow(c: Context, db: BrowseDbReq): Result? {",'''    fun languages(c:Context,db:BrowseDbReq):List<String>?{
+        if(PlaylistStore.dbKey==null)return null
+        val cat=PlaylistStore.catalog(c)?:return null
+        val grp=db.category?.let{cat.category(db.kind,it)?:return null}
+        val counts=cat.langCounts(db.kind,grp?.id,PlaylistStore.hiddenNow)
+        return counts.entries.filter{it.value>0&&it.key!=LangTagLogic.UNKNOWN}
+            .sortedByDescending{it.value}.map{it.key}+
+            (if((counts[LangTagLogic.UNKNOWN]?:0)>0)listOf(LangTagLogic.UNKNOWN)else emptyList())
+    }
+    private fun readNow(c: Context, db: BrowseDbReq): Result? {''')
+patch("BrowseScreen.kt","req.db?.let { d -> runCatching { BrowseFacetsDb.read(ctx, d) }.getOrNull()?.langs?.takeIf { it.isNotEmpty() } }","req.db?.let { d -> runCatching { BrowseFacetsDb.languages(ctx,d) }.getOrNull()?.takeIf{it.isNotEmpty()} }")
+# Use the same verified cached metadata for country choices and country
+# matching. No metadata lookup per row when these filters are not selected.
+patch("BrowseScreen.kt",'''        val m = MetaRepo.cached(i)
+        val r = if(minR>0)''','''        val m=if(k.genre!=null||k.country!=null)blofyFacetMeta(i)else null
+        val r = if(minR>0)''')
+patch("BrowseScreen.kt","(k.genre==null||blofyFacetMeta(i)?.let{BlofyGenreAliases.categories(it).contains(k.genre)}==true)","(k.genre==null||m?.let{BlofyGenreAliases.categories(it).contains(k.genre)}==true)")
+# Optional facet discovery starts after first grid query is launched and
+# remains cancellable. No previous-account cards are displayed as matches.
+patch("BrowseScreen.kt","        if(facetHit!=null)return@produceState\n        value = withContext(Dispatchers.Default) {","        if(facetHit!=null)return@produceState\n        delay(500L)\n        value = withContext(BgWork.index) {")
+# A short-circuit for the unselected year avoids a metadata cache lookup
+# for every card in a genre-only or policy-only filter pass.
+patch("BrowseScreen.kt","            yearInRange(k.year, yearOf(i)) &&","            (k.year==yearKey(0,0)||yearInRange(k.year,yearOf(i))) &&")
+print("BLOFY_XIAOMI_BROWSE_CANDIDATE=COMPACT_LANGUAGE_QUERY,CONSISTENT_GENRE_COUNTRY_META,NO_UNUSED_YEAR_LOOKUP,DEFER_OPTIONAL_FACETS")
