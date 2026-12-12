@@ -8814,3 +8814,67 @@ class BlofySessionSwitchTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_MULTI_SESSION_SWITCH_CONTRACT=ONE_SHOT_GENERATION,EXACT_VERIFIED_CATALOG,PROFILE_AND_PRIOR_SELECTION_CHECK,120_TARGETS,NOT_ACTIVE")
+
+
+# Integrate the existing paid account switch with authoritative status.
+# The candidate multi-session vault is still not an authorization source.
+# Serialize switch requests across the status suspension and catalogue load.
+patch("PlaylistStore.kt","    suspend fun switchTo(c: Context, i: Int, fresh: Boolean = false) {",'''    private val savedSwitchLock=kotlinx.coroutines.sync.Mutex()
+    suspend fun switchTo(c:Context,i:Int,fresh:Boolean=false){
+        if(!savedSwitchLock.tryLock())return
+        try{switchToLocked(c,i,fresh)}finally{savedSwitchLock.unlock()}
+    }
+    private suspend fun switchToLocked(c: Context, i: Int, fresh: Boolean) {''')
+patch("BlofyPaidLibrary.kt","    fun requirePlaylist(c:Context,raw:String):BlofyDeviceIdentity.Local.Saved =",'''    // Online status is checked on explicit selection, never during a
+    // passive cache read. Revocation is persisted only for the exact bearer.
+    suspend fun verifySwitch(c:Context,raw:String):Boolean{
+        val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            forPlaylist(c,raw)
+        }?:return false
+        return when(val status=BlofyActivationTransport.status(saved.bearer)){
+            is BlofyActivationTransport.Status.Active->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    BlofyDeviceIdentity.confirmActive(c,saved.bearer,status.expires)&&
+                        forPlaylist(c,raw)?.bearer==saved.bearer
+                }
+            BlofyActivationTransport.Status.Inactive->{
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    BlofyDeviceIdentity.recordInactive(c,saved.bearer)
+                }
+                false
+            }
+            BlofyActivationTransport.Status.Unavailable->false
+        }
+    }
+    fun requirePlaylist(c:Context,raw:String):BlofyDeviceIdentity.Local.Saved =''')
+patch("PlaylistStore.kt",'''        if(paid&&withContext(Dispatchers.IO){BlofyPaidLibrary.forPlaylist(c,requested)}==null){''','''        if(paid&&!BlofyPaidLibrary.verifySwitch(c,requested)){''')
+patch("PlaylistStore.kt",'''        val target=BlofySavedSelection.resolve(requestedProfile,Profiles.active,requested,lists.map{PlaylistLogic.normalizeUrl(it.url)?:it.url})?:return
+        if(loadLock.isLocked)return''','''        // Status and cache I/O may suspend. Never commit an obsolete
+        // request over a different profile or newly selected account.
+        if(!BlofySessionSwitch.unchanged(requestedProfile,Profiles.active,previous,lists.getOrNull(active)?.url))return
+        val target=BlofySavedSelection.resolve(requestedProfile,Profiles.active,requested,lists.map{PlaylistLogic.normalizeUrl(it.url)?:it.url})?:return
+        if(loadLock.isLocked||AppNav.playing)return''')
+patch("PlaylistStore.kt",'''        val selected=BlofySavedSelection.resolve(requestedProfile,Profiles.active,requested,lists.map{PlaylistLogic.normalizeUrl(it.url)?:it.url})?:return
+        if(loadLock.isLocked)return
+        activate(c,selected)''','''        val selected=BlofySavedSelection.resolve(requestedProfile,Profiles.active,requested,lists.map{PlaylistLogic.normalizeUrl(it.url)?:it.url})?:return
+        if(loadLock.isLocked||AppNav.playing||
+            !BlofySessionSwitch.unchanged(requestedProfile,Profiles.active,previous,lists.getOrNull(active)?.url))return
+        activate(c,selected)''')
+patch("BlofySessionSwitch.kt","    data class Selection(val profile:Int,val route:String)",'''    fun unchanged(requestedProfile:Int,currentProfile:Int,previous:String?,current:String?):Boolean=
+        requestedProfile>=0&&requestedProfile==currentProfile&&previous==current
+    data class Selection(val profile:Int,val route:String)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionSwitchTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun onlyExactVerifiedCatalogueCanCommit(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun realSwitchPreflightRequiresUnchangedSelection(){
+        assertTrue(BlofySessionSwitch.unchanged(0,0,"scope-a","scope-a"))
+        assertTrue(BlofySessionSwitch.unchanged(0,0,null,null))
+        assertFalse(BlofySessionSwitch.unchanged(0,1,"scope-a","scope-a"))
+        assertFalse(BlofySessionSwitch.unchanged(0,0,"scope-a","scope-b"))
+        assertFalse(BlofySessionSwitch.unchanged(0,0,null,"scope-b"))
+        assertFalse(BlofySessionSwitch.unchanged(-1,-1,null,null))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_SWITCH_RUNTIME=SERIALIZED_SELECTION,ONLINE_PAID_STATUS,EXACT_PRIOR_SELECTION,REVOCATION_PERSISTENCE,NO_NEW_REDEMPTION_AUTHORITY")
