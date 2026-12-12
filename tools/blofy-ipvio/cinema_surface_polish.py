@@ -7060,3 +7060,85 @@ class BlofyLiveStabilityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_STABILITY_P03_CANDIDATE=BOUNDED_NAME_MEMO,RECLAIMABLE_DERIVED_CACHES,NO_CATALOG_CAP,REGRESSION_TESTS")
+
+
+# P04 candidate: channel-search work is scoped to the current account and
+# cooperatively cancelled. A previous profile's results must never be used
+# while a new search is being computed. Preserve the existing search ranking.
+patch("ChannelSearch.kt","package com.ipvio.stream\n","package com.ipvio.stream\n\nimport kotlinx.coroutines.ensureActive\n")
+patch("ChannelSearch.kt","    fun filter(channels: List<Item>, query: String): List<Item> {",'''    fun filter(channels:List<Item>,query:String):List<Item> = filterNow(channels,query){}
+    suspend fun filterForLiveTab(channels:List<Item>,query:String):List<Item>{
+        val context=kotlinx.coroutines.currentCoroutineContext()
+        return filterNow(channels,query){context.ensureActive()}
+    }
+    private fun filterNow(channels: List<Item>, query: String, checkpoint:()->Unit): List<Item> {
+        checkpoint()''')
+patch("ChannelSearch.kt","        for (c in channels) {\n            val name = norm(c.title)","        for ((index,c) in channels.withIndex()) {\n            if(index % 128 == 0)checkpoint()\n            val name = norm(c.title)")
+patch("ChannelSearch.kt","        return scored.sortedWith(compareBy({ it.first }, { it.second.title.length })).take(MAX_RESULTS).map { it.second }","        checkpoint()\n        val result=scored.sortedWith(compareBy({ it.first }, { it.second.title.length })).take(MAX_RESULTS).map { it.second }\n        checkpoint()\n        return result")
+patch("LiveTab.kt",'''    val searchRes by produceState(if (addTo != null && query.isBlank()) live else emptyList(), live, query, addTo, searchOn) {
+        if (!searchOn) return@produceState
+        // Short pause while typing: a new letter cancels the pending search instead of queueing a full pass over all channels
+        if (query.isNotBlank()) kotlinx.coroutines.delay(120)
+        value = if (addTo != null && query.isBlank()) live
+            else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ChannelSearch.filter(live, query) }
+    }''','''    val searchState=remember(live,genreProfile,genreCatalog,PlaylistStore.shownUrl,genrePolicy,srcK,query,addTo,searchOn){
+        mutableStateOf<List<Item>>(emptyList())
+    }
+    LaunchedEffect(searchState){
+        if(!searchOn)return@LaunchedEffect
+        try{
+            if(query.isNotBlank())kotlinx.coroutines.delay(120)
+            searchState.value=if(addTo!=null&&query.isBlank())live
+            else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){ChannelSearch.filterForLiveTab(live,query)}
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY live search unavailable")}
+    }
+    val searchRes=searchState.value''')
+# A preview without a first frame must not hold a decoder or provider
+# connection indefinitely. Only automatic preview is affected, not full play.
+patch("LivePreview.kt","    val a by animateFloatAsState(if (shown && !failed)",'''    LaunchedEffect(player,shown,failed){
+        if(!shown&&!failed){
+            delay(15_000L)
+            if(LivePreviewHub.player===player&&!shown&&!AppNav.playing){
+                failed=true
+                Diag.note("BLOFY live preview first-frame timeout")
+            }
+        }
+    }
+    LaunchedEffect(player,failed){
+        if(failed&&LivePreviewHub.player===player)LivePreviewHub.stopNow()
+    }
+    val a by animateFloatAsState(if (shown && !failed)''')
+patch("LivePreview.kt","        if (!shown) return@LaunchedEffect\n        delay(3_000)\n        texture[0]?.let",'''        if (!shown) return@LaunchedEffect
+        delay(3_000)
+        if(LivePreviewHub.player!==player||AppNav.playing||failed)return@LaunchedEffect
+        texture[0]?.let''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLiveSearchStabilityTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineStart
+class BlofyLiveSearchStabilityTest{
+    private fun rows()=(0 until 4500).map{Item(it.toString(),Kind.LIVE,"News "+it+" HD",null,"http://example.invalid/"+it,null,"News")}
+    @Test fun asyncSearchPreservesExistingRanking()=runBlocking{
+        val channels=rows()
+        assertEquals(ChannelSearch.filter(channels,"news 12"),ChannelSearch.filterForLiveTab(channels,"news 12"))
+        assertEquals(ChannelSearch.filter(channels,"news"),ChannelSearch.filterForLiveTab(channels,"news"))
+        assertTrue(ChannelSearch.filterForLiveTab(channels,"").isEmpty())
+    }
+    @Test fun cancelledSearchDoesNotPublish()=runBlocking{
+        val channels=rows()
+        var completed=false
+        val job=launch(start=CoroutineStart.UNDISPATCHED){
+            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.cancel()
+            ChannelSearch.filterForLiveTab(channels,"news")
+            completed=true
+        }
+        job.join()
+        assertFalse(completed)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_STABILITY_P04_CANDIDATE=SCOPED_CANCELLABLE_LIVE_SEARCH,PREVIEW_FIRST_FRAME_DEADLINE,STALE_CAPTURE_GUARD")

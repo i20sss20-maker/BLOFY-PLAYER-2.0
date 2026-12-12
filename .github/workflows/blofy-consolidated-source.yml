@@ -20,7 +20,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blofy-consolidated-source-${{ github.ref }}
+  group: blofy-consolidated-source-${{ github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   source-check:
