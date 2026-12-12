@@ -8301,3 +8301,35 @@ class BlofyDeferredChildGuardTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_R219=DEFERRED_CHILD_NAMESPACE_GUARD,DEFERRED_COUNT_READBACK,NO_CHILD_OR_GLOBAL_PIN_GATE_RELAXATION")
+
+
+# R220: bind all legacy policy flags to the authorized adult projection.
+# Unknown flags cannot manufacture guest/child identity on a local profile.
+patch("BlofyMigrationIdentity.kt",'''        if(expected!=actual)return false
+        return rows.all{it.slot in ids&&
+            (prefs["legacy_guest_"+it.slot]?:false)==it.guest}''','''        if(expected!=actual)return false
+        if(rows.any{it.kids||it.slot<0}||ids.any{it<0})return false
+        val guests=rows.associate{"legacy_guest_"+it.slot to it.guest}
+        val children=rows.associate{"legacy_kids_"+it.slot to false}
+        if(prefs.filterKeys{it.startsWith("legacy_guest_")}.any{(k,v)->guests[k]!=v})return false
+        if(prefs.filterKeys{it.startsWith("legacy_kids_")}.any{(k,v)->children[k]!=v})return false
+        return rows.all{it.slot in ids&&
+            (prefs["legacy_guest_"+it.slot]?:false)==it.guest}''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyMigrationIdentityTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun guestFlagAndMissingProfileAreDenied(){"
+assert t.count(anchor)==1
+t=t.replace(anchor,'''    @Test fun foreignPolicyFlagsAndChildProjectionAreDenied(){
+        val rows=listOf(main,guest)
+        val ids=listOf(0,2,9)
+        assertFalse(BlofyMigrationIdentity.matches(rows,ids,mapping+("legacy_guest_9" to true)))
+        assertFalse(BlofyMigrationIdentity.matches(rows,ids,mapping+("legacy_kids_9" to false)))
+        assertFalse(BlofyMigrationIdentity.matches(rows,ids,mapping+("legacy_kids_0" to true)))
+        assertFalse(BlofyMigrationIdentity.matches(rows,ids,mapping+("legacy_guest_0" to "false")))
+        assertFalse(BlofyMigrationIdentity.matches(listOf(main.copy(kids=true),guest),ids,mapping))
+        assertFalse(BlofyMigrationIdentity.matches(rows,ids+(-1),mapping))
+        assertTrue(BlofyMigrationIdentity.matches(rows,ids,mapping+("legacy_guest_0" to false)))
+    }
+'''+anchor)
+p.write_text(t,encoding="utf-8")
+print("BLOFY_R220=EXACT_LEGACY_POLICY_FLAGS,NO_LOCAL_PROFILE_ALIAS,ADULT_PROJECTION_ONLY,REGRESSION_TESTS")
