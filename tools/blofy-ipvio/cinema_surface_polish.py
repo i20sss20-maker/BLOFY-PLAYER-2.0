@@ -7942,3 +7942,61 @@ patch("HomeScreen.kt","    private val m = HashMap<String, Pair<List<Item>, List
     @Synchronized fun clear(){m.clear()}''')
 patch("HomeScreen.kt","internal fun clearHomeCache() = HomeCache.clear()","internal fun clearHomeCache(){HomeCache.clear();AreaCache.clear()}")
 print("BLOFY_XIAOMI_NAVIGATION_FOLLOWUP=NATIVE_FOCUS_SCROLL,BOUNDED_AREA_CACHE,EXISTING_CLEAR_HOOK")
+
+
+# Saved account management: a queued switch must follow the chosen account
+# identity, never a row index that can change after a removal or reorder.
+# This is not a new paid-code redemption or a migration of protected state.
+(src/"BlofySavedSelection.kt").write_text('''package com.ipvio.stream
+internal object BlofySavedSelection{
+    fun resolve(requestProfile:Int,currentProfile:Int,requested:String,identities:List<String>):Int?{
+        if(requestProfile!=currentProfile||requested.isBlank())return null
+        val first=identities.indexOf(requested)
+        if(first<0||identities.lastIndexOf(requested)!=first)return null
+        return first
+    }
+}
+''',encoding="utf-8")
+patch("PlaylistStore.kt",'''    fun switchAsync(c: Context, i: Int) {
+        val app = c.applicationContext
+        switchScope.launch { switchTo(app, i) }
+    }''','''    fun switchAsync(c: Context, i: Int) {
+        val requested=lists.getOrNull(i)?.url?:return
+        switchSavedAsync(c,requested)
+    }
+    internal fun switchSavedAsync(c:Context,requested:String,fresh:Boolean=false){
+        val app=c.applicationContext
+        val profile=Profiles.active
+        switchScope.launch{
+            if(catalogBusy||AppNav.playing)return@launch
+            val selected=BlofySavedSelection.resolve(profile,Profiles.active,requested,lists.map{it.url})
+                ?:return@launch
+            if(!fresh&&selected==active&&shownUrl==requested&&hasData)return@launch
+            switchTo(app,selected,fresh)
+        }
+    }''')
+patch("PlaylistStore.kt",'''    fun reloadAsync(c: Context, i: Int) {
+        val app = c.applicationContext
+        switchScope.launch { switchTo(app, i, fresh = true) }
+    }''','''    fun reloadAsync(c: Context, i: Int) {
+        val requested=lists.getOrNull(i)?.url?:return
+        switchSavedAsync(c,requested,fresh=true)
+    }''')
+patch("SettingsHub.kt","if(!PlaylistStore.loading&&!AppNav.playing)PlaylistStore.switchAsync(ctx,i)","if(!PlaylistStore.catalogBusy&&!AppNav.playing)PlaylistStore.switchSavedAsync(ctx,pl.url)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySavedSelectionTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofySavedSelectionTest{
+    @Test fun resolvesHundredSavedIdentitiesWithoutIndexDrift(){
+        val rows=(0 until 100).map{"account-"+it}
+        assertEquals(99,BlofySavedSelection.resolve(0,0,"account-99",rows))
+        val reordered=rows.drop(1).reversed()
+        assertEquals(0,BlofySavedSelection.resolve(0,0,"account-99",reordered))
+        assertNull(BlofySavedSelection.resolve(0,0,"account-0",reordered))
+        assertNull(BlofySavedSelection.resolve(0,1,"account-99",rows))
+        assertNull(BlofySavedSelection.resolve(0,0,"account-99",rows+"account-99"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_SAVED_ACCOUNT_SELECTION=PROFILE_AND_IDENTITY_GUARD,NO_REDUNDANT_SWITCH,HUNDRED_IDENTITY_FIXTURE")
