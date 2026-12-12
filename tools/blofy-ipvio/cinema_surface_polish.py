@@ -7280,9 +7280,6 @@ patch("MainActivity.kt",'''        if (!pick) Thread({ runCatching { PlaylistSto
 # Optional old-format housekeeping must not precede the saved-library load.
 patch("MainActivity.kt",'''        withContext(Dispatchers.IO) { General.cleanupLegacy(ctx) }
         if (resumeAdd) return@LaunchedEffect''','''        if (resumeAdd) return@LaunchedEffect''')
-patch("MainActivity.kt",'''            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
-            // A cache miss''','''            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
-            // A cache miss''')
 # Keep metadata available, but let a saved library be displayed before
 # the optional disk-index scan. Explicit detail lookups remain on demand.
 patch("MainActivity.kt","import kotlinx.coroutines.withContext","import kotlinx.coroutines.withContext\nimport kotlinx.coroutines.flow.first")
@@ -7324,3 +7321,50 @@ patch("Mem.kt",'''            prev?.uncaughtException(t, e)
 
     fun last(ctx: Context)''')
 print("BLOFY_STABILITY_P07_CANDIDATE=SINGLE_CACHE_READ,OPTIONAL_INDEX_AFTER_LIBRARY,DEFER_HOUSEKEEPING,ONE_CRASH_HANDLER")
+
+
+# P08 candidate: make the database-backed VOD window adaptive to actual
+# free heap. Keep the complete database and existing live/ref policy.
+# A lower window budget is not a catalogue count or provider limit.
+patch("CatalogModeLogic.kt","    /** F37: Diagnostics line when the TV guide was freed from memory during a database-mode read (numbers only). */",'''    internal fun adaptiveWindowBudget(base:Long,maxHeap:Long,usedHeap:Long):Long{
+        if(base<=0L||maxHeap<=0L)return base.coerceAtLeast(0L)
+        val used=usedHeap.coerceIn(0L,maxHeap)
+        val available=maxHeap-used
+        // Leave at least half the currently available Java heap for the
+        // parser, composition, guide and playback; the lower floor is
+        // itself bounded by availability (including at near exhaustion).
+        return minOf(base,available/2)
+    }
+
+    /** F37: Diagnostics line when the TV guide was freed from memory during a database-mode read (numbers only). */''')
+patch("PlaylistStore.kt","    private fun windowBudget(): Long = CatalogModeLogic.windowBudget(budget(), Runtime.getRuntime().maxMemory())",'''    private fun windowBudget():Long=adaptiveWindowBudget(budget())
+    private fun adaptiveWindowBudget(base:Long):Long{
+        val rt=Runtime.getRuntime()
+        val heap=rt.maxMemory()
+        val used=(rt.totalMemory()-rt.freeMemory()).coerceAtLeast(0L)
+        return CatalogModeLogic.adaptiveWindowBudget(CatalogModeLogic.windowBudget(base,heap),heap,used)
+    }''')
+patch("PlaylistStore.kt","        val wb = CatalogModeLogic.windowBudget(budget, Runtime.getRuntime().maxMemory())","        val wb=adaptiveWindowBudget(budget)")
+# Never opportunistically enlarge a window while the user navigates or
+# the heap has become pressured since the query began.
+patch("PlaylistStore.kt","windowBudget(), now.associateBy { it.id }) { loadLock.isLocked }","windowBudget(), now.associateBy { it.id }) { !BlofyRefreshAdmission.canRunHeavy() }")
+patch("PlaylistStore.kt","                    if (primaryUrl != u || primaryItems !== now || shownHidden != hidden) {","                    if (primaryUrl != u || primaryItems !== now || shownHidden != hidden || AppNav.playing || Mem.heapTight(.72) || !Calm.isCalm(5_000L)) {")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAdaptiveWindowBudgetTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAdaptiveWindowBudgetTest{
+    private val mib=1024L*1024L
+    @Test fun pressureBoundsWindowWithoutExpandingBase(){
+        assertEquals(40*mib,CatalogModeLogic.adaptiveWindowBudget(40*mib,256*mib,60*mib))
+        assertEquals(28*mib,CatalogModeLogic.adaptiveWindowBudget(80*mib,256*mib,200*mib))
+        assertEquals(0L,CatalogModeLogic.adaptiveWindowBudget(80*mib,256*mib,256*mib))
+    }
+    @Test fun invalidAndExtremeInputsStayBounded(){
+        assertEquals(0L,CatalogModeLogic.adaptiveWindowBudget(-1L,256*mib,0L))
+        assertEquals(0L,CatalogModeLogic.adaptiveWindowBudget(40*mib,256*mib,Long.MAX_VALUE))
+        assertEquals(40*mib,CatalogModeLogic.adaptiveWindowBudget(40*mib,256*mib,-1L))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_STABILITY_P08_CANDIDATE=HEAP_AWARE_DB_WINDOW,IDLE_TOPUP,NO_LIBRARY_COUNT_LIMIT")
