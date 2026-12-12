@@ -7863,3 +7863,63 @@ class BlofyTrailerAdmissionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_XIAOMI_PREVIEW_CANDIDATE=MODERATE_PRESSURE_ADMISSION,MUTED_AUTOPLAY_THEN_PREFERENCE,BOUNDED_RETRY,SAFE_REASON")
+
+
+# Real TV responsiveness: separate inexpensive focus feedback from the
+# cinema features. Automatic low/medium RAM mode never changes the saved
+# theme or motion preference and does not disable official video previews.
+patch("DevicePerf.kt","    val cinematicPreviewConstrained:Boolean get()=pressure==1||reduceVisuals","""    val cinematicPreviewConstrained:Boolean get()=pressure==1||reduceVisuals
+    val lightNavigation:Boolean get()=BlofyNavigationPolicy.light(mode,tier,pressure)""")
+(src/"BlofyNavigationPolicy.kt").write_text('''package com.ipvio.stream
+internal object BlofyNavigationPolicy{
+    fun light(mode:Int,tier:Int,pressure:Int):Boolean=
+        pressure>0||mode==DevicePerfLogic.WEAK||(mode==DevicePerfLogic.AUTO&&tier<=1)
+    fun motion(saved:Int,light:Boolean,reduce:Boolean):Int=
+        if(reduce)0 else if(light)minOf(saved,1) else saved
+    fun focusScale(target:Float,motion:Int,light:Boolean):Float=
+        if(light)1f else ThemeMath.focusScale(target,motion)
+}
+''',encoding="utf-8")
+patch("Look.kt","    val motion: Int get() = if (DevicePerf.reduceVisuals) 0 else motionChoice","    val motion: Int get() = BlofyNavigationPolicy.motion(motionChoice,DevicePerf.lightNavigation,DevicePerf.reduceVisuals)")
+patch("Look.kt","fun focusScale(target: Float): Float = ThemeMath.focusScale(target, Look.motion)","fun focusScale(target: Float): Float = BlofyNavigationPolicy.focusScale(target,Look.motion,DevicePerf.lightNavigation)")
+patch("Ui.kt","if(focused && !DevicePerf.reduceVisuals && Look.motion>0)","if(focused && !DevicePerf.lightNavigation && !DevicePerf.reduceVisuals && Look.motion>0)")
+# All three shelves: keep the focused border but do not fade an entire
+# row for each D-pad event on constrained hardware.
+patch("HomeParts.kt","if (rowF && !f) 0.5f else 1f, tween(if (Look.motion == 0) 0 else 320)","if (rowF && !f && !DevicePerf.lightNavigation) 0.5f else 1f, tween(if (Look.motion == 0||DevicePerf.lightNavigation) 0 else 320)",3)
+# Keep the expanded card feature, but wait until focus has settled.
+patch("HomeParts.kt","kotlinx.coroutines.delay(if (wide) 1500 else 1300)","kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)2200 else if(wide)1500 else 1300)")
+patch("HomeParts.kt","if (Look.motion == 0) snap() else tween(if (Look.motion == 1) 420 else 650, easing = androidx.compose.animation.core.FastOutSlowInEasing)","if (Look.motion == 0||DevicePerf.lightNavigation) snap() else tween(if (Look.motion == 1) 420 else 650, easing = androidx.compose.animation.core.FastOutSlowInEasing)")
+# Card metadata is not an input event. Wait briefly for a quiet moment
+# before optional visible-card enrichment; still allow progress after a
+# bounded wait. The initial cached metadata and actual provider artwork
+# remain immediately available. Do not delay explicit detail requests.
+patch("Components.kt","            kotlinx.coroutines.delay(250)\n            m = MetaRepo.basic(ctx, item); done = true","""            kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)600L else 250L)
+            if(DevicePerf.lightNavigation)Calm.await(quietMs=650L,maxMs=2500L)
+            m = MetaRepo.basic(ctx, item); done = true""")
+patch("Components.kt","                kotlinx.coroutines.delay(700)\n                MetaRepo.basic(ctx, item)?.let { m = it }","""                kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)1500L else 700L)
+                if(DevicePerf.lightNavigation)Calm.await(quietMs=1000L,maxMs=3000L)
+                MetaRepo.basic(ctx, item)?.let { m = it }""")
+# Cache-only rating requests stay batched and visible-only. Delay their
+# start during active remote navigation without clearing an existing score.
+patch("BlofyCinemaPresentation.kt","                        attempts++\n                        BlofyCentralServices.posterScores(item,base)","""                        if(DevicePerf.lightNavigation)Calm.await(quietMs=650L,maxMs=2500L)
+                        attempts++
+                        BlofyCentralServices.posterScores(item,base)""")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyNavigationPolicyTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyNavigationPolicyTest{
+    @Test fun lowRamAutomaticPreservesPreferenceButUsesLightFocus(){
+        assertTrue(BlofyNavigationPolicy.light(DevicePerfLogic.AUTO,1,0))
+        assertFalse(BlofyNavigationPolicy.light(DevicePerfLogic.AUTO,2,0))
+        assertFalse(BlofyNavigationPolicy.light(DevicePerfLogic.STRONG,1,0))
+        assertTrue(BlofyNavigationPolicy.light(DevicePerfLogic.STRONG,2,2))
+        assertEquals(1,BlofyNavigationPolicy.motion(2,true,false))
+        assertEquals(0,BlofyNavigationPolicy.motion(0,true,false))
+        assertEquals(2,BlofyNavigationPolicy.motion(2,false,false))
+        assertEquals(1f,BlofyNavigationPolicy.focusScale(1.12f,1,true),0f)
+        assertTrue(BlofyNavigationPolicy.focusScale(1.12f,2,false)>1f)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_XIAOMI_NAVIGATION_CANDIDATE=ADAPTIVE_LIGHT_FOCUS,NO_ROW_WIDE_DIMMING,SETTLED_CARD_EXPANSION,QUIET_VISIBLE_ENRICHMENT")
