@@ -88,7 +88,13 @@ internal object BlofyCentralConnect {
     suspend fun take(s:Session):Command? {
         val o=post("/tv/take",s.key,body(s))?.optJSONObject("command")?:return null
         val seq=o.optLong("seq");val type=o.optString("type");val value=o.optString("value")
-        if(seq<=0||value.toByteArray(Charsets.UTF_8).size>(if(s.mode=="activate_v2"&&type=="external_draft")1800 else 160))return null
+        val maxBytes=when{
+            s.mode=="activate_v2"&&type=="external_draft"->1800
+            s.mode=="remote"&&type=="search"->320
+            else->160
+        }
+        if(seq<=0||value.toByteArray(Charsets.UTF_8).size>maxBytes)return null
+        if(type=="search"&&(value.length !in 2..80||value.any{it.code<32}))return null
         if(s.mode=="activate"&&type!="activation_code")return null
         if(s.mode=="activate_v2"&&type !in setOf("activation_code","external_draft"))return null
         if(s.mode=="remote"&&type !in setOf("search","select","control","episodes","inspect"))return null
