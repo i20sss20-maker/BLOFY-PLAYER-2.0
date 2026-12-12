@@ -7780,7 +7780,7 @@ patch("CastUi.kt","items(cast.distinctBy { it.id }, key = { it.id })","items(peo
 # Reuse verified detail metadata when a visible poster has an already
 # matched detail in the exact cache. Do not issue full details requests
 # per poster and do not guess a missing series identity.
-patch("BlofyCinemaPresentation.kt","    val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating","    val known=base?.takeIf{it.checked&&it.tmdbId>0}\n    val detail=if(fetched?.imdb==null||fetched.tmdb==null)BlofyCentralServices.cachedDetail(item,base)?.meta?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)} else null\n    val imdb=fetched?.imdb?:detail?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.imdbRating")
+patch("BlofyCinemaPresentation.kt","    val imdb=fetched?.imdb?:base?.takeIf{it.checked}?.imdbRating","    val known=base?.takeIf{it.checked&&it.tmdbId>0}\n    val detail=if(fetched?.imdb==null||fetched?.tmdb==null)BlofyCentralServices.cachedDetail(item,base)?.meta?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)} else null\n    val imdb=fetched?.imdb?:detail?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.imdbRating")
 patch("BlofyCinemaPresentation.kt","    val tmdb=fetched?.tmdb?:base?.takeIf{it.checked&&it.tmdbId>0}?.rating","    val tmdb=fetched?.tmdb?:detail?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.rating")
 p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCastMergeTest.kt"
 p.write_text('''package com.ipvio.stream
