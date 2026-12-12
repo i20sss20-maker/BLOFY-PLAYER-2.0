@@ -8730,3 +8730,87 @@ t=t.replace(anchor,'''    @Test fun reconciliationIsBoundToTheOriginalActivation
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_VAULT_LIFECYCLE=AUTHORITATIVE_IDENTITY_RECHECK,VERIFIED_RENEWAL,STAGED_DENIAL_SYNC,NO_MULTI_CODE_GATE_CHANGE")
+
+
+# Multi-session selection contract. This is the candidate transaction
+# boundary, not a new source of playback authorization. In particular a
+# successful status response for one bearer cannot authorize another
+# account's cached catalogue, and an obsolete switch cannot publish.
+(src/"BlofySessionSwitch.kt").write_text('''package com.ipvio.stream
+
+internal object BlofySessionSwitch {
+    data class Selection(val profile:Int,val route:String)
+    class Ticket internal constructor(val generation:Long,val previous:Selection?,val target:Selection)
+    class Coordinator {
+        private var generation=0L
+        private var pending:Ticket?=null
+        @Synchronized fun begin(previous:Selection?,target:Selection):Ticket? {
+            if(target.profile<0||target.route.isBlank()||
+                (previous!=null&&previous.profile!=target.profile))return null
+            if(generation==Long.MAX_VALUE)return null
+            return Ticket(++generation,previous,target).also{pending=it}
+        }
+        @Synchronized fun cancel(){pending=null}
+        @Synchronized fun finish(ticket:Ticket,currentProfile:Int,savedBefore:Selection?,
+            verifiedRoute:String?,catalogRoute:String?,catalogReady:Boolean):Selection? {
+            if(pending!==ticket)return null
+            // Consume even failed attempts. A retry needs a fresh ticket
+            // and must reverify the target rather than replay old results.
+            pending=null
+            if(ticket.target.profile!=currentProfile||ticket.previous!=savedBefore||
+                !catalogReady||verifiedRoute!=ticket.target.route||catalogRoute!=ticket.target.route)return null
+            return ticket.target
+        }
+    }
+}
+''',encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySessionSwitchTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofySessionSwitchTest {
+    private val a=BlofySessionSwitch.Selection(0,"scope-a")
+    private val b=BlofySessionSwitch.Selection(0,"scope-b")
+    @Test fun onlyExactVerifiedCatalogueCanCommit(){
+        val c=BlofySessionSwitch.Coordinator()
+        val t=requireNotNull(c.begin(a,b))
+        assertEquals(b,c.finish(t,0,a,"scope-b","scope-b",true))
+        assertNull(c.finish(t,0,a,"scope-b","scope-b",true))
+    }
+    @Test fun failedOrCrossAccountSwitchRetainsPreviousSelection(){
+        val c=BlofySessionSwitch.Coordinator()
+        for((verified,catalog,ready) in listOf(Triple("scope-a","scope-b",true),
+            Triple("scope-b","scope-a",true),Triple("scope-b","scope-b",false),
+            Triple(null,"scope-b",true))){
+            val t=requireNotNull(c.begin(a,b))
+            assertNull(c.finish(t,0,a,verified,catalog,ready))
+            assertNull(c.finish(t,0,a,"scope-b","scope-b",true))
+        }
+    }
+    @Test fun staleSelectionProfileAndCancelledTicketsNeverPublish(){
+        val c=BlofySessionSwitch.Coordinator()
+        val obsolete=requireNotNull(c.begin(a,b))
+        val next=requireNotNull(c.begin(a,b))
+        assertNull(c.finish(obsolete,0,a,"scope-b","scope-b",true))
+        assertNull(c.finish(next,1,a,"scope-b","scope-b",true))
+        val changed=requireNotNull(c.begin(a,b))
+        assertNull(c.finish(changed,0,b,"scope-b","scope-b",true))
+        val cancelled=requireNotNull(c.begin(a,b))
+        c.cancel()
+        assertNull(c.finish(cancelled,0,a,"scope-b","scope-b",true))
+        assertNull(c.begin(a,b.copy(profile=1)))
+    }
+    @Test fun oneHundredTwentyIndependentSwitchTargets(){
+        val c=BlofySessionSwitch.Coordinator()
+        var prior=a
+        for(i in 0 until 120){
+            val target=BlofySessionSwitch.Selection(0,"scope-"+i)
+            val t=requireNotNull(c.begin(prior,target))
+            assertEquals(target,c.finish(t,0,prior,target.route,target.route,true))
+            prior=target
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_MULTI_SESSION_SWITCH_CONTRACT=ONE_SHOT_GENERATION,EXACT_VERIFIED_CATALOG,PROFILE_AND_PRIOR_SELECTION_CHECK,120_TARGETS,NOT_ACTIVE")
