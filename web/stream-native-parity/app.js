@@ -288,29 +288,49 @@ function login(message){
    btn.disabled=false;updateModeButtons(false);
    if(st===200&&r.ok&&savedLoginEnabled){reloadSavedLogin();return}
    if(st===200&&r.ok&&useProfile(r.profileKey,r.legacyProfileKey)){S.userVerified=true;rememberOfflineGrant(r.profileKey,r.expiresAt);navigate('home',{},true);warmDesktopHlsAfterAuth();return}
-   setStatus(st===429?'محاولات كثيرة. جرّب لاحقًا.':st===400?'تحقق من رابط أو بيانات BLOFY.':st===401?'تحقق من الاشتراك، أو استخدم كود التفعيل الأصلي إن كان مرتبطًا بجهاز.':'الدخول غير متاح حاليًا. حاول لاحقًا.',true)
+   setStatus(st===409&&r.error==='vault_full'?'وصلت إلى 100 اشتراك محفوظ. احذف حسابًا غير مستخدم أولًا.':st===429?'محاولات كثيرة. جرّب لاحقًا.':st===400?'تحقق من رابط أو بيانات BLOFY.':st===401?'تحقق من الاشتراك، أو استخدم كود التفعيل الأصلي إن كان مرتبطًا بجهاز.':'الدخول غير متاح حاليًا. حاول لاحقًا.',true)
   })
  };
  api('GET','/api/login-modes',null,function(st,v){
   if(S.route!=='login'||!form.isConnected)return;
   if(st===200&&v.savedLogins===true){
    savedLoginEnabled=true;
-   api('GET','/api/saved-logins',null,function(status,data){
-    if(S.route!=='login'||!form.isConnected||status!==200||!data||!Array.isArray(data.modes))return;
-    var slot=document.getElementById('saved-login-slots'),labels={code:'الكود',xtream:'اكستريم',m3u:'M3U'};
-    var keys=data.modes.filter(function(k){return Object.prototype.hasOwnProperty.call(labels,k)});
-    if(!keys.length)return;
-    slot.hidden=false;slot.innerHTML='<p>اشتراكات محفوظة</p>'+keys.map(function(k){return '<button type="button" class="btn secondary" data-saved-mode="'+k+'">'+labels[k]+(data.active===k?' • الحالي':'')+'</button> '}).join('');
-    slot.onclick=function(e){
-     var target=e.target,k=target.getAttribute('data-saved-mode'),btn=document.getElementById('redeem');
-     if(!k||!btn||btn.disabled)return;
-     btn.disabled=true;updateModeButtons(true);setStatus('جار التحقق من الاشتراك المحفوظ…');
-     api('POST','/api/saved-logins/switch',{mode:k},function(st,r){
-      if(st===200&&r&&r.ok){reloadSavedLogin();return}
-      btn.disabled=false;updateModeButtons(false);setStatus(st===401?'انتهت صلاحية الجلسة المحفوظة. سجل دخول هذا الاشتراك مجددًا.':'تعذر التبديل مؤقتًا، اشتراكاتك محفوظة.',true)
-     })
-    }
-   })
+   function loadSavedAccounts(preferredSlot){
+    api('GET','/api/saved-logins',null,function(status,data){
+     if(S.route!=='login'||!form.isConnected)return;
+     if(status!==200||!data){setStatus('تعذر تحميل الاشتراكات المحفوظة مؤقتًا. حاول تحديث الصفحة.',true);return}
+     var slot=document.getElementById('saved-login-slots'),labels={code:'كود BLOFY',xtream:'اكستريم',m3u:'M3U'};
+     var rows=Array.isArray(data.accounts)?data.accounts.filter(function(row){return row&&/^[a-f0-9]{24}$/.test(row.slot)&&Object.prototype.hasOwnProperty.call(labels,row.mode)}).slice(0,100):[];
+     var keys=Array.isArray(data.modes)?data.modes.filter(function(k){return Object.prototype.hasOwnProperty.call(labels,k)}):[];
+     slot.hidden=!rows.length&&!keys.length&&!Array.isArray(data.accounts);
+     slot.innerHTML='<p>اشتراكات محفوظة</p>'+(Array.isArray(data.accounts)?'<small>'+rows.length+' / 100</small>':'')+
+      rows.map(function(row,i){var name=row.label&&row.label!=='BLOFY'?String(row.label):labels[row.mode]+' '+(i+1);
+       return '<div class="saved-account-row"><button type="button" class="btn secondary" data-saved-slot="'+row.slot+'">'+esc(name)+(data.activeSlot===row.slot?' • الحالي':'')+'</button> <button type="button" class="btn secondary" data-saved-edit="'+row.slot+'" aria-label="تعديل اسم الاشتراك">✎</button> '+(data.activeSlot!==row.slot?'<button type="button" class="btn secondary" data-saved-remove="'+row.slot+'" aria-label="حذف الاشتراك">×</button>':'')+
+       '<div data-account-edit-panel="'+row.slot+'" hidden><label>اسم الاشتراك <input class="input" maxlength="64" data-account-label="'+row.slot+'" value="'+esc(name)+'"></label><button type="button" class="btn" data-saved-rename="'+row.slot+'">حفظ الاسم</button><button type="button" class="btn secondary" data-saved-cancel="'+row.slot+'">إلغاء</button></div></div>'
+      }).join('')+keys.map(function(k){return '<button type="button" class="btn secondary" data-saved-mode="'+k+'">'+labels[k]+(data.active===k?' • الحالي':'')+'</button> '}).join('');
+     if(preferredSlot&&/^[a-f0-9]{24}$/.test(preferredSlot)){var focus=slot.querySelector('[data-saved-slot="'+preferredSlot+'"]');if(focus)focus.focus()}
+     var pendingRemoval=null;
+     function busy(value){var btn=document.getElementById('redeem');if(btn)btn.disabled=value;updateModeButtons(value);Array.prototype.forEach.call(slot.querySelectorAll('button,input'),function(node){node.disabled=value})}
+     slot.onclick=function(e){
+      var target=e.target,btn=document.getElementById('redeem');if(!btn||btn.disabled||!target.getAttribute)return;
+      var k=target.getAttribute('data-saved-mode'),id=target.getAttribute('data-saved-slot'),edit=target.getAttribute('data-saved-edit'),rename=target.getAttribute('data-saved-rename'),remove=target.getAttribute('data-saved-remove'),cancel=target.getAttribute('data-saved-cancel');
+      if(edit||cancel){pendingRemoval=null;var editId=edit||cancel,panel=slot.querySelector('[data-account-edit-panel="'+editId+'"]');if(panel){panel.hidden=!!cancel;if(edit){var input=panel.querySelector('input');if(input)input.focus()}else{var editButton=slot.querySelector('[data-saved-edit="'+editId+'"]');if(editButton)editButton.focus()}}return}
+      if(rename){var field=slot.querySelector('[data-account-label="'+rename+'"]'),label=field?field.value.trim():'';
+       if(!label){setStatus('أدخل اسم الاشتراك.',true);return}
+       busy(true);api('POST','/api/saved-logins/rename',{slot:rename,label:label},function(st,r){if(!form.isConnected)return;busy(false);if(st===200&&r.ok){setStatus('تم حفظ الاسم');loadSavedAccounts(rename)}else setStatus('تعذر حفظ الاسم.',true)});return}
+      if(remove){if(pendingRemoval!==remove){pendingRemoval=remove;setStatus('اضغط زر حذف الاشتراك مرة أخرى للتأكيد. لن يُلغى اشتراكك لدى المزود.',true);return}
+       pendingRemoval=null;busy(true);api('POST','/api/saved-logins/remove',{slot:remove},function(st,r){if(!form.isConnected)return;busy(false);if(st===200&&r.ok){setStatus('تم حذف الاشتراك من القائمة المحفوظة');loadSavedAccounts()}else setStatus('تعذر حذف الاشتراك.',true)});return}
+      if(!k&&!id)return;
+      pendingRemoval=null;busy(true);setStatus('جار التحقق من الاشتراك المحفوظ…');
+      api('POST','/api/saved-logins/switch',id?{slot:id}:{mode:k},function(st,r){
+       if(!form.isConnected)return;
+       if(st===200&&r&&r.ok){reloadSavedLogin();return}
+       busy(false);setStatus(st===401?'انتهت صلاحية الجلسة المحفوظة. سجل دخول هذا الاشتراك مجددًا.':st===429?'محاولات كثيرة. جرّب لاحقًا.':'تعذر التبديل مؤقتًا، اشتراكاتك محفوظة.',true)
+      })
+     }
+    })
+   }
+   loadSavedAccounts()
   }
   if(st===200&&v.external===true){externalReady=true;var external=document.getElementById('external-playlist-entry');if(external)external.hidden=false;notice.textContent='يمكن الدخول إلى مصادر Xtream وM3U الخارجية.';updateModeButtons(false)}
   if(st===200&&v.direct===true){directReady=true;notice.textContent=externalReady?'لاشتراكات المزود الخارجي اختر رابط المصادر الخارجية أدناه.':'دخول اشتراكات BLOFY المؤهلة فقط.';updateModeButtons(false)}
@@ -328,7 +348,7 @@ function redeem(){
   if(st===200&&r.ok&&savedLoginEnabled){reloadSavedLogin();return}
   if(st===200&&r.ok&&useProfile(r.profileKey,r.legacyProfileKey)){S.userVerified=true;rememberOfflineGrant(r.profileKey,r.expiresAt);navigate('home',{},true);warmDesktopHlsAfterAuth()}
    else if(st===200&&r.ok){setStatus('تم التفعيل ولكن تعذر تهيئة البيانات المحلية للحساب. حاول تحديث الصفحة.',true)}
-  else setStatus(st===409?'الكود مرتبط بجهاز مختلف':st===429?'محاولات كثيرة. جرّب لاحقًا.':st===401||st===403?'لم يسمح خادم الاشتراك بالتفعيل. تحقق من حالة الاشتراك.':st>=500||st===0?'تعذر الاتصال بخادم التفعيل مؤقتًا. أعد المحاولة دون تغيير الكود.':'تعذّر تفعيل الاشتراك. تحقق من الكود والاتصال.',true)
+  else setStatus(st===409&&r.error==='vault_full'?'وصلت إلى 100 اشتراك محفوظ. احذف حسابًا غير مستخدم أولًا.':st===409?'الكود مرتبط بجهاز مختلف':st===429?'محاولات كثيرة. جرّب لاحقًا.':st===401||st===403?'لم يسمح خادم الاشتراك بالتفعيل. تحقق من حالة الاشتراك.':st>=500||st===0?'تعذر الاتصال بخادم التفعيل مؤقتًا. أعد المحاولة دون تغيير الكود.':'تعذّر تفعيل الاشتراك. تحقق من الكود والاتصال.',true)
  })
 }
 // Remember the exact scroll/focus position so returning from a title never jumps to the top.
