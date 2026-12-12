@@ -7397,3 +7397,132 @@ patch("PlaylistStore.kt","        if(preserveVisibleCatalog&&usedCache&&(AppNav.
             return false
         }''')
 print("BLOFY_STABILITY_P09_CANDIDATE=PER_SUBSCRIPTION_REFRESH_CLOCK,REVALIDATE_DUE_IDENTITY,IDLE_RECHECK")
+
+
+# P10: bound live-search temporary allocations without changing the existing
+# result count, order, or tie-breaking. All channels are still searched.
+patch("ChannelSearch.kt",'''        normCache[t]?.let { return it }
+        val r = normNow(t)
+        if (normCache.size > 200_000) normCache.clear()
+        normCache[t] = r
+        return r''','''        synchronized(normCache){normCache[t]?.let{return it}}
+        val r=normNow(t)
+        synchronized(normCache){normCache[t]=r}
+        return r''')
+patch("ChannelSearch.kt","    private val normCache = java.util.concurrent.ConcurrentHashMap<String, String>()",'''    private val normCache=object:LinkedHashMap<String,String>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,String>?)=size>4096
+    }
+    fun clearCache()=synchronized(normCache){normCache.clear()}
+    internal fun cachedNames()=synchronized(normCache){normCache.size}''')
+patch("ChannelSearch.kt","        val scored = ArrayList<Pair<Int, Item>>()",'''        data class Hit(val rank:Int,val index:Int,val item:Item)
+        val order=compareBy<Hit>({it.rank},{it.item.title.length},{it.index})
+        val scored=java.util.PriorityQueue<Hit>(MAX_RESULTS,order.reversed())''')
+patch("ChannelSearch.kt","            scored.add(rank to c)","""            val hit=Hit(rank,index,c)
+            if(scored.size<MAX_RESULTS)scored.add(hit)
+            else if(order.compare(hit,scored.peek())<0){scored.poll();scored.add(hit)}""")
+patch("ChannelSearch.kt","        val result=scored.sortedWith(compareBy({ it.first }, { it.second.title.length })).take(MAX_RESULTS).map { it.second }","        val result=scored.sortedWith(order).map{it.item}")
+patch("Mem.kt","        LiveBundleLogic.clearCaches()","        LiveBundleLogic.clearCaches()\n        ChannelSearch.clearCache()")
+
+# P11: recognise permanent HTTP responses even when transport wraps them;
+# cap traversal and keep TLS mismatch and native retry policy intact.
+patch("PlayerNet.kt","        if (e is HttpDataSource.InvalidResponseCodeException && isFinalStatus(e.responseCode)) return C.TIME_UNSET",'''        var cause:Throwable?=e
+        repeat(12){
+            val current=cause?:return@repeat
+            if(current is HttpDataSource.InvalidResponseCodeException&&isFinalStatus(current.responseCode))return C.TIME_UNSET
+            cause=current.cause.takeUnless{it===current}
+        }''')
+
+# P12: ensure cleanup continues even if saving progress or releasing the
+# decoder throws an ordinary exception. Report failure without URL/credentials.
+patch("PlayerScreen.kt",'''            saveProgress()
+            blofyRecovery.cancelPending()
+            h.removeCallbacksAndMessages(null)
+            player.removeListener(l)''','''            try{saveProgress()}catch(_:Exception){Diag.note("BLOFY playback progress save failed")}
+            blofyRecovery.cancelPending()
+            h.removeCallbacksAndMessages(null)
+            runCatching{player.removeListener(l)}''')
+patch("PlayerScreen.kt","            player.release()","            try{player.release()}catch(_:Exception){Diag.note(\"BLOFY player release failed\")}")
+
+# P13: keep the existing bounded first-frame policy, handle clock reset
+# defensively and do not claim that rendered black frames are detected.
+patch("BlofyPremium.kt","        if(now-start<15000L) return false","        if(now<start){since=now;return false}\n        if(now-start<15000L) return false")
+
+# P14: a broken codec descriptor must not abort enumeration of all the
+# other hardware decoders. Existing conservative selection remains.
+patch("Playback.kt","                    val mime=ci.supportedTypes.firstOrNull{it.equals(type,true)}?:continue","                    val mime=runCatching{ci.supportedTypes.firstOrNull{it.equals(type,true)}}.getOrNull()?:continue")
+
+# P15: serialize only optional whole-library index jobs. Do not move
+# player, live guide, downloads, or explicit search to this queue.
+patch("BgWork.kt","    val io: CoroutineDispatcher = LowPriorityDispatcher(Dispatchers.IO)",'''    val io: CoroutineDispatcher = LowPriorityDispatcher(Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val index:CoroutineDispatcher=LowPriorityDispatcher(Dispatchers.IO.limitedParallelism(1))''')
+patch("MainActivity.kt","if(BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.io) { runCatching { SearchCache.build(PrivateCats.visible(searchList)) } }","if(BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.index) { if(BlofyRefreshAdmission.canRunHeavy())SearchCache.build(PrivateCats.visible(searchList)) }")
+patch("MainActivity.kt","if(all.isNotEmpty()&&BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.io){runCatching{LangVersions.build(all)}}","if(all.isNotEmpty()&&BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.index){if(BlofyRefreshAdmission.canRunHeavy())runCatching{LangVersions.build(all)}}")
+patch("MainActivity.kt","val idx = withContext(BgWork.io) { runCatching { Sources.buildIndex(all) }.getOrNull() }","val idx = withContext(BgWork.index) { if(BlofyRefreshAdmission.canRunHeavy())runCatching { Sources.buildIndex(all) }.getOrNull() else null }")
+# Preserve normal error containment for the optional search index.
+patch("MainActivity.kt","if(BlofyRefreshAdmission.canRunHeavy())SearchCache.build(PrivateCats.visible(searchList))","if(BlofyRefreshAdmission.canRunHeavy())runCatching{SearchCache.build(PrivateCats.visible(searchList))}")
+
+# P16: remove expired scores from the memory map on access. Do not
+# fabricate a score, invalidate a live score, or change server TTL.
+patch("BlofyRatingRetention.kt","        live(e.imdb,wall,elapsed)?.number to live(e.tmdb,wall,elapsed)?.number",'''        val i=live(e.imdb,wall,elapsed)
+        val t=live(e.tmdb,wall,elapsed)
+        if(i==null&&t==null)rows.remove(key)
+        else if(i!==e.imdb||t!==e.tmdb)rows[key]=PairScores(i,t)
+        i?.number to t?.number''')
+
+# P17: restoring a quality variant should focus its displayed bundle row.
+# Keep the original playback identity in LastFocus and use only the row ID
+# for focus matching.
+patch("LiveTab.kt","    val restoreId = remember { LastFocus.pending }",'''    val restoreId = remember { LastFocus.pending }
+    val restoreRowId=remember(restoreId,bundled){
+        restoreId?.let{id->bundled?.variants?.entries?.firstOrNull{entry->entry.value.any{it.id==id}}?.key?:id}
+    }''')
+patch("LiveTab.kt","        val i = list.indexOfFirst { it.id == id }","        val i = list.indexOfFirst { it.id == restoreRowId }")
+patch("LiveTab.kt","if (ch.id == restoreId) Modifier.focusRequester(restoreReq)","if (ch.id == restoreRowId) Modifier.focusRequester(restoreReq)")
+
+# P18: optional still generation must not allocate under heap pressure
+# or on a constrained profile. Playback and provider channel logos remain.
+patch("LiveStills.kt","    fun captureSurface(c: Context, view: SurfaceView, itemId: String) {\n        init(c)","    fun captureSurface(c: Context, view: SurfaceView, itemId: String) {\n        if(Mem.heapTight(.70)||!DevicePerf.automaticPreviewAllowed)return\n        init(c)")
+patch("LiveStills.kt","    fun captureTexture(c: Context, view: TextureView, itemId: String) {\n        init(c)","    fun captureTexture(c: Context, view: TextureView, itemId: String) {\n        if(Mem.heapTight(.70)||!DevicePerf.automaticPreviewAllowed)return\n        init(c)")
+
+# P19: regression checks for exact legacy search ranking, the bounded memo,
+# and first-frame eligibility/clock behavior. Device soak stays a separate gate.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyUltimateBatchTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyUltimateBatchTest{
+    @Test fun searchMatchesLegacyRankAndTies(){
+        val items=(0 until 6500).map{n->
+            val title=when(n%4){0->"News HD";1->"World News";2->"Mynews";else->"Other"}
+            Item(n.toString(),Kind.LIVE,title,null,"http://example.invalid/"+n,null,"News")
+        }
+        val expected=items.sortedWith(compareBy<Item>(
+            {when(it.title){ "News HD"->0;"World News"->1;"Mynews"->2;else->3 }},
+            {it.title.length}
+        )).take(ChannelSearch.MAX_RESULTS)
+        assertEquals(expected,ChannelSearch.filter(items,"news"))
+    }
+    @Test fun searchMemoIsBounded(){
+        ChannelSearch.clearCache()
+        try{
+            repeat(5000){ChannelSearch.norm("channel "+it)}
+            assertTrue(ChannelSearch.cachedNames()<=4096)
+        }finally{ChannelSearch.clearCache()}
+        assertEquals(0,ChannelSearch.cachedNames())
+    }
+    @Test fun firstFrameDeadlineIsBoundedAndRespectsEligibility(){
+        val g=BlofyFirstFrameGuard()
+        assertFalse(g.observe("a",1000L,true))
+        assertFalse(g.observe("a",500L,true))
+        assertFalse(g.observe("a",15499L,true))
+        assertTrue(g.observe("a",15500L,true))
+        assertFalse(g.observe("a",60000L,true))
+        assertFalse(g.observe("b",70000L,false))
+        assertFalse(g.observe("b",90000L,true))
+        g.rendered("b")
+        assertFalse(g.observe("b",120000L,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_STABILITY_P10_P19_BATCH=BOUNDED_SEARCH,WRAPPED_HTTP_STATUS,PLAYER_CLEANUP,FIRST_FRAME_GUARD,CODEC_SCAN,OPTIONAL_INDEX_QUEUE,EXPIRED_RATING_EVICTION,VARIANT_FOCUS,STILL_PRESSURE_GATE,REGRESSION_TESTS")
