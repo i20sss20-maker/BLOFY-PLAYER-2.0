@@ -9644,3 +9644,33 @@ class BlofyLocalRemoteArtworkTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_LOCAL_QR=PUBLIC_POSTER_ONLY,CACHED_RATINGS,STALE_QUERY_AND_EPISODE_GUARD,NO_EXTRA_PROVIDER_CALLS")
+
+
+# Do not finalize a legacy profile watchlist while the target library is
+# still incomplete. An unresolved title can become available after a later
+# catalog synchronization. Keep the legacy data and completion marker intact.
+patch("BlofyLegacyProfileLibrary.kt",'''    private fun uri(r:Row,bearer:String):String?=runCatching{''','''    internal fun completeResolution(expected:Int,matched:List<String>):List<String>?{
+        if(expected<0||matched.size!=expected||matched.any{it.isBlank()}||
+            matched.toSet().size!=matched.size)return null
+        return matched
+    }
+    private fun uri(r:Row,bearer:String):String?=runCatching{''')
+patch("BlofyLegacyProfileLibrary.kt",'''            rows.mapNotNull{r->if(r.kind=="series")bySeries[r.remote] else uri(r,a.bearer)?.let{byUri[it]}}.distinct()''','''            completeResolution(rows.size,rows.mapNotNull{r->
+                if(r.kind=="series")bySeries[r.remote] else uri(r,a.bearer)?.let{byUri[it]}
+            })''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyWatchlistMigrationCompletenessTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyWatchlistMigrationCompletenessTest{
+    @Test fun incompleteCatalogCannotFinalizeMigration(){
+        assertNull(BlofyLegacyProfileLibrary.completeResolution(3,listOf("one","two")))
+        assertNull(BlofyLegacyProfileLibrary.completeResolution(2,listOf("one","one")))
+        assertNull(BlofyLegacyProfileLibrary.completeResolution(2,listOf("one","")))
+        assertEquals(listOf("one","two"),BlofyLegacyProfileLibrary.completeResolution(2,listOf("one","two")))
+        assertEquals(emptyList<String>(),BlofyLegacyProfileLibrary.completeResolution(0,emptyList()))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROFILE_WATCHLIST=DEFER_INCOMPLETE_CATALOG,REJECT_AMBIGUOUS_MATCH,NO_PROTECTION_GATE_CHANGE")
