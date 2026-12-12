@@ -6947,3 +6947,116 @@ patch("LiveTab.kt","    val byIdLazy = remember(live) { lazy { LiveListCache.byI
         }
     }''')
 print("BLOFY_STABILITY_P02_BUNDLE=OFF_MAIN,CANCELLABLE,STABLE_RANK,NO_FULL_ID_MAP")
+
+
+# P03 candidate: bound regenerable channel caches, never the library itself.
+# The old title cache held up to 200,000 entries; large derived list caches
+# also survived ScreenCaches.clear(). Do not retain large results globally.
+patch("LiveBundle.kt","    private val baseCache = java.util.concurrent.ConcurrentHashMap<String, String>()",'''    private const val BASE_CAP=4096
+    private val baseCache=object:LinkedHashMap<String,String>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,String>?):Boolean=size>BASE_CAP
+    }
+    private var baseEpoch=0L
+    internal fun cachedBaseCount():Int=synchronized(baseCache){baseCache.size}''')
+patch("LiveBundle.kt",'''        baseCache[title]?.let { return it }
+        val r = baseNameNow(title)
+        if (baseCache.size > 200_000) baseCache.clear()
+        baseCache[title] = r
+        return r''','''        val stamp=synchronized(baseCache){
+            baseCache[title]?.let{return it}
+            baseEpoch
+        }
+        val r=baseNameNow(title)
+        synchronized(baseCache){if(baseEpoch==stamp)baseCache[title]=r}
+        return r''')
+patch("LiveBundle.kt",'''    @Synchronized
+    fun bundle(items: List<Item>): Result {
+        cache.firstOrNull { it.first === items }?.let { return it.second }
+        val r = bundleNow(items)
+        if (items.size > 300) { cache.add(0, items to r); while (cache.size > 6) cache.removeAt(cache.size - 1) }
+        return r
+    }''','''    private var cacheEpoch=0L
+    fun bundle(items: List<Item>): Result {
+        val stamp=synchronized(cache){
+            cache.firstOrNull{it.first===items}?.let{return it.second}
+            cacheEpoch
+        }
+        val r=bundleNow(items)
+        synchronized(cache){
+            if(cacheEpoch==stamp&&items.size in 301..4000){
+                cache.firstOrNull{it.first===items}?.let{return it.second}
+                cache.add(0,items to r)
+                while(cache.size>2)cache.removeAt(cache.lastIndex)
+            }
+        }
+        return r
+    }
+    fun clearCaches(){
+        synchronized(cache){cacheEpoch++;cache.clear()}
+        synchronized(baseCache){baseEpoch++;baseCache.clear()}
+    }''')
+patch("LiveGenre.kt",'''        synchronized(this) { last.firstOrNull { it.first === live }?.let { return it.second } }
+        val r = compute(live)
+        // Three results: a filtered source in Live TV no longer evicts the prepared result of all channels
+        synchronized(this) { last.add(0, live to r); while (last.size > 3) last.removeAt(last.size - 1) }
+        return r''','''        val stamp=synchronized(this){
+            last.firstOrNull{it.first===live}?.let{return it.second}
+            cacheEpoch
+        }
+        val r=compute(live)
+        synchronized(this){
+            if(cacheEpoch==stamp&&live.size<=4000){
+                last.firstOrNull{it.first===live}?.let{return it.second}
+                last.add(0,live to r)
+                while(last.size>1)last.removeAt(last.lastIndex)
+            }
+        }
+        return r''')
+patch("LiveGenre.kt","    private val last = ArrayList<Pair<List<Item>, LinkedHashMap<String, List<Item>>>>()","""    private val last = ArrayList<Pair<List<Item>, LinkedHashMap<String, List<Item>>>>()
+    private var cacheEpoch=0L
+    @Synchronized fun clearCache(){cacheEpoch++;last.clear()}""")
+patch("Mem.kt","        LiveListCache.clear()\n        ChannelOverlayCache.clear()","        LiveListCache.clear()\n        LiveGenre.clearCache()\n        LiveBundleLogic.clearCaches()\n        ChannelOverlayCache.clear()")
+# Unit checks exercise real normalization and results; they do not assert
+# that the runtime's native memory budget or frame latency has been met.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLiveStabilityTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineStart
+
+class BlofyLiveStabilityTest{
+    private fun channel(id:String,title:String)=Item(id,Kind.LIVE,title,null,"http://example.invalid/"+id,null,"News")
+    @Test fun memoIsBoundedAndReclaimable(){
+        LiveBundleLogic.clearCaches()
+        try{
+            repeat(5000){LiveBundleLogic.baseName("Channel "+it+" HD")}
+            assertTrue(LiveBundleLogic.cachedBaseCount()<=4096)
+            assertEquals("channel 0",LiveBundleLogic.baseName("Channel 0 HD"))
+        }finally{LiveBundleLogic.clearCaches()}
+        assertEquals(0,LiveBundleLogic.cachedBaseCount())
+    }
+    @Test fun backgroundBundleAndGenrePreserveResults()=runBlocking{
+        val rows=(0 until 4500).map{channel(it.toString(),"News "+it+" HD")}
+        val expected=LiveBundleLogic.bundle(rows)
+        val actual=LiveBundleLogic.bundleForLiveTab(rows)
+        assertEquals(expected.list,actual.list)
+        assertEquals(expected.variants,actual.variants)
+        assertEquals(rows.size,actual.list.size)
+        assertEquals(LiveGenre.split(rows),LiveGenre.splitForLiveTab(rows))
+    }
+    @Test fun cancelledScanDoesNotComplete()=runBlocking{
+        val rows=listOf(channel("1","News HD"))
+        var completed=false
+        val job=launch(start=CoroutineStart.UNDISPATCHED){
+            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.cancel()
+            LiveGenre.splitForLiveTab(rows)
+            completed=true
+        }
+        job.join()
+        assertFalse(completed)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_STABILITY_P03_CANDIDATE=BOUNDED_NAME_MEMO,RECLAIMABLE_DERIVED_CACHES,NO_CATALOG_CAP,REGRESSION_TESTS")
