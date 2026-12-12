@@ -58,3 +58,62 @@ test('wrong code and inactive device cannot reveal credentials', async () => {
   assert.equal(responses[0].body.error, 'device_not_active');
   assert.equal(selected, false);
 });
+
+
+test('distinct direct codes remain independent on one authorized device', async () => {
+  const secretHex = 'dd'.repeat(32);
+  const codec = createBlofyCodeCrypto(secretHex);
+  const codes = ['FIXTURECODEA', 'FIXTURECODEB', 'FIXTURECODEC'];
+  const rows = new Map(codes.map((code, i) => [codec.proof(code), {
+    id: 'fixture-' + i, active: true, device_id: null,
+    expires_at: new Date(Date.now() + 60_000),
+    username_enc: codec.seal('fixture-user-' + i),
+    password_enc: codec.seal('fixture-password-' + i)
+  }]));
+  const client = {
+    async query(sql, args = []) {
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return {};
+      if (sql.startsWith('SELECT * FROM blofy_code_subscriptions')) {
+        const row = rows.get(args[0]);
+        return { rows: row ? [row] : [] };
+      }
+      if (sql.startsWith('UPDATE blofy_code_subscriptions SET device_id=')) {
+        const row = [...rows.values()].find(r => r.id === args[0]);
+        assert.ok(row && row.device_id === null);
+        row.device_id = args[1];
+        return { rowCount: 1 };
+      }
+      throw Error('Unexpected fixture SQL');
+    },
+    release() {}
+  };
+  const handlers = createBlofyCodeHandlers({
+    pool: { connect: async () => client }, secretHex,
+    readJson: async req => req.body,
+    json: (res, status, body) => Object.assign(res, { status, body }),
+    requireAdmin: () => false,
+    authorizedDevice: async (device, pin) => pin === 'fixture-pin' ? { device_id: device } : null
+  });
+  async function redeem(code, deviceId = 'fixture-device-a') {
+    const res = {};
+    await handlers.redeem({ headers: {}, socket: { remoteAddress: '127.0.0.1' },
+      body: { code, deviceId, activationCode: 'fixture-pin' } }, res);
+    return res;
+  }
+  const first = await redeem(codes[0]);
+  const second = await redeem(codes[1]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.notEqual(first.body.providerId, second.body.providerId);
+  assert.equal(first.body.username, 'fixture-user-0');
+  assert.equal(second.body.username, 'fixture-user-1');
+  const foreign = await redeem(codes[0], 'fixture-device-b');
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.body.username, undefined);
+  rows.get(codec.proof(codes[0])).active = false;
+  assert.equal((await redeem(codes[0])).status, 403);
+  assert.equal((await redeem(codes[1])).status, 200);
+  rows.get(codec.proof(codes[2])).expires_at = new Date(0);
+  assert.equal((await redeem(codes[2])).status, 403);
+  assert.equal(rows.get(codec.proof(codes[2])).device_id, null);
+});
