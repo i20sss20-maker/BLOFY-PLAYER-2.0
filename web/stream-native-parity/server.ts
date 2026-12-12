@@ -18,6 +18,8 @@ import {validCommentaryId,safeCommentaryTracks,boundedCommentaryJson} from './co
 import {readCatalogPage} from './catalog-array-reader.mjs';
 import { createCipheriv,createDecipheriv,createHmac,randomBytes,timingSafeEqual } from 'node:crypto';
 import {stableAccountProfileKey,legacyTokenProfileKey} from './web-profile-key.mjs';
+import {Database} from 'bun:sqlite';
+import {createSavedAccountVault} from './saved-account-vault.mjs';
 import {createCatalogPageCache} from './catalog-page-cache.mjs';
 import {createCatalogFlights} from './catalog-flights.mjs';
 import {audioWorkerHost} from './audio-worker-policy.mjs';
@@ -41,6 +43,18 @@ function seal(token){if(!KEY)throw new Error('SESSION_KEY_MISSING');const iv=ran
 function unseal(s){try{if(!KEY||!s)return null;const v=Buffer.from(s,'base64url');if(v.length<30||v.length>500)return null;const c=createDecipheriv('aes-256-gcm',KEY,v.subarray(0,12));c.setAuthTag(v.subarray(12,28));return Buffer.concat([c.update(v.subarray(28)),c.final()]).toString('utf8')}catch{return null}}
 const SAVED_LOGIN=Bun.env.BLOFY_WEB_SAVED_LOGIN_QA==='1';
 const LOGIN_MODES=['code','xtream','m3u'];
+// Opt-in only. An explicit persistent path and HTTPS origin are required.
+const VAULT_ENABLED=SAVED_LOGIN&&Bun.env.BLOFY_WEB_MULTI_ACCOUNT_QA==='1';
+const VAULT_PATH=String(Bun.env.BLOFY_WEB_VAULT_PATH||'');
+const VAULT_ORIGIN=String(Bun.env.BLOFY_WEB_VAULT_ORIGIN||'');
+if(VAULT_ENABLED&&(!KEY||!VAULT_PATH.startsWith('/')||!/^https:\/\/[^/]+$/.test(VAULT_ORIGIN)))throw new Error('VAULT_CONFIGURATION_REQUIRED');
+const accountVault=VAULT_ENABLED?createSavedAccountVault(new Database(VAULT_PATH),KEY):null;
+function vaultId(req){const value=unseal(readCookie(req,'bv_vault'));return value&&/^[a-f0-9]{64}$/.test(value)?value:null}
+function vaultMutationAllowed(req){return req.headers.get('origin')===VAULT_ORIGIN&&/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||'')}
+function migrateVault(req,id){
+ for(const mode of LOGIN_MODES){const t=savedToken(req,mode);if(t&&stableAccountProfileKey(t,KEY))accountVault.save(id,mode,t)}
+ const current=token(req);if(current&&stableAccountProfileKey(current,KEY))accountVault.save(id,activeMode(req),current)
+}
 const COOKIE_AGE=34560000; // Browser maximum ~400 days; upstream entitlement still controls access.
 function readCookie(req,name){const row=String(req.headers.get('cookie')||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(name+'='));return row?row.slice(name.length+1):''}
 function token(req){return unseal(readCookie(req,'bv_session'))}
@@ -50,6 +64,15 @@ function sessionCookie(name,value,age){return name+'='+value+'; Path=/; HttpOnly
 function multiCookieJson(status,body,cookies){const response=json(status,body);for(const cookie of cookies)response.headers.append('Set-Cookie',cookie);return response}
 function loginResponse(req,body,newToken,mode,oldAge=2592000){
  if(!SAVED_LOGIN)return json(200,body,{'Set-Cookie':'bv_session='+seal(newToken)+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+oldAge});
+ if(accountVault){
+  if(!vaultMutationAllowed(req))return json(403,{ok:false,error:'origin_rejected'});
+  const existing=vaultId(req),id=existing||accountVault.createId();
+  try{
+   if(!existing)migrateVault(req,id);
+   accountVault.save(id,mode,newToken);
+   return multiCookieJson(200,body,[sessionCookie('bv_vault',seal(id),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE),...LOGIN_MODES.map(m=>sessionCookie('bv_saved_'+m,'',0))]);
+  }catch(e){if(!existing){try{accountVault.clear(id)}catch{}}return json(e instanceof Error&&e.message==='vault_full'?409:503,{ok:false,error:e instanceof Error&&e.message==='vault_full'?'vault_full':'vault_unavailable'})}
+ }
  const old=token(req),previous=activeMode(req),cookies=[];
  if(old&&previous!==mode)cookies.push(sessionCookie('bv_saved_'+previous,seal(old),COOKIE_AGE));
  cookies.push(sessionCookie('bv_saved_'+mode,seal(newToken),COOKIE_AGE),sessionCookie('bv_session',seal(newToken),COOKIE_AGE),sessionCookie('bv_active_mode',mode,COOKIE_AGE));
@@ -234,21 +257,27 @@ if(p==='/vendor/mpegts.js'&&method==='GET'){
 
 if(!KEY)return json(503,{ok:false,error:'service_not_configured'});
 if(p==='/api/logout'&&method==='POST'){
+ if(accountVault){if(!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});const id=vaultId(req);if(id){try{accountVault.clear(id)}catch{return json(503,{error:'vault_unavailable'})}}}
  closeAccountMedia(token(req));
  for(const mode of LOGIN_MODES)closeAccountMedia(savedToken(req,mode));
- return multiCookieJson(200,{ok:true},['bv_session','bv_active_mode',...LOGIN_MODES.map(mode=>'bv_saved_'+mode)].map(name=>sessionCookie(name,'',0)))
+ return multiCookieJson(200,{ok:true},['bv_session','bv_active_mode','bv_vault',...LOGIN_MODES.map(mode=>'bv_saved_'+mode)].map(name=>sessionCookie(name,'',0)))
 }
 if(p==='/api/saved-logins'&&method==='GET'){
  if(!SAVED_LOGIN)return json(404,{error:'not_found'});
  const current=token(req),active=activeMode(req);
+ if(accountVault){const id=vaultId(req);if(id){try{return json(200,{active:current?active:null,activeSlot:current?stableAccountProfileKey(current,KEY):null,accounts:accountVault.list(id),limit:accountVault.limit,modes:[]})}catch{return json(503,{error:'vault_unavailable'})}}}
  return json(200,{active:current?active:null,modes:LOGIN_MODES.filter(mode=>!!savedToken(req,mode)||(mode===active&&!!current))})
 }
 if(p==='/api/saved-logins/switch'&&method==='POST'){
  if(!SAVED_LOGIN)return json(404,{error:'not_found'});
  if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))return json(400,{error:'invalid_payload'});
  const input=await readBoundedJson(req,256);
- if(!input.ok||!LOGIN_MODES.includes(input.value.mode))return json(400,{error:'invalid_payload'});
- const mode=input.value.mode,old=token(req),candidate=savedToken(req,mode)||(mode===activeMode(req)?old:null);
+ if(!input.ok)return json(400,{error:'invalid_payload'});
+ const old=token(req),id=accountVault?vaultId(req):null;
+ let mode=input.value.mode,candidate=null;
+ if(accountVault&&!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});
+ if(id){if(typeof input.value.slot!=='string'||!/^[a-f0-9]{24}$/.test(input.value.slot))return json(400,{error:'invalid_payload'});try{const entry=accountVault.read(id,input.value.slot);if(entry){mode=entry.mode;candidate=entry.token}}catch{return json(503,{error:'vault_unavailable'})}}
+ else{if(!LOGIN_MODES.includes(mode))return json(400,{error:'invalid_payload'});candidate=savedToken(req,mode)||(mode===activeMode(req)?old:null)}
  if(!candidate)return json(404,{error:'saved_login_missing'});
  try{
   const check=await fetch(ORIGIN+'/api/v1/stream/app/session',{headers:{Authorization:'Bearer '+candidate,Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(10000)});
@@ -258,6 +287,15 @@ if(p==='/api/saved-logins/switch'&&method==='POST'){
   if(old&&old!==candidate)closeAccountMedia(old);
   return loginResponse(req,{ok:true,profileKey,expiresAt:session.expiresAt??null,legacyProfileKey:legacyTokenProfileKey(candidate,KEY)},candidate,mode)
  }catch{return json(503,{error:'saved_session_unavailable'})}
+}
+if((p==='/api/saved-logins/rename'||p==='/api/saved-logins/remove')&&method==='POST'){
+ if(!accountVault)return json(404,{error:'not_found'});
+ if(!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});
+ const id=vaultId(req);if(!id)return json(401,{error:'vault_missing'});
+ const input=await readBoundedJson(req,1024);if(!input.ok)return json(input.status,{error:'invalid_payload'});
+ const slot=input.value.slot;if(typeof slot!=='string'||!/^[a-f0-9]{24}$/.test(slot))return json(400,{error:'invalid_payload'});
+ if(p.endsWith('/remove')&&slot===stableAccountProfileKey(token(req),KEY))return json(409,{error:'active_account'});
+ try{const ok=p.endsWith('/rename')?accountVault.rename(id,slot,input.value.label):accountVault.remove(id,slot);return json(ok?200:404,{ok})}catch(e){return json(e instanceof Error&&e.message==='invalid_label'?400:503,{error:e instanceof Error&&e.message==='invalid_label'?'invalid_label':'vault_unavailable'})}
 }
 if(p==='/api/external/stop'&&method==='POST'){
  const h=auth(req);if(!h)return json(401,{error:'activation_required'});
@@ -314,8 +352,9 @@ if(p.startsWith('/external/live/')){
  }catch{cleanup();return json(502,{error:'external_connection_failed'})}
 }
 // Fixed first-party credential exchange; never fetch the supplied M3U URL.
-if(p==='/api/login-modes'&&method==='GET')return json(200,{direct:Bun.env.BLOFY_WEB_BOUND_LOGIN_QA==='1',external:PLAYLIST_ORIGINS.length>0||USER_PLAYLIST_ORIGIN,savedLogins:SAVED_LOGIN});
+if(p==='/api/login-modes'&&method==='GET')return json(200,{direct:Bun.env.BLOFY_WEB_BOUND_LOGIN_QA==='1',external:PLAYLIST_ORIGINS.length>0||USER_PLAYLIST_ORIGIN,savedLogins:SAVED_LOGIN,multiAccount:!!accountVault});
 if(p==='/api/direct-login'&&method==='POST'){
+ if(accountVault&&!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});
  if(Bun.env.BLOFY_WEB_BOUND_LOGIN_QA!=='1')return json(503,{ok:false,error:'direct_login_unavailable'});
  if(u.search||!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))return json(400,{ok:false,error:'invalid_payload'});
  const input=await readBoundedJson(req,4096);if(!input.ok)return json(input.status,{ok:false,error:'invalid_payload'});
@@ -342,6 +381,7 @@ if(p==='/api/direct-login'&&method==='POST'){
  }catch{return json(503,{ok:false,error:'direct_login_unavailable'})}
 }
 if(p==='/api/redeem'&&method==='POST'){
+ if(accountVault&&!vaultMutationAllowed(req))return json(403,{error:'origin_rejected'});
  const inputResult=await readBoundedJson(req,2048);if(!inputResult.ok)return json(inputResult.status,{error:'invalid_payload'});
  const input=inputResult.value;
  const code=String(input.code||'').toUpperCase().trim();const key=String(input.deviceKey||'');
