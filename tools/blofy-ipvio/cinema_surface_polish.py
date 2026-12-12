@@ -9439,3 +9439,42 @@ class BlofyCatalogExtensionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_OWNER_RESTORE=BOUNDED_LOADER_ACQUISITION,BUSY_DIAGNOSTIC,ROW_LEVEL_UNSUPPORTED_FORMAT_ISOLATION,NO_AUTH_BYPASS")
+
+
+# Complete legacy-primary account isolation before allowing an explicit
+# secondary code on an upgraded adult installation. Original library rows
+# and original access decisions must never be applied to another bearer.
+patch("BlofyDeviceIdentity.kt","    fun legacySession(c:Context):Boolean{",'''    @Synchronized internal fun legacyRoute(c:Context,raw:String?):Boolean=runCatching{
+        if(raw==null||!legacySession(c))return false
+        val primary=read(c) as? Local.Saved?:return false
+        BlofyPaidRoutes.playlist(primary.bearer).toString()==raw
+    }.getOrDefault(false)
+    fun legacySession(c:Context):Boolean{''')
+patch("BlofyDeviceIdentity.kt",'''            BlofyAccountGate.originalSigner(c)&&p.getBoolean("native_created_session_v1",false)&&
+            !p.contains("parked_bearer_v1")&&''','''            BlofyAccountGate.originalSigner(c)&&
+            (p.getBoolean("native_created_session_v1",false)||
+                (legacySession(c)&&BlofyOriginalUpgradeGuard.reason(c)==null))&&
+            !p.contains("parked_bearer_v1")&&''')
+patch("BlofyAccountAdapter.kt","restoreLegacy&&BlofyDeviceIdentity.legacySession(c)&&legacyImportedScope","restoreLegacy&&BlofyDeviceIdentity.legacyRoute(c,url)&&legacyImportedScope")
+patch("BlofyLegacyLibrary.kt",'''        if(PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return
+        val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)''','''        if(!BlofyDeviceIdentity.legacyRoute(c,url)||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return
+        val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)''')
+patch("BlofyLegacySeries.kt","BlofyDeviceIdentity.legacySession(c)&&BlofyLegacyLibrary.mainProfile(c)&&","BlofyDeviceIdentity.legacyRoute(c,url)&&BlofyLegacyLibrary.mainProfile(c)&&")
+patch("BlofyLegacyProfileLibrary.kt","!BlofyDeviceIdentity.legacySession(c)||PlaylistStore.savedUrl(c)!=url","!BlofyDeviceIdentity.legacyRoute(c,url)||PlaylistStore.savedUrl(c)!=url")
+patch("BlofyLegacyOffline.kt",'''        if(PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return null
+        return url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()''','''        if(!BlofyDeviceIdentity.legacyRoute(c,url)||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url)return null
+        return url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()''')
+patch("BlofyOriginalContentLock.kt",'''        c.packageName==BlofyAccountGate.ORIGINAL_PACKAGE&&BlofyDeviceIdentity.legacySession(c)&&
+            raw.toHttpUrlOrNull()?.let(BlofyPaidRoutes::isReserved)==true&&!BlofyLegacyOffline.isRoute(raw)''','''        c.packageName==BlofyAccountGate.ORIGINAL_PACKAGE&&
+            BlofyDeviceIdentity.legacyRoute(c,PlaylistStore.savedUrl(c))&&
+            raw.toHttpUrlOrNull()?.let(BlofyPaidRoutes::isReserved)==true&&!BlofyLegacyOffline.isRoute(raw)''')
+# Keep child and global policy fail-closed even if an unexpected selection
+# is attempted. No secondary session is allowed to inherit the old PIN grant.
+patch("BlofyOriginalContentLock.kt",'''        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyDeviceIdentity.legacySession(c))return
+        val allowed=runCatching{evaluate(c,clean)==Decision.ALLOW}.getOrDefault(false)''','''        if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE)return
+        if(!BlofyDeviceIdentity.legacyRoute(c,PlaylistStore.savedUrl(c))){
+            if(activeChild(c)||hasGlobalPolicy(c))throw IOException("Original content restriction")
+            return
+        }
+        val allowed=runCatching{evaluate(c,clean)==Decision.ALLOW}.getOrDefault(false)''')
+print("BLOFY_LEGACY_MULTI_CODE=ORIGINAL_ROUTE_ISOLATION,ADULT_UPGRADE_GUARD,NO_HISTORY_OR_OFFLINE_ALIAS,PROTECTED_RELEASE_GATE_RETAINED")
