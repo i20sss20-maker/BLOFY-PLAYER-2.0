@@ -1,4 +1,4 @@
-name: BLOFY original-signature owner candidate
+name: BLOFY 59.0.15 original-signature isolated owner QA
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +31,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   owner-candidate:
-    if: github.ref == 'refs/heads/dev/blofy-consolidated-repair'
+    if: github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && inputs.owner_qa_only
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 50
@@ -90,13 +90,16 @@ jobs:
           for kind,(workflow,required) in requirements.items():
               r=json.loads((root/f"blofy-{kind}-run.json").read_text())
               assert r["head_sha"] == os.environ["VERIFIED_COMMIT"], f"{kind}: commit mismatch"
-              assert r["head_branch"] == "dev/blofy-consolidated-repair"
+              assert r["head_branch"] == "dev/blofy-stream-stability-ultimate"
               assert r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
               assert r["path"].split("@",1)[0] == workflow
               assert r["status"] == "completed" and r["conclusion"] == "success"
               jobs=json.loads((root/f"blofy-{kind}-jobs.json").read_text())["jobs"]
               assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), f"{kind}: required verification steps did not pass"
-          assert 2000142 <= int(os.environ["PREVIOUS_VERSION"]) < 2100000000
+          assert int(os.environ["PREVIOUS_VERSION"]) == 2000157
+          assert os.environ["VERIFIED_SOURCE_RUN"] == "48963238906"
+          assert os.environ["VERIFIED_RUN"] == "48964688184"
+          assert os.environ["VERIFIED_COMMIT"] == "5180c5e4a9576871e4b3fc28b0204db1f4b69fca"
           PY
       - uses: actions/download-artifact@v4
         with:
@@ -142,11 +145,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$VERIFIED_RUN" = 48882468918
-          test "$VERIFIED_COMMIT" = e5d6e0b770a492ffe75382687bd8318d326dc87a
-          id=16573755627
-          digest=8334698f6ae370c89c3211d7aac602861ce6cd8d9e7676ffc2a2df716ea2775b
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg sha "$VERIFIED_COMMIT" --arg digest "sha256:$digest" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-STREAM-5914-OWNER-UNSIGNED"' >/dev/null
+          test "$VERIFIED_RUN" = 48964688184
+          test "$VERIFIED_COMMIT" = 5180c5e4a9576871e4b3fc28b0204db1f4b69fca
+          id=16613167022
+          digest=d48b4d42e7766b0cf3ca2b47b3fe669fe11d1cb139e058d64f73ddc743ffb1cb
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg sha "$VERIFIED_COMMIT" --arg digest "sha256:$digest" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-STREAM-5915-STABILITY-UNSIGNED"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/verified-qa.zip"
           echo "$digest  $RUNNER_TEMP/verified-qa.zip" | sha256sum -c -
           mkdir -p verified-apk
@@ -154,10 +157,10 @@ jobs:
           (
             cd verified-apk
             sha256sum -c SHA256SUMS
-            for line in "source_commit=$VERIFIED_COMMIT" 'package=tv.blofy.player.v2.stream' 'version_code=2000157' 'version_name=59.0.14-OWNER-QA' 'signed=false' 'production_release=false'; do
+            for line in "source_commit=$VERIFIED_COMMIT" 'package=tv.blofy.player.v2.stream' 'version_code=2000158' 'version_name=59.0.15-STABILITY-QA' 'signed=false' 'production_release=false'; do
               grep -Fxq "$line" BUILD-IDENTITY.txt
             done
-            test -f BLOFY-STREAM-59.0.14-OWNER-UNSIGNED.apk
+            test -f BLOFY-STREAM-59.0.15-STABILITY-QA-UNSIGNED.apk
           )
           echo EXACT_UNSIGNED_QA_ARTIFACT=VERIFIED
       - name: Re-test and build original-package unsigned APK
@@ -197,7 +200,7 @@ jobs:
           if [[ ! -x "$tools/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
           shopt -s nullglob
           if [[ "$OWNER_QA_ONLY" == true ]]; then
-            apks=(verified-apk/BLOFY-STREAM-59.0.14-OWNER-UNSIGNED.apk)
+            apks=(verified-apk/BLOFY-STREAM-59.0.15-STABILITY-QA-UNSIGNED.apk)
           else
             apks=(ipvio/app/build/outputs/apk/release/*-unsigned.apk)
           fi
@@ -213,7 +216,7 @@ jobs:
           python blofy/tools/blofy-ipvio/verify_arm_apk.py "$work/candidate.apk"
           filename=BLOFY-STREAM-OWNER-VERIFY.apk
           if [[ "$OWNER_QA_ONLY" == true ]]; then
-            filename=BLOFY-STREAM-ISOLATED-QA-NOT-FOR-UPGRADE.apk
+            filename=BLOFY-STREAM-59.0.15-ISOLATED-QA-NOT-FOR-UPGRADE.apk
             printf '%s\n' 'ISOLATED OWNER QA ONLY' 'PUBLIC RELEASE BLOCKED' 'LEGACY INSTALLATION UPGRADE BLOCKED' 'Use a separate fresh emulator or spare test device. Do not install over the existing app or clear existing data.' > owner-delivery/READ-ME-FIRST.txt
           fi
           cp "$work/candidate.apk" "owner-delivery/$filename"
