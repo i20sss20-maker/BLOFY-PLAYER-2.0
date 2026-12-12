@@ -9570,3 +9570,77 @@ patch("CastUi.kt",'''                Text(if(Lang.code()=="ar")"غير مطاب�
 patch("BlofyOriginalBuffer.kt",'''            intArrayOf(if(constrained)8_000 else 15_000,if(constrained)28_000 else 50_000,1_500,3_000,bytes)''','''            intArrayOf(if(constrained)12_000 else 22_000,if(constrained)35_000 else 60_000,1_500,
                 if(constrained)5_000 else 7_000,bytes)''')
 print("BLOFY_PERSON_AND_VOD=INDEPENDENT_PROVIDER_ERRORS,PARTIAL_MATCH_RECOVERY,UNCONFIRMED_NOT_ABSENT,LONGER_VOD_REBUFFER_WINDOW,UNCHANGED_LIVE_MEMORY_LIMIT")
+
+
+# Improve the actual QR phone page served directly by the TV (not only
+# the central internet candidate). Reuse verified cached artwork and scores;
+# no extra per-result provider request, subscription URL or access key.
+patch("RemoteHub.kt",'''    private fun itemJson(i: Item) = RemoteLogic.item(i.id, i.title, i.year, qualityOf(i), i.group)''','''    private fun itemJson(i:Item):String {
+        val base=RemoteLogic.item(i.id,i.title,i.year,qualityOf(i),i.group)
+        if(i.kind==Kind.LIVE)return base
+        return try{
+            val m=MetaRepo.cached(i)
+            val verified=m?.takeIf{it.checked&&it.tmdbId>0}
+            val cached=BlofyCentralServices.cachedPosterScores(i,m)
+            val poster=(cached?.artwork.orEmpty()+listOfNotNull(verified?.poster,i.logo))
+                .firstNotNullOfOrNull(RemoteLogic::safePoster)
+            val imdb=RemoteLogic.safeScore(cached?.imdb)?:RemoteLogic.safeScore(verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+            val tmdb=RemoteLogic.safeScore(cached?.tmdb)?:RemoteLogic.safeScore(verified?.rating)
+            RemoteLogic.withArtwork(base,poster,imdb,tmdb)
+        }catch(_:Exception){base}
+    }''')
+patch("RemoteLogic.kt",'''    /** A started title for "Continue watching": id, title, kind (m/s), season, episode, progress in percent. */''','''    private val publicPoster=Regex("https://image[.]tmdb[.]org/t/p/(?:w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](?:jpg|jpeg|png|webp)")
+    internal fun safePoster(raw:String?):String?=raw?.takeIf{publicPoster.matches(it)}
+        ?.replace(Regex("/t/p/(?:w500|w780|original)/"),"/t/p/w185/")
+    internal fun safeScore(raw:Double?):Double?=raw?.takeIf{it.isFinite()&&it>0.0&&it<=10.0}
+    internal fun withArtwork(base:String,poster:String?,imdb:Double?,tmdb:Double?):String=buildString{
+        append(base.dropLast(1))
+        safePoster(poster)?.let{append(",\\"poster\\":");append(q(it))}
+        safeScore(imdb)?.let{append(",\\"imdb\\":");append(it)}
+        safeScore(tmdb)?.let{append(",\\"tmdb\\":");append(it)}
+        append('}')
+    }
+
+    /** A started title for "Continue watching": id, title, kind (m/s), season, episode, progress in percent. */''')
+patch("RemoteLogic.kt",'''function items(a){list.innerHTML='';if(!a.length){msg(L.none);return}''','''function artworkRow(it,sub,fn){
+ var b=row(it.t,sub,it.q,fn);
+ if(typeof it.poster==='string'&&it.poster.indexOf('https://image.tmdb.org/t/p/')===0){
+  var img=el('img','blofy-poster');img.alt='';img.width=66;img.height=96;img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+  img.onerror=function(){img.remove()};img.src=it.poster;b.insertBefore(img,b.firstChild)
+ }
+ var m=b.querySelector('.m'),scores=el('small','blofy-scores');
+ ['imdb','tmdb'].forEach(function(k){var v=it[k];if(typeof v==='number'&&isFinite(v)&&v>0&&v<=10)scores.appendChild(el('span','blofy-'+k,(k==='imdb'?'IMDb':'TMDB')+' '+v.toFixed(1)))});
+ if(scores.childNodes.length)m.appendChild(scores);return b
+}
+function items(a){list.innerHTML='';if(!a.length){msg(L.none);return}''')
+patch("RemoteLogic.kt","else list.appendChild(row(it.t,sub,it.q,function(){if(kind=='s')eps(it);else play(it.id)}))","else list.appendChild(artworkRow(it,sub,function(){if(kind=='s')eps(it);else play(it.id)}))")
+patch("RemoteLogic.kt","</style></head><body>",""".blofy-poster{width:66px;height:96px;object-fit:cover;border-radius:9px;flex:none;background:#222039}
+.blofy-scores{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;direction:ltr}
+.blofy-scores span{padding:3px 6px;border-radius:5px;font-weight:700;font-size:11px}
+.blofy-imdb{background:#f5c518;color:#17130a}.blofy-tmdb{background:#163c39;color:#a5f9d9}
+</style></head><body>""")
+patch("RemoteLogic.kt","function eps(it){msg(L.load);api('eps',{id:it.id}).then(function(a){list.innerHTML='';","function eps(it){var me=++seq;msg(L.load);api('eps',{id:it.id}).then(function(a){if(me!==seq||kind!=='s')return;list.innerHTML='';")
+patch("RemoteLogic.kt"," sel.onchange=fill;fill()}).catch(function(e){if(e!==0)msg(L.err)})}"," sel.onchange=fill;fill()}).catch(function(e){if(me===seq&&e!==0)msg(L.err)})}")
+patch("RemoteLogic.kt","qEl.oninput=function(){clearTimeout(tm);tm=setTimeout(search,300)};","qEl.oninput=function(){++seq;clearTimeout(tm);tm=setTimeout(search,250)};")
+patch("RemoteLogic.kt","b.onclick=function(){kind=b.getAttribute('data-k');","b.onclick=function(){++seq;clearTimeout(tm);kind=b.getAttribute('data-k');")
+# Tab switches must fetch the current query after invalidating older replies.
+patch("RemoteLogic.kt","x.className=x==b?'on':''});show()}});","x.className=x==b?'on':''});search()}});")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLocalRemoteArtworkTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyLocalRemoteArtworkTest{
+    @Test fun onlyPublicArtworkAndAuthenticScoreRangesAreSerialized(){
+        assertEquals("https://image.tmdb.org/t/p/w185/test.jpg",RemoteLogic.safePoster("https://image.tmdb.org/t/p/original/test.jpg"))
+        assertNull(RemoteLogic.safePoster("https://image.tmdb.org/t/p/w185/test.jpg?token=private"))
+        assertNull(RemoteLogic.safePoster("https://example.invalid/private.jpg"))
+        assertNull(RemoteLogic.safeScore(Double.NaN))
+        assertNull(RemoteLogic.safeScore(11.0))
+        val base=RemoteLogic.item("1","Example",2020,null,"Movies")
+        val out=RemoteLogic.withArtwork(base,"https://image.tmdb.org/t/p/w185/test.jpg",8.1,7.5)
+        assertTrue(out.contains("\\"imdb\\":8.1"))
+        assertTrue(out.contains("\\"tmdb\\":7.5"))
+        assertTrue(out.contains("test.jpg"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_LOCAL_QR=PUBLIC_POSTER_ONLY,CACHED_RATINGS,STALE_QUERY_AND_EPISODE_GUARD,NO_EXTRA_PROVIDER_CALLS")
