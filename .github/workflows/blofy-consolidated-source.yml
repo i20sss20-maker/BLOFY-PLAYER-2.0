@@ -7,6 +7,10 @@ on:
       - .github/workflows/blofy-ipvio-native.yml
       - tools/blofy-ipvio/**
       - tools/blofy-connect/**
+      - services/activation/test/blofy-code-handlers.test.mjs
+      - services/activation/src/blofy-code-handlers.mjs
+      - services/activation/src/auth-protection.mjs
+      - scripts/BLOFY-PERFORMANCE-READONLY.ps1
   workflow_dispatch:
     inputs:
       qa_lint:
@@ -46,6 +50,21 @@ jobs:
           node --check blofy/tools/blofy-connect/web/connect.js
           node blofy/tools/blofy-connect/pairing-contract.test.mjs
           node blofy/tools/blofy-ipvio/metadata-stage/person-filmography.test.mjs
+      - name: Synthetic direct-code and field-tool checks
+        run: node --test blofy/services/activation/test/blofy-code-handlers.test.mjs
+      - name: Parse read-only PowerShell report helper
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path (Get-Location) 'blofy/scripts/BLOFY-PERFORMANCE-READONLY.ps1'),
+            [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Output $_.Message }
+            throw 'Field report helper syntax invalid'
+          }
+          Write-Output 'FIELD_TOOL_PARSE=PASS'
       - name: Check patch script syntax
         run: python -m py_compile blofy/tools/blofy-ipvio/*.py
       - name: Change brand and palette only, preserve upstream layouts
