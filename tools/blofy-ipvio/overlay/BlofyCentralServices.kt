@@ -433,7 +433,7 @@ internal object BlofyCentralServices {
             // Optional verified server filmography. Old gateways still return
             // the profile alone; never infer credits from names or artwork.
             val films=d.optJSONArray("titles")
-            val titles=(0 until minOf(films?.length()?:0,120)).mapNotNull{n->
+            val titles=(0 until minOf(films?.length()?:0,240)).mapNotNull{n->
                 val row=films?.optJSONObject(n)?:return@mapNotNull null
                 val mid=row.optInt("tmdbId").takeIf{it>0}?:return@mapNotNull null
                 val tv=when(row.optString("kind")){"series"->true;"movie"->false;else->return@mapNotNull null}
@@ -442,8 +442,15 @@ internal object BlofyCentralServices {
                 Ref(mid,tv,title,text(row,"originalTitle",200),year,tmdbImage(row,"posterUrl"))
             }.distinctBy{it.isTv to it.tmdbId}
             PersonInfo(id,name,text(d,"biography",5000),tmdbImage(d,"profileUrl"),
-                text(d,"birthday",20),text(d,"placeOfBirth",200),text(d,"department",80),titles).also{
-                synchronized(personCacheGuard){personRetry.remove(id);persons[key]=(SystemClock.elapsedRealtime()+300_000L) to it}
+                text(d,"birthday",20),text(d,"placeOfBirth",200),text(d,"department",80),titles).let{
+                synchronized(personCacheGuard){
+                    personRetry.remove(id)
+                    // A biography-only reply is not a successful credits cache.
+                    val previous=persons[key]?.second
+                    val merged=if(previous!=null&&previous.titles.isNotEmpty())it.copy(titles=(it.titles+previous.titles).distinctBy{r->r.isTv to r.tmdbId}.take(240)) else it
+                    persons[key]=(SystemClock.elapsedRealtime()+if(titles.isEmpty())10_000L else 300_000L) to merged
+                    merged
+                }
             }
         }
     }
@@ -572,11 +579,11 @@ internal object BlofyCentralServices {
                 val p=rows.optJSONObject(index)?:return@mapNotNull null
                 val partId=p.optInt("id").takeIf{it>0}?:return@mapNotNull null
                 val name=text(p,"title",200)?:return@mapNotNull null
-                val year=p.optInt("year").takeIf{it in 1888..2100}?:return@mapNotNull null
-                // Cards use the matched local item's artwork, not arbitrary remote URLs.
-                Ref(partId,false,name,text(p,"originalTitle",200),year.toString(),null)
-            }.distinctBy{it.tmdbId}.sortedBy{it.year}
-            Collection(text(data,"name",160),parts).also { collections[id]=(SystemClock.elapsedRealtime()+300_000L) to it }
+                val year=p.optInt("year").takeIf{it in 1888..2100}
+                // Missing release dates do not invalidate a verified collection ID.
+                Ref(partId,false,name,text(p,"originalTitle",200),year?.toString(),null)
+            }.distinctBy{it.tmdbId}.sortedBy{it.year?:"9999"}
+            Collection(text(data,"name",160),parts).also { collections[id]=(SystemClock.elapsedRealtime()+if(parts.size<2)10_000L else 300_000L) to it }
         }
     }
     /** Guest path only for external M3U/Xtream sessions; paid path requires a genuine activation bearer. */
