@@ -6678,3 +6678,107 @@ patch("Lang.kt",'''    fun tr(s: String): String {
 patch("SettingsHub.kt",'''        ConfirmPill("Playlist komplett neu laden") { scope.launch { PlaylistStore.reloadFromScratch(ctx) } }
         PillButton("Mit Handy bearbeiten", light = true) { phoneEdit = true }''','''        ConfirmPill("Playlist komplett neu laden") { scope.launch { PlaylistStore.reloadFromScratch(ctx) } }''')
 print("BLOFY_QA_EMPTY_LIBRARY=EXPLICIT_SAVED_RECOVERY,NO_REDEEM,NO_CACHE_DELETE,ARABIC_SETTINGS_LABELS")
+
+
+# Physical TV remote: informational sections must themselves be focus targets.
+# Do not rely on the presence of a later cast/recommendation card to scroll.
+p=src/"BlofyPremium.kt"
+t=p.read_text(encoding="utf-8")
+if "import androidx.compose.foundation.focusable\n" not in t:
+    t=t.replace("import androidx.compose.foundation.background\n","import androidx.compose.foundation.background\nimport androidx.compose.foundation.focusable\n",1)
+p.write_text(t,encoding="utf-8")
+patch("BlofyPremium.kt",'''        Text(premiumText("حقائق عن العمل","Production facts"),color=Color.White,
+            fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)''','''        var factsFocused by remember { mutableStateOf(false) }
+        Text(premiumText("حقائق عن العمل","Production facts"),
+            modifier=Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                .background(if(factsFocused)DS.FocusFill else Color.Transparent)
+                .onFocusChanged{factsFocused=it.isFocused}.focusable().padding(8.dp),
+            color=if(factsFocused)DS.FocusInk else Color.White,
+            fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)''')
+p=src/"BlofyCinemaPresentation.kt"
+t=p.read_text(encoding="utf-8")
+if "import androidx.compose.foundation.focusable\n" not in t:
+    t=t.replace("import androidx.compose.foundation.background\n","import androidx.compose.foundation.background\nimport androidx.compose.foundation.focusable\n",1)
+p.write_text(t,encoding="utf-8")
+patch("BlofyCinemaPresentation.kt",'''                            var loaded by remember(brand.name,brand.logoUrl){mutableStateOf(false)}
+                            Box(Modifier.width(140.dp).height(76.dp).clip(shape)
+                                .background(Color.White.copy(alpha=.065f))
+                                .border(1.dp,Color.White.copy(alpha=.15f),shape)
+                                .padding(8.dp),contentAlignment=Alignment.Center){''','''                            var loaded by remember(brand.name,brand.logoUrl){mutableStateOf(false)}
+                            var brandFocused by remember(brand.name){mutableStateOf(false)}
+                            Box(Modifier.width(140.dp).height(76.dp).clip(shape)
+                                .background(if(brandFocused)Color.White.copy(alpha=.18f) else Color.White.copy(alpha=.065f))
+                                .border(if(brandFocused)2.dp else 1.dp,if(brandFocused)DS.FocusFill else Color.White.copy(alpha=.15f),shape)
+                                .onFocusChanged{brandFocused=it.isFocused}.focusable()
+                                .padding(8.dp),contentAlignment=Alignment.Center){''')
+# Use one consistent full cast shelf instead of repeating a cramped
+# three-person row in the hero. Preserve person pages and cast restore focus.
+patch("DetailScreen.kt","                        if(showActions && !embedded) BlofyQuickCast(credits?.cast.orEmpty(),item.id,onPerson)\n","")
+patch("CastUi.kt",'''        Text("Besetzung", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)''','''        Text(if(Lang.code()=="ar")"طاقم التمثيل" else "Cast", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,raw=true)''')
+# Match the actual stable lazy-list key instead of jumping to the last
+# section (which can be unrelated or dynamically absent).
+patch("DetailScreen.kt",'''            listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+            repeat(3) { withFrameNanos { } }''','''            val targetKey=if(isSim)"similar" else "cast"
+            val count=listState.layoutInfo.totalItemsCount
+            if(count<=0)return@LaunchedEffect
+            var target=listState.layoutInfo.visibleItemsInfo.firstOrNull{it.key==targetKey}?.index
+            if(target==null){
+                // Walk only this small list of detail sections, never the catalog.
+                for(index in 0 until count.coerceAtMost(32)){
+                    if(index>=listState.layoutInfo.totalItemsCount)break
+                    listState.scrollToItem(index)
+                    withFrameNanos{}
+                    target=listState.layoutInfo.visibleItemsInfo.firstOrNull{it.key==targetKey}?.index
+                    if(target!=null)break
+                }
+            }
+            val found=target?:return@LaunchedEffect
+            listState.scrollToItem(found)
+            repeat(3) { withFrameNanos { } }''')
+# Never allocate a whole-library matching index when database mode is active.
+# Optional recommendations must not crash or block the detail page.
+patch("DetailScreen.kt",'''            val native=if(refs.isEmpty())emptyList() else DbMatch.matches(refs,30)?:LibMatch.matches(all,refs,30)''','''            val native=if(refs.isEmpty()||Mem.heapTight(.72))emptyList()
+                else if(PlaylistStore.dbKey!=null)DbMatch.matches(refs,30).orEmpty()
+                else if(all.size<=30_000)LibMatch.matches(all,refs,30)
+                else emptyList()''')
+patch("DetailScreen.kt",'''        if (item.kind == Kind.MOVIE) value = withContext(Dispatchers.Default) { Sources.withLanguages(item, all) }''','''        if(item.kind==Kind.MOVIE){
+            try{value=withContext(Dispatchers.Default){
+                if(Mem.heapTight(.72))listOf(item) else Sources.withLanguages(item,all)
+            }}catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){value=listOf(item)}
+            catch(_:OutOfMemoryError){value=listOf(item);Diag.note("BLOFY optional movie variants deferred for memory")}
+        }''')
+# Partial positive poster entries used to suppress all subsequent attempts
+# for their entire TTL. Permit a bounded refresh of missing verified scores.
+patch("BlofyCentralServices.kt",'''    private val posterPending=LinkedHashMap<PosterIdentity,kotlinx.coroutines.CompletableDeferred<PosterScores?>>()''','''    private val posterPending=LinkedHashMap<PosterIdentity,kotlinx.coroutines.CompletableDeferred<PosterScores?>>()
+    private val posterAttempt=object:LinkedHashMap<PosterIdentity,Long>(128,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<PosterIdentity,Long>?)=size>2048
+    }
+    internal fun partialPosterRetry(now:Long,last:Long?,imdb:Double?,tmdb:Double?):Boolean=
+        (imdb==null||tmdb==null)&&(last==null||now-last>=60_000L)''')
+patch("BlofyCentralServices.kt",'''            posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.let{return it.value}
+            posterPending[identity]?:run{''','''            val now=SystemClock.elapsedRealtime()
+            val existing=posterCache[identity]?.takeIf{it.until>now}
+            if(existing!=null){
+                val v=existing.value
+                if(v==null||!partialPosterRetry(now,posterAttempt[identity],v.imdb,v.tmdb))return v
+            }
+            posterPending[identity]?:run{''')
+patch("BlofyCentralServices.kt",'''                    posterPending[identity]=it
+                    if(!workerRunning){''','''                    posterPending[identity]=it
+                    posterAttempt[identity]=now
+                    if(!workerRunning){''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPartialPosterRetryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPartialPosterRetryTest{
+    @Test fun missingRatingCanRefreshButCompleteScoresDoNot(){
+        assertTrue(BlofyCentralServices.partialPosterRetry(60000L,0L,7.0,null))
+        assertFalse(BlofyCentralServices.partialPosterRetry(59999L,0L,null,8.0))
+        assertFalse(BlofyCentralServices.partialPosterRetry(90000L,null,7.0,8.0))
+        assertTrue(BlofyCentralServices.partialPosterRetry(100L,null,null,8.0))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_DETAIL=FOCUSABLE_FACTS,FOCUSABLE_BRANDS,ONE_CAST_SHELF,BOUNDED_MATCHING,PARTIAL_RATING_RETRY")
