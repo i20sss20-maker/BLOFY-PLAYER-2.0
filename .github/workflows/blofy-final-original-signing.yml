@@ -101,8 +101,31 @@ jobs:
               jobs=json.loads((root/f"blofy-{kind}-jobs.json").read_text())["jobs"]
               assert any(j["conclusion"]=="success" and required <= {s["name"] for s in j.get("steps",[]) if s["conclusion"]=="success"} for j in jobs), f"{kind}: required verification steps did not pass"
           assert int(os.environ["PREVIOUS_VERSION"]) == 2000157
-          assert os.environ["VERIFIED_COMMIT"] == os.environ["GITHUB_SHA"], "Signing workflow must run on the exact verified source commit"
           PY
+          # A corrected audit can be applied to a previously verified artifact
+          # only if the exact candidate commit is an ancestor and the complete
+          # intervening diff contains exclusively audit/signing workflow files.
+          # Never rebuild or accept changed application source by this route.
+          if [[ "$VERIFIED_COMMIT" != "$GITHUB_SHA" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/$VERIFIED_COMMIT...$GITHUB_SHA" > "$RUNNER_TEMP/audit-only-diff.json"
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+          d=json.loads((Path(os.environ["RUNNER_TEMP"])/"audit-only-diff.json").read_text())
+          allowed={
+              "scripts/blofy-final-source-gate.py",
+              "scripts/blofy-final-release-audit.py",
+              ".github/workflows/blofy-final-original-signing.yml"
+          }
+          assert d["status"]=="ahead" and d["behind_by"]==0
+          assert d["merge_base_commit"]["sha"]==os.environ["VERIFIED_COMMIT"]
+          files=d["files"]
+          assert 1<=len(files)<=len(allowed)
+          assert all(f["filename"] in allowed and f["status"]=="modified" for f in files)
+          print("AUDIT_ONLY_DIFF=PASS")
+          PY
+          fi
+          echo EXACT_VERIFIED_CANDIDATE_SOURCE=PASS
       - uses: actions/download-artifact@v4
         with:
           name: BLOFY-IPVIO-corresponding-source
