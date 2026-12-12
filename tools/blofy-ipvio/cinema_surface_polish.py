@@ -9478,3 +9478,53 @@ patch("BlofyOriginalContentLock.kt",'''        if(c.packageName!=BlofyAccountGat
         }
         val allowed=runCatching{evaluate(c,clean)==Decision.ALLOW}.getOrDefault(false)''')
 print("BLOFY_LEGACY_MULTI_CODE=ORIGINAL_ROUTE_ISOLATION,ADULT_UPGRADE_GUARD,NO_HISTORY_OR_OFFLINE_ALIAS,PROTECTED_RELEASE_GATE_RETAINED")
+
+
+# Explicit recovery reaches the bounded catalogue lock instead of failing
+# immediately on a background loader. Log only a fixed diagnostic label.
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    override suspend fun resumeAndLoad(")
+b=t.index("    private suspend fun load(",a)
+block=t[a:b]
+old='if(PlaylistStore.loading||AppNav.playing){lastIssue="BUSY";return false}'
+assert block.count(old)==1
+block=block.replace(old,'if(AppNav.playing){lastIssue="BUSY";return false}')
+old='return load(c,url,restoreLegacy=true,requestedProfile=requestedProfile)'
+assert block.count(old)==1
+block=block.replace(old,'''val restored=load(c,url,restoreLegacy=true,requestedProfile=requestedProfile)
+            if(restored)lastIssue="RESTORED"
+            return restored''')
+old='}finally{lock.unlock()}'
+assert block.count(old)==1
+block=block.replace(old,''' }finally{
+            android.util.Log.i("BLOFY-RESTORE","result="+BlofyRestoreEvidence.label(lastIssue))
+            lock.unlock()
+        }''')
+p.write_text(t[:a]+block+t[b:],encoding="utf-8")
+patch("BlofyAccountAdapter.kt",'''        val alreadyShown=restoreLegacy&&PlaylistStore.savedUrl(c)==url&&''','''        val alreadyShown=restoreLegacy&&!PlaylistStore.catalogBusy&&PlaylistStore.savedUrl(c)==url&&''')
+patch("BlofyAccountAdapter.kt",'''            BlofyDeviceIdentity.readForRoute(c,url,false)
+        }?:return false else null''','''            BlofyDeviceIdentity.readForRoute(c,url,false)
+        }?:run{lastIssue="SAVED_UNAVAILABLE";return false} else null''')
+(src/"BlofyRestoreEvidence.kt").write_text('''package com.ipvio.stream
+internal object BlofyRestoreEvidence{
+    private val allowed=setOf("RESTORED","LOAD_FAILED","BUSY","SAVED_ACCOUNT","SAVED_UNAVAILABLE",
+        "SESSION_EPOCH","SESSION_INACTIVE","SESSION_UNAVAILABLE","CATALOG_LOAD","CATALOG_AUTH",
+        "CATALOG_DOWNLOAD","CATALOG_PARSE","CATALOG_STORAGE","CATALOG_MEMORY","CATALOG_PROFILE",
+        "CATALOG_SELECTION","CATALOG_SCOPE","CATALOG_EMPTY","CONNECTION")
+    fun label(value:String):String=value.takeIf{it in allowed}?:"LOAD_FAILED"
+}
+''',encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyRestoreEvidenceTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyRestoreEvidenceTest{
+    @Test fun onlyFixedRecoveryLabelsAreExported(){
+        assertEquals("RESTORED",BlofyRestoreEvidence.label("RESTORED"))
+        assertEquals("SESSION_INACTIVE",BlofyRestoreEvidence.label("SESSION_INACTIVE"))
+        assertEquals("BUSY",BlofyRestoreEvidence.label("BUSY"))
+        assertEquals("LOAD_FAILED",BlofyRestoreEvidence.label("https://example.invalid/secret"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_RESTORE_ENTRY=BOUNDED_BACKGROUND_CONTENTION,NO_BUSY_SHORT_CIRCUIT,SAFE_RESULT_LABEL,NO_RELEASE_GATE_CHANGE")
