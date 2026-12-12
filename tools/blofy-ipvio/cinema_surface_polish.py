@@ -7614,3 +7614,78 @@ patch("SettingsHub.kt",'''            SmallPill("Bearbeiten") { editing = i }'''
             }
             SmallPill("Bearbeiten") { editing = i }''')
 print("BLOFY_ACCOUNT_MANAGEMENT_CANDIDATE=PHONE_XTREAM_M3U_DRAFT,TV_CONFIRMATION,PAGED_SAVED_PLAYLIST_SELECTION")
+
+
+# Xiaomi field report: the native library import completes before the
+# Home derivation (dedup/group/metadata ranking) completes. Display a small
+# provisional Home-only view, never a replacement for the stored catalogue.
+(src/"BlofyHomeFirstRows.kt").write_text('''package com.ipvio.stream
+internal object BlofyHomeFirstRows{
+    const val PER_KIND=120
+    fun select(items:List<Item>,check:()->Unit={}):List<Item>{
+        val result=ArrayList<Item>(PER_KIND*3)
+        val counts=HashMap<Kind,Int>()
+        for((index,item) in items.withIndex()){
+            if(index%128==0)check()
+            val n=counts[item.kind]?:0
+            if(n>=PER_KIND)continue
+            result.add(item)
+            counts[item.kind]=n+1
+            if(result.size==PER_KIND*3)break
+        }
+        check()
+        return result
+    }
+}
+''',encoding="utf-8")
+patch("HomeScreen.kt","import kotlinx.coroutines.withContext","import kotlinx.coroutines.withContext\nimport kotlinx.coroutines.ensureActive")
+patch("HomeScreen.kt","    val rowMovies: List<Item> = movies, val rowSeries: List<Item> = series\n)","    val rowMovies: List<Item> = movies, val rowSeries: List<Item> = series,\n    val provisional:Boolean=false\n)")
+patch("HomeScreen.kt","noAdult: Boolean = false, dbTotal: Int? = null): HomeData {","noAdult: Boolean = false, dbTotal: Int? = null, provisional:Boolean=false): HomeData {")
+patch("HomeScreen.kt","all.associateBy { it.id }, trendItems, genresOk, rm, rs","all.associateBy { it.id }, trendItems, genresOk, rm, rs, provisional")
+patch("HomeScreen.kt","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult){ produceState","key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState")
+patch("HomeScreen.kt",'''        value = HomeCache.get(all, order, wantIpvio, verP, trend, noAdult)
+            ?: withContext(Dispatchers.Default) { keepLiveLists(buildHome(all, wantIpvio, trend, noAdult, PlaylistStore.dbVodTotal), HomeCache.last(all,wantIpvio,verP,noAdult)) }.also { HomeCache.put(all, order, wantIpvio, verP, trend, noAdult, it) }''','''        val hit=HomeCache.get(all,order,wantIpvio,verP,trend,noAdult)
+        if(hit!=null){value=hit;return@produceState}
+        if(tab==0&&all.size>1500&&(value==null||value?.provisional==true)){
+            val first=withContext(Dispatchers.Default){
+                val job=kotlinx.coroutines.currentCoroutineContext()
+                val sample=BlofyHomeFirstRows.select(all){job.ensureActive()}
+                buildHome(sample,false,emptySet(),noAdult,PlaylistStore.dbVodTotal,provisional=true)
+            }
+            if(first.rowMovies.isNotEmpty()||first.rowSeries.isNotEmpty()||first.live.isNotEmpty()){
+                value=first
+                Diag.note("BLOFY home provisional rows visible")
+                androidx.compose.runtime.withFrameNanos{}
+            }
+        }
+        val started=android.os.SystemClock.elapsedRealtime()
+        val full=withContext(Dispatchers.Default){
+            keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal),HomeCache.last(all,wantIpvio,verP,noAdult))
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        HomeCache.put(all,order,wantIpvio,verP,trend,noAdult,full)
+        value=full
+        Diag.note("BLOFY home full rows ready ms="+(android.os.SystemClock.elapsedRealtime()-started))''')
+# Provisional results cannot trigger whole-database work or background
+# warmup; other tabs have a separate producer and never use the sample.
+patch("HomeScreen.kt","        if (PlaylistStore.dbKey == null || data.byId.isEmpty()) { value = null; return@produceState }","        if (data.provisional || PlaylistStore.dbKey == null || data.byId.isEmpty()) { value = null; return@produceState }")
+patch("HomeScreen.kt","        if (live.isEmpty()) return@LaunchedEffect\n        delay(2500)","        if (data.provisional||live.isEmpty()) return@LaunchedEffect\n        delay(2500)")
+patch("HomeScreen.kt","    LaunchedEffect(live) {\n        if (data.provisional","    LaunchedEffect(live,data.provisional) {\n        if (data.provisional")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyHomeFirstRowsTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyHomeFirstRowsTest{
+    @Test fun sampleDoesNotChangeOriginalLibrary(){
+        val rows=Kind.entries.take(3).flatMap{k->(0 until 5000).map{i->
+            Item(k.name+i, k, "Title "+i, null, "http://example.invalid/"+i, null, "Group")
+        }}
+        val sample=BlofyHomeFirstRows.select(rows)
+        assertEquals(15000,rows.size)
+        assertEquals(360,sample.size)
+        assertTrue(sample.groupingBy{it.kind}.eachCount().values.all{it==120})
+        assertEquals(rows.first(),sample.first())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_XIAOMI_HOME_CANDIDATE=PROVISIONAL_HOME_ROWS,FULL_CATALOG_RETAINED,SEPARATE_TAB_SCOPE,DEFER_ENRICHMENT")
