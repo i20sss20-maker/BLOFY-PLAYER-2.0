@@ -7271,3 +7271,56 @@ patch("PlaylistStore.kt",'''        deleteFiles(c, lists[i].url)
         if(adding==removed.url)adding=null
         extras.remove(removed.url)''')
 print("BLOFY_STABILITY_P06_CANDIDATE=COMMIT_BEFORE_CLEANUP,KEEP_ACTIVE_IDENTITY,PENDING_RECOVERY,NO_CREDENTIAL_FORMAT_CHANGE")
+
+
+# P07 candidate: the startup coroutine owns the only catalogue read.
+# The independent preread thread could miss the handoff and deserialize a
+# second copy of the same large window. Profile and upgrade guards are unchanged.
+patch("MainActivity.kt",'''        if (!pick) Thread({ runCatching { PlaylistStore.preread(applicationContext) } }, "list-preread").start()''','''        // The cache-first AppContent load owns the read; no speculative duplicate.''')
+# Optional old-format housekeeping must not precede the saved-library load.
+patch("MainActivity.kt",'''        withContext(Dispatchers.IO) { General.cleanupLegacy(ctx) }
+        if (resumeAdd) return@LaunchedEffect''','''        if (resumeAdd) return@LaunchedEffect''')
+patch("MainActivity.kt",'''            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
+            // A cache miss''','''            PlaylistStore.load(ctx,u,false,true,ask=false,startup=true)
+            // A cache miss''')
+# Keep metadata available, but let a saved library be displayed before
+# the optional disk-index scan. Explicit detail lookups remain on demand.
+patch("MainActivity.kt","import kotlinx.coroutines.withContext","import kotlinx.coroutines.withContext\nimport kotlinx.coroutines.flow.first")
+patch("MainActivity.kt","    LaunchedEffect(Unit) { runCatching { MetaRepo.loadIndex(ctx.applicationContext) } }",'''    LaunchedEffect(adding){
+        if(adding)return@LaunchedEffect
+        snapshotFlow{PlaylistStore.hasData}.first{it}
+        androidx.compose.runtime.withFrameNanos{}
+        delay(750L)
+        try{
+            if(BlofyRefreshAdmission.awaitHeavy())MetaRepo.loadIndex(ctx.applicationContext)
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY optional metadata index unavailable")}
+    }
+    LaunchedEffect(adding){
+        if(adding)return@LaunchedEffect
+        snapshotFlow{PlaylistStore.hasData}.first{it}
+        delay(15_000L)
+        if(BlofyRefreshAdmission.awaitHeavy())withContext(Dispatchers.IO){General.cleanupLegacy(ctx)}
+    }''')
+# Crash handler installation is process-scoped, not per Activity instance.
+# Otherwise every recreation wraps the previous handler again.
+patch("Mem.kt",'''    private const val PREFS = "ipvio_crash"
+
+    fun install(ctx: Context) {
+        val app = ctx.applicationContext''','''    private const val PREFS = "ipvio_crash"
+    private var installed=false
+
+    @Synchronized fun install(ctx: Context) {
+        if(installed)return
+        val app = ctx.applicationContext''')
+patch("Mem.kt",'''            prev?.uncaughtException(t, e)
+        }
+    }
+
+    fun last(ctx: Context)''','''            prev?.uncaughtException(t, e)
+        }
+        installed=true
+    }
+
+    fun last(ctx: Context)''')
+print("BLOFY_STABILITY_P07_CANDIDATE=SINGLE_CACHE_READ,OPTIONAL_INDEX_AFTER_LIBRARY,DEFER_HOUSEKEEPING,ONE_CRASH_HANDLER")
