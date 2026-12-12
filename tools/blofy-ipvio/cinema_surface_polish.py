@@ -7142,3 +7142,45 @@ class BlofyLiveSearchStabilityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_STABILITY_P04_CANDIDATE=SCOPED_CANCELLABLE_LIVE_SEARCH,PREVIEW_FIRST_FRAME_DEADLINE,STALE_CAPTURE_GUARD")
+
+
+# P05 candidate: a database window must never be relabelled as a complete
+# memory-mode library just because one recovery attempt failed.
+patch("PlaylistStore.kt","                CatalogModeLogic.Start.DOWNLOAD -> { setDbMarker(c, u, 0L); return Local.NONE }",'''                CatalogModeLogic.Start.DOWNLOAD -> {
+                    // Keep the window marker until a replacement is actually committed.
+                    Diag.note("BLOFY catalog recovery needs a replacement")
+                    return Local.NONE
+                }''')
+# Commit the marker and database counts in a single preference transaction
+# only after the local library write. The original keys and schema are kept.
+patch("PlaylistStore.kt",'''        setDbMarker(c, u, if (b.db != null) b.stamp else 0L)
+        val w = b.db ?: return
+        prefs(c).edit().putString("cnt_" + key(u), PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0], w.total[1], w.total[2]))).apply()
+        val gz = gzFile(c, u)
+        if (CatalogSwitch.CLEANUP_OLD_FILES && CatalogModeLogic.cleanup(true, dbValid(c, u, b.stamp), gz.exists())) {
+            runCatching { gz.delete() }
+            Diag.note("Database mode: stored whole list removed (clean-up)")
+        }''','''        val w=b.db
+        val e=prefs(c).edit()
+        if(w==null)e.remove(dbMarkerKey(u))
+        else{
+            check(dbValid(c,u,b.stamp)){"Catalog commit not verified"}
+            e.putLong(dbMarkerKey(u),b.stamp)
+            e.putString("cnt_"+key(u),PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0],w.total[1],w.total[2])))
+        }
+        if(!e.commit())throw IOException("Could not commit library state")
+        // Retain the already existing compressed source as the recovery copy.
+        // Never delete a committed library merely to reclaim artwork/cache space.''')
+# A valid database and valid header suffice to reconstruct an unreadable
+# fast-start window locally. Use the existing language-aware recovery path.
+patch("PlaylistStore.kt",'''        val gz = gzFile(c, u)
+        if (!useGz || !gz.exists()) return Local.NONE''','''        if(!noDbStart&&!skipStored&&marker!=0L&&head!=null&&CatalogSwitch.dbMode){
+            if(windowFromDb(c,u,head,hidden,marker)){
+                Diag.note("BLOFY catalog window recovered locally")
+                return Local.OK
+            }
+        }
+        val gz = gzFile(c, u)
+        if (!useGz || !gz.exists()) return Local.NONE''')
+patch("PlaylistStore.kt","            writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden)","            writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden, requireDurable = true)")
+print("BLOFY_STABILITY_P05_CANDIDATE=KEEP_WINDOW_MARKER,COMMIT_DB_STATE,RETAIN_COMPRESSED_RECOVERY,LOCAL_WINDOW_REBUILD")
