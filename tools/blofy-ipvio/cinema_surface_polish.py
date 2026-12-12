@@ -6612,3 +6612,69 @@ patch("BlofyOriginalContentLock.kt",'''        if(profile(c)!=id||credential(c)!
             binding(c,i,latest,secret,id)!=expected)return false
         epoch.publish(request){grant=expected}''')
 print("BLOFY_LEGACY_CONTENT_PIN=VERIFIED_ACCOUNT_SCOPE,LOCK_RECORD_RECHECK,RELEASE_GATE_PRESERVED")
+
+
+# Owner QA screenshots: a saved subscription is not an empty first-run
+# installation. Offer recovery without redeeming another code or erasing
+# the saved catalog. Preserve explicit filters and account isolation.
+patch("HomeScreen.kt",'''                        val err = PlaylistStore.error
+                        // Load error: a warning icon''','''                        val err = PlaylistStore.error
+                        val savedPlaylist=PlaylistStore.savedUrl(ctx)
+                        val adapter=BlofyNativeBridge.adapter
+                        val canRestore=(savedPlaylist==null||BlofyPaidLibrary.reserved(savedPlaylist))&&adapter?.canResume(ctx)==true
+                        val hasSaved=savedPlaylist!=null||PlaylistStore.lists.isNotEmpty()||canRestore
+                        var recovering by remember { mutableStateOf(false) }
+                        var recoveryIssue by remember { mutableStateOf<String?>(null) }
+                        // Load error: a warning icon''')
+patch("HomeScreen.kt",'''                            when { err != null -> "Die Playlist konnte nicht geladen werden"; allHidden -> "Alle Sprachen dieser Playlist sind ausgeblendet"; else -> "Noch keine Sender" },''','''                            when {
+                                allHidden -> "Alle Sprachen dieser Playlist sind ausgeblendet"
+                                recovering -> if(Lang.code()=="ar")"جاري استعادة الاشتراك" else "Restoring subscription"
+                                err!=null -> "Die Playlist konnte nicht geladen werden"
+                                PlaylistStore.hasData -> if(Lang.code()=="ar")"المحتوى مخفي بسبب عوامل التصفية" else "Content is hidden by filters"
+                                hasSaved -> if(Lang.code()=="ar")"المكتبة المحفوظة غير معروضة" else "Saved library is not displayed"
+                                else -> "Noch keine Sender"
+                            },''')
+patch("HomeScreen.kt",'''                            if (err != null) PillButton("Erneut versuchen", light = true) { reload() }
+                            PillButton("Playlist hinzufügen", light = err == null && !allHidden) { onAdd() }''','''                            if(hasSaved&&!allHidden&&!PlaylistStore.hasData){
+                                PillButton(if(Lang.code()=="ar")"استعادة المكتبة المحفوظة" else "Restore saved library",light=true){
+                                    if(!recovering&&!PlaylistStore.loading){
+                                        recovering=true
+                                        recoveryIssue=null
+                                        scope.launch{
+                                            try{
+                                                val ok=if(canRestore&&adapter!=null)adapter.resumeAndLoad(ctx)
+                                                    else savedPlaylist?.let{PlaylistStore.load(ctx,it,false,true,ask=false)}?:false
+                                                if(!ok)recoveryIssue=if(canRestore)BlofyLoginFeedback.message(BlofyAccountAdapter.lastIssue)
+                                                    else if(Lang.code()=="ar")"تعذرت استعادة المكتبة. بياناتك محفوظة." else "Could not restore library. Saved data retained."
+                                            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                            catch(_:Exception){recoveryIssue=if(Lang.code()=="ar")"تعذرت الاستعادة. بياناتك محفوظة." else "Restore failed. Saved data retained."}
+                                            finally{recovering=false}
+                                        }
+                                    }
+                                }
+                            }else if(err!=null)PillButton("Erneut versuchen",light=true){reload()}
+                            if(!hasSaved)PillButton("Playlist hinzufügen",light=err==null&&!allHidden){onAdd()}''')
+patch("HomeScreen.kt",'''                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (allHidden) PillButton("Alle Sprachen zeigen"''','''                        recoveryIssue?.let{Text(it,color=DS.Error,fontSize=16.sp,raw=true)}
+                        if(hasSaved&&PlaylistStore.hasData&&!allHidden)
+                            Text(if(Lang.code()=="ar")"راجع لغات المحتوى والفئات المخفية من الإعدادات." else "Check content languages and hidden categories in settings.",color=Muted,fontSize=16.sp,raw=true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (allHidden) PillButton("Alle Sprachen zeigen"''')
+# Localize exact UI strings seen in the owner's screenshots, without
+# touching titles, provider names or the general translation dictionary.
+patch("Lang.kt",'''    fun tr(s: String): String {
+        val i = index''','''    fun tr(s: String): String {
+        if(code()=="ar"){
+            when(s){
+                "Downloads"->return "التنزيلات"
+                "Bearbeiten","Edit"->return "تعديل"
+                "Playlist komplett neu laden","Reload playlist from scratch"->return "إعادة تحميل المكتبة من البداية"
+                "Verwirft alles, was für die aktive Playlist gespeichert ist, und lädt sie neu vom Anbieter. Hilft, wenn Kategorien oder Sender fehlen. Name, Backup-Server und Sprachauswahl bleiben erhalten."->
+                    return "يعيد تنزيل المكتبة من المزود بعد إزالة نسختها المحلية. استخدم إعادة التحميل العادية أولاً. يبقى اسم القائمة والخوادم الاحتياطية واللغات محفوظة."
+            }
+        }
+        val i = index''')
+# Duplicate phone-edit action is not needed in the recovery section.
+patch("SettingsHub.kt",'''        ConfirmPill("Playlist komplett neu laden") { scope.launch { PlaylistStore.reloadFromScratch(ctx) } }
+        PillButton("Mit Handy bearbeiten", light = true) { phoneEdit = true }''','''        ConfirmPill("Playlist komplett neu laden") { scope.launch { PlaylistStore.reloadFromScratch(ctx) } }''')
+print("BLOFY_QA_EMPTY_LIBRARY=EXPLICIT_SAVED_RECOVERY,NO_REDEEM,NO_CACHE_DELETE,ARABIC_SETTINGS_LABELS")
