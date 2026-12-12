@@ -435,23 +435,32 @@ private fun BlofyCollectionSectionInternal(title: String, parts: List<Item>, cur
 
 @Composable
 internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, onOpen: (Item) -> Unit, centralCollectionId: Int? = null) {
-    if(!BlofyCentralServices.ENABLED || item.kind!=Kind.MOVIE || meta==null || !meta.checked || meta.isTv || meta.tmdbId<=0) return
+    if(!BlofyCentralServices.ENABLED || item.kind!=Kind.MOVIE || meta==null || meta.isTv || meta.tmdbId<=0 || (!meta.checked && centralCollectionId==null)) return
     val dbKey=PlaylistStore.dbKey
     val locale=Lang.tmdb()
-    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult,centralCollectionId) {
+    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult,centralCollectionId,Profiles.active,PrivateCats.version,PlaylistStore.shownUrl) {
         value=null
         val collectionId=centralCollectionId ?: BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
         val collection=BlofyCentralServices.collection(collectionId) ?: return@produceState
         if(collection.parts.none { it.tmdbId==meta.tmdbId }) return@produceState
         val parts=withContext(Dispatchers.IO) {
             val shown=PlaylistStore.shownFilter()
+            fun visible(i:Item)=i.kind==Kind.MOVIE && shown(i) && !PrivateCats.isPrivateId(i.id) && (!Parental.hideAdult || !ParentalLogic.isAdult(i.group,i.title))
+            val exact=HashMap<Int,Item>()
+            val catalog=PlaylistStore.catalogNow()
+            if(catalog!=null){
+                for(ids in collection.parts.map{it.tmdbId}.distinct().chunked(40)){
+                    val matches=try{catalog.blofyByTmdb(Kind.MOVIE,ids)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}
+                    matches.filter(::visible).forEach{row->if(row.tmdb>0)exact.putIfAbsent(row.tmdb,row)}
+                }
+            }
             val db=DbMatch.lookup()
             val wanted=collection.parts.flatMap { listOfNotNull(it.title,it.alt) }.map(LibMatch::norm).toSet()
-            val mem=if(db==null && dbKey==null) all.asSequence().filter { it.kind==Kind.MOVIE &&
+            val mem=if(db==null && dbKey==null && all.size<=30_000 && !Mem.heapTight(.72)) all.asSequence().filter { it.kind==Kind.MOVIE &&
                 LibMatch.norm(it.title) in wanted }.groupBy { LibMatch.norm(it.title) } else emptyMap()
             val seen=HashSet<String>()
             collection.parts.mapNotNull { ref ->
-                val candidate=if(ref.tmdbId==meta.tmdbId) item else LibMatch.findWith(ref) { _,n ->
+                val candidate=if(ref.tmdbId==meta.tmdbId) item else exact[ref.tmdbId] ?: try{LibMatch.findWith(ref) { _,n ->
                     val candidates=if(db!=null) db(false,n) else mem[n].orEmpty()
                     PrivateCats.filter(candidates.filter { i ->
                         val cached=MetaRepo.cached(i)
@@ -461,9 +470,8 @@ internal fun BlofyCollectionSection(item: Item, meta: Meta?, all: List<Item>, on
                              else if(i.tmdb>0) i.tmdb==ref.tmdbId
                              else i.year!=null && i.year==ref.year?.toIntOrNull())
                     })
-                }
-                candidate?.takeIf { shown(it) && (!Parental.hideAdult || !ParentalLogic.isAdult(it.group,it.title)) &&
-                    PrivateCats.filter(listOf(it)).isNotEmpty() && seen.add(it.id) }
+                }}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+                candidate?.takeIf { visible(it) && seen.add(it.id) }
             }
         }
         if(parts.size>1) value=(collection.name ?: premiumText("سلسلة الأفلام","Film collection")) to parts
@@ -1496,7 +1504,7 @@ patch("CastUi.kt","p.role?.let { Text(raw = true, text = it, color = Muted, font
 print("BLOFY_P03D=COMPANY_NETWORK_ARTWORK,SEPARATE_CREATOR_DIRECTOR_ROWS,LOCALIZED_ROLES")
 
 # Phase 03E: collections directly after the movie header, before cast.
-patch("DetailScreen.kt","            credits?.let { c ->","            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && meta?.checked == true)\n                item(key = \"blofy_collection\") { BlofyCollectionSection(item,meta,all,onOpenItem,blofyCentralDetail?.facts?.collectionId) }\n            credits?.let { c ->")
+patch("DetailScreen.kt","            credits?.let { c ->","            if (BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind == Kind.MOVIE && (meta?.checked == true || blofyCentralDetail?.facts?.collectionId != null))\n                item(key = \"blofy_collection\") { BlofyCollectionSection(item,meta,all,onOpenItem,blofyCentralDetail?.facts?.collectionId) }\n            credits?.let { c ->")
 print("BLOFY_P03E=COLLECTION_BEFORE_CAST,AVAILABLE_PART_COUNT,CURRENT_PART,PARENTAL_FILTER")
 
 
