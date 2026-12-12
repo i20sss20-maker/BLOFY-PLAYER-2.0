@@ -8962,3 +8962,75 @@ t=t.replace(anchor,'''    @Test fun ordinaryAllocatorCannotReuseDeferredLegacySl
 '''+anchor)
 p.write_text(t,encoding="utf-8")
 print("BLOFY_DEFERRED_CHILD_ALLOCATOR=RESERVED_NAMESPACE_FLOOR,LEGACY_COMPATIBILITY,NO_CHILD_ACTIVATION")
+
+
+# Prepare a verified protection inventory for the deferred child and global
+# PIN migration. The inventory contains no credential hashes and does not
+# create active profiles or change the upgrade gate.
+(src/"BlofyProtectionInventory.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyProtectionInventory {
+    data class Entry(val slot:Int,val child:Boolean,val protected:Boolean)
+    data class Plan(val entries:List<Entry>,val selected:Int,val globalPin:Boolean)
+    fun prepare(rows:List<BlofyLegacyProfilePlan.Row>,selected:Int,hashes:Map<String,String>,global:String?):Plan?{
+        if(rows.size !in 1..8||rows.map{it.slot}.distinct().size!=rows.size||
+            rows.map{it.oldId}.distinct().size!=rows.size||
+            rows.any{it.slot !in 0 until rows.size}||rows.none{it.slot==selected})return null
+        if(hashes.keys!=rows.filter{it.protected}.map{it.oldId}.toSet()||
+            hashes.values.any{!BlofyLegacyProtectedData.validHash(it)})return null
+        val hasGlobal=!global.isNullOrBlank()
+        if(hasGlobal&&!BlofyLegacyProtectedData.validHash(requireNotNull(global)))return null
+        return Plan(rows.sortedBy{it.slot}.map{Entry(it.slot,it.kids,it.protected)},selected,hasGlobal)
+    }
+}
+''',encoding="utf-8")
+patch("BlofyLegacyProfilePlan.kt",'''        val a=JSONArray()
+        for(r in result.rows)a.put(JSONObject().put("id",r.oldId).put("slot",r.slot).put("name",r.name)''','''        val raw=old.getString("profiles_v2",null)?.takeUnless{it.isBlank()}
+        val hashes=HashMap<String,String>()
+        if(raw==null){
+            old.getString("pin_main",null)?.takeIf{it.isNotBlank()&&it!="null"}?.let{hashes["main"]=it}
+            old.getString("pin_kids",null)?.takeIf{it.isNotBlank()&&it!="null"}?.let{hashes["kids"]=it}
+        }else{
+            val original=JSONArray(raw)
+            for(i in 0 until original.length()){
+                val row=original.getJSONObject(i)
+                val h=row.optString("pinHash","")
+                if(h.isNotBlank()&&h!="null")hashes[row.getString("id").trim()]=h
+            }
+        }
+        val global=c.getSharedPreferences("blofy_parental",Context.MODE_PRIVATE).getString("pin_hash",null)
+        val inventory=BlofyProtectionInventory.prepare(result.rows,result.active,hashes,global)?:return
+        val a=JSONArray()
+        for(r in result.rows)a.put(JSONObject().put("id",r.oldId).put("slot",r.slot).put("name",r.name)''')
+patch("BlofyLegacyProfilePlan.kt",'''        check(staged.edit().putString("rows",a.toString()).putInt("active",result.active).commit())''','''        check(staged.edit().putString("rows",a.toString()).putInt("active",result.active)
+            .putInt("validated_child_count_v1",inventory.entries.count{it.child})
+            .putInt("validated_pin_count_v1",inventory.entries.count{it.protected})
+            .putBoolean("validated_global_pin_v1",inventory.globalPin).commit())''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyProtectionInventoryTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyProtectionInventoryTest{
+    private val rows=listOf(BlofyLegacyProfilePlan.Row("main",0,"Main",false,false,true),
+        BlofyLegacyProfilePlan.Row("kids",1,"Kids",true,false,true))
+    private val hashes=mapOf("main" to "a".repeat(64),"kids" to "b".repeat(64))
+    @Test fun completeProtectionInventoryRetainsActiveChildAndGlobalPin(){
+        val p=requireNotNull(BlofyProtectionInventory.prepare(rows,1,hashes,"c".repeat(64)))
+        assertEquals(1,p.selected)
+        assertTrue(p.globalPin)
+        assertTrue(p.entries[1].child)
+        assertTrue(p.entries.all{it.protected})
+        assertFalse(p.toString().contains(hashes.getValue("kids")))
+    }
+    @Test fun missingMalformedOrForeignCredentialCannotProduceInventory(){
+        assertNull(BlofyProtectionInventory.prepare(rows,0,hashes-"kids",null))
+        assertNull(BlofyProtectionInventory.prepare(rows,0,hashes+("guest" to "c".repeat(64)),null))
+        assertNull(BlofyProtectionInventory.prepare(rows,0,hashes+("kids" to "bad"),null))
+        assertNull(BlofyProtectionInventory.prepare(rows,0,hashes,"bad"))
+        assertNull(BlofyProtectionInventory.prepare(rows,9,hashes,null))
+        assertNull(BlofyProtectionInventory.prepare(listOf(rows[0],rows[1].copy(slot=0)),0,hashes,null))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_PROTECTION_INVENTORY=EXACT_ORIGINAL_PIN_MAPPING,CHILD_AND_GLOBAL_POLICY_STAGING,NO_CREDENTIAL_EXPORT,UPGRADE_GATE_RETAINED")
