@@ -532,7 +532,7 @@ function categories(kind,done){
   if(epoch!==S.accountEpoch||S.catsInflight!==inflight||inflight[kind]!==waiting)return;
   delete inflight[kind];
   if(st===401)confirmCatalogSession();
-  if(st===200&&Array.isArray(result))S.cats[kind]=result;
+  if(st===200&&Array.isArray(result)){var seen=Object.create(null);S.cats[kind]=result.filter(function(row){var id=String(row&&row.category_id||'');if(!/^[0-9]{1,18}$/.test(id)||seen[id])return false;seen[id]=true;return true})}
   for(var i=0;i<waiting.length;i++)waiting[i](S.cats[kind]||[])
  })
 }
@@ -734,6 +734,7 @@ function categoryRail(kind){
 function currentListing(){return S.loaded[keyOf(S.kind,S.cat[S.kind]||'all')]||{items:[],hasMore:false,nextOffset:0}}
 function buildCatalog(kind,listing){
  var host=document.getElementById('catalog-root');if(!host)return;var source=listing.items||[];
+ host.setAttribute('data-rendered-category',S.cat[kind]||'all');
  if(host.querySelector('.catalog'))rememberView();
  if(kind==='live'){
   host.innerHTML='<div class="catalog live-catalog">'+categoryRail(kind)+
@@ -848,9 +849,12 @@ function renderCategoryItems(kind,listing){
 }
 function changeCatalogCategory(kind,category){
  if(S.route!==kind||!document.querySelector('#catalog-root .catalog'))return;
+ if(category!=='all'&&!/^[0-9]{1,18}$/.test(category))return;
  if((S.cat[kind]||'all')===category&&!S.categoryLoadFailed)return;
  S.categoryLoadFailed=false;
- rememberView();
+ var root=document.getElementById('catalog-root'),previousCategory=root.getAttribute('data-rendered-category')||S.cat[kind]||'all';
+ if((S.cat[kind]||'all')===previousCategory)rememberView();
+ resetPosterWork();
  S.cat[kind]=category;
  var epoch=(S.categoryEpoch||0)+1;S.categoryEpoch=epoch;
  var panel=document.querySelector('#catalog-root .cat-rail');
@@ -863,24 +867,29 @@ function changeCatalogCategory(kind,category){
   }
  }
  // This local status does not touch the video or global layout.
- var root=document.getElementById('catalog-root'),badge=document.getElementById('catalog-update-status');
+ var badge=document.getElementById('catalog-update-status');
  if(!badge&&root){badge=document.createElement('div');badge.id='catalog-update-status';
   badge.setAttribute('role','status');badge.setAttribute('aria-live','polite');
   root.insertBefore(badge,root.firstChild)}
  if(badge){badge.hidden=false;badge.textContent='جار عرض التصنيف…'}
  var catalog=root&&root.querySelector('.catalog');
  if(catalog)catalog.setAttribute('aria-busy','true');
+ var moreButton=root.querySelector('[data-more="'+kind+'"]');if(moreButton)moreButton.disabled=true;
  getListing(kind,category,function(st,listing){
   if(S.route!==kind||(S.cat[kind]||'all')!==category||S.categoryEpoch!==epoch||
    !root||!root.isConnected)return;
   if(catalog)catalog.removeAttribute('aria-busy');
   if(st!==200||!listing){
    S.categoryLoadFailed=true;
-   if(badge){badge.textContent='تعذر تحميل التصنيف. اختره مرة أخرى للمحاولة.';badge.hidden=false}
-   // Remain on previous media rows, rather than blanking the screen.
+   S.cat[kind]=previousCategory;
+   var rail=root.querySelectorAll('[data-cat]');for(var i=0;i<rail.length;i++){var selected=rail[i].getAttribute('data-cat')===kind+':'+previousCategory;rail[i].classList.toggle('selected',selected);rail[i].setAttribute('aria-pressed',String(selected))}
+   var previous=S.loaded[keyOf(kind,previousCategory)];
+   if(moreButton&&moreButton.isConnected)moreButton.disabled=!previous||!previous.hasMore||!!previous.loadingMore;
+   if(previous&&kind!=='live')observePosterMetadata(kind,previous.items||[]);
+   if(badge){badge.textContent='تعذر تحميل التصنيف الجديد. بقي التصنيف السابق معروضًا؛ حاول مرة أخرى.';badge.hidden=false}
    return
   }
-  renderCategoryItems(kind,listing);
+  if(renderCategoryItems(kind,listing))root.setAttribute('data-rendered-category',category);
   if(badge){badge.hidden=true;badge.textContent=''}
  })
 }
@@ -1259,7 +1268,8 @@ function mergeCatalogPage(listing,result,kind){
  return next
 }
 function loadMore(kind){
- var cat=S.cat[kind]||'all',key=keyOf(kind,cat),listing=S.loaded[key];
+ var root=document.getElementById('catalog-root'),cat=S.cat[kind]||'all',key=keyOf(kind,cat),listing=S.loaded[key];
+ if(S.route!==kind||!root||root.getAttribute('data-rendered-category')!==cat||root.querySelector('[aria-busy="true"]'))return;
  if(!listing||!listing.hasMore||listing.loadingMore)return;
  listing.loadingMore=true;
  var btn=document.querySelector('[data-more="'+kind+'"]');
@@ -1269,7 +1279,7 @@ function loadMore(kind){
   if(S.loaded[key]!==listing){pruneInactiveListings();return}
   if(st!==200||!result||S.route!==kind||(S.cat[kind]||'all')!==cat){
    pruneInactiveListings();
-   if(btn&&S.route===kind){btn.disabled=false;btn.textContent='تعذر التحميل، حاول مرة أخرى'}
+   if(btn&&btn.isConnected&&S.route===kind&&(S.cat[kind]||'all')===cat&&root.getAttribute('data-rendered-category')===cat){btn.disabled=false;btn.textContent='تعذر التحميل، حاول مرة أخرى'}
    return
   }
   var next=mergeCatalogPage(listing,result,kind);
@@ -1301,11 +1311,11 @@ function bindMoreOnScroll(kind){
  if(!panel)return;
  var queued=false;
  panel.addEventListener('scroll',function(){
-  if(queued||S.route!==kind)return;
+  if(queued||S.route!==kind||!panel.isConnected)return;
   queued=true;
   setTimeout(function(){
    queued=false;
-   if(S.route!==kind||panel.scrollHeight-panel.scrollTop-panel.clientHeight>480)return;
+   if(S.route!==kind||!panel.isConnected||panel.scrollHeight-panel.scrollTop-panel.clientHeight>480)return;
    var button=document.querySelector('[data-more="'+kind+'"]');
    if(button&&!button.disabled)loadMore(kind)
   },130)
