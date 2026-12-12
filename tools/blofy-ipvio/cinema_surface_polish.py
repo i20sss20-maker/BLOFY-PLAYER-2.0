@@ -6940,6 +6940,10 @@ patch("LiveTab.kt","    val bundled = remember(rawList, bundleOn) { if (bundleOn
 patch("LiveTab.kt","    LaunchedEffect(restoreId,if(LiveGenre.isGenreKey(sel))list else null) {","    LaunchedEffect(restoreId,bundleState,bundled,if(LiveGenre.isGenreKey(sel))genres else null) {")
 patch("LiveTab.kt","        if(LastFocus.pending!=id)return@LaunchedEffect\n        val i = list.indexOfFirst { it.id == id }","        if(LastFocus.pending!=id)return@LaunchedEffect\n        if(bundleOn&&rawList.isNotEmpty()&&bundled==null)return@LaunchedEffect\n        val i = list.indexOfFirst { it.id == id }")
 # Own channel lists need only their saved ids, not an entire-library map.
-patch("LiveTab.kt","    val byIdLazy = remember(live) { lazy { LiveListCache.byId.get(live) { live.associateBy { it.id } } } }\n","")
-patch("LiveTab.kt","        curList != null -> ChannelListLogic.resolve(curList, byIdLazy.value)","        curList != null -> remember(curList,live){ScreenCacheLogic.inOrder(curList.ids,live){it.id}}")
+patch("LiveTab.kt","    val byIdLazy = remember(live) { lazy { LiveListCache.byId.get(live) { live.associateBy { it.id } } } }",'''    val byIdLazy = remember(live,myLists) {
+        lazy {
+            val wanted=myLists.flatMap{it.ids}.toHashSet()
+            ScreenCacheLogic.byIds(wanted,live){it.id}
+        }
+    }''')
 print("BLOFY_STABILITY_P02_BUNDLE=OFF_MAIN,CANCELLABLE,STABLE_RANK,NO_FULL_ID_MAP")
