@@ -666,7 +666,7 @@ function home(){
    if(hadScreen)rememberView();
    target.innerHTML=hero+shortcuts+watch+shelfMovies+shelfSeries;
    restoreView('home',focus);
-   enrichPosters('movie',film.slice(0,12));enrichPosters('series',show.slice(0,12))
+   observePosterMetadata('movie',film.slice(0,22));observePosterMetadata('series',show.slice(0,22))
   }
  }
  // Render navigation and recent watched items instantly. Movie and series
@@ -760,7 +760,7 @@ function buildCatalog(kind,listing){
   '<div class="sort-bar"><span class="small muted">الترتيب</span><button class="btn secondary" data-sort="next">'+(S.sort==='alpha'?'أبجدي':S.sort==='new'?'الأحدث':'ترتيب المصدر')+'</button></div></div>'+
   '<div class="poster-grid">'+sorted.map(function(x){return posterCard(x,kind)}).join('')+'</div>'+
   '<div style="margin-top:20px;text-align:center"><button class="btn secondary" data-more="'+kind+'" '+(!listing.hasMore?'disabled':'')+'>عرض المزيد</button></div></section></div>';
-  enrichPosters(kind,sorted.slice(0,10))
+  observePosterMetadata(kind,sorted)
  }
  bindMoreOnScroll(kind);
  restoreView(kind)
@@ -821,7 +821,7 @@ function renderCategoryItems(kind,listing){
  if(sortButton)sortButton.textContent=S.sort==='alpha'?'أبجدي':S.sort==='new'?'الأحدث':'ترتيب المصدر';
  var scroller=document.querySelector('.poster-panel');
  if(scroller)scroller.scrollTop=0;
- enrichPosters(kind,sorted.slice(0,10));
+ observePosterMetadata(kind,sorted);
  return true
 }
 function changeCatalogCategory(kind,category){
@@ -864,6 +864,23 @@ function changeCatalogCategory(kind,category){
 }
 
 var posterRecovery=null;
+var posterObservers={};
+function observePosterMetadata(kind,items){
+ if(typeof IntersectionObserver!=='function'){enrichPosters(kind,items.slice(0,16));return}
+ var epoch=S.accountEpoch,route=S.route,old=posterObservers[kind];
+ if(old&&(old.epoch!==epoch||old.route!==route)){old.observer.disconnect();old=null}
+ if(!old){
+  old={epoch:epoch,route:route,items:new WeakMap()};
+  var state=old;
+  state.observer=new IntersectionObserver(function(entries){
+   if(S.accountEpoch!==epoch||S.route!==route){state.observer.disconnect();return}
+   entries.forEach(function(entry){if(!entry.isIntersecting)return;var item=state.items.get(entry.target);state.observer.unobserve(entry.target);if(item&&entry.target.isConnected)enrichPosters(kind,[item])});
+  },{rootMargin:'120px'});
+  posterObservers[kind]=old;
+ }
+ var index=new Map();items.forEach(function(item){index.set(kind+':'+itemId(item,kind),item)});
+ document.querySelectorAll('.poster[data-details]').forEach(function(card){var item=index.get(card.getAttribute('data-details'));if(item){old.items.set(card,item);old.observer.observe(card)}})
+}
 function enrichPosters(kind,source,force){
  if(kind!=='movie'&&kind!=='series')return;
  // Share a small recovery queue across category renders and page loads.
@@ -878,7 +895,7 @@ function enrichPosters(kind,source,force){
   var itemKind=key.split(':')[0];
   if(genre&&!posterCategory(item,itemKind))item.genre=genre;
   if(ratings){if(ratings.imdb)item.imdb_rating=ratings.imdb;if(ratings.tmdb)item.tmdb_rating=ratings.tmdb;if(ratings.source&&!item.rating)item.rating=ratings.source}
-  var buttons=document.querySelectorAll('[data-details]');
+  var buttons=typeof CSS!=='undefined'&&CSS.escape?document.querySelectorAll('[data-details="'+CSS.escape(key)+'"]'):document.querySelectorAll('[data-details]');
   for(var j=0;j<buttons.length;j++){
    if(buttons[j].getAttribute('data-details')!==key)continue;
    var label=buttons[j].querySelector('.poster-category');if(label&&genre)label.textContent=posterCategory(item,itemKind);
@@ -895,7 +912,7 @@ function enrichPosters(kind,source,force){
  function remember(key,cover,genre,ttl,ratings){
   var old=state.order.indexOf(key);if(old>=0)state.order.splice(old,1);
   state.cache[key]={cover:cover,genre:genre,ratings:ratings,until:Date.now()+ttl};state.order.push(key);
-  while(state.order.length>128)delete state.cache[state.order.shift()];
+  while(state.order.length>512)delete state.cache[state.order.shift()];
  }
  function pump(){
   if(!current())return;
@@ -1239,7 +1256,7 @@ function loadMore(kind){
    }).join(''))
   }else{
    list.insertAdjacentHTML('beforeend',next.map(function(item){return posterCard(item,kind)}).join(''));
-   enrichPosters(kind,next.slice(0,8))
+   observePosterMetadata(kind,next)
   }
   var count=document.querySelector(kind==='live'?'.channels .pane-head small':'.poster-panel-header small');
   if(count)count.textContent=listing.items.length+(kind==='live'?' قناة محمّلة':' عنوان محمّل • تصفح الملصقات');
