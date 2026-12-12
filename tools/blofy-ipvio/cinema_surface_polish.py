@@ -7885,7 +7885,7 @@ patch("Look.kt","fun focusScale(target: Float): Float = ThemeMath.focusScale(tar
 patch("Ui.kt","if(focused && !DevicePerf.reduceVisuals && Look.motion>0)","if(focused && !DevicePerf.lightNavigation && !DevicePerf.reduceVisuals && Look.motion>0)")
 # All three shelves: keep the focused border but do not fade an entire
 # row for each D-pad event on constrained hardware.
-patch("HomeParts.kt","if (rowF && !f) 0.5f else 1f, tween(if (Look.motion == 0) 0 else 320)","if (rowF && !f && !DevicePerf.lightNavigation) 0.5f else 1f, tween(if (Look.motion == 0||DevicePerf.lightNavigation) 0 else 320)",3)
+patch("HomeParts.kt","if (rowF && !f) .78f else 1f, tween(if (Look.motion == 0) 0 else 320)","if (rowF && !f && !DevicePerf.lightNavigation) .78f else 1f, tween(if (Look.motion == 0||DevicePerf.lightNavigation) 0 else 320)",3)
 # Keep the expanded card feature, but wait until focus has settled.
 patch("HomeParts.kt","kotlinx.coroutines.delay(if (wide) 1500 else 1300)","kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)2200 else if(wide)1500 else 1300)")
 patch("HomeParts.kt","if (Look.motion == 0) snap() else tween(if (Look.motion == 1) 420 else 650, easing = androidx.compose.animation.core.FastOutSlowInEasing)","if (Look.motion == 0||DevicePerf.lightNavigation) snap() else tween(if (Look.motion == 1) 420 else 650, easing = androidx.compose.animation.core.FastOutSlowInEasing)")
@@ -7923,3 +7923,22 @@ class BlofyNavigationPolicyTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_XIAOMI_NAVIGATION_CANDIDATE=ADAPTIVE_LIGHT_FOCUS,NO_ROW_WIDE_DIMMING,SETTLED_CARD_EXPANSION,QUIET_VISIBLE_ENRICHMENT")
+
+
+# On constrained TVs, native LazyRow bring-into-view owns focus scrolling.
+# Avoid a second per-frame centering controller competing with rapid
+# D-pad input. Full cinema mode retains its existing centered motion.
+patch("HomeParts.kt",'''fun CenterFollow(state: LazyListState, cur: Int) {
+    LaunchedEffect(cur) {
+        if (cur < 0) return@LaunchedEffect''','''fun CenterFollow(state: LazyListState, cur: Int) {
+    val light=DevicePerf.lightNavigation
+    LaunchedEffect(state,cur,light) {
+        if(cur<0||light)return@LaunchedEffect''')
+# Area list results retain their exact input identity and filters. Bound
+# the number of derived lists retained from previous subscriptions.
+patch("HomeScreen.kt","    private val m = HashMap<String, Pair<List<Item>, List<Item>>>()",'''    private val m=object:LinkedHashMap<String,Pair<List<Item>,List<Item>>>(8,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<List<Item>,List<Item>>>?)=size>4
+    }
+    @Synchronized fun clear(){m.clear()}''')
+patch("HomeScreen.kt","internal fun clearHomeCache() = HomeCache.clear()","internal fun clearHomeCache(){HomeCache.clear();AreaCache.clear()}")
+print("BLOFY_XIAOMI_NAVIGATION_FOLLOWUP=NATIVE_FOCUS_SCROLL,BOUNDED_AREA_CACHE,EXISTING_CLEAR_HOOK")
