@@ -866,7 +866,7 @@ function changeCatalogCategory(kind,category){
 var posterRecovery=null;
 var posterObservers={};
 function observePosterMetadata(kind,items){
- if(typeof IntersectionObserver!=='function'){enrichPosters(kind,items.slice(0,16));return}
+ if(typeof IntersectionObserver!=='function'||typeof WeakMap!=='function'||typeof Map!=='function'){enrichPosters(kind,items.slice(0,16));return}
  var epoch=S.accountEpoch,route=S.route,old=posterObservers[kind];
  if(old&&(old.epoch!==epoch||old.route!==route)){old.observer.disconnect();old=null}
  if(!old){
@@ -874,7 +874,7 @@ function observePosterMetadata(kind,items){
   var state=old;
   state.observer=new IntersectionObserver(function(entries){
    if(S.accountEpoch!==epoch||S.route!==route){state.observer.disconnect();return}
-   entries.forEach(function(entry){if(!entry.isIntersecting)return;var item=state.items.get(entry.target);state.observer.unobserve(entry.target);if(item&&entry.target.isConnected)enrichPosters(kind,[item])});
+   entries.forEach(function(entry){if(!entry.isIntersecting)return;var item=state.items.get(entry.target);if(item&&entry.target.isConnected){if(enrichPosters(kind,[item])!==false)state.observer.unobserve(entry.target);else{var card=entry.target;setTimeout(function(){if(S.accountEpoch===epoch&&S.route===route&&card.isConnected){state.observer.unobserve(card);state.observer.observe(card)}},1500)}}else state.observer.unobserve(entry.target)});
   },{rootMargin:'120px'});
   posterObservers[kind]=old;
  }
@@ -941,7 +941,7 @@ function enrichPosters(kind,source,force){
    })(job)
   }
  }
- var candidates=source.filter(function(x){var ratings=cardRatings(x);return force||!art(x)||!posterCategory(x,kind)||(!ratings.imdb&&!ratings.tmdb&&!ratings.source)}).slice(0,16);
+ var candidates=source.filter(function(x){var ratings=cardRatings(x);return force||!art(x)||!posterCategory(x,kind)||(!ratings.imdb||!ratings.tmdb)}).slice(0,16);
  for(var i=0;i<candidates.length;i++){
   var item=candidates[i],id=itemId(item,kind);
   if(!id||id.length>128)continue;
@@ -952,11 +952,11 @@ function enrichPosters(kind,source,force){
    if(force)state.pending[key].force=true;
    continue
   }
-  if(state.queue.length>=32)break;
+  if(state.queue.length>=32){pump();return false}
   var job={kind:kind,id:id,key:key,items:[item],force:!!force};
   state.pending[key]=job;state.queue.push(job)
  }
- pump()
+ pump();return true
 }
 function phoneLiveLayout(){
  return document.documentElement.getAttribute('data-blofy-device')==='touch'&&
