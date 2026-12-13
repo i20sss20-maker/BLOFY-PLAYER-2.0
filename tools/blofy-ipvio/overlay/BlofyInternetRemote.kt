@@ -230,18 +230,32 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                         }
                                         // Send cached results immediately. Enrichment must not block
                                         // the TV's command loop. Preserve the exact approved handles.
-                                        val initialPublished=valid()&&!PlaylistStore.loading&&BlofyCentralConnect.publish(s,cmd.seq,rows)
-                                        if(!initialPublished&&valid()&&!PlaylistStore.loading){
-                                            var hadPoster=false
+                                        // Preserve validated posters and scores before falling back to
+                                        // plain search rows. Descriptions and season arrays are optional.
+                                        var published=valid()&&!PlaylistStore.loading&&BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                        if(!published&&valid()&&!PlaylistStore.loading){
+                                            var removed=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
-                                                for(key in listOf("poster","imdb","tmdb","overview","seasons"))if(row.has(key)){row.remove(key);hadPoster=true}
+                                                for(key in listOf("overview","seasons"))if(row.has(key)){row.remove(key);removed=true}
                                             }
-                                            if(hadPoster){
-                                                Diag.note("BLOFY Connect rich result publication failed; basic results attempted")
-                                                BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                            if(removed){
+                                                published=BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                                if(published)Diag.note("BLOFY Connect artwork retained with compact results")
                                             }
-                                        }else if(initialPublished&&valid()&&!AppNav.playing&&!Mem.heapTight(.70)){
+                                        }
+                                        if(!published&&valid()&&!PlaylistStore.loading){
+                                            var removed=false
+                                            for(i in 0 until rows.length()){
+                                                val row=rows.optJSONObject(i)?:continue
+                                                for(key in listOf("poster","imdb","tmdb"))if(row.has(key)){row.remove(key);removed=true}
+                                            }
+                                            if(removed){
+                                                published=BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                                Diag.note(if(published)"BLOFY Connect basic results accepted; artwork recovery eligible" else "BLOFY Connect result publication unavailable")
+                                            }
+                                        }
+                                        if(published&&valid()&&!AppNav.playing&&!Mem.heapTight(.70)&&!BlofyProcessMemory.constrained()){
                                             val targets=handles.toMap()
                                             val missing=(0 until rows.length()).any{n->
                                                 val row=rows.getJSONObject(n)
@@ -255,7 +269,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 artworkJob=launch{
                                                     try{
                                                         BlofyInternetRemote.warmArtwork(targets.values.toList(),allowDetail)
-                                                        if(valid()&&!AppNav.playing&&!PlaylistStore.loading&&last==cmd.seq){
+                                                        if(valid()&&!AppNav.playing&&!PlaylistStore.loading&&!BlofyProcessMemory.constrained()&&last==cmd.seq){
                                                             val refreshed=withContext(BgWork.io){
                                                                 JSONArray(original).apply{
                                                                     for(n in 0 until length()){
@@ -265,8 +279,19 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                                     }
                                                                 }
                                                             }
-                                                            if(valid()&&last==cmd.seq&&targets.values.all{BlofyInternetRemote.visible(ctx,it)}&&refreshed.toString()!=original)
-                                                                BlofyCentralConnect.publish(s,cmd.seq,refreshed)
+                                                            if(valid()&&last==cmd.seq&&targets.values.all{BlofyInternetRemote.visible(ctx,it)}&&refreshed.toString()!=original){
+                                                                // Retry compact artwork once if optional prose/season data
+                                                                // prevent publishing. Never relax URL or identity validation.
+                                                                if(!BlofyCentralConnect.publish(s,cmd.seq,refreshed)&&valid()&&last==cmd.seq){
+                                                                    var compacted=false
+                                                                    for(i in 0 until refreshed.length()){
+                                                                        val row=refreshed.getJSONObject(i)
+                                                                        for(key in listOf("overview","seasons"))if(row.has(key)){row.remove(key);compacted=true}
+                                                                    }
+                                                                    if(compacted&&valid()&&targets.values.all{BlofyInternetRemote.visible(ctx,it)})
+                                                                        BlofyCentralConnect.publish(s,cmd.seq,refreshed)
+                                                                }
+                                                            }
                                                         }
                                                     }catch(e:CancellationException){throw e}catch(_:Exception){Diag.note("BLOFY Connect optional artwork refresh unavailable")}
                                                 }
