@@ -10661,3 +10661,29 @@ class BlofyInternetArtworkTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_UI=MATCHED_WORKS_FIRST,OPTIONAL_UNCONFIRMED,SCROLLABLE_PERSON_PROFILE,LAN_CACHED_ARTWORK,REMOTE_HELPER_TESTS")
+
+# FIELD memory: a 32-bit process may have ample Java heap yet exhaust native
+# address space. The captured RenderThread waits on Scudo under heavy RSS.
+# Apply conservative optional-artwork and navigation limits independently of
+# selected device mode. Never change full video playback quality.
+patch("DevicePerf.kt","    val lightNavigation:Boolean get()=BlofyNavigationPolicy.light(mode,tier,pressure)","    private val narrowAddressSpace:Boolean=android.os.Build.VERSION.SDK_INT>=23&&!android.os.Process.is64Bit()\n    val lightNavigation:Boolean get()=narrowAddressSpace||BlofyNavigationPolicy.light(mode,tier,pressure)")
+patch("DevicePerf.kt","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory())","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory(),narrowAddressSpace)")
+patch("DevicePerf.kt","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory())","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory(),narrowAddressSpace)")
+patch("BlofyArtworkBudget.kt","fun cacheFraction(requested:Double,heapBytes:Long):Double{","fun cacheFraction(requested:Double,heapBytes:Long,narrowAddressSpace:Boolean=false):Double{")
+patch("BlofyArtworkBudget.kt","        return requested.coerceIn(0.0,limit)","        val capped=if(narrowAddressSpace&&heapBytes>0L)minOf(limit,24.0*MIB/heapBytes) else limit\n        return requested.coerceIn(0.0,capped)")
+patch("BlofyArtworkBudget.kt","fun decoders(requested:Int,heapBytes:Long):Int{","fun decoders(requested:Int,heapBytes:Long,narrowAddressSpace:Boolean=false):Int{\n        if(narrowAddressSpace)return 1")
+# Keep the preview feature but use its existing constrained visit policy
+# on narrow address spaces as well; ordinary 64-bit policy is unchanged.
+patch("DevicePerf.kt","val cinematicPreviewConstrained:Boolean get()=pressure==1||reduceVisuals","val cinematicPreviewConstrained:Boolean get()=narrowAddressSpace||pressure==1||reduceVisuals")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyArtworkBudgetTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun neverIncreaseExistingLowerBudget(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun nativeAddressSpaceConstrainsOptionalArtworkEvenWithLargeHeap(){
+        assertEquals(24.0/512.0,BlofyArtworkBudget.cacheFraction(.18,512*mib,true),0.00001)
+        assertEquals(.02,BlofyArtworkBudget.cacheFraction(.02,512*mib,true),0.00001)
+        assertEquals(1,BlofyArtworkBudget.decoders(4,512*mib,true))
+        assertEquals(4,BlofyArtworkBudget.decoders(4,512*mib,false))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FIELD_NATIVE_BUDGET=32BIT_ARTWORK_MAX_24MIB,SINGLE_DECODE,LIGHT_NAVIGATION,UNCHANGED_FULL_PLAYBACK")
