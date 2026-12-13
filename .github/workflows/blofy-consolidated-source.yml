@@ -156,7 +156,9 @@ jobs:
           git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/LiveTab.kt app/src/main/java/com/ipvio/stream/LoadingOverlay.kt app/src/main/java/com/ipvio/stream/DownloadUi.kt app/src/main/java/com/ipvio/stream/Epg.kt
           # Only the exact presentation patches below may alter these three UI files.
           python blofy/tools/blofy-ipvio/cinema_surface_polish.py ipvio
-          git -C ipvio diff --exit-code -- docs/screenshots app/src/main/java/com/ipvio/stream/Epg.kt
+          git -C ipvio diff --exit-code -- docs/screenshots
+          # Only the reviewed S08 guide change is permitted after the unchanged upstream guard.
+          test "$(git -C ipvio hash-object app/src/main/java/com/ipvio/stream/Epg.kt)" = "52e034f0790b37debe07c2371b27bd4e1eac42aa"
           git -C ipvio diff --stat
           printf '\nPremium additions: navigation sounds, labelled provider studios, X-Ray.\n' >> ipvio/BLOFY-NOTICE.md
       - name: Confirm no activation, build or deployment
