@@ -10517,19 +10517,8 @@ print("BLOFY_SOURCE_HYGIENE=UPSTREAM_UPDATE_UI_REMOVED,NO_STARTUP_UPDATE_JOB,REM
 # CONSOLIDATED SOURCE HYGIENE: single process crash handler, independent
 # memory trim steps, application-context loader, cheap immutable catalogue keys.
 # Avoid publishing an obsolete source index after catalogue replacement.
-patch("Mem.kt",'''    fun install(ctx: Context) {
-        val app = ctx.applicationContext
-        val prev = Thread.getDefaultUncaughtExceptionHandler()''','''    private var installed=false
-    @Synchronized fun install(ctx: Context) {
-        if(installed)return
-        val app = ctx.applicationContext
-        val prev = Thread.getDefaultUncaughtExceptionHandler()''')
-patch("Mem.kt",'''            prev?.uncaughtException(t, e)
-        }
-    }''','''            prev?.uncaughtException(t, e)
-        }
-        installed=true
-    }''')
+# The premium pass already installs the process-wide crash guard. Do not reapply it.
+assert (src/"Mem.kt").read_text(encoding="utf-8").count("if(installed)return")==1
 patch("Mem.kt",'''        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }''','''        runCatching { Epg.trim() }
         runCatching { EpgFull.trim() }
         runCatching { CreditsRepo.trim() }''')
