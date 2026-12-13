@@ -10537,3 +10537,61 @@ if "import kotlinx.coroutines.ensureActive\n" not in t:
     t=t.replace("import kotlinx.coroutines.Dispatchers\n","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.ensureActive\n")
     p.write_text(t,encoding="utf-8")
 print("BLOFY_RUNTIME_HYGIENE=SINGLE_CRASH_HANDLER,INDEPENDENT_CACHE_TRIM,APP_CONTEXT_LOADER,REFERENCE_KEYS,OBSOLETE_INDEX_REJECTED")
+
+# FIELD 2026-12-13: the x86 tombstone is in ICU regex destruction during
+# Scudo page release. Reuse a local matcher per genre instead of allocating
+# a native matcher for every channel/group/title. This lowers allocation
+# pressure, but does not claim to repair a platform allocator defect.
+patch("SportLogic.kt",'''    fun isSportChannel(i: Item): Boolean = i.kind == Kind.LIVE && (CHANNEL.containsMatchIn(i.group) || CHANNEL.containsMatchIn(i.title))''','''    internal fun channelMatcher():java.util.regex.Matcher=CHANNEL.toPattern().matcher("")
+    internal fun isSportChannel(i:Item,matcher:java.util.regex.Matcher):Boolean=
+        i.kind==Kind.LIVE&&(matcher.reset(i.group).find()||matcher.reset(i.title).find())
+    fun isSportChannel(i: Item): Boolean = isSportChannel(i,channelMatcher())''')
+patch("LiveGenre.kt",'''        for(g in ALL){
+            val found=ArrayList<Item>()
+            for((index,item) in live.withIndex()){
+                if(index % 128 == 0) context.ensureActive()
+                if(matches(g,item))found.add(item)
+            }
+            if(found.isNotEmpty())out[g.key]=found
+        }''','''        for(g in ALL){
+            val found=ArrayList<Item>()
+            val matcher=g.re?.toPattern()?.matcher("")?:SportLogic.channelMatcher()
+            for((index,item) in live.withIndex()){
+                if(index % 128 == 0) context.ensureActive()
+                if(matchesWith(g,item,matcher))found.add(item)
+            }
+            if(found.isNotEmpty())out[g.key]=found
+        }''')
+patch("LiveGenre.kt",'''    private fun compute(live: List<Item>): LinkedHashMap<String, List<Item>> {
+        val out = LinkedHashMap<String, List<Item>>()
+        for (g in ALL) {
+            val l = live.filter { matches(g, it) }
+            if (l.isNotEmpty()) out[g.key] = l
+        }
+        return out
+    }''','''    private fun matchesWith(g:Genre,item:Item,matcher:java.util.regex.Matcher):Boolean=
+        if(g.re==null)SportLogic.isSportChannel(item,matcher)
+        else matcher.reset(item.group).find()||matcher.reset(item.title).find()
+
+    private fun compute(live: List<Item>): LinkedHashMap<String, List<Item>> {
+        val out = LinkedHashMap<String, List<Item>>()
+        for (g in ALL) {
+            val matcher=g.re?.toPattern()?.matcher("")?:SportLogic.channelMatcher()
+            val l = live.filter { matchesWith(g,it,matcher) }
+            if (l.isNotEmpty()) out[g.key] = l
+        }
+        return out
+    }''')
+# Compare the accelerated implementation against the independent public
+# per-item predicate (including sports and different groups/titles).
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyLiveStabilityTest.kt"
+t=p.read_text(encoding="utf-8")
+old="        assertEquals(LiveGenre.split(rows),LiveGenre.splitForLiveTab(rows))"
+new="""        val reference=LiveGenre.ALL.mapNotNull{g->
+            rows.filter{LiveGenre.matches(g,it)}.takeIf{it.isNotEmpty()}?.let{g.key to it}
+        }.toMap()
+        assertEquals(reference,LiveGenre.split(rows))
+        assertEquals(reference,LiveGenre.splitForLiveTab(rows))"""
+assert t.count(old)==1
+p.write_text(t.replace(old,new),encoding="utf-8")
+print("BLOFY_FIELD_REGEX=LOCAL_MATCHER_PER_GENRE,EXACT_REFERENCE_PARITY,CANCELLATION_RETAINED,NO_CHANNEL_CAP")
