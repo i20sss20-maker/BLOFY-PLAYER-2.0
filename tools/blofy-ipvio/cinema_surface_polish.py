@@ -10127,3 +10127,12 @@ patch("BlofySearchAliases.kt",'''        val m=movies.toMutableList()
         for((title,entries) in hits.groupBy{it.title}.entries.take(3)){''')
 # Visibility-before-cap is already implemented by R201; retain its checkpoints.
 print("BLOFY_FINAL_S12=EXACT_DB_ALIAS_LOOKUP,STRICT_VISIBLE_IDENTITY,VISIBILITY_BEFORE_RESULT_CAP")
+
+
+# FINAL S13: visible-card retries must respect the existing 60-second
+# partial-score cooldown. Previously the three attempts at 0,15,45 seconds
+# could all expire before a partial result was eligible for refresh.
+patch("BlofyCinemaPresentation.kt","                var gap=15_000L\n                var attempts=0","                var gap=60_000L\n                var attempts=0")
+patch("BlofyCinemaPresentation.kt","                        gap=(gap*2).coerceAtMost(60_000L)","                        gap=(gap*2).coerceAtMost(120_000L)")
+patch("BlofyCinemaPresentation.kt","                        attempts=0;gap=15_000L","                        attempts=0;gap=60_000L")
+print("BLOFY_FINAL_S13=POSTER_PARTIAL_SCORE_RETRY_ALIGNED_WITH_COOLDOWN,BOUNDED_ATTEMPTS")
