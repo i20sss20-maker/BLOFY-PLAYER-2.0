@@ -10416,86 +10416,99 @@ class BlofyStatusRetryTest{
 print("BLOFY_CONSOLIDATED_FIELD_FOLLOWUP=STATUS_ONLY_BOUNDED_RETRY,OFFICIAL_PREVIEW_WATCHDOG,PROTECTION_LABEL_PARITY")
 
 
-# SAFE PRODUCT CLEANUP: never traverse or delete catalogue, profile, download,
-# account, or retained rating storage. Use Coil's own cache API.
-patch("Mem.kt",'''    fun trim(ctx: Context) {
-        val now=android.os.SystemClock.elapsedRealtime()
-        if(lastTrimMs!=0L&&now-lastTrimMs<10_000L&&!heapTight(.90))return''','''    fun trim(ctx: Context,force:Boolean=false) {
-        val now=android.os.SystemClock.elapsedRealtime()
-        if(!force&&lastTrimMs!=0L&&now-lastTrimMs<10_000L&&!heapTight(.90))return''')
-patch("SettingsHub.kt",'''    if (tab == 0) {
-    General.AREAS.forEachIndexed { i, a ->''','''    if (tab == 0) {
-    var cleaning by remember { mutableStateOf(false) }
-    var cleanupMessage by remember { mutableStateOf<String?>(null) }
-    SectionTitle(if(Lang.code()=="ar")"تنظيف آمن" else "Safe cleanup")
-    Hint(if(Lang.code()=="ar")"ينظف الذاكرة والصور المؤقتة فقط. لا يحذف الاشتراكات أو المكتبة أو التقييمات المحفوظة أو التنزيلات." else "Reclaims temporary memory and artwork only. Keeps subscriptions, catalog, retained ratings and downloads.")
-    ConfirmPill(if(Lang.code()=="ar")"تنظيف التطبيق" else "Clean app cache"){
-        if(!cleaning){
-            cleaning=true
-            cleanupMessage=null
-            scope.launch{
-                try{
-                    val result=BlofySafeCleanup.clean(ctx)
-                    cleanupMessage=when(result){
-                        BlofySafeCleanup.Result.BUSY->if(Lang.code()=="ar")"أوقف التشغيل أو التحميل أولاً." else "Stop playback or loading first."
-                        BlofySafeCleanup.Result.DONE->if(Lang.code()=="ar")"تم تنظيف الملفات المؤقتة." else "Temporary cache cleaned."
-                        BlofySafeCleanup.Result.PARTIAL->if(Lang.code()=="ar")"تم تنظيف الذاكرة؛ تعذر تنظيف بعض الصور المؤقتة." else "Memory cleaned; some artwork could not be cleared."
+# SOURCE HYGIENE: remove the unapproved upstream updater and release-note UI
+# from startup and notifications. Keep playlist scheduling, original package
+# signing, reminders and new-episode notifications unchanged. No user-data deletion.
+patch("MainActivity.kt",'''        UpdatePromptHost()
+''','''''')
+patch("MainActivity.kt",'''    // W-004: "What's new" once after an update to a new version
+    LaunchedEffect(Unit) { runCatching { WhatsNew.check(ctx) } }
+''','''''')
+patch("MainActivity.kt",'''    // New app version on GitHub? Check silently once a day; a find appears in the bell at the top right.
+    LaunchedEffect(Unit) {
+        delay(StartupLogic.UPDATE_CHECK_DELAY_MS)   // only after the start, the playlist takes priority (T-096: 15 s, before 3 s)
+        Calm.await()
+        runCatching { AppUpdate.startCheck(ctx) }
+    }
+''','''''')
+patch("MainActivity.kt",'''        // W-004: not over the player or the add screen, and not at the same time as the update dialog
+        if (p == null && !adding && (AppUpdate.available == null || AppUpdate.promptDismissed)) WhatsNewHost()
+''','''''')
+patch("Header.kt",'''@Composable
+private fun BellButton(onReminder: (Reminder) -> Unit, onNewEpisode: (String) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var upStatus by remember { mutableStateOf("") }
+    val list = Reminders.list.sortedBy { it.start }
+    val news = NewEpisodes.list.toList()
+    val upd = AppUpdate.available
+    Box {
+        RoundHeaderButton(AIcon.Bell, onClick = { open = true }) {
+            // Dot: red for new episodes or an app update, otherwise in the design color once reminders are set
+            if (list.isNotEmpty() || news.isNotEmpty() || upd != null) Box(Modifier.padding(start = dpx(22), bottom = dpx(22)).size(dpx(9)).clip(CircleShape).background(if (news.isNotEmpty() || upd != null) DS.Error else Accent1))
+        }
+        if (open) {
+            if (list.isEmpty() && news.isEmpty() && upd == null) OptionPopup(listOf("Keine Benachrichtigungen"), -1, { open = false }, listOf(AIcon.BellOff)) { open = false }
+            else {
+                // First an app update, then new episodes of favorite series, then the reminders for shows
+                val up = if (upd != null) listOf(Lang.tr("Update verfügbar: Version {0}").replace("{0}", upd.name) + (if (upStatus.isNotEmpty()) "  ·  " + Lang.tr(upStatus) else "")) else emptyList()
+                val labels = up + news.map { it.title + "  ·  " + Lang.tr(NewEpisodeLogic.text(it)) } +
+                    list.map { dayLabel(it.start) + "  " + hhmm(it.start) + "  ·  " + it.title + "  ·  " + it.chTitle }
+                val icons = up.map { AIcon.Sparkle } + news.map { AIcon.Sparkle } + list.map { AIcon.Bell }
+                OptionPopup(labels, -1, { open = false }, icons) { i0 ->
+                    open = false
+                    if (upd != null && i0 == 0) {
+                        scope.launch {
+                            AppUpdate.downloadAndInstall(ctx, upd) { st ->
+                                upStatus = st
+                                if (!st.startsWith("Lade")) AppToast.show(ctx, Lang.tr(st), true)
+                            }
+                        }
+                        AppToast.show(ctx, Lang.tr("Update wird geladen …"))
+                        return@OptionPopup
                     }
-                    tick++
-                }finally{cleaning=false}
+                    val i = i0 - up.size
+                    if (i < news.size) onNewEpisode(news[i].id) else onReminder(list[i - news.size])
+                }
             }
         }
     }
-    if(cleaning)Hint(if(Lang.code()=="ar")"جاري التنظيف…" else "Cleaning…")
-    StatusLine(cleanupMessage,fontSize=15.sp,modifier=Modifier.fillMaxWidth())
-    General.AREAS.forEachIndexed { i, a ->''')
-patch("SettingsHub.kt",'''            ConfirmPill("Leeren") { scope.launch { withContext(Dispatchers.IO) { General.clearArea(ctx, a) }; tick++ } }''','''            // The saved catalog is not temporary artwork. Rebuild it only through subscription settings.
-            if(i!=2)ConfirmPill("Leeren"){
-                if(!cleaning&&!AppNav.playing&&!PlaylistStore.catalogBusy){
-                    cleaning=true
-                    scope.launch{
-                        try{
-                            if(i==3)BlofySafeCleanup.clean(ctx)
-                            else withContext(Dispatchers.IO){if(!AppNav.playing&&!PlaylistStore.catalogBusy)General.clearArea(ctx,a)}
-                            tick++
-                        }finally{cleaning=false}
-                    }
-                }
-            }''')
-patch("SettingsHub.kt",'''saveAsFull.launch("ipvio_backup_full.json")''','''saveAsFull.launch("blofy_backup_full.json")''')
-patch("SettingsHub.kt",'''saveAs.launch("ipvio_backup.json")''','''saveAs.launch("blofy_backup.json")''')
-(src/"BlofySafeCleanup.kt").write_text('''package com.ipvio.stream
-import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+}
 
-internal object BlofySafeCleanup {
-    enum class Result { BUSY, DONE, PARTIAL }
-    internal fun allowed(playing:Boolean,loading:Boolean):Boolean=!playing&&!loading
-    suspend fun clean(ctx:Context):Result=withContext(Dispatchers.Main.immediate){
-        if(!allowed(AppNav.playing,PlaylistStore.catalogBusy))return@withContext Result.BUSY
-        val app=ctx.applicationContext
-        Mem.trim(app,force=true)
-        SearchCache.clear()
-        clearHomeCache()
-        val artwork=withContext(Dispatchers.IO){
-            if(!allowed(AppNav.playing,PlaylistStore.catalogBusy))false
-            else runCatching{coil.Coil.imageLoader(app).diskCache?.clear();true}.getOrDefault(false)
+''','''@Composable
+private fun BellButton(onReminder: (Reminder) -> Unit, onNewEpisode: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val list = Reminders.list.sortedBy { it.start }
+    val news = NewEpisodes.list.toList()
+    Box {
+        RoundHeaderButton(AIcon.Bell, onClick = { open = true }) {
+            if (list.isNotEmpty() || news.isNotEmpty()) Box(Modifier.padding(start = dpx(22), bottom = dpx(22)).size(dpx(9)).clip(CircleShape).background(if (news.isNotEmpty()) DS.Error else Accent1))
         }
-        if(artwork)Result.DONE else Result.PARTIAL
+        if (open) {
+            if (list.isEmpty() && news.isEmpty()) OptionPopup(listOf("Keine Benachrichtigungen"), -1, { open = false }, listOf(AIcon.BellOff)) { open = false }
+            else {
+                val labels = news.map { it.title + "  ·  " + Lang.tr(NewEpisodeLogic.text(it)) } +
+                    list.map { dayLabel(it.start) + "  " + hhmm(it.start) + "  ·  " + it.title + "  ·  " + it.chTitle }
+                val icons = news.map { AIcon.Sparkle } + list.map { AIcon.Bell }
+                OptionPopup(labels, -1, { open = false }, icons) { i ->
+                    open = false
+                    if (i in news.indices) onNewEpisode(news[i].id)
+                    else list.getOrNull(i-news.size)?.let(onReminder)
+                }
+            }
+        }
     }
 }
-''',encoding="utf-8")
-(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySafeCleanupTest.kt").write_text('''package com.ipvio.stream
-import org.junit.Assert.*
-import org.junit.Test
-class BlofySafeCleanupTest{
-    @Test fun cleanOnlyWhenPlaybackAndCatalogAreIdle(){
-        assertTrue(BlofySafeCleanup.allowed(false,false))
-        assertFalse(BlofySafeCleanup.allowed(true,false))
-        assertFalse(BlofySafeCleanup.allowed(false,true))
-        assertFalse(BlofySafeCleanup.allowed(true,true))
-    }
-}
-''',encoding="utf-8")
-print("BLOFY_SAFE_CLEANUP=EXPLICIT_IDLE_ONLY,REGENERABLE_ARTWORK_AND_RAM,PROTECTED_CATALOG_AND_RATINGS_RETAINED")
+
+''')
+patch("AppUpdate.kt",'''    fun auto(c: Context) = prefs(c).getBoolean("auto", false)''','''    // BLOFY has no approved in-app update feed. Ignore stale upstream preferences.
+    fun auto(c: Context) = false''')
+# Check the actual generated entry points, not merely the product labels.
+for filename, forbidden in {
+    "MainActivity.kt":("UpdatePromptHost()","WhatsNew.check(ctx)","AppUpdate.startCheck(ctx)","WhatsNewHost()"),
+    "Header.kt":("AppUpdate.available","AppUpdate.downloadAndInstall")
+}.items():
+    content=(src/filename).read_text(encoding="utf-8")
+    assert not any(x in content for x in forbidden), "Obsolete updater entry remains: "+filename
+print("BLOFY_SOURCE_HYGIENE=UPSTREAM_UPDATE_UI_REMOVED,NO_STARTUP_UPDATE_JOB,REMINDERS_AND_PLAYLIST_SCHEDULER_RETAINED")
