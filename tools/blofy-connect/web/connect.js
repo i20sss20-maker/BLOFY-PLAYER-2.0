@@ -98,7 +98,20 @@ function paintArtwork(b,item){
  if(url&&old?.getAttribute("src")!==url){
   old?.remove();
   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";
-  image.width=72;image.height=104;image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=url;icon.hidden=true;b.insertBefore(image,copy);
+  image.width=72;image.height=104;image.hidden=true;icon.hidden=false;
+  let retried=false;
+  const current=()=>image.isConnected&&b.contains(image)&&image.getAttribute("src")===url&&resultState==="ready"&&Date.now()<resultUntil;
+  image.addEventListener("load",()=>{if(current()){image.hidden=false;icon.hidden=true}});
+  image.addEventListener("error",()=>{
+   if(!current())return;
+   image.hidden=true;icon.hidden=false;
+   if(retried)return;
+   retried=true;
+   // A single retry for transient CDN/network failures. Never append
+   // tokens or cache-busting query parameters to the validated URL.
+   setTimeout(()=>{if(current()){image.removeAttribute("src");image.src=url}},1500);
+  });
+  image.loading="eager";b.insertBefore(image,copy);image.src=url;
  }else if(!url){old?.remove();icon.hidden=false}
  copy.querySelector(".result-scores")?.remove();
  const scores=document.createElement("small");scores.className="result-scores";
@@ -214,7 +227,7 @@ async function poll(){
    const results=await api("/phone/results",{token:current});
    if(my!==epoch||revision!==queryRevision||seq!==lastSeq)return;
    failures=0;pollAfter=0;
-   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];artworkRefreshes=!inspectView&&!episodeView&&incompleteArt(rows)?2:0;artworkRefreshAt=Date.now()+6000;resultState="ready";resultUntil=Math.min(Date.now()+110000,parentUntil||Infinity);if(Date.now()>=resultUntil){rows=[];resultState="resultExpired"}display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
+   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];artworkRefreshes=!inspectView&&!episodeView&&incompleteArt(rows)?3:0;artworkRefreshAt=Date.now()+6000;resultState="ready";resultUntil=Math.min(Date.now()+110000,parentUntil||Infinity);if(Date.now()>=resultUntil){rows=[];resultState="resultExpired"}display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
    return;
   }
   if(refreshing){
