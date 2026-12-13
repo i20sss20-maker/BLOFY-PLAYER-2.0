@@ -33,7 +33,7 @@ el("subscriptionTypes").onclick=e=>{const type=e.target.closest("button")?.datas
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0,lastPollAt=0;
 const t=k=>words[lang][k];
-let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null,inspectView=false;
+let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null,inspectView=false,parentUntil=0;
 const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
 function language(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
@@ -64,7 +64,7 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- pollAfter=0;lastPollAt=0;searchDeadline=0;resultUntil=0;episodeView=null;inspectView=false;
+ pollAfter=0;lastPollAt=0;searchDeadline=0;resultUntil=0;parentUntil=0;episodeView=null;inspectView=false;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -98,7 +98,7 @@ function display(items){
   const back=document.createElement("button");back.textContent=t("episodeBack");back.onclick=()=>{episodeView=null;el("query").oninput()};nav.append(back);
   for(const delta of [-1,1]){
    const b=document.createElement("button");b.textContent=t(delta<0?"previousPage":"nextPage");
-   b.disabled=resultState==="searching"||episodeView.page+delta<0||(episodeView.page+delta)*12>=episodeView.count;
+   b.disabled=resultState!=="ready"||selectionBusy||episodeView.page+delta<0||(episodeView.page+delta)*12>=episodeView.count;
    b.onclick=()=>{if(episodeView&&resultState!=="searching")requestEpisodes({...episodeView,page:episodeView.page+delta})};nav.append(b);
   }
   box.append(nav);
@@ -167,7 +167,11 @@ async function send(type,value){
 }
 async function poll(){
  const now=Date.now();
- if(!token||polling||now<pollAfter)return;
+ if(!token)return;
+ // Expire displayed capabilities even during backoff or an in-flight request.
+ if(resultState==="ready"&&now>=resultUntil){rows=[];resultState="resultExpired";display(rows)}
+ if(resultState==="searching"&&searchDeadline&&now>=searchDeadline){queryRevision++;lastSeq=0;searchDeadline=0;searchQueue=null;rows=[];resultState="searchTimeout";display(rows)}
+ if(polling||now<pollAfter)return;
  const waiting=mode==="remote"&&lastSeq>shownSeq&&resultState==="searching";
  if(document.hidden&&!waiting&&now-lastPollAt<10000)return;
  if(now-lastPollAt<(waiting?1000:2500))return;
@@ -180,7 +184,7 @@ async function poll(){
    const results=await api("/phone/results",{token:current});
    if(my!==epoch||revision!==queryRevision||seq!==lastSeq)return;
    failures=0;pollAfter=0;
-   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
+   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Math.min(Date.now()+110000,parentUntil||Infinity);if(Date.now()>=resultUntil){rows=[];resultState="resultExpired"}display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
    return;
   }
   const d=await api("/phone/status",{token:current});if(my!==epoch)return;
@@ -188,8 +192,7 @@ async function poll(){
   if(statusKey==="reconnecting"||statusKey==="limited")status("ready");
   if(!d.approved){status("pending");return}
   if(mode===null){mode=d.mode;if(!["remote","activate","activate_v2"].includes(mode))throw Error("invalid_mode");status("ready");el(mode==="activate_v2"?"activate":mode).hidden=false;el("subscriptionTypes").hidden=mode!=="activate_v2"}
-  if(resultState==="ready"&&Date.now()>=resultUntil){rows=[];resultState="resultExpired";display(rows)}
-  if(resultState==="searching"&&searchDeadline&&Date.now()>=searchDeadline){lastSeq=0;resultState="searchTimeout";display(rows)}
+
 
  }catch(e){
   if(my===epoch){
@@ -220,20 +223,21 @@ function inspectSeries(handle){
  if(!token||selectionBusy||resultState!=="ready"||Date.now()>=resultUntil||!rows.some(x=>x.handle===handle&&x.kind==="series"))return;
  clearTimeout(queryTimer);
  const my=epoch,rev=++queryRevision;
- inspectView=true;episodeView=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
+ parentUntil=resultUntil;inspectView=true;episodeView=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
  searchQueue={type:"inspect",q:handle,my,rev};drainSearch();
 }
 function requestEpisodes(view){
  if(!token||selectionBusy||resultState!=="ready"||!view||!Number.isInteger(view.page)||view.page<0||view.page*12>=view.count||Date.now()>=resultUntil)return;
  clearTimeout(queryTimer);
  const my=epoch,rev=++queryRevision;
+ parentUntil=parentUntil?Math.min(parentUntil,resultUntil):resultUntil;
  episodeView=view;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
  searchQueue={type:"episodes",q:view.handle+":"+view.season+":"+view.page,my,rev};drainSearch();
 }
 el("query").oninput=()=>{
- episodeView=null;inspectView=false;
+ episodeView=null;inspectView=false;parentUntil=0;
  clearTimeout(queryTimer);
- const q=el("query").value.trim(),my=epoch,rev=++queryRevision;
+ const q=el("query").value.trim().slice(0,80),my=epoch,rev=++queryRevision;
  searchQueue=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState=q.length<2?"prompt":"searching";display(rows);
  if(q.length<2)return;
  queryTimer=setTimeout(()=>{if(my===epoch&&rev===queryRevision){searchQueue={q,my,rev};drainSearch()}},250);
