@@ -11211,3 +11211,149 @@ class BlofyProcessMemoryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_AUDIT_A02=BOUNDED_OFF_MAIN_PROCESS_PSS,SWAP_GRAPHICS_NATIVE_DIAGNOSTICS,HEADROOM_POLICY,OPTIONAL_WORK_ADMISSION")
+
+# Audit A03: scope-aware reference work; only hash the requested references,
+# never the complete catalogue window. No new catalogue size limit.
+(src/"BlofyCatalogReferenceWork.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyCatalogReferenceWork {
+    fun missing(requested:Set<String>,visible:Sequence<String>,checkpoint:()->Unit):Set<String>{
+        if(requested.isEmpty())return emptySet()
+        val remaining=LinkedHashSet(requested)
+        var scanned=0
+        for(id in visible){
+            if(scanned++%256==0)checkpoint()
+            remaining.remove(id)
+            if(remaining.isEmpty())break
+        }
+        checkpoint()
+        return remaining
+    }
+}
+''',encoding="utf-8")
+patch("PlaylistStore.kt",'''    @Volatile private var refJob: Job? = null''','''    @Volatile private var refJob: Job? = null
+    private data class ReferenceScope(val url:String,val db:Int,val generation:Int,val profile:Int,val hidden:Set<String>)
+    private fun referenceScope():ReferenceScope?{
+        val u=primaryUrl?:return null
+        val db=dbKey?:return null
+        return ReferenceScope(u,db,gens[u]?:0,Profiles.active,shownHidden.toSet())
+    }
+    @Volatile private var refJobScope:ReferenceScope?=null
+    @Volatile private var topUpJob:Job?=null''')
+patch("PlaylistStore.kt",'''    fun syncRefs(c: Context) {
+        if (dbKey == null || refJob?.isActive == true) return
+        val app = c.applicationContext
+        refJob = refScope.launch {
+            runCatching {
+                val u = primaryUrl ?: return@launch
+                val have = HashSet<String>(primaryItems.size * 2).also { s -> primaryItems.forEach { s.add(it.id) } }
+                val missing = userRefs(app).filter { it !in have }
+                if (missing.isEmpty()) return@launch
+                val cat = catalog(app) ?: return@launch
+                val items = cat.byIdsShown(missing, hiddenNow)
+                if (items.isEmpty()) return@launch
+                withContext(Dispatchers.Main) { if (primaryUrl == u) appendItems(app, u, items) }
+                Diag.note("Database mode: ${items.size} of your titles read from the database into memory")
+            }
+        }
+    }''','''    @Synchronized fun syncRefs(c:Context){
+        val expected=referenceScope()?:return
+        if(refJob?.isActive==true&&refJobScope==expected)return
+        refJob?.cancel()
+        refJobScope=expected
+        val app=c.applicationContext
+        refJob=refScope.launch {
+            try{
+                val context=currentCoroutineContext()
+                if(referenceScope()!=expected)return@launch
+                val requested=userRefs(app)
+                if(referenceScope()!=expected||requested.isEmpty())return@launch
+                val visible=primaryItems
+                val missing=BlofyCatalogReferenceWork.missing(requested,visible.asSequence().map{it.id}){context.ensureActive()}
+                if(missing.isEmpty()||referenceScope()!=expected)return@launch
+                val cat=catalog(app)?:return@launch
+                val restored=ArrayList<Item>()
+                for(batch in missing.chunked(64)){
+                    context.ensureActive()
+                    if(referenceScope()!=expected)return@launch
+                    restored.addAll(cat.byIdsShown(batch,expected.hidden))
+                }
+                if(restored.isEmpty())return@launch
+                withContext(Dispatchers.Main){
+                    loadLock.lock()
+                    try{
+                        if(referenceScope()==expected){
+                            val added=appendItems(app,expected.url,restored)
+                            if(added.isNotEmpty())Diag.note("Database mode: "+added.size+" reference titles restored")
+                        }
+                    }finally{loadLock.unlock()}
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){Diag.note("Database reference restoration stopped: "+e.javaClass.simpleName)}
+            catch(e:OutOfMemoryError){Diag.note("Database reference restoration deferred: memory pressure")}
+        }
+    }''')
+patch("PlaylistStore.kt",'''    private fun topUpLater(c: Context, u: String) {
+        val app = c.applicationContext
+        refScope.launch {
+            runCatching {
+                delay(TOP_UP_DELAY_MS)
+                Calm.await()
+                if (primaryUrl != u || dbKey == null || !BlofyRefreshAdmission.canRunHeavy()) return@launch''','''    @Synchronized private fun topUpLater(c:Context,u:String){
+        val expected=referenceScope()?.takeIf{it.url==u}?:return
+        topUpJob?.cancel()
+        val app=c.applicationContext
+        topUpJob=refScope.launch {
+            try{
+                val context=currentCoroutineContext()
+                delay(TOP_UP_DELAY_MS)
+                Calm.await()
+                if(referenceScope()!=expected||!BlofyRefreshAdmission.canRunHeavy())return@launch''')
+patch("PlaylistStore.kt",'''                val ws = cat.window(hidden, userRefs(app), windowBudget(), now.associateBy { it.id }) { !BlofyRefreshAdmission.canRunHeavy() }''','''                val ws=cat.window(hidden,userRefs(app),windowBudget(),now.associateBy{it.id}){
+                    context.ensureActive()
+                    referenceScope()!=expected||!BlofyRefreshAdmission.canRunHeavy()
+                }''')
+patch("PlaylistStore.kt",'''                    if (primaryUrl != u || primaryItems !== now || shownHidden != hidden || AppNav.playing || Mem.heapTight(.72) || !Calm.isCalm(5_000L)) {''','''                    context.ensureActive()
+                    if(referenceScope()!=expected||primaryItems!==now||shownHidden!=hidden||AppNav.playing||Mem.heapTight(.72)||BlofyProcessMemory.constrained()||!Calm.isCalm(5_000L)){''')
+patch("PlaylistStore.kt",'''                } finally {
+                    loadLock.unlock()
+                }
+            }
+        }
+    }
+
+    /** T-108 (F53): wait after a reload before [topUpLater]''','''                }finally{loadLock.unlock()}
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){Diag.note("Database window enlargement deferred: "+e.javaClass.simpleName)}
+            catch(e:OutOfMemoryError){Diag.note("Database window enlargement deferred: memory pressure")}
+        }
+    }
+
+    /** T-108 (F53): wait after a reload before [topUpLater]''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCatalogReferenceWorkTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyCatalogReferenceWorkTest{
+    @Test fun retainsOnlyMissingReferencesInRequestOrder(){
+        val result=BlofyCatalogReferenceWork.missing(linkedSetOf("m3","s4","m1","s9"),sequenceOf("m1","s4","m2")){}
+        assertEquals(listOf("m3","s9"),result.toList())
+    }
+    @Test fun completesWithoutReadingRestOfLargeCatalogue(){
+        val visible=sequence{yield("m1");error("unnecessary catalogue scan")}
+        assertTrue(BlofyCatalogReferenceWork.missing(setOf("m1"),visible){}.isEmpty())
+    }
+    @Test fun observesCancellationDuringLongScans(){
+        var checks=0
+        try{
+            BlofyCatalogReferenceWork.missing(setOf("absent"),(1..1000).asSequence().map{it.toString()}){
+                if(++checks==2)throw java.util.concurrent.CancellationException()
+            }
+            fail("expected cancellation")
+        }catch(_:java.util.concurrent.CancellationException){}
+        assertEquals(2,checks)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_AUDIT_A03=SCOPED_REFERENCE_ADOPTION,BOUNDED_REFERENCE_READS,CANCELLABLE_WINDOW_ENLARGEMENT,NO_CATALOGUE_CAP")
