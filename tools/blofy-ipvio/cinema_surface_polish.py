@@ -10688,3 +10688,84 @@ p.write_text(t.replace(anchor,'''    @Test fun nativeAddressSpaceConstrainsOptio
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FIELD_NATIVE_BUDGET=32BIT_ARTWORK_MAX_24MIB,SINGLE_DECODE,LIGHT_NAVIGATION,UNCHANGED_FULL_PLAYBACK")
+
+# Recovery R1: foreground library derivation has an explicit bounded retry,
+# a visible slow/failure state, and a single serialized full-index worker.
+# Never reload the subscription or delete its catalog in response to UI failure.
+patch("HomeScreen.kt",'''noAdult: Boolean = false, dbTotal: Int? = null, provisional:Boolean=false): HomeData {''','''noAdult: Boolean = false, dbTotal: Int? = null, provisional:Boolean=false, checkpoint:()->Unit={}): HomeData {''')
+patch("HomeScreen.kt",'''    for (i in all) when (i.kind) { Kind.LIVE -> live.add(i); Kind.MOVIE -> movies0.add(i); Kind.SERIES -> series0.add(i) }''','''    for ((n,i) in all.withIndex()){
+        if(n%128==0)checkpoint()
+        when(i.kind){Kind.LIVE->live.add(i);Kind.MOVIE->movies0.add(i);Kind.SERIES->series0.add(i)}
+    }
+    checkpoint()''')
+for anchor in (
+    "    val movieP = mergeGroups(providerGroups(moviesAll))",
+    "    val seriesP = mergeGroups(providerGroups(series0))",
+    "    val movies = LangVersions.merge(PrivateCats.filter(moviesAll))",
+    "    val series = LangVersions.merge(PrivateCats.filter(series0))",
+    "    val trendItems = HomeDbLogic.trendOf(rm, rs, trend)",
+    "    return HomeData(\n        live, movies, series, providerGroups(live), movieP, seriesP,"
+):
+    patch("HomeScreen.kt",anchor,"    checkpoint()\n"+anchor)
+patch("HomeScreen.kt",'''    val dataState = androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState(cached, BlofyReferenceKey(all), order, wantIpvio, verP, trend, noAdult) {''','''    val homeInput=BlofyReferenceKey(all)
+    var homeRetry by remember(homeInput,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){mutableIntStateOf(0)}
+    var homeFailed by remember(homeInput,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){mutableStateOf(false)}
+    val dataState = androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState(cached, homeInput, order, wantIpvio, verP, trend, noAdult,homeRetry) {
+        homeFailed=false''')
+patch("HomeScreen.kt",'''            val first=withContext(Dispatchers.Default){
+                val job=kotlinx.coroutines.currentCoroutineContext()
+                val sample=BlofyHomeFirstRows.select(all){job.ensureActive()}
+                buildHome(sample,false,emptySet(),noAdult,PlaylistStore.dbVodTotal,provisional=true)
+            }
+            if(first.rowMovies.isNotEmpty()||first.rowSeries.isNotEmpty()||first.live.isNotEmpty()){
+                value=first
+                Diag.note("BLOFY home provisional rows visible")
+                androidx.compose.runtime.withFrameNanos{}
+            }''','''            val first=try{
+                withContext(Dispatchers.Default){
+                    val job=kotlinx.coroutines.currentCoroutineContext()
+                    val sample=BlofyHomeFirstRows.select(all){job.ensureActive()}
+                    buildHome(sample,false,emptySet(),noAdult,PlaylistStore.dbVodTotal,provisional=true,checkpoint={job.ensureActive()})
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){null}
+            if(first!=null&&(first.rowMovies.isNotEmpty()||first.rowSeries.isNotEmpty()||first.live.isNotEmpty())){
+                value=first
+                Diag.note("BLOFY home provisional rows visible")
+                delay(120L)
+            }''')
+patch("HomeScreen.kt",'''                val full=withContext(Dispatchers.Default){
+                    keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal),HomeCache.last(all,wantIpvio,verP,noAdult))
+                }''','''                val full=withContext(BgWork.index){
+                    val job=kotlinx.coroutines.currentCoroutineContext()
+                    job.ensureActive()
+                    keepLiveLists(buildHome(all,wantIpvio,trend,noAdult,PlaylistStore.dbVodTotal,checkpoint={job.ensureActive()}),HomeCache.last(all,wantIpvio,verP,noAdult))
+                }''')
+patch("HomeScreen.kt",'''            catch(_:Exception){Diag.note("BLOFY home index failed; library retained");if(attempt==0)delay(1500)}
+        }''','''            catch(_:Exception){Diag.note("BLOFY home index failed; library retained");if(attempt==0)delay(1500)}
+        }
+        homeFailed=true
+        Diag.note("BLOFY home index retry exhausted; saved catalogue retained")''')
+patch("HomeScreen.kt",'''                !keepSettings && ((PlaylistStore.loading && all.isEmpty()) || computing) -> SkeletonHome()''','''                !keepSettings&&homeFailed&&computing -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp)){
+                        Text(if(Lang.code()=="ar")"تعذر تجهيز عرض المكتبة" else "Could not prepare library view",color=Color.White,fontSize=22.sp,raw=true)
+                        Text(if(Lang.code()=="ar")"الاشتراك والمكتبة محفوظان." else "Your subscription and library are retained.",color=Muted,fontSize=16.sp,raw=true)
+                        PillButton(if(Lang.code()=="ar")"إعادة تجهيز العرض" else "Retry library view",light=true){homeRetry++}
+                    }
+                }
+                !keepSettings && ((PlaylistStore.loading && all.isEmpty()) || computing) -> SkeletonHome()''')
+# Do not run a native-heavy genre/quality/sports prewarm on constrained
+# devices. The live tab still computes these features on explicit entry.
+patch("HomeScreen.kt",'''        if (data.provisional||live.isEmpty()) return@LaunchedEffect
+        delay(2500)''','''        if(data.provisional||live.isEmpty()||DevicePerf.lightNavigation)return@LaunchedEffect
+        delay(2500)
+        if(DevicePerf.lightNavigation||!BlofyRefreshAdmission.canRunHeavy())return@LaunchedEffect''')
+# Avoid a perpetual render animation while a resource-constrained device
+# is busy preparing the first catalog view.
+patch("HomeScreen.kt",'''    val t = rememberInfiniteTransition(label = "sk")
+    val a = t.animateFloat(0.05f, 0.14f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ska")''','''    val alpha=if(DevicePerf.lightNavigation||Mem.heapTight(.65))null else {
+        val t=rememberInfiniteTransition(label="sk")
+        t.animateFloat(0.05f,0.14f,infiniteRepeatable(tween(900),RepeatMode.Reverse),label="ska")
+    }''')
+patch("HomeScreen.kt",'''graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(24.dp))''','''graphicsLayer { this.alpha = alpha?.value?:0.12f }, verticalArrangement = Arrangement.spacedBy(24.dp))''')
+print("BLOFY_RECOVERY_R1=SERIAL_FULL_INDEX,CANCELLATION_CHECKPOINTS,EXPLICIT_RETRY,NO_CONSTRAINED_PREWARM,STATIC_LOADING")
