@@ -33,6 +33,7 @@ el("subscriptionTypes").onclick=e=>{const type=e.target.closest("button")?.datas
 let lang=(navigator.language||"").startsWith("ar")?"ar":"en";
 let token=null,mode=null,polling=false,epoch=0,queryTimer=null,lastSeq=0,shownSeq=0,submitted=false,failures=0,lastPollAt=0;
 const t=k=>words[lang][k];
+let artworkRefreshes=0,artworkRefreshAt=0;
 let statusKey=null,rows=[],kind="all",resultState="prompt",queryRevision=0,searchQueue=null,searchWorker=false,selectionBusy=false,controlBusy=false,pollAfter=0,searchDeadline=0,resultUntil=0,episodeView=null,inspectView=false,parentUntil=0;
 const status=k=>{statusKey=k;el("status").textContent=t(k);el("statusBox").hidden=false;el("statusBox").dataset.state=["pending","reconnecting","limited","selecting"].includes(k)?"pending":(["error","retry","invalid","expired","codeUnavailable","resultExpired","activationUnknown"].includes(k)?"error":"ready")};
 function language(){
@@ -64,7 +65,7 @@ async function api(path,body){
 }
 function reset(){
  epoch++;token=null;mode=null;submitted=false;failures=0;lastSeq=0;shownSeq=0;
- pollAfter=0;lastPollAt=0;searchDeadline=0;resultUntil=0;parentUntil=0;episodeView=null;inspectView=false;
+ pollAfter=0;lastPollAt=0;searchDeadline=0;resultUntil=0;parentUntil=0;episodeView=null;inspectView=false;artworkRefreshes=0;artworkRefreshAt=0;
  clearTimeout(queryTimer);queryRevision++;searchQueue=null;rows=[];kind="all";resultState="prompt";selectionBusy=false;controlBusy=false;statusKey=null;el("statusBox").hidden=true;
  el("controls").querySelectorAll("button").forEach(b=>b.disabled=false);
  el("filters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind==="all")));
@@ -87,6 +88,41 @@ el("claim").onclick=()=>{
  if(!/^[0-9]{6}$/.test(code)){status("invalid");return}
  claim({code});
 };
+const posterUrl=raw=>typeof raw==="string"&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(raw)?raw.replace(/\/t\/p\/(?:w500|w780|original)\//,"/t/p/w185/"):null;
+const validScore=v=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v<=10;
+const incompleteArt=items=>items.some(x=>x&&["movie","series"].includes(x.kind)&&(!posterUrl(x.poster)||!validScore(x.imdb)||!validScore(x.tmdb)));
+function paintArtwork(b,item){
+ const icon=b.querySelector(".result-icon"),copy=b.querySelector(".result-copy");
+ if(!icon||!copy)return;
+ const url=posterUrl(item.poster),old=b.querySelector(".result-poster");
+ if(url&&old?.getAttribute("src")!==url){
+  old?.remove();
+  const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";
+  image.width=72;image.height=104;image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=url;icon.hidden=true;b.insertBefore(image,copy);
+ }else if(!url){old?.remove();icon.hidden=false}
+ copy.querySelector(".result-scores")?.remove();
+ const scores=document.createElement("small");scores.className="result-scores";
+ for(const key of ["imdb","tmdb"]){if(validScore(item[key])){const badge=document.createElement("span");badge.className="score-"+key;badge.textContent=(key==="imdb"?"IMDb":"TMDB")+" "+item[key].toFixed(1);scores.append(badge)}}
+ if(scores.childNodes.length)copy.append(scores);
+}
+function refreshArtwork(items){
+ if(!Array.isArray(items)||items.length!==rows.length)return;
+ const byHandle=new Map(items.map(x=>[x?.handle,x]));
+ if(byHandle.size!==rows.length||!rows.every(x=>byHandle.get(x.handle)?.kind===x.kind))return;
+ // Merge only optional verified artwork fields. No replacement of
+ // selection capabilities, episode pagination, expiry or user focus.
+ rows=rows.map(row=>{
+  const fresh=byHandle.get(row.handle),merged={...row};
+  if(posterUrl(fresh.poster))merged.poster=fresh.poster;
+  for(const key of ["imdb","tmdb"])if(validScore(fresh[key]))merged[key]=fresh[key];
+  return merged;
+ });
+ const lookup=new Map(rows.map(x=>[x.handle,x]));
+ el("results").querySelectorAll(".result-card[data-handle]").forEach(card=>{
+  const item=lookup.get(card.dataset.handle),button=card.querySelector("button");
+  if(item&&button)paintArtwork(button,item);
+ });
+}
 function display(items){
  const box=el("results");box.replaceChildren();
  if(inspectView&&!episodeView){
@@ -110,15 +146,8 @@ function display(items){
  for(const item of visible){
   const b=document.createElement("button"),icon=document.createElement("span"),copy=document.createElement("span"),title=document.createElement("strong"),meta=document.createElement("small"),arrow=document.createElement("span");
   icon.className="result-icon";icon.textContent={movie:"▣",series:"▤",live:"◉",episode:"▶"}[item.kind];icon.setAttribute("aria-hidden","true");
-  if(typeof item.poster==="string"&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w342|w500|w780|original)\/[A-Za-z0-9_-]{1,150}\.(?:jpg|jpeg|png|webp)$/.test(item.poster)){
-   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";image.addEventListener("error",()=>{image.remove();icon.hidden=false},{once:true});image.src=item.poster.replace(/\/t\/p\/(?:w500|w780|original)\//,'/t/p/w185/');image.width=72;image.height=104;icon.hidden=true;icon.after(image);
-   b.append(icon,image);
-  }
   copy.className="result-copy";title.textContent=item.title;meta.textContent=item.kind==="episode"?t("season")+" "+item.season+" · "+t("episode")+" "+item.episode:t(item.kind)+(item.year?" · "+item.year:"");copy.append(title,meta);
-  const scores=document.createElement("small");scores.className="result-scores";
-  for(const key of ["imdb","tmdb"]){const value=item[key];if(typeof value==="number"&&Number.isFinite(value)&&value>0&&value<=10){const badge=document.createElement("span");badge.className="score-"+key;badge.textContent=(key==="imdb"?"IMDb":"TMDB")+" "+value.toFixed(1);scores.append(badge)}}
-  if(scores.childNodes.length)copy.append(scores);
-  arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");if(!icon.parentNode)b.append(icon);b.append(copy,arrow);
+  arrow.className="result-arrow";arrow.textContent=lang==="ar"?"‹":"›";arrow.setAttribute("aria-hidden","true");b.append(icon,copy,arrow);paintArtwork(b,item);
   b.disabled=selectionBusy;
   b.onclick=async()=>{
    if(selectionBusy||resultState!=="ready")return;
@@ -128,7 +157,7 @@ function display(items){
    catch(e){if(my===epoch&&revision===queryRevision)commandFailure(e,"resultExpired")}
    finally{if(my===epoch){selectionBusy=false;setResultBusy(false)}}
   };
-  const card=document.createElement("article");card.className="result-card";card.append(b);
+  const card=document.createElement("article");card.className="result-card";card.dataset.handle=item.handle;card.append(b);
   if(typeof item.overview==="string"&&item.overview.trim()&&item.overview.length<=360){
    const d=document.createElement("details"),summary=document.createElement("summary"),p=document.createElement("p");
    summary.textContent=t("overview");p.textContent=item.overview;d.append(summary,p);card.append(d);
@@ -173,6 +202,7 @@ async function poll(){
  if(resultState==="searching"&&searchDeadline&&now>=searchDeadline){queryRevision++;lastSeq=0;searchDeadline=0;searchQueue=null;rows=[];resultState="searchTimeout";display(rows)}
  if(polling||now<pollAfter)return;
  const waiting=mode==="remote"&&lastSeq>shownSeq&&resultState==="searching";
+ const refreshing=mode==="remote"&&!document.hidden&&!selectionBusy&&resultState==="ready"&&lastSeq===shownSeq&&artworkRefreshes>0&&now>=artworkRefreshAt&&incompleteArt(rows);
  if(document.hidden&&!waiting&&now-lastPollAt<10000)return;
  if(now-lastPollAt<(waiting?1000:2500))return;
  lastPollAt=now;
@@ -184,7 +214,13 @@ async function poll(){
    const results=await api("/phone/results",{token:current});
    if(my!==epoch||revision!==queryRevision||seq!==lastSeq)return;
    failures=0;pollAfter=0;
-   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Math.min(Date.now()+110000,parentUntil||Infinity);if(Date.now()>=resultUntil){rows=[];resultState="resultExpired"}display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
+   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];artworkRefreshes=!inspectView&&!episodeView&&incompleteArt(rows)?2:0;artworkRefreshAt=Date.now()+6000;resultState="ready";resultUntil=Math.min(Date.now()+110000,parentUntil||Infinity);if(Date.now()>=resultUntil){rows=[];resultState="resultExpired"}display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
+   return;
+  }
+  if(refreshing){
+   artworkRefreshes--;artworkRefreshAt=Date.now()+12000;
+   const update=await api("/phone/results",{token:current});
+   if(my===epoch&&revision===queryRevision&&seq===lastSeq&&!selectionBusy&&resultState==="ready"&&Date.now()<resultUntil&&update.ready&&update.seq===seq){refreshArtwork(update.items);failures=0;pollAfter=0;}
    return;
   }
   const d=await api("/phone/status",{token:current});if(my!==epoch)return;
