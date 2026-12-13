@@ -9999,3 +9999,46 @@ class BlofyCurrentQualityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S09=ACTUAL_8K_FORMAT_BADGE,EXACT_DIMENSION_UPDATE,NO_DECODER_OR_OUTPUT_CLAIM")
+
+
+# FINAL S10: audio format IDs may be absent or reused. Compare the actual
+# failed format and selection, not nullable IDs. Do not reselect a failed
+# language automatically within the same source; reset on a new source.
+(src/"BlofyAudioRecovery.kt").write_text('''package com.ipvio.stream
+import androidx.media3.common.Format
+internal object BlofyAudioRecovery{
+    fun eligible(candidate:Format,failed:Set<Format>,selected:Boolean,supported:Boolean):Boolean=
+        supported&&!selected&&candidate !in failed
+}
+''',encoding="utf-8")
+patch("PlayerScreen.kt","    var audioFixTries by remember { mutableIntStateOf(0) }","""    var audioFixTries by remember { mutableIntStateOf(0) }
+    var audioFallbacks by remember { mutableIntStateOf(0) }
+    val failedAudioFormats=remember{HashSet<androidx.media3.common.Format>()}""")
+patch("PlayerScreen.kt","    fun ensureAudio() {\n        if (cur.live || panel != Panel.NONE) return","    fun ensureAudio() {\n        if (cur.live || panel != Panel.NONE || audioFallbacks>0) return")
+patch("PlayerScreen.kt","    var audioFallbacks by remember { mutableIntStateOf(0) }\n    fun audioFallback(): Boolean {","    fun audioFallback(): Boolean {")
+patch("PlayerScreen.kt",'''        if (rf?.sampleMimeType?.startsWith("audio/") != true) return false
+        if (audioFallbacks >= 3) return false''','''        if(rf==null||rf.sampleMimeType?.startsWith("audio/")!=true)return false
+        if(audioFallbacks>=3)return false
+        failedAudioFormats.add(rf)''')
+patch("PlayerScreen.kt","                if (!g.isTrackSupported(i) || g.getTrackFormat(i).id == rf.id) continue","                if(!BlofyAudioRecovery.eligible(g.getTrackFormat(i),failedAudioFormats,g.isTrackSelected(i),g.isTrackSupported(i)))continue")
+patch("PlayerScreen.kt","        audioFallbacks++\n        val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])","        audioFallbacks++\n        failedAudioFormats.add(p.first.getTrackFormat(p.second))\n        val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])")
+patch("PlayerScreen.kt","        originalErrorWindow.fill(0)\n        originalCheckpoint[0]=cur.startMs.coerceAtLeast(0L)","        originalErrorWindow.fill(0)\n        audioFallbacks=0\n        failedAudioFormats.clear()\n        originalCheckpoint[0]=cur.startMs.coerceAtLeast(0L)")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAudioRecoveryTest.kt").write_text('''package com.ipvio.stream
+import androidx.media3.common.Format
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyAudioRecoveryTest{
+    @Test fun missingIdsDoNotExcludeEveryAlternative(){
+        val a=Format.Builder().setSampleMimeType("audio/vnd.dts").setChannelCount(6).build()
+        val b=Format.Builder().setSampleMimeType("audio/mp4a-latm").setChannelCount(2).build()
+        assertNull(a.id)
+        assertNull(b.id)
+        assertTrue(BlofyAudioRecovery.eligible(b,setOf(a),false,true))
+        assertFalse(BlofyAudioRecovery.eligible(a,setOf(a),false,true))
+        assertFalse(BlofyAudioRecovery.eligible(b,setOf(a,b),false,true))
+        assertFalse(BlofyAudioRecovery.eligible(b,setOf(a),true,true))
+        assertFalse(BlofyAudioRecovery.eligible(b,setOf(a),false,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S10=AUDIO_FORMAT_RECOVERY_WITHOUT_ID,NO_FAILED_TRACK_RESELECTION,PER_SOURCE_RETRY_STATE")
