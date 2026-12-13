@@ -9814,3 +9814,44 @@ class BlofyCreditIdentityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S04=UNRESOLVED_CREDITS_RETAINED,VERIFIED_ID_DEDUPLICATION,KIND_AND_YEAR_REGRESSION")
+
+
+# FINAL S05: do not replace a cinematic title while its official trailer
+# is still negotiating startup/retry. Keep normal image-only rotation and
+# the existing resource/lifecycle guards. Revoke ownership before destroying
+# a WebView so any synchronous callback cannot update the next preview.
+patch("HomeScreen.kt","        val dwell=if(mainPreview)maxOf(15_000L,General.heroSec*1000L)else General.heroSec*1000L","        val dwell=BlofyPreviewDwell.millis(mainPreview,General.heroSec*1000L)")
+(src/"BlofyPreviewDwell.kt").write_text('''package com.ipvio.stream
+internal object BlofyPreviewDwell {
+    fun millis(preview:Boolean,configured:Long):Long=
+        if(preview)maxOf(35_000L,configured) else configured
+}
+''',encoding="utf-8")
+patch("TrailerPreview.kt",'''                holder[0]?.let{w->
+                    runCatching{w.onPause()}
+                    runCatching{w.stopLoading()}
+                    runCatching{(w.parent as? ViewGroup)?.removeView(w)}
+                    runCatching{w.destroy()}
+                }
+                holder[0]=null
+                done=true''','''                val old=holder[0]
+                holder[0]=null
+                done=true
+                old?.let{w->
+                    runCatching{w.onPause()}
+                    runCatching{w.stopLoading()}
+                    runCatching{(w.parent as? ViewGroup)?.removeView(w)}
+                    runCatching{w.destroy()}
+                }''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPreviewDwellTest {
+    @Test fun previewStartupHasTimeWithoutChangingStillRotation(){
+        assertEquals(35000L,BlofyPreviewDwell.millis(true,5000L))
+        assertEquals(45000L,BlofyPreviewDwell.millis(true,45000L))
+        assertEquals(5000L,BlofyPreviewDwell.millis(false,5000L))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S05=PREVIEW_STARTUP_DWELL,REVOKE_WEBVIEW_BEFORE_DISPOSAL,STILL_ROTATION_UNCHANGED")
