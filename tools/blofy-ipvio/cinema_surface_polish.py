@@ -9754,3 +9754,29 @@ p.write_text(t.replace(anchor,'''    @Test fun verifiedDetailFillsMissingPosterS
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FINAL_S02=RATING_FILTER_DETAIL_CACHE_FALLBACK,EXACT_MEDIA_AND_SOURCE,NO_NETWORK_FETCH")
+
+
+# FINAL S03: partial native metadata must not hide verified cached facets.
+# Preserve the matching movie/series identity and never invent labels or
+# request full details over the network for every catalog entry.
+patch("BrowseScreen.kt",'''private fun blofyFacetMeta(i:Item):Meta?{
+    val native=MetaRepo.cached(i)
+    if(native!=null&&native.checked&&native.genres.isNotEmpty())return native
+    return BlofyCentralServices.cachedDetail(i,native)?.meta?:native?.takeIf{it.checked}
+}''','''private fun blofyFacetMeta(i:Item):Meta?{
+    val native=MetaRepo.cached(i)
+    val verified=native?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)}
+    if(verified!=null&&verified.genres.isNotEmpty()&&verified.countries.isNotEmpty())return verified
+    val central=BlofyCentralServices.cachedDetail(i,native)?.meta?.takeIf{
+        it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)&&
+            (verified==null||verified.tmdbId==it.tmdbId)
+    }
+    if(verified==null)return central
+    if(central==null)return verified
+    // Fill missing fields independently without losing known genres or countries.
+    return verified.copy(
+        genres=if(verified.genres.isNotEmpty())verified.genres else central.genres,
+        countries=if(verified.countries.isNotEmpty())verified.countries else central.countries
+    )
+}''')
+print("BLOFY_FINAL_S03=INDEPENDENT_GENRE_COUNTRY_COMPLETION,EXACT_MEDIA_IDENTITY,CACHE_ONLY")
