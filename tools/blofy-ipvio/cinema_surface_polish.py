@@ -10414,3 +10414,88 @@ class BlofyStatusRetryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CONSOLIDATED_FIELD_FOLLOWUP=STATUS_ONLY_BOUNDED_RETRY,OFFICIAL_PREVIEW_WATCHDOG,PROTECTION_LABEL_PARITY")
+
+
+# SAFE PRODUCT CLEANUP: never traverse or delete catalogue, profile, download,
+# account, or retained rating storage. Use Coil's own cache API.
+patch("Mem.kt",'''    fun trim(ctx: Context) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(lastTrimMs!=0L&&now-lastTrimMs<10_000L&&!heapTight(.90))return''','''    fun trim(ctx: Context,force:Boolean=false) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(!force&&lastTrimMs!=0L&&now-lastTrimMs<10_000L&&!heapTight(.90))return''')
+patch("SettingsHub.kt",'''    if (tab == 0) {
+    General.AREAS.forEachIndexed { i, a ->''','''    if (tab == 0) {
+    var cleaning by remember { mutableStateOf(false) }
+    var cleanupMessage by remember { mutableStateOf<String?>(null) }
+    SectionTitle(if(Lang.code()=="ar")"تنظيف آمن" else "Safe cleanup")
+    Hint(if(Lang.code()=="ar")"ينظف الذاكرة والصور المؤقتة فقط. لا يحذف الاشتراكات أو المكتبة أو التقييمات المحفوظة أو التنزيلات." else "Reclaims temporary memory and artwork only. Keeps subscriptions, catalog, retained ratings and downloads.")
+    ConfirmPill(if(Lang.code()=="ar")"تنظيف التطبيق" else "Clean app cache"){
+        if(!cleaning){
+            cleaning=true
+            cleanupMessage=null
+            scope.launch{
+                try{
+                    val result=BlofySafeCleanup.clean(ctx)
+                    cleanupMessage=when(result){
+                        BlofySafeCleanup.Result.BUSY->if(Lang.code()=="ar")"أوقف التشغيل أو التحميل أولاً." else "Stop playback or loading first."
+                        BlofySafeCleanup.Result.DONE->if(Lang.code()=="ar")"تم تنظيف الملفات المؤقتة." else "Temporary cache cleaned."
+                        BlofySafeCleanup.Result.PARTIAL->if(Lang.code()=="ar")"تم تنظيف الذاكرة؛ تعذر تنظيف بعض الصور المؤقتة." else "Memory cleaned; some artwork could not be cleared."
+                    }
+                    tick++
+                }finally{cleaning=false}
+            }
+        }
+    }
+    if(cleaning)Hint(if(Lang.code()=="ar")"جاري التنظيف…" else "Cleaning…")
+    StatusLine(cleanupMessage,fontSize=15.sp,modifier=Modifier.fillMaxWidth())
+    General.AREAS.forEachIndexed { i, a ->''')
+patch("SettingsHub.kt",'''            ConfirmPill("Leeren") { scope.launch { withContext(Dispatchers.IO) { General.clearArea(ctx, a) }; tick++ } }''','''            // The saved catalog is not temporary artwork. Rebuild it only through subscription settings.
+            if(i!=2)ConfirmPill("Leeren"){
+                if(!cleaning&&!AppNav.playing&&!PlaylistStore.catalogBusy){
+                    cleaning=true
+                    scope.launch{
+                        try{
+                            if(i==3)BlofySafeCleanup.clean(ctx)
+                            else withContext(Dispatchers.IO){if(!AppNav.playing&&!PlaylistStore.catalogBusy)General.clearArea(ctx,a)}
+                            tick++
+                        }finally{cleaning=false}
+                    }
+                }
+            }''')
+patch("SettingsHub.kt",'''saveAsFull.launch("ipvio_backup_full.json")''','''saveAsFull.launch("blofy_backup_full.json")''')
+patch("SettingsHub.kt",'''saveAs.launch("ipvio_backup.json")''','''saveAs.launch("blofy_backup.json")''')
+(src/"BlofySafeCleanup.kt").write_text('''package com.ipvio.stream
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal object BlofySafeCleanup {
+    enum class Result { BUSY, DONE, PARTIAL }
+    internal fun allowed(playing:Boolean,loading:Boolean):Boolean=!playing&&!loading
+    suspend fun clean(ctx:Context):Result=withContext(Dispatchers.Main.immediate){
+        if(!allowed(AppNav.playing,PlaylistStore.catalogBusy))return@withContext Result.BUSY
+        val app=ctx.applicationContext
+        Mem.trim(app,force=true)
+        SearchCache.clear()
+        clearHomeCache()
+        val artwork=withContext(Dispatchers.IO){
+            if(!allowed(AppNav.playing,PlaylistStore.catalogBusy))false
+            else runCatching{coil.Coil.imageLoader(app).diskCache?.clear();true}.getOrDefault(false)
+        }
+        if(artwork)Result.DONE else Result.PARTIAL
+    }
+}
+''',encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofySafeCleanupTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofySafeCleanupTest{
+    @Test fun cleanOnlyWhenPlaybackAndCatalogAreIdle(){
+        assertTrue(BlofySafeCleanup.allowed(false,false))
+        assertFalse(BlofySafeCleanup.allowed(true,false))
+        assertFalse(BlofySafeCleanup.allowed(false,true))
+        assertFalse(BlofySafeCleanup.allowed(true,true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_SAFE_CLEANUP=EXPLICIT_IDLE_ONLY,REGENERABLE_ARTWORK_AND_RAM,PROTECTED_CATALOG_AND_RATINGS_RETAINED")
