@@ -10763,9 +10763,9 @@ patch("HomeScreen.kt",'''        if (data.provisional||live.isEmpty()) return@La
 # Avoid a perpetual render animation while a resource-constrained device
 # is busy preparing the first catalog view.
 patch("HomeScreen.kt",'''    val t = rememberInfiniteTransition(label = "sk")
-    val a = t.animateFloat(0.05f, 0.14f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ska")''','''    val alpha=if(DevicePerf.lightNavigation||Mem.heapTight(.65))null else {
+    val a = t.animateFloat(0.05f, 0.14f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ska")''','''    val skeletonAlpha=if(DevicePerf.lightNavigation||Mem.heapTight(.65))null else {
         val t=rememberInfiniteTransition(label="sk")
         t.animateFloat(0.05f,0.14f,infiniteRepeatable(tween(900),RepeatMode.Reverse),label="ska")
     }''')
-patch("HomeScreen.kt",'''graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(24.dp))''','''graphicsLayer { this.alpha = alpha?.value?:0.12f }, verticalArrangement = Arrangement.spacedBy(24.dp))''')
+patch("HomeScreen.kt",'''graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(24.dp))''','''graphicsLayer { this.alpha = skeletonAlpha?.value?:0.12f }, verticalArrangement = Arrangement.spacedBy(24.dp))''')
 print("BLOFY_RECOVERY_R1=SERIAL_FULL_INDEX,CANCELLATION_CHECKPOINTS,EXPLICIT_RETRY,NO_CONSTRAINED_PREWARM,STATIC_LOADING")
