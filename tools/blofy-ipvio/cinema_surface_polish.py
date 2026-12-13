@@ -11280,7 +11280,7 @@ patch("PlaylistStore.kt",'''    fun syncRefs(c: Context) {
                 }
                 if(restored.isEmpty())return@launch
                 withContext(Dispatchers.Main){
-                    loadLock.lock()
+                    if(!loadLock.tryLock())return@withContext
                     try{
                         if(referenceScope()==expected){
                             val added=appendItems(app,expected.url,restored)
@@ -11357,3 +11357,50 @@ class BlofyCatalogReferenceWorkTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_AUDIT_A03=SCOPED_REFERENCE_ADOPTION,BOUNDED_REFERENCE_READS,CANCELLABLE_WINDOW_ENLARGEMENT,NO_CATALOGUE_CAP")
+
+# Audit A04: unify explicit release-year parsing between visible metadata
+# and library reference recovery. Only exact kind/year/name or matching
+# provider ID is eligible; retain the existing visibility checks.
+patch("BlofyCinemaPresentation.kt",'''    fun clean(raw:String):String {''','''    private val tagSeparator=Regex("[-_]+")
+    fun clean(raw:String):String {''')
+patch("BlofyCinemaPresentation.kt",'''candidate.split(Regex("[-_]+"))''','''candidate.split(tagSeparator)''')
+# Construct regexes using a raw Python literal so the generated Kotlin
+# preserves the backslashes.
+patch("BlofyMetadataTitle.kt",r'''    private val suffix=Regex("""\s+[(\[]([0-9]{4})[)\]]\s*$""")''',r'''    private val suffix=Regex("""\s+(?:\(([0-9]{4})\)|\[([0-9]{4})\])\s*$""")''')
+patch("BlofyMetadataTitle.kt",'''        val explicit=match?.groupValues?.get(1)?.toIntOrNull()?.takeIf{it in 1888..2100}''','''        val explicit=match?.groupValues?.drop(1)?.firstOrNull{it.isNotEmpty()}?.toIntOrNull()?.takeIf{it in 1888..2100}''')
+patch("BlofyReferenceRecovery.kt",'''        listOfNotNull(ref.title,ref.alt).map{LibMatch.norm(BlofyCinemaTitle.clean(it))}.filter{it.isNotBlank()}.distinct()''','''        listOfNotNull(ref.title,ref.alt).map{LibMatch.norm(BlofyMetadataTitle.parse(it,ref.year?.toIntOrNull()).name)}.filter{it.isNotBlank()}.distinct()''')
+patch("BlofyReferenceRecovery.kt",'''                if(row.kind==Kind.LIVE)continue
+                val tv=row.kind==Kind.SERIES
+                val year=row.year?:continue
+                if((tv to year) !in years)continue
+                val key=NameKey(tv,year,LibMatch.norm(BlofyCinemaTitle.clean(row.title)))''','''                if(row.kind!=Kind.MOVIE&&row.kind!=Kind.SERIES)continue
+                val tv=row.kind==Kind.SERIES
+                if(row.year!=null&&(tv to row.year) !in years)continue
+                val identity=BlofyMetadataTitle.parse(row.title,row.year)
+                val year=identity.year?:continue
+                if((tv to year) !in years)continue
+                val key=NameKey(tv,year,LibMatch.norm(identity.name))''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyAuditReferenceIdentityTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyAuditReferenceIdentityTest{
+    private fun row(id:String,title:String,year:Int?)=Item(id,Kind.MOVIE,title,year,"https://example.invalid/test",null,"Test")
+    private val ref=Ref(42,false,"John Wick",null,"2014",null)
+    private fun resolve(vararg rows:Item)=BlofyReferenceRecovery.resolve(listOf(ref),sequenceOf(rows.toList()),{_,_->true},{true})
+    @Test fun yearInTitleRecoversMissingCatalogueYear(){
+        assertEquals("correct",resolve(row("wrong","John Wick (2023)",null),row("correct","4K | John Wick (2014)",null))[false to 42]?.id)
+    }
+    @Test fun explicitAndStoredYearMustNotConflict(){
+        assertTrue(resolve(row("conflict","John Wick (2023)",2014)).isEmpty())
+    }
+    @Test fun malformedBracketsAreNotReleaseYears(){
+        assertNull(BlofyMetadataTitle.parse("John Wick (2014]",null).year)
+    }
+    @Test fun validBracketsRemainSupported(){
+        assertEquals(2014,BlofyMetadataTitle.parse("John Wick [2014]",null).year)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_AUDIT_A04=SHARED_EXPLICIT_YEAR_IDENTITY,REUSED_TAG_REGEX,AMBIGUITY_GUARDS")
