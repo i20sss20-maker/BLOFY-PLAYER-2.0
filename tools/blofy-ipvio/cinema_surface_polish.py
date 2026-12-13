@@ -10894,4 +10894,9 @@ class BlofyReferenceRecoveryTest{
     }
 }
 ''',encoding="utf-8")
+p=src/"BlofyPremium.kt"
+t=p.read_text(encoding="utf-8")
+if "import kotlinx.coroutines.ensureActive\n" not in t:
+    t=t.replace("import kotlinx.coroutines.Dispatchers\n","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.ensureActive\n",1)
+    p.write_text(t,encoding="utf-8")
 print("BLOFY_RECOVERY_R3=BOUNDED_PREFIX_AWARE_MATCH,EXACT_YEAR_KIND,AMBIGUITY_REJECTION,NO_CATALOG_MIGRATION")
