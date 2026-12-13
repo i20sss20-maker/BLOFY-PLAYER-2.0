@@ -10670,7 +10670,7 @@ patch("DevicePerf.kt","    val lightNavigation:Boolean get()=BlofyNavigationPoli
 patch("DevicePerf.kt","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory())","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory(),narrowAddressSpace)")
 patch("DevicePerf.kt","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory())","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory(),narrowAddressSpace)")
 patch("BlofyArtworkBudget.kt","fun cacheFraction(requested:Double,heapBytes:Long):Double{","fun cacheFraction(requested:Double,heapBytes:Long,narrowAddressSpace:Boolean=false):Double{")
-patch("BlofyArtworkBudget.kt","        return requested.coerceIn(0.0,limit)","        val capped=if(narrowAddressSpace&&heapBytes>0L)minOf(limit,24.0*MIB/heapBytes) else limit\n        return requested.coerceIn(0.0,capped)")
+patch("BlofyArtworkBudget.kt","        return if(requested.isFinite())requested.coerceIn(0.0,limit) else 0.0","        val capped=if(narrowAddressSpace&&heapBytes>0L)minOf(limit,24.0*MIB/heapBytes) else limit\n        return if(requested.isFinite())requested.coerceIn(0.0,capped) else 0.0")
 patch("BlofyArtworkBudget.kt","fun decoders(requested:Int,heapBytes:Long):Int{","fun decoders(requested:Int,heapBytes:Long,narrowAddressSpace:Boolean=false):Int{\n        if(narrowAddressSpace)return 1")
 # Keep the preview feature but use its existing constrained visit policy
 # on narrow address spaces as well; ordinary 64-bit policy is unchanged.
@@ -10682,6 +10682,7 @@ assert t.count(anchor)==1
 p.write_text(t.replace(anchor,'''    @Test fun nativeAddressSpaceConstrainsOptionalArtworkEvenWithLargeHeap(){
         assertEquals(24.0/512.0,BlofyArtworkBudget.cacheFraction(.18,512*mib,true),0.00001)
         assertEquals(.02,BlofyArtworkBudget.cacheFraction(.02,512*mib,true),0.00001)
+        assertEquals(0.0,BlofyArtworkBudget.cacheFraction(Double.NaN,512*mib,true),0.00001)
         assertEquals(1,BlofyArtworkBudget.decoders(4,512*mib,true))
         assertEquals(4,BlofyArtworkBudget.decoders(4,512*mib,false))
     }
