@@ -10901,15 +10901,20 @@ if "import kotlinx.coroutines.ensureActive\n" not in t:
     p.write_text(t,encoding="utf-8")
 print("BLOFY_RECOVERY_R3=BOUNDED_PREFIX_AWARE_MATCH,EXACT_YEAR_KIND,AMBIGUITY_REJECTION,NO_CATALOG_MIGRATION")
 
-# Recovery R4: Android kills the host app if a WebView renderer disappears
-# and its owner does not handle onRenderProcessGone. The owner's earlier
-# field log contained a low-memory WebView sandbox exit. Dispose only the
-# affected WebView, restore the still artwork, and keep the library alive.
-# This does not intercept native Scudo crashes in the host process.
-patch("TrailerPreview.kt",'''                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading''','''                    webViewClient = object : WebViewClient() {
-                        @androidx.annotation.RequiresApi(26)
-                        override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+
+# Recovery R4: premium_features already handles renderer death. Harden the
+# existing handlers instead of registering duplicate callbacks. Never clear
+# the next preview's state when an obsolete renderer reports its exit.
+patch("TrailerPreview.kt",'''                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            // Never call loadUrl/stopLoading on a dead renderer.
+                            if(holder[0]===view)holder[0]=null
+                            TrailerHole.rect=null
+                            (view.parent as? ViewGroup)?.removeView(view)
+                            view.destroy()
+                            done=true
+                            Diag.note("BLOFY trailer renderer stopped; keeping artwork")
+                            return true
+                        }''','''                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                             if(holder[0]===view){
                                 holder[0]=null
                                 done=true
@@ -10921,22 +10926,23 @@ patch("TrailerPreview.kt",'''                    webViewClient = object : WebVie
                                 runCatching{view.destroy()}
                             }
                             return true
-                        }
-                        override fun shouldOverrideUrlLoading''')
-patch("TrailerDialog.kt",'''                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading''','''                            webViewClient = object : WebViewClient() {
-                                @androidx.annotation.RequiresApi(26)
-                                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+                        }''')
+patch("TrailerDialog.kt",'''                                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+                                    if(holder[0]===view)holder[0]=null
+                                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                    view.destroy()
+                                    failed=true
+                                    return true
+                                }''','''                                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
                                     if(holder[0]===view){
                                         holder[0]=null
+                                        failed=true
                                         Diag.note(if(detail.didCrash())"BLOFY trailer renderer crashed" else "BLOFY trailer renderer reclaimed")
                                         runCatching{(view.parent as? android.view.ViewGroup)?.removeView(view)}
                                         runCatching{view.destroy()}
-                                        onClose()
                                     }
                                     return true
-                                }
-                                override fun shouldOverrideUrlLoading''')
+                                }''')
 patch("TrailerDialog.kt",'''                            loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)
                             holder[0] = this''','''                            holder[0] = this
                             loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)''')
@@ -10944,4 +10950,4 @@ patch("TrailerDialog.kt",'''                                    val msg = m?.mes
                                     TrailerLogic.diagLine(msg)''','''                                    if(holder[0]!==this@apply)return true
                                     val msg = m?.message()
                                     TrailerLogic.diagLine(msg)''')
-print("BLOFY_RECOVERY_R4=WEBVIEW_RENDERER_EXIT_HANDLED,STILL_ART_FALLBACK,STALE_CALLBACK_REJECTED,NO_AUTO_RETRY_ON_RENDERER_DEATH")
+print("BLOFY_RECOVERY_R4=EXISTING_WEBVIEW_EXIT_HANDLERS_HARDENED,STILL_ART_FALLBACK,STALE_CALLBACK_REJECTED")
