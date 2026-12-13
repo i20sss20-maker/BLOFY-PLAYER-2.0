@@ -9700,3 +9700,57 @@ p.write_text(t.replace(a,b),encoding="utf-8")
 # limits remain untouched until independently audited on a constrained TV.
 patch("SearchScreen.kt","if(q.length in 1..2) item(key=\"shortQueryHint\")","if(q.length==1) item(key=\"shortQueryHint\")")
 print("BLOFY_FINAL_S01=TWO_CHARACTER_FULL_INDEX,ONE_CHARACTER_BOUND,CANCELLATION_RETAINED,REGRESSION_MAPPED_AND_ARRAY")
+
+
+# FINAL S02: fix rating filters ignoring the verified detail cache used by
+# poster badges. Preserve exact source selection and reject mismatched media.
+patch("BrowseScreen.kt",'''private fun blofySourceScore(i:Item,sort:Int):Double? {
+    val m=MetaRepo.cached(i)
+    val verified=m?.takeIf{it.checked&&it.tmdbId>0}
+    val poster=BlofyCentralServices.cachedPosterScores(i,m)
+    val imdb=BlofyBrowseRating.valid(poster?.imdb)?:BlofyBrowseRating.valid(verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+    val tmdb=BlofyBrowseRating.valid(poster?.tmdb)?:BlofyBrowseRating.valid(verified?.rating)
+    return BlofyBrowseRating.score(imdb,tmdb,sort)
+}''','''private fun blofySourceScore(i:Item,sort:Int):Double? {
+    val m=MetaRepo.cached(i)
+    val verified=m?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)}
+    val poster=BlofyCentralServices.cachedPosterScores(i,m)
+    val pi=BlofyBrowseRating.valid(poster?.imdb)
+    val pt=BlofyBrowseRating.valid(poster?.tmdb)
+    // Same cached detail fallback as the visible poster. Only consult
+    // detail for a source needed by this sort/filter; never fetch over HTTP.
+    val detail=if(BlofyBrowseRating.needsDetail(pi,pt,sort))
+        BlofyCentralServices.cachedDetail(i,m)?.meta?.takeIf{
+            it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)&&
+                (verified==null||verified.tmdbId==it.tmdbId)
+        }else null
+    val imdb=BlofyBrowseRating.firstValid(pi,detail?.imdbRating?.replace(',','.')?.toDoubleOrNull(),
+        verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+    val tmdb=BlofyBrowseRating.firstValid(pt,detail?.rating,verified?.rating)
+    return BlofyBrowseRating.score(imdb,tmdb,sort)
+}''')
+patch("BlofyBrowseRating.kt","    fun sortForSource(source:Int):Int=",'''    fun firstValid(primary:Double?,detail:Double?,native:Double?):Double?=
+        valid(primary)?:valid(detail)?:valid(native)
+    fun needsDetail(imdb:Double?,tmdb:Double?,sort:Int):Boolean=when(sort){
+        9->valid(imdb)==null
+        10->valid(tmdb)==null
+        else->valid(imdb)==null
+    }
+    fun sortForSource(source:Int):Int=''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyBrowseRatingTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun ratingSourceNeverSubstitutesAnotherSource(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun verifiedDetailFillsMissingPosterScoreWithoutInventingRating(){
+        assertEquals(8.3,BlofyBrowseRating.firstValid(null,8.3,7.2)!!,0.001)
+        assertEquals(7.9,BlofyBrowseRating.firstValid(7.9,8.3,7.2)!!,0.001)
+        assertEquals(7.2,BlofyBrowseRating.firstValid(Double.NaN,11.0,7.2)!!,0.001)
+        assertNull(BlofyBrowseRating.firstValid(null,0.0,null))
+        assertTrue(BlofyBrowseRating.needsDetail(null,7.0,9))
+        assertFalse(BlofyBrowseRating.needsDetail(8.0,null,9))
+        assertTrue(BlofyBrowseRating.needsDetail(8.0,null,10))
+        assertTrue(BlofyBrowseRating.needsDetail(null,7.0,2))
+        assertFalse(BlofyBrowseRating.needsDetail(8.0,null,2))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FINAL_S02=RATING_FILTER_DETAIL_CACHE_FALLBACK,EXACT_MEDIA_AND_SOURCE,NO_NETWORK_FETCH")
