@@ -11114,3 +11114,100 @@ patch("HomeScreen.kt",'''                            val wl = wlVod
                             val wl = wlVod
                             for (blockId''')
 print("BLOFY_AUDIT_A01=OFF_MAIN_RECENT_ROWS,WEAK_DERIVED_CACHE_OWNERS,TRIM_HOME_CACHE,SCOPED_OPTIONAL_JOBS,PARTIAL_RETRY")
+
+# Audit A02: process memory and device pressure, not Java heap alone.
+# Reuse the existing foreground sampler. Read Debug.MemoryInfo at most
+# once every 15 seconds on IO, never in Compose or the player's callbacks.
+(src/"BlofyProcessMemory.kt").write_text('''package com.ipvio.stream
+
+import android.os.Debug
+import android.os.SystemClock
+
+internal object BlofyProcessMemory {
+    data class Sample(
+        val at:Long,val pssKiB:Long,val swapKiB:Long,val nativeKiB:Long,
+        val graphicsKiB:Long,val availableKiB:Long,val totalKiB:Long,val lowThresholdKiB:Long
+    )
+    data class Decision(val critical:Boolean,val constrained:Boolean)
+    @Volatile private var latest:Sample?=null
+    @Volatile private var peakPssKiB=0L
+    @Volatile private var peakSwapKiB=0L
+    internal fun evaluate(s:Sample):Decision{
+        if(s.totalKiB<=0||s.availableKiB<0||s.pssKiB<=0)return Decision(false,false)
+        // PSS and swap are distinct: do not present their sum as RSS.
+        // Combined footprint is a conservative signal only in conjunction
+        // with low system headroom, never an unconditional process cap.
+        val footprint=s.pssKiB+s.swapKiB.coerceAtLeast(0L)
+        val scarce=s.availableKiB<maxOf(s.lowThresholdKiB.coerceAtLeast(0)*2,s.totalKiB/8)
+        val severe=s.availableKiB<maxOf(s.lowThresholdKiB.coerceAtLeast(0),s.totalKiB/16)
+        val constrained=scarce&&footprint>s.totalKiB/2
+        val critical=severe&&footprint>s.totalKiB*2/3
+        return Decision(critical,critical||constrained)
+    }
+    fun sample(availableKiB:Long,totalKiB:Long,thresholdKiB:Long){
+        val now=SystemClock.elapsedRealtime()
+        if(latest?.let{now-it.at<15_000L}==true)return
+        try{
+            val m=Debug.MemoryInfo()
+            Debug.getMemoryInfo(m)
+            val s=Sample(now,m.totalPss.toLong(),m.getMemoryStat("summary.total-swap")?.toLongOrNull()?.coerceAtLeast(0L)?:-1L,m.nativePss.toLong(),m.getMemoryStat("summary.graphics")?.toLongOrNull()?:-1L,
+                availableKiB,totalKiB,thresholdKiB)
+            if(s.pssKiB<=0)return
+            peakPssKiB=maxOf(peakPssKiB,s.pssKiB)
+            peakSwapKiB=maxOf(peakSwapKiB,s.swapKiB)
+            latest=s
+        }catch(_:Exception){}
+    }
+    fun decision():Decision{
+        val s=latest?:return Decision(false,false)
+        if(SystemClock.elapsedRealtime()-s.at>30_000L)return Decision(false,false)
+        return evaluate(s)
+    }
+    fun constrained():Boolean=decision().constrained
+    fun report():String{
+        val s=latest?:return "processMemory=NOT_SAMPLED"
+        return "processPssKiB="+s.pssKiB+" peakPssKiB="+peakPssKiB+
+            " swapKiB="+s.swapKiB+" peakSwapKiB="+peakSwapKiB+
+            " nativePssKiB="+s.nativeKiB+" graphicsKiB="+s.graphicsKiB+
+            " availableRamKiB="+s.availableKiB+" sampleAgeMs="+
+            (SystemClock.elapsedRealtime()-s.at).coerceAtLeast(0L)
+    }
+}
+''',encoding="utf-8")
+patch("BlofyAdaptive.kt",'''                        am?.getMemoryInfo(info)
+                        am!=null&&info.lowMemory''','''                        am?.getMemoryInfo(info)
+                        if(am!=null)BlofyProcessMemory.sample(info.availMem/1024,info.totalMem/1024,info.threshold/1024)
+                        am!=null&&info.lowMemory''')
+patch("BlofyAdaptive.kt",'''                    val critical=low||Mem.heapTight(.90)||thermal>=4
+                    val constrained=critical||Mem.heapTight(.75)||thermal>=2||delayed||''','''                    val memory=BlofyProcessMemory.decision()
+                    val critical=low||memory.critical||Mem.heapTight(.90)||thermal>=4
+                    val constrained=critical||memory.constrained||Mem.heapTight(.75)||thermal>=2||delayed||''')
+patch("BlofyHealth.kt",'''            "ramMiB="+Mem.totalMb(c),''','''            "ramMiB="+Mem.totalMb(c),
+            BlofyProcessMemory.report(),''')
+patch("BlofyRefreshAdmission.kt",'''        !AppNav.playing&&!PlaylistStore.catalogBusy&&!Mem.heapTight(.72)&&Calm.isCalm(5_000L)''','''        !AppNav.playing&&!PlaylistStore.catalogBusy&&!Mem.heapTight(.72)&&!BlofyProcessMemory.constrained()&&Calm.isCalm(5_000L)''')
+patch("BlofyCentralServices.kt",'''                if(Mem.heapTight(.72)||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''','''                if(Mem.heapTight(.72)||BlofyProcessMemory.constrained()||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''')
+patch("BlofyCentralServices.kt",'''                val root=if(Mem.heapTight(.75)||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''','''                val root=if(Mem.heapTight(.75)||BlofyProcessMemory.constrained()||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyProcessMemoryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyProcessMemoryTest{
+    private fun s(pss:Long,swap:Long,available:Long,total:Long=2_000_000)=
+        BlofyProcessMemory.Sample(0,pss,swap,0,0,available,total,100_000)
+    @Test fun unknownIsNotFailure(){
+        assertFalse(BlofyProcessMemory.evaluate(s(0,0,0,0)).constrained)
+    }
+    @Test fun highFootprintWithHeadroomDoesNotBlockWork(){
+        assertFalse(BlofyProcessMemory.evaluate(s(1_100_000,400_000,900_000)).constrained)
+    }
+    @Test fun swapPressureWithScarceHeadroomConstrictsOptionalWork(){
+        val result=BlofyProcessMemory.evaluate(s(900_000,300_000,180_000))
+        assertTrue(result.constrained)
+        assertFalse(result.critical)
+    }
+    @Test fun severePressureTriggersExistingAdaptiveProtection(){
+        assertTrue(BlofyProcessMemory.evaluate(s(1_000_000,500_000,80_000)).critical)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_AUDIT_A02=BOUNDED_OFF_MAIN_PROCESS_PSS,SWAP_GRAPHICS_NATIVE_DIAGNOSTICS,HEADROOM_POLICY,OPTIONAL_WORK_ADMISSION")
