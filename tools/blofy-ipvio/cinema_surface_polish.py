@@ -9855,3 +9855,33 @@ class BlofyPreviewDwellTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S05=PREVIEW_STARTUP_DWELL,REVOKE_WEBVIEW_BEFORE_DISPOSAL,STILL_ROTATION_UNCHANGED")
+
+
+# FINAL S06: constrained TVs already have an on-demand title search path.
+# Avoid eager indexing on those devices; bound derived area lists by heap.
+patch("MainActivity.kt","if(BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.index) { if(BlofyRefreshAdmission.canRunHeavy())runCatching{SearchCache.build(PrivateCats.visible(searchList))} }","if(!DevicePerf.profile.searchOnDemand&&BlofyRefreshAdmission.awaitHeavy())withContext(BgWork.index) { if(!DevicePerf.profile.searchOnDemand&&BlofyRefreshAdmission.canRunHeavy())runCatching{SearchCache.build(PrivateCats.visible(searchList))} }")
+(src/"BlofyDerivedCacheBudget.kt").write_text('''package com.ipvio.stream
+internal object BlofyDerivedCacheBudget {
+    private const val MIB=1024L*1024L
+    fun areaEntries(heapBytes:Long):Int=when{
+        heapBytes<=256L*MIB->1
+        heapBytes<=384L*MIB->2
+        else->4
+    }
+}
+''',encoding="utf-8")
+patch("HomeScreen.kt","override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<List<Item>,List<Item>>>?)=size>4","override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<List<Item>,List<Item>>>?)=size>BlofyDerivedCacheBudget.areaEntries(Runtime.getRuntime().maxMemory())")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyDerivedCacheBudgetTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyDerivedCacheBudgetTest{
+    @Test fun smallHeapsKeepOnlyOneDerivedArea(){
+        val mib=1024L*1024L
+        assertEquals(1,BlofyDerivedCacheBudget.areaEntries(0))
+        assertEquals(1,BlofyDerivedCacheBudget.areaEntries(256*mib))
+        assertEquals(2,BlofyDerivedCacheBudget.areaEntries(384*mib))
+        assertEquals(4,BlofyDerivedCacheBudget.areaEntries(512*mib))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S06=ON_DEMAND_SEARCH_WARMUP_POLICY,HEAP_AWARE_DERIVED_AREAS,CATALOG_UNCHANGED")
