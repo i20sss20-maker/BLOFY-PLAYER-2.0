@@ -12,8 +12,8 @@ const CONF={enabled:true,ready:true,bucket:'test-signed-private',
 const nop={info(){},warn(){},error(){}};
 
 test('only original pinned, owner-signed STREAM artifacts are mirrored',()=>{
-  assert.equal(PINNED.length,2);
-  assert.deepEqual(PINNED.map(x=>x.filename.includes('56.0-')?'56.0':'55.8.36'),['55.8.36','56.0']);
+  assert.equal(PINNED.length,4);
+  assert.deepEqual(PINNED.map(x=>x.filename.match(/^BLOFY-STREAM-([0-9.]+)-/)[1]),['55.8.36','56.0','56.0.2','56.0.4']);
   for(const pin of PINNED){
     assert.match(pin.sha256,/^[a-f0-9]{64}$/);
     assert.ok(pin.size>100_000_000);
@@ -58,13 +58,15 @@ test('hash-validated signed APKs upload once and revalidate S3 object HEAD',asyn
   });
   const [a,b]=await Promise.all([mirror.sync(),mirror.sync()]);
   assert.deepEqual(a,b);
-  assert.equal(a.counts.mirrored,2);
-  assert.equal(puts.length,2);
+  assert.equal(a.counts.mirrored,PINNED.length);
+  assert.equal(a.signedVersions['56.0.4'],'mirrored');
+  assert.equal(a.signedVersions['56.0.2'],'mirrored');
+  assert.equal(puts.length,PINNED.length);
   assert.equal(closes,1,'concurrent sync runs share one storage client');
   assert.ok(puts.every(x=>x.key.startsWith('signed-apk/sha256/')&&
     x.key.endsWith('.apk')&&x.filePath.startsWith('/tmp/example-apk/')));
   await mirror.sync();
-  assert.equal(puts.length,2,'identical immutable object is not uploaded twice');
+  assert.equal(puts.length,PINNED.length,'identical immutable object is not uploaded twice');
 });
 
 test('missing and hash-mismatched files fail closed without uploading',async()=>{
@@ -81,7 +83,7 @@ test('missing and hash-mismatched files fail closed without uploading',async()=>
   });
   const r=await mirror.sync();
   assert.equal(r.counts.missing,1);
-  assert.equal(r.counts.failed,1);
+  assert.equal(r.counts.failed,PINNED.length-1);
   assert.equal(puts,0);
 });
 
@@ -100,9 +102,9 @@ test('conflicting existing object cannot be replaced or presented as verified',a
     })
   });
   const r=await mirror.sync();
-  assert.equal(r.counts.failed,2);
+  assert.equal(r.counts.failed,PINNED.length);
   assert.equal(puts,0);
-  assert.equal(warnings,2);
+  assert.equal(warnings,PINNED.length);
 });
 
 test('production wiring is optional, protected and never redirects downloads',async()=>{

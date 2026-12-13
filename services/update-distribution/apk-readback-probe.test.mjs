@@ -37,17 +37,17 @@ function fixtures({corrupt=false,badHead=false,unavailable=false}={}){
   });
   return {mock,t,stats:()=>({reads,headCalls,rangeCalls,closed})};
 }
-test('canary reads first and last range for both pinned signed objects without touching customers',async()=>{
+test('canary reads first and last range for all pinned signed objects without touching customers',async()=>{
  const f=fixtures();
  const report=await f.mock.probe();
  assert.equal(report.ok,true);
  assert.equal(report.mode,'read_only');
  assert.equal(report.customerTrafficChanged,false);
- assert.equal(report.results.length,2);
+ assert.equal(report.results.length,pins.length);
  assert.equal(report.results.every(x=>x.ok),true);
- assert.equal(f.stats().headCalls,2);
- assert.equal(f.stats().reads,4);
- assert.equal(f.stats().rangeCalls,4);
+ assert.equal(f.stats().headCalls,pins.length);
+ assert.equal(f.stats().reads,2*pins.length);
+ assert.equal(f.stats().rangeCalls,2*pins.length);
  assert.ok(!JSON.stringify(report).includes('signed-apk/sha256/'));
 });
 test('corruption and conflicting HEAD metadata block cutover',async()=>{
@@ -65,11 +65,11 @@ test('repeat canary within cooldown returns cached result without more object re
  const second=await f.mock.probe();
  assert.equal(first.ok,true);
  assert.equal(second.rateLimited,true);
- assert.equal(f.stats().headCalls,2);
+ assert.equal(f.stats().headCalls,pins.length);
  f.t.now+=2000;
  const third=await f.mock.probe();
  assert.equal(third.ok,true);
- assert.equal(f.stats().headCalls,4);
+ assert.equal(f.stats().headCalls,2*pins.length);
 });
 test('unconfigured storage is fail-closed and never accessed',async()=>{
  let count=0;
@@ -93,7 +93,7 @@ test('readiness endpoint is admin protected, POST-only, origin checked, and does
  assert.match(server,/if \(!sameOrigin\(req\)\)/);
  assert.match(server,/apkMirrorReadiness\.probe\(\)/);
  assert.match(server,/customerDownloadCutover:false/);
- assert.match(server,/if\(snapshot\?\.ready===true&&snapshot\.counts\?\.mirrored===2\)/);
+ assert.match(server,/if\(snapshot\?\.ready===true&&snapshot\.counts\?\.mirrored===pinnedSignedApks\(\)\.length\)/);
  assert.match(server,/const canary=await apkMirrorReadiness\.probe\(\)/);
  assert.match(server,/BLOFY_APK_S3_READBACK/);
  assert.match(docker,/apk-readback-probe\.mjs/);
