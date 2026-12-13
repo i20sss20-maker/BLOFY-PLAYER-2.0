@@ -10900,3 +10900,48 @@ if "import kotlinx.coroutines.ensureActive\n" not in t:
     t=t.replace("import kotlinx.coroutines.Dispatchers\n","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.ensureActive\n",1)
     p.write_text(t,encoding="utf-8")
 print("BLOFY_RECOVERY_R3=BOUNDED_PREFIX_AWARE_MATCH,EXACT_YEAR_KIND,AMBIGUITY_REJECTION,NO_CATALOG_MIGRATION")
+
+# Recovery R4: Android kills the host app if a WebView renderer disappears
+# and its owner does not handle onRenderProcessGone. The owner's earlier
+# field log contained a low-memory WebView sandbox exit. Dispose only the
+# affected WebView, restore the still artwork, and keep the library alive.
+# This does not intercept native Scudo crashes in the host process.
+patch("TrailerPreview.kt",'''                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading''','''                    webViewClient = object : WebViewClient() {
+                        @androidx.annotation.RequiresApi(26)
+                        override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+                            if(holder[0]===view){
+                                holder[0]=null
+                                done=true
+                                shown=false
+                                playing=false
+                                TrailerHole.rect=null
+                                Diag.note(if(detail.didCrash())"BLOFY preview renderer crashed" else "BLOFY preview renderer reclaimed")
+                                runCatching{(view.parent as? ViewGroup)?.removeView(view)}
+                                runCatching{view.destroy()}
+                            }
+                            return true
+                        }
+                        override fun shouldOverrideUrlLoading''')
+patch("TrailerDialog.kt",'''                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading''','''                            webViewClient = object : WebViewClient() {
+                                @androidx.annotation.RequiresApi(26)
+                                override fun onRenderProcessGone(view:WebView,detail:android.webkit.RenderProcessGoneDetail):Boolean{
+                                    if(holder[0]===view){
+                                        holder[0]=null
+                                        Diag.note(if(detail.didCrash())"BLOFY trailer renderer crashed" else "BLOFY trailer renderer reclaimed")
+                                        runCatching{(view.parent as? android.view.ViewGroup)?.removeView(view)}
+                                        runCatching{view.destroy()}
+                                        onClose()
+                                    }
+                                    return true
+                                }
+                                override fun shouldOverrideUrlLoading''')
+patch("TrailerDialog.kt",'''                            loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)
+                            holder[0] = this''','''                            holder[0] = this
+                            loadDataWithBaseURL(way.baseUrl, way.html, "text/html", "utf-8", null)''')
+patch("TrailerDialog.kt",'''                                    val msg = m?.message()
+                                    TrailerLogic.diagLine(msg)''','''                                    if(holder[0]!==this@apply)return true
+                                    val msg = m?.message()
+                                    TrailerLogic.diagLine(msg)''')
+print("BLOFY_RECOVERY_R4=WEBVIEW_RENDERER_EXIT_HANDLED,STILL_ART_FALLBACK,STALE_CALLBACK_REJECTED,NO_AUTO_RETRY_ON_RENDERER_DEATH")
