@@ -10100,3 +10100,34 @@ p.write_text(t.replace(anchor,'''    @Test fun networkRecoveryNeverRetriesDecode
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FINAL_S11=TRANSPORT_ONLY_NETWORK_RECOVERY,WATCHDOG_VOD_CHECKPOINT,LIVE_ATTEMPT_CLOCK_RESET")
+
+
+# FINAL S12: in DB mode SearchCache intentionally indexes only the live
+# window; verified VOD alias hits therefore need exact local ID lookup.
+# Never use fuzzy title matches to reintroduce hidden or private content.
+patch("BlofySearchAliases.kt",'''        val m=movies.toMutableList()
+        val s=series.toMutableList()
+        for((title,entries) in hits.groupBy{it.title}.entries.take(3)){''','''        val m=movies.toMutableList()
+        val s=series.toMutableList()
+        val catalog=if(PlaylistStore.dbKey!=null)PlaylistStore.catalog(c) else null
+        if(catalog!=null){
+            val visible=PlaylistStore.shownFilter()
+            val rows=try{catalog.byIdsShown(hits.map{it.id}.distinct(),PlaylistStore.hiddenNow)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){emptyList()}
+            if(stamp!=scope())return movies to series
+            for(row in rows){
+                if(!visible(row)||PrivateCats.isPrivateId(row.id))continue
+                if(!hits.any{it.id==row.id&&it.kind==row.kind.name&&it.title==row.title})continue
+                if(row.kind==Kind.MOVIE)m.add(row)
+                else if(row.kind==Kind.SERIES)s.add(row)
+            }
+            return if(stamp==scope())m.distinctBy{it.id} to s.distinctBy{it.id} else movies to series
+        }
+        for((title,entries) in hits.groupBy{it.title}.entries.take(3)){''')
+# Apply visibility before the hit cap; hidden entries must not consume
+# the complete allowance when the user searches a large library.
+patch("BrowseDb.kt",'''                if (langs.isEmpty()) return PrivateCats.filter(cat.byRowids(if (rows.size > MAX_HITS) rows.copyOf(MAX_HITS) else rows).filter(shown))
+                val out = ArrayList<Item>()''','''                val out = ArrayList<Item>()''')
+patch("BrowseDb.kt","                    for (i in cat.byRowids(rows.copyOfRange(from, to))) if (out.size < MAX_HITS && i.lang !in langs) out.add(i)","                    for(i in cat.byRowids(rows.copyOfRange(from,to))){\n                        if(out.size>=MAX_HITS)break\n                        if(i.lang !in langs&&shown(i)&&!PrivateCats.isPrivateId(i.id))out.add(i)\n                    }")
+print("BLOFY_FINAL_S12=EXACT_DB_ALIAS_LOOKUP,STRICT_VISIBLE_IDENTITY,VISIBILITY_BEFORE_RESULT_CAP")
