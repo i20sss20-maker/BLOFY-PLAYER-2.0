@@ -11494,3 +11494,75 @@ patch("DownloadUi.kt",'''    DownloadStore.startBest(c, episodeDownloadItem(item
     }''')
 patch("DownloadUi.kt",'''    AppToast.show(c, Lang.tr("{0} Folgen in der Warteschlange").replace("{0}", count.toString()))''','''    AppToast.show(c,if(Lang.code()=="ar")"طلبات تنزيل الحلقات: "+count else "Episode download requests: "+count)''')
 print("BLOFY_AUDIT_A07=DOWNLOAD_REFUSAL_FEEDBACK,ACCOUNT_SCOPE_RECHECK,NO_UNGUARDED_PROTECTED_MANIFEST_FETCH,REQUEST_NOT_COMPLETION")
+
+# Audit A08: exclusive live preview ownership, no orphan decoder after
+# rapid focus changes. Never let a stale callback restore a released preview.
+patch("LivePreview.kt",'''    @Volatile var player: ExoPlayer? = null
+
+    fun stopNow() {
+        val p=player?:return
+        player=null
+        runCatching { p.stop() }
+        runCatching { p.release() }
+    }''','''    @Volatile var player:ExoPlayer?=null
+        private set
+    private var onLost:(()->Unit)?=null
+    // Called from the application's main-thread preview/player lifecycle.
+    fun adopt(next:ExoPlayer,lost:()->Unit){
+        if(player===next)return
+        stopNow()
+        player=next
+        onLost=lost
+    }
+    fun stopNow(){
+        val p=player?:return
+        player=null
+        val lost=onLost
+        onLost=null
+        runCatching{lost?.invoke()}
+        runCatching{p.clearVideoSurface()}
+        runCatching{p.stop()}
+        runCatching{p.release()}
+    }''')
+patch("LivePreview.kt",'''    var resumed by remember { mutableStateOf(true) }''','''    var resumed by remember(lifecycle){mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true)}''')
+patch("LivePreview.kt",'''                        override fun onRenderedFirstFrame() { shown = true }
+                        override fun onPlayerError(error: PlaybackException) { failed = true; runCatching { p.stop() } }''','''                        override fun onRenderedFirstFrame(){
+                            if(LivePreviewHub.player===p&&!AppNav.playing&&!failed)shown=true
+                        }
+                        override fun onPlayerError(error:PlaybackException){
+                            if(LivePreviewHub.player!==p)return
+                            failed=true
+                            shown=false
+                            Diag.note("BLOFY live preview error code="+error.errorCode)
+                        }''')
+patch("LivePreview.kt",'''        LivePreviewHub.player = player''','''        LivePreviewHub.adopt(player){shown=false;failed=true}''')
+patch("LivePreview.kt",'''        val url = runCatching { if (StalkerLogic.isItem(item.url)) StalkerApi.resolve(ctx, item.url) else item.url }.getOrNull()''','''        val url=try{
+            if(StalkerLogic.isItem(item.url))StalkerApi.resolve(ctx,item.url) else item.url
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){null}''')
+patch("LivePreview.kt",'''        factory = { c -> TextureView(c).also { tv -> texture[0] = tv } },''','''        factory={c->TextureView(c).also{tv->
+            texture[0]=tv
+            if(LivePreviewHub.player===player&&!AppNav.playing&&!failed)
+                player.setVideoTextureView(tv)
+        }},''')
+# Dispose only the owned hole and always detach/destroy the old WebView.
+# Do not invalidate another trailer's hole from an obsolete composition.
+patch("TrailerPreview.kt",'''                if(TrailerHole.stopCurrent===stop)TrailerHole.stopCurrent=null
+                TrailerHole.rect = null
+                holder[0]?.let { w ->
+                    (w.parent as? ViewGroup)?.removeView(w)
+                    w.stopLoading(); w.loadUrl("about:blank"); w.destroy()
+                }
+                holder[0] = null''','''                if(TrailerHole.stopCurrent===stop){
+                    TrailerHole.stopCurrent=null
+                    TrailerHole.rect=null
+                }
+                val old=holder[0]
+                holder[0]=null
+                old?.let{w->
+                    runCatching{w.onPause()}
+                    runCatching{w.stopLoading()}
+                    runCatching{(w.parent as? ViewGroup)?.removeView(w)}
+                    runCatching{w.destroy()}
+                }''')
+print("BLOFY_AUDIT_A08=EXCLUSIVE_LIVE_PREVIEW_OWNER,STALE_CALLBACK_GUARDS,SAFE_TEXTURE_ATTACH,CANCELLABLE_SOURCE_RESOLVE,OWNED_TRAILER_DISPOSAL")
