@@ -10512,3 +10512,39 @@ for filename, forbidden in {
     content=(src/filename).read_text(encoding="utf-8")
     assert not any(x in content for x in forbidden), "Obsolete updater entry remains: "+filename
 print("BLOFY_SOURCE_HYGIENE=UPSTREAM_UPDATE_UI_REMOVED,NO_STARTUP_UPDATE_JOB,REMINDERS_AND_PLAYLIST_SCHEDULER_RETAINED")
+
+
+# CONSOLIDATED SOURCE HYGIENE: single process crash handler, independent
+# memory trim steps, application-context loader, cheap immutable catalogue keys.
+# Avoid publishing an obsolete source index after catalogue replacement.
+patch("Mem.kt",'''    fun install(ctx: Context) {
+        val app = ctx.applicationContext
+        val prev = Thread.getDefaultUncaughtExceptionHandler()''','''    private var installed=false
+    @Synchronized fun install(ctx: Context) {
+        if(installed)return
+        val app = ctx.applicationContext
+        val prev = Thread.getDefaultUncaughtExceptionHandler()''')
+patch("Mem.kt",'''            prev?.uncaughtException(t, e)
+        }
+    }''','''            prev?.uncaughtException(t, e)
+        }
+        installed=true
+    }''')
+patch("Mem.kt",'''        runCatching { Epg.trim(); EpgFull.trim(); CreditsRepo.trim() }''','''        runCatching { Epg.trim() }
+        runCatching { EpgFull.trim() }
+        runCatching { CreditsRepo.trim() }''')
+patch("MainActivity.kt",'''Coil.setImageLoader(DevicePerf.imageLoader(this))''','''Coil.setImageLoader(DevicePerf.imageLoader(applicationContext))''')
+patch("MainActivity.kt",'''LaunchedEffect(searchList) {''','''LaunchedEffect(BlofyReferenceKey(searchList)) {''')
+patch("MainActivity.kt",'''LaunchedEffect(all) {''','''LaunchedEffect(BlofyReferenceKey(all)) {''',4)
+patch("MainActivity.kt",'''LaunchedEffect(AppNav.openChannel, liveAll) {''','''LaunchedEffect(AppNav.openChannel,BlofyReferenceKey(liveAll)) {''')
+patch("MainActivity.kt",'''LaunchedEffect(RemoteHub.playReq, all) {''','''LaunchedEffect(RemoteHub.playReq,BlofyReferenceKey(all)) {''')
+patch("MainActivity.kt",'''        Sources.use(idx)''','''        // A cancelled or superseded index may not become the active source lookup.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if(PlaylistStore.channels===all)Sources.use(idx)''')
+p=src/"MainActivity.kt"
+t=p.read_text(encoding="utf-8")
+if "import kotlinx.coroutines.ensureActive\n" not in t:
+    assert t.count("import kotlinx.coroutines.Dispatchers\n")==1
+    t=t.replace("import kotlinx.coroutines.Dispatchers\n","import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.ensureActive\n")
+    p.write_text(t,encoding="utf-8")
+print("BLOFY_RUNTIME_HYGIENE=SINGLE_CRASH_HANDLER,INDEPENDENT_CACHE_TRIM,APP_CONTEXT_LOADER,REFERENCE_KEYS,OBSOLETE_INDEX_REJECTED")
