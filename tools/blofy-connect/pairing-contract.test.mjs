@@ -37,6 +37,9 @@ for(const imdb of [-1,0,11,"8.3"]){check(call("/tv/results",{token:T,seq,items:[
 for(const poster of ["https://example.com/a.jpg","https://image.tmdb.org/t/p/w185/fixture.jpg?secret=1","http://image.tmdb.org/t/p/w185/fixture.jpg"]){
   check(call("/tv/results",{token:T,seq,items:[{...item,poster}]},"tv","a").status,400);
 }
+// Initial fast result followed by metadata enrichment of the same selection handle.
+check(call("/tv/results",{token:T,seq,items:[item]},"tv","a").body.published,true);
+check(call("/phone/results",{token:P},"phone","b").body.items,[item]);
 check(call("/tv/results",{token:T,seq,items:[art]},"tv","a").body.published,true);
 check(call("/phone/results",{token:P},"phone","b").body.items,[art]);
 const series={...art,kind:"series",seasons:[{number:1,count:8},{number:2,count:10}]};
@@ -58,6 +61,7 @@ check(call("/phone/results",{token:P},"phone","b").body.ready,false);
 check(call("/phone/send",{token:P,message:{type:"select",value:handle}},"phone","b").status,400);
 const fresh=call("/phone/send",{token:P,message:{type:"search",value:"series"}},"phone","b").body.seq;
 check(call("/tv/take",{token:T},"tv","a").body.command.seq,fresh);
+check(call("/tv/results",{token:T,seq,items:[art]},"tv","a").status,400);
 const rootSeries={...series,seasons:[{number:1,count:25}]};
 check(call("/tv/results",{token:T,seq:fresh,items:[rootSeries]},"tv","a").body.published,true);
 check(call("/phone/send",{token:P,message:{type:"episodes",value:handle+":2:0"}},"phone","b").status,400);
