@@ -10042,3 +10042,61 @@ class BlofyAudioRecoveryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S10=AUDIO_FORMAT_RECOVERY_WITHOUT_ID,NO_FAILED_TRACK_RESELECTION,PER_SOURCE_RETRY_STATE")
+
+
+# FINAL S11: a network availability callback is not proof that a codec,
+# missing episode or authorization failure has recovered. Only retry
+# transport/server failures using the existing bounded recovery scheduler.
+patch("PlayerScreen.kt",'''                    if (player.playerError != null && foreground && player.playWhenReady) {
+                        recoverLater(500L,cur.live){
+                            if(cur.live)player.seekToDefaultPosition()
+                            player.prepare()
+                        }
+                    }''','''                    val failure=player.playerError
+                    if(failure!=null&&foreground&&player.playWhenReady&&
+                        PlaybackRecoveryPolicy.delayForSameUrlRetry(failure.errorCode,
+                            PlaybackRecoveryPolicy.httpStatus(failure),0,1)!=null){
+                        val liveNow=cur.live&&cur.archive==null
+                        recoverLater(500L,liveNow){
+                            if(liveNow){
+                                originalLiveClock.reset()
+                                player.seekToDefaultPosition()
+                                player.prepare()
+                            }else{
+                                val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                                player.prepare()
+                                if(at>0L)player.seekTo(at)
+                            }
+                        }
+                    }''')
+# The buffering watchdog must likewise retain the last real VOD position.
+patch("PlayerScreen.kt",'''                        if(recoverLater(300L,cur.live) {
+                            if(cur.live && cur.archive==null)LiveTimeshift.reconnect(player) else player.prepare()
+                        }){''','''                        val liveNow=cur.live&&cur.archive==null
+                        if(recoverLater(300L,liveNow){
+                            if(liveNow){
+                                originalLiveClock.reset()
+                                LiveTimeshift.reconnect(player)
+                            }else{
+                                val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                                player.prepare()
+                                if(at>0L)player.seekTo(at)
+                            }
+                        }){''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalPlayerTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun originalResumeAndBufferLimits(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun networkRecoveryNeverRetriesDecoderOrAuthorizationErrors(){
+        val network=PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        assertNotNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(network,null,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(network,401,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(network,403,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(network,404,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,null,0,1))
+        assertNull(PlaybackRecoveryPolicy.delayForSameUrlRetry(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,null,0,1))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FINAL_S11=TRANSPORT_ONLY_NETWORK_RECOVERY,WATCHDOG_VOD_CHECKPOINT,LIVE_ATTEMPT_CLOCK_RESET")
