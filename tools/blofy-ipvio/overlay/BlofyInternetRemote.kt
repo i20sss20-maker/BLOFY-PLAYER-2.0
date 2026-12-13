@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -66,9 +67,9 @@ internal object BlofyInternetRemote {
     // At most eight movie/series identities, using the existing bounded shared
     // metadata queue; timeout is for the whole batch, not each individual row.
     // Never start enrichment during playback, loading, or memory pressure.
-    internal suspend fun warmArtwork(items:List<Item>){
+    internal suspend fun warmArtwork(items:List<Item>,allowDetail:Boolean){
         if(AppNav.playing||PlaylistStore.loading||Mem.heapTight(.70))return
-        withTimeoutOrNull(4000L){
+        withTimeoutOrNull(7000L){
             withContext(BgWork.io){
                 coroutineScope{
                     items.asSequence().filter{it.kind!=Kind.LIVE}.take(8).map{item->
@@ -80,6 +81,26 @@ internal object BlofyInternetRemote {
                             }
                         }
                     }.toList().awaitAll()
+                }
+            }
+        }
+        // A cache-only miss is not a negative title match. On an explicit
+        // phone search, permit two ordinary verified detail resolutions,
+        // within a single time budget and the shared metadata admission.
+        if(!allowDetail||AppNav.playing||PlaylistStore.loading||Mem.heapTight(.70))return
+        withTimeoutOrNull(9000L){
+            withContext(BgWork.io){
+                val misses=items.asSequence().filter{it.kind!=Kind.LIVE}.filter{
+                    val row=artwork(it,JSONObject())
+                    !row.has("poster")||!row.has("imdb")||!row.has("tmdb")
+                }.take(2).toList()
+                coroutineScope{
+                    misses.map{item->async{
+                        if(!AppNav.playing&&!PlaylistStore.loading&&!Mem.heapTight(.70)){
+                            try{BlofyCentralServices.detail(item,MetaRepo.cached(item))}
+                            catch(e:CancellationException){throw e}catch(_:Exception){}
+                        }
+                    }}.awaitAll()
                 }
             }
         }
@@ -127,6 +148,8 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
         PlaylistStore.shownUrl==url&&url!=null&&!DemoMode.active&&PrivateCats.version==privacy&&Parental.hideAdult==adultHidden
     LaunchedEffect(Unit){
         var owned:BlofyCentralConnect.Session?=null
+        var artworkJob:Job?=null
+        var lastDetailWarm=-60_000L
         val handles=LinkedHashMap<String,Item>()
         val episodeHandles=LinkedHashMap<String,Pair<Item,Episode>>()
         try{
@@ -158,11 +181,11 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                         val cmd=BlofyCentralConnect.take(s)
                         if(cmd!=null&&cmd.seq>last&&valid()){
                             last=cmd.seq
+                            if(cmd.type in setOf("search","inspect","episodes","select")){artworkJob?.cancel();artworkJob=null}
                             when(cmd.type){
                                 "search"->{
                                     handles.clear();episodeHandles.clear()
                                     val items=withContext(BgWork.io){BlofyInternetRemote.search(ctx,cmd.value)}
-                                    if(valid())BlofyInternetRemote.warmArtwork(items)
                                     if(valid()){
                                         val rows=JSONArray()
                                         items.forEach{item->
@@ -205,15 +228,49 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 else handles.remove(h)
                                             }
                                         }
-                                        // Older gateways do not accept poster fields. Retry only the
-                                        // result publication, never a playback or activation command.
-                                        if(valid()&&!PlaylistStore.loading&&!BlofyCentralConnect.publish(s,cmd.seq,rows)&&valid()){
+                                        // Send cached results immediately. Enrichment must not block
+                                        // the TV's command loop. Preserve the exact approved handles.
+                                        val initialPublished=valid()&&!PlaylistStore.loading&&BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                        if(!initialPublished&&valid()&&!PlaylistStore.loading){
                                             var hadPoster=false
                                             for(i in 0 until rows.length()){
                                                 val row=rows.optJSONObject(i)?:continue
                                                 for(key in listOf("poster","imdb","tmdb","overview","seasons"))if(row.has(key)){row.remove(key);hadPoster=true}
                                             }
-                                            if(hadPoster)BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                            if(hadPoster){
+                                                Diag.note("BLOFY Connect rich result publication failed; basic results attempted")
+                                                BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                            }
+                                        }else if(initialPublished&&valid()&&!AppNav.playing&&!Mem.heapTight(.70)){
+                                            val targets=handles.toMap()
+                                            val missing=(0 until rows.length()).any{n->
+                                                val row=rows.getJSONObject(n)
+                                                row.optString("kind")!="live"&&(!row.has("poster")||!row.has("imdb")||!row.has("tmdb"))
+                                            }
+                                            if(missing){
+                                                val original=rows.toString()
+                                                val now=SystemClock.elapsedRealtime()
+                                                val allowDetail=now-lastDetailWarm>=30_000L
+                                                if(allowDetail)lastDetailWarm=now
+                                                artworkJob=launch{
+                                                    try{
+                                                        BlofyInternetRemote.warmArtwork(targets.values.toList(),allowDetail)
+                                                        if(valid()&&!AppNav.playing&&!PlaylistStore.loading&&last==cmd.seq){
+                                                            val refreshed=withContext(BgWork.io){
+                                                                JSONArray(original).apply{
+                                                                    for(n in 0 until length()){
+                                                                        val row=getJSONObject(n)
+                                                                        val item=targets[row.optString("handle")]?:continue
+                                                                        if(item.kind!=Kind.LIVE)BlofyInternetRemote.artwork(item,row)
+                                                                    }
+                                                                }
+                                                            }
+                                                            if(valid()&&last==cmd.seq&&targets.values.all{BlofyInternetRemote.visible(ctx,it)}&&refreshed.toString()!=original)
+                                                                BlofyCentralConnect.publish(s,cmd.seq,refreshed)
+                                                        }
+                                                    }catch(e:CancellationException){throw e}catch(_:Exception){Diag.note("BLOFY Connect optional artwork refresh unavailable")}
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -344,6 +401,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
         }catch(e:CancellationException){throw e}
         catch(_:Exception){BlofyInternetRemote.stop()}
         finally{
+            artworkJob?.cancel()
             handles.clear();episodeHandles.clear()
             owned?.let{s->withContext(NonCancellable){withTimeoutOrNull(3500){BlofyCentralConnect.revoke(s)}}}
         }
