@@ -9914,3 +9914,50 @@ p.write_text(t.replace(anchor,'''    @Test fun reconnectMustEarnNewStablePlaybac
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FINAL_S07=LIVE_RECONNECT_ACTIVE_CLOCK_RESET,BOUNDED_QUICK_EOF_RECOVERY,NO_TRANSPORT_CHANGE")
+
+
+# FINAL S08: use identical normalized IDs when matching and reading XMLTV.
+# Empty IDs must use the existing name-match route.
+(src/"BlofyEpgIds.kt").write_text('''package com.ipvio.stream
+internal object BlofyEpgIds{
+    fun normalize(id:String?):String?=id?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf{it.isNotEmpty()}
+}
+''',encoding="utf-8")
+patch("Epg.kt","private fun keyOf(id: String): String { val l = id.lowercase(); return if (progs.containsKey(l)) l else redirect[l] ?: l }","private fun keyOf(id: String): String { val l = BlofyEpgIds.normalize(id).orEmpty(); return if (progs.containsKey(l)) l else redirect[l] ?: l }")
+patch("Epg.kt",'''        if (i.tvgId != null) return forChannel(i.tvgId)
+        val k = byItem[i.id] ?: return emptyList()''','''        val id=BlofyEpgIds.normalize(i.tvgId)
+        if(id!=null)return forChannel(id)
+        val k = byItem[i.id] ?: return emptyList()''')
+patch("Epg.kt","fun hasItem(i: Item): Boolean = if (i.tvgId != null) has(i.tvgId) else byItem[i.id]?.let { progs.containsKey(it) } == true","fun hasItem(i: Item): Boolean = forItem(i).isNotEmpty()")
+patch("Epg.kt","val wanted = liveItems.mapNotNull { it.tvgId?.lowercase() }.toHashSet()","val wanted = liveItems.mapNotNull { BlofyEpgIds.normalize(it.tvgId) }.toHashSet()")
+patch("Epg.kt",'''                val id = it.tvgId ?: continue
+                val d = Catchup.of(it)?.days ?: continue
+                val k = id.lowercase()''','''                val k = BlofyEpgIds.normalize(it.tvgId) ?: continue
+                val d = Catchup.of(it)?.days ?: continue''')
+patch("Epg.kt",'val ch = p.getAttributeValue(null, "channel")?.lowercase()','val ch = BlofyEpgIds.normalize(p.getAttributeValue(null, "channel"))')
+patch("Epg.kt",'''                Diag.note("Guide: download failed (${err ?: "empty"}), stored copy kept")
+                return@launch''','''                Diag.note("Guide: download failed (${err ?: "empty"}), stored copy kept")
+                status=if(Lang.code()=="ar")"تعذر تحديث الدليل ("+(err?:"empty")+")؛ القنوات المحفوظة: "+progs.size
+                    else "Guide refresh failed ("+(err?:"empty")+"); cached channels: "+progs.size
+                return@launch''')
+patch("Epg.kt","                val o = a.getJSONObject(x)","                val o = a.optJSONObject(x) ?: continue")
+patch("Epg.kt","                val out = parseListings(body)","                val out = parseListings(body){_,end->end>nowSec}")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyEpgIdsTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyEpgIdsTest{
+    @Test fun whitespaceAndCaseUseSameGuideKey(){
+        assertEquals("bein.sports",BlofyEpgIds.normalize("  beIN.Sports "))
+        assertNull(BlofyEpgIds.normalize("   "))
+        assertNull(BlofyEpgIds.normalize(null))
+        assertEquals("i.tv",BlofyEpgIds.normalize("I.TV"))
+    }
+    @Test fun blankTvgIdUsesExistingNameMatch(){
+        val result=EpgMatchLogic.match(
+            listOf(EpgMatchLogic.Channel("channel","Sports One","  ","en")),
+            mapOf("sports.uk" to listOf("Sports One")))
+        assertEquals("sports.uk",result.byItem["channel"])
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S08=XMLTV_ID_NORMALIZATION,BLANK_ID_NAME_FALLBACK,CACHE_REFRESH_FAILURE_STATUS,VALID_XTREAM_ROWS")
