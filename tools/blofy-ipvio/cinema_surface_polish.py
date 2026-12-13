@@ -10595,3 +10595,69 @@ new="""        val reference=LiveGenre.ALL.mapNotNull{g->
 assert t.count(old)==1
 p.write_text(t.replace(old,new),encoding="utf-8")
 print("BLOFY_FIELD_REGEX=LOCAL_MATCHER_PER_GENRE,EXACT_REFERENCE_PARITY,CANCELLATION_RETAINED,NO_CHANNEL_CAP")
+
+# FIELD UI: matched works must be first and the unavailable list must be
+# explicit, not presented as the user's playable library.
+patch("CastUi.kt",'''    val shown = PersonFilmoLogic.visible(entries, kindFilter)''','''    var includeUnconfirmed by remember { mutableStateOf(false) }
+    val filtered=remember(entries,kindFilter){PersonFilmoLogic.visible(entries,kindFilter)}
+    val shown=remember(filtered,includeUnconfirmed){
+        val matched=filtered.filter{it.item!=null}
+        if(includeUnconfirmed)matched+filtered.filter{it.item==null} else matched
+    }''')
+patch("CastUi.kt",'''        listOf("Alle", "Filme", "Serien").forEachIndexed { n, name ->''','''        listOf("Alle", "Filme", "Serien").forEachIndexed { n, name ->''')
+patch("CastUi.kt",'''            FilterPill(name, kindFilter == n) { onFilter(n) }
+        }
+    }
+    when {''','''            FilterPill(name, kindFilter == n) { onFilter(n) }
+        }
+    }
+    if(filtered.any{it.item==null}){
+        FilterPill(if(Lang.code()=="ar")"إظهار الأعمال غير المؤكدة" else "Show unconfirmed titles",includeUnconfirmed){includeUnconfirmed=!includeUnconfirmed}
+    }
+    when {''')
+patch("CastUi.kt",'''        shown.isEmpty() -> Text(if(Lang.code()=="ar")"لا توجد أعمال لهذا التصنيف." else "No titles for this filter.",color=Muted,fontSize=16.sp,raw=true)''','''        shown.isEmpty() -> Text(if(Lang.code()=="ar")"لا توجد أعمال مؤكدة المطابقة لهذا التصنيف." else "No confirmed library matches for this filter.",color=Muted,fontSize=16.sp,raw=true)''')
+patch("CastUi.kt",'''                    i?.place?.let { FactRow("Geburtsort", it) }''','''                    i?.place?.let { FactRow(if(Lang.code()=="ar")"مكان الميلاد" else "Birthplace", it) }''')
+patch("CastUi.kt",'''            Column(Modifier.width(380.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(16.dp)) {''','''            Column(Modifier.width(380.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {''')
+p=src/"CastUi.kt"
+t=p.read_text(encoding="utf-8")
+for imp in ("import androidx.compose.foundation.verticalScroll\n","import androidx.compose.foundation.rememberScrollState\n"):
+    if imp not in t:
+        t=t.replace("import androidx.compose.foundation.background\n","import androidx.compose.foundation.background\n"+imp,1)
+p.write_text(t,encoding="utf-8")
+# The LAN QR page also reuses the verified cached detail and the central
+# result format, keeping the existing signed/approved private remote path.
+patch("RemoteHub.kt",'''            val m=MetaRepo.cached(i)
+            val verified=m?.takeIf{it.checked&&it.tmdbId>0}
+            val cached=BlofyCentralServices.cachedPosterScores(i,m)
+            val poster=(cached?.artwork.orEmpty()+listOfNotNull(verified?.poster,i.logo))
+                .firstNotNullOfOrNull(RemoteLogic::safePoster)
+            val imdb=RemoteLogic.safeScore(cached?.imdb)?:RemoteLogic.safeScore(verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+            val tmdb=RemoteLogic.safeScore(cached?.tmdb)?:RemoteLogic.safeScore(verified?.rating)
+            RemoteLogic.withArtwork(base,poster,imdb,tmdb)''','''            val row=BlofyInternetRemote.artwork(i,org.json.JSONObject())
+            RemoteLogic.withArtwork(base,row.optString("poster").takeIf{it.isNotBlank()},
+                RemoteLogic.safeScore(row.optDouble("imdb")),RemoteLogic.safeScore(row.optDouble("tmdb")))''')
+# Pure helper tests: no server access, no provider credentials, no invented scores.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyInternetArtworkTest.kt"
+p.write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyInternetArtworkTest{
+    @Test fun posterAllowlistAndSize(){
+        assertEquals("https://image.tmdb.org/t/p/w185/sample.jpg",BlofyInternetRemote.publicPoster("https://image.tmdb.org/t/p/original/sample.jpg"))
+        assertNull(BlofyInternetRemote.publicPoster("https://image.tmdb.org/t/p/w185/sample.jpg?secret=x"))
+        assertNull(BlofyInternetRemote.publicPoster("https://example.invalid/sample.jpg"))
+    }
+    @Test fun realScoresOnly(){
+        assertEquals(8.2,BlofyInternetRemote.score(8.2)!!,0.001)
+        assertNull(BlofyInternetRemote.score(Double.NaN))
+        assertNull(BlofyInternetRemote.score(0.0))
+        assertNull(BlofyInternetRemote.score(10.1))
+    }
+    @Test fun cleanControlCharacters(){
+        assertEquals("Name Title",BlofyInternetRemote.cleanText("Name\\nTitle",120))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_UI=MATCHED_WORKS_FIRST,OPTIONAL_UNCONFIRMED,SCROLLABLE_PERSON_PROFILE,LAN_CACHED_ARTWORK,REMOTE_HELPER_TESTS")
