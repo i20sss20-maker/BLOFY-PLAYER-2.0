@@ -9961,3 +9961,41 @@ class BlofyEpgIdsTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S08=XMLTV_ID_NORMALIZATION,BLANK_ID_NAME_FALLBACK,CACHE_REFRESH_FAILURE_STATUS,VALID_XTREAM_ROWS")
+
+
+# FINAL S09: the upstream qualityName intentionally tops out at 4K.
+# Correct the current-format badge without changing stored library rankings,
+# automatic track selection, source URL, decoder, or device output claims.
+(src/"BlofyCurrentQuality.kt").write_text('''package com.ipvio.stream
+internal object BlofyCurrentQuality{
+    fun label(width:Int,height:Int):String{
+        if(width<=0||height<=0)return ""
+        val long=maxOf(width,height)
+        val short=minOf(width,height)
+        return if(long>=7680||short>=4320)"8K"
+        else qualityName(maxOf(height,width*9/16))
+    }
+}
+''',encoding="utf-8")
+patch("PlayerScreen.kt",'''            val key = cur.url + "|" + q
+            if (infoFor == key) return''','''            val currentQuality=BlofyCurrentQuality.label(w,hh)
+            val key = cur.url + "|" + w + "x" + hh + "|" + currentQuality
+            if (infoFor == key) return''')
+patch("PlayerScreen.kt",'            info = "${w}×${hh}  ·  $q$codec$fps$au"','            info = "${w}×${hh}  ·  $currentQuality$codec$fps$au"')
+patch("PlayerScreen.kt","            b.add(q)","            b.add(currentQuality)")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCurrentQualityTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyCurrentQualityTest{
+    @Test fun currentFormatDistinguishes8kFrom4kWithoutChangingStoredRank(){
+        assertEquals("8K",BlofyCurrentQuality.label(7680,4320))
+        assertEquals("8K",BlofyCurrentQuality.label(4320,7680))
+        assertEquals("8K",BlofyCurrentQuality.label(7680,3200))
+        assertEquals("4K",BlofyCurrentQuality.label(3840,1600))
+        assertEquals("FHD",BlofyCurrentQuality.label(1920,1080))
+        assertEquals("",BlofyCurrentQuality.label(-1,1080))
+        assertEquals("4K",qualityName(4320))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S09=ACTUAL_8K_FORMAT_BADGE,EXACT_DIMENSION_UPDATE,NO_DECODER_OR_OUTPUT_CLAIM")
