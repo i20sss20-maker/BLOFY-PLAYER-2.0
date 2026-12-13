@@ -9780,3 +9780,37 @@ patch("BrowseScreen.kt",'''private fun blofyFacetMeta(i:Item):Meta?{
     )
 }''')
 print("BLOFY_FINAL_S03=INDEPENDENT_GENRE_COUNTRY_COMPLETION,EXACT_MEDIA_IDENTITY,CACHE_ONLY")
+
+
+# FINAL S04: missing TMDB identifiers are not a shared identity. Keep
+# distinct title/year/kind credits instead of collapsing every unresolved
+# credit of the same kind into one. Verified IDs still deduplicate aliases.
+(src/"BlofyCreditIdentity.kt").write_text('''package com.ipvio.stream
+internal object BlofyCreditIdentity{
+    data class Key(val tv:Boolean,val id:Int,val title:String,val year:String)
+    fun key(tv:Boolean,id:Int,title:String,year:String?):Key=
+        if(id>0)Key(tv,id,"","")
+        else Key(tv,0,title.trim().lowercase(java.util.Locale.ROOT),year.orEmpty().trim())
+}
+''',encoding="utf-8")
+patch("CastUi.kt","            val requested=i.titles.distinctBy{it.isTv to it.tmdbId}.take(240)","            val requested=i.titles.distinctBy{BlofyCreditIdentity.key(it.isTv,it.tmdbId,it.title,it.year)}.take(240)")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCreditIdentityTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyCreditIdentityTest{
+    @Test fun missingIdsDoNotCollapseDifferentCredits(){
+        val a=BlofyCreditIdentity.key(false,0,"Film A","2020")
+        assertNotEquals(a,BlofyCreditIdentity.key(false,0,"Film B","2020"))
+        assertNotEquals(a,BlofyCreditIdentity.key(false,0,"Film A","2021"))
+        assertNotEquals(a,BlofyCreditIdentity.key(true,0,"Film A","2020"))
+        assertEquals(a,BlofyCreditIdentity.key(false,-1," film a ","2020"))
+    }
+    @Test fun verifiedIdentityStillDeduplicatesTranslations(){
+        assertEquals(BlofyCreditIdentity.key(false,99,"Title","2020"),
+            BlofyCreditIdentity.key(false,99,"عنوان","2021"))
+        assertNotEquals(BlofyCreditIdentity.key(false,99,"Title","2020"),
+            BlofyCreditIdentity.key(true,99,"Title","2020"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FINAL_S04=UNRESOLVED_CREDITS_RETAINED,VERIFIED_ID_DEDUPLICATION,KIND_AND_YEAR_REGRESSION")
