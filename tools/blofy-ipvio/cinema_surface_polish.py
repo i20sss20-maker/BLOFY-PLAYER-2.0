@@ -10360,3 +10360,57 @@ patch("HomeScreen.kt",'''    val topM = dbLists?.topM ?: data.topM''','''    }
 patch("HomeScreen.kt",'''remember(data.movieG, data.movieP, catVer, ignVer)''','''remember(BlofyReferenceKey(data.movieG), BlofyReferenceKey(data.movieP), catVer, ignVer)''')
 patch("HomeScreen.kt",'''remember(data.seriesG, data.seriesP, catVer, ignVer)''','''remember(BlofyReferenceKey(data.seriesG), BlofyReferenceKey(data.seriesP), catVer, ignVer)''')
 print("BLOFY_FINAL_S24=REFERENCE_KEYED_HOME_CATALOG,REFERENCE_KEYED_GROUPS,SCOPED_DB_RANKING_STATE")
+
+
+# CONSOLIDATED FIELD FOLLOW-UP: bounded, cancellable read-only session recovery;
+# retain authentication, account identity and redemption semantics. Allow the
+# official preview to finish normally while retaining resource/lifecycle guards.
+patch("BlofyActivationTransport.kt",'''    private val json="application/json; charset=utf-8".toMediaType()''','''    // Separate deadline for read-only verification; redemption remains single-shot.
+    private val statusHttp=http.newBuilder().callTimeout(15,TimeUnit.SECONDS).build()
+    private val json="application/json; charset=utf-8".toMediaType()''')
+patch("BlofyActivationTransport.kt",'''    suspend fun status(token:String):Status=suspendCancellableCoroutine { cont ->''','''    private data class StatusAttempt(val result:Status,val retry:Boolean=false)
+    internal fun retryStatusHttp(code:Int,retryAfter:String?):Boolean=
+        code in setOf(502,503,504)&&retryAfter==null
+    internal fun retryStatusNetwork(e:IOException):Boolean=
+        e is java.net.SocketTimeoutException||e is java.net.SocketException||
+            e is java.io.InterruptedIOException
+    suspend fun status(token:String):Status{
+        val first=statusOnce(token)
+        if(!first.retry)return first.result
+        kotlinx.coroutines.delay(750L)
+        return statusOnce(token).result
+    }
+    private suspend fun statusOnce(token:String):StatusAttempt=suspendCancellableCoroutine { cont ->''')
+patch("BlofyActivationTransport.kt",'''            cont.resumeWith(Result.success(Status.Inactive))''','''            cont.resumeWith(Result.success(StatusAttempt(Status.Inactive)))''')
+patch("BlofyActivationTransport.kt",'''        val call=http.newCall(req)
+        cont.invokeOnCancellation{call.cancel()}''','''        val call=statusHttp.newCall(req)
+        cont.invokeOnCancellation{call.cancel()}''')
+patch("BlofyActivationTransport.kt",'''                if(cont.isActive)cont.resumeWith(Result.success(Status.Unavailable))''','''                if(cont.isActive)cont.resumeWith(Result.success(StatusAttempt(Status.Unavailable,retryStatusNetwork(e))))''')
+patch("BlofyActivationTransport.kt",'''                    response.use(::decodeStatus)
+                }catch(_:Exception){Status.Unavailable}''','''                    response.use{r->StatusAttempt(decodeStatus(r),retryStatusHttp(r.code,r.header("Retry-After")))}
+                }catch(_:Exception){StatusAttempt(Status.Unavailable)}''')
+patch("TrailerPreview.kt",'''        delay(if(DevicePerf.cinematicPreviewConstrained)60_000L else 180_000L)
+        done=true''','''        // Normal completion comes from the official player's end event.
+        // Retain a runaway watchdog and the existing resource/lifecycle guards.
+        delay(300_000L)
+        done=true''')
+patch("SettingsHub.kt",'''private fun blofySettingTitle(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].first else Lang.tr(CATS[idx].title)''','''private fun blofySettingTitle(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].first else if(idx==12)"Protection and privacy" else Lang.tr(CATS[idx].title)''')
+patch("SettingsHub.kt",'''private fun blofySettingSub(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].second else Lang.tr(CATS[idx].sub)''','''private fun blofySettingSub(idx:Int)=if(Lang.code()=="ar")blofySettingsArabic[idx].second else if(idx==12)"PIN and content restrictions" else Lang.tr(CATS[idx].sub)''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyStatusRetryTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyStatusRetryTest{
+    @Test fun onlyTransientGatewayResponsesMayRetry(){
+        for(code in listOf(502,503,504))assertTrue(BlofyActivationTransport.retryStatusHttp(code,null))
+        for(code in listOf(200,400,401,403,404,429,500))assertFalse(BlofyActivationTransport.retryStatusHttp(code,null))
+        assertFalse(BlofyActivationTransport.retryStatusHttp(503,"30"))
+    }
+    @Test fun tlsAndCertificateErrorsAreNotRetried(){
+        assertTrue(BlofyActivationTransport.retryStatusNetwork(java.net.SocketTimeoutException()))
+        assertTrue(BlofyActivationTransport.retryStatusNetwork(java.net.ConnectException()))
+        assertFalse(BlofyActivationTransport.retryStatusNetwork(javax.net.ssl.SSLHandshakeException("fixture")))
+        assertFalse(BlofyActivationTransport.retryStatusNetwork(java.io.IOException("fixture")))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CONSOLIDATED_FIELD_FOLLOWUP=STATUS_ONLY_BOUNDED_RETRY,OFFICIAL_PREVIEW_WATCHDOG,PROTECTION_LABEL_PARITY")
