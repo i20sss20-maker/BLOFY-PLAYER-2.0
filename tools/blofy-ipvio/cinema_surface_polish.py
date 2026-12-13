@@ -10296,3 +10296,22 @@ p.write_text(t.replace(anchor,'''    @Test fun completeScoresDoNotSuppressMissin
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FINAL_S17=INDEPENDENT_ARTWORK_RETRY,BOUNDED_VISIBLE_REQUESTS,ARTWORK_CANDIDATE_FALLBACK,REGRESSION_TEST")
+
+
+# FINAL S18/S19: separate media identities in visible score and hero state;
+# recover one transient hero metadata failure without retrying playback.
+patch("BlofyCinemaPresentation.kt",'''    val fetched by key(item.id,item.year,base?.tmdbId,base?.year,base?.checked,Lang.code()) {''','''    val fetched by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code()) {''')
+patch("BlofyCinemaPresentation.kt",'''    val known=base?.takeIf{it.checked&&it.tmdbId>0}''','''    val known=base?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}''')
+patch("BlofyCinemaPresentation.kt",'''    val resolved by key(item.id,item.year,base?.tmdbId,base?.year,Lang.code(),enabled) {''','''    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl) {''')
+patch("BlofyCinemaPresentation.kt",'''                    MetaRepo.providerMeta(ctx,item)?:base''','''                    try{MetaRepo.providerMeta(ctx,item)?:base}
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){base}''')
+patch("BlofyCinemaPresentation.kt",'''                BlofyCentralServices.detail(item,identity)?.let{value=it.meta}''','''                for(attempt in 0..1){
+                    if(attempt>0)delay(2500L)
+                    if(AppNav.playing||PlaylistStore.loading||Mem.heapTight(.72))break
+                    val detail=try{BlofyCentralServices.detail(item,identity)}
+                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){null}
+                    if(detail!=null){value=detail.meta;break}
+                }''')
+print("BLOFY_FINAL_S18_S19=EXACT_SCORE_STATE,VERIFIED_KIND_FALLBACK,SCOPED_HERO_METADATA,BOUNDED_METADATA_RETRY")
