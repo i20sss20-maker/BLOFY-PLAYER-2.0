@@ -11404,3 +11404,93 @@ class BlofyAuditReferenceIdentityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_AUDIT_A04=SHARED_EXPLICIT_YEAR_IDENTITY,REUSED_TAG_REGEX,AMBIGUITY_GUARDS")
+
+# Audit A07: download admission and truthful feedback. Retain all existing
+# parental policy and scoped media checks. No alternative unguarded route.
+patch("DownloadStore.kt",'''    fun enqueue(c: Context, item: Item, url: String, variantUrl: String? = null): Boolean {
+        if(BlofyOriginalContentLock.activeChild(c)||BlofyOriginalContentLock.hasGlobalPolicy(c))return false
+        val src = variantUrl ?: url
+        if (!DownloadLogic.supported(src) || !DownloadLogic.hasRoom(freeBytes(c))) return false''','''    internal enum class Refusal { POLICY, UNSUPPORTED, STORAGE, ACCOUNT_CHANGED, SERVICE }
+    internal fun refusal(c:Context,url:String):Refusal?=when{
+        BlofyOriginalContentLock.activeChild(c)||BlofyOriginalContentLock.hasGlobalPolicy(c)->Refusal.POLICY
+        !DownloadLogic.supported(url)->Refusal.UNSUPPORTED
+        !DownloadLogic.hasRoom(freeBytes(c))->Refusal.STORAGE
+        else->null
+    }
+    internal fun refusalText(r:Refusal):String=if(Lang.code()=="ar")when(r){
+        Refusal.POLICY->"التنزيل غير متاح وفق إعدادات الحماية الحالية"
+        Refusal.UNSUPPORTED->"هذا المصدر لا يدعم التنزيل"
+        Refusal.STORAGE->"مساحة التخزين غير كافية أو غير متاحة"
+        Refusal.ACCOUNT_CHANGED->"تغير الحساب؛ أعد طلب التنزيل"
+        Refusal.SERVICE->"تعذر بدء التنزيل؛ أعد المحاولة"
+    }else when(r){
+        Refusal.POLICY->"Download unavailable under the current protection policy"
+        Refusal.UNSUPPORTED->"This source does not support downloads"
+        Refusal.STORAGE->"Storage is unavailable or insufficient"
+        Refusal.ACCOUNT_CHANGED->"Account changed; request the download again"
+        Refusal.SERVICE->"Could not start download; please retry"
+    }
+
+    fun enqueue(c:Context,item:Item,url:String,variantUrl:String?=null):Boolean{
+        return enqueueResult(c,item,url,variantUrl)==null
+    }
+    internal fun enqueueResult(c:Context,item:Item,url:String,variantUrl:String?=null):Refusal?{
+        val src=variantUrl?:url
+        refusal(c,src)?.let{return it}''')
+patch("DownloadStore.kt",'''        progress[id] = 0
+        // No custom cache key''','''        val previous=progress[id]
+        progress[id]=0
+        // No custom cache key''')
+patch("DownloadStore.kt",'''        DownloadService.sendAddDownload(c, VodDownloadService::class.java, builder.build(), true)
+        return true''','''        return try{
+            DownloadService.sendAddDownload(c,VodDownloadService::class.java,builder.build(),true)
+            null
+        }catch(e:Exception){
+            if(previous==null)progress.remove(id) else progress[id]=previous
+            Diag.note("Download request rejected: "+e.javaClass.simpleName)
+            Refusal.SERVICE
+        }''')
+patch("DownloadStore.kt",'''    fun startBest(c: Context, item: Item, url: String) {
+        val app = c.applicationContext
+        bg.launch {
+            val best = if (HlsLogic.isHls(url)) {
+                EpgNet.fetch(url)?.let { HlsLogic.variants(it, url) }.orEmpty().maxByOrNull { it.bandwidth }?.uri
+            } else null
+            Handler(Looper.getMainLooper()).post { enqueue(app, item, url, best) }
+        }
+    }''','''    internal fun startBest(c:Context,item:Item,url:String,onResult:(Refusal?)->Unit={}){
+        val app=c.applicationContext
+        refusal(app,url)?.let{onResult(it);return}
+        val profile=Profiles.active
+        val account=PlaylistStore.shownUrl
+        val database=PlaylistStore.dbKey
+        bg.launch{
+            // Protected media must use the existing scoped downloader rather
+            // than the generic EPG client to inspect a manifest.
+            val best=if(HlsLogic.isHls(url)&&!BlofyScopedPlayback.reserved(url)){
+                EpgNet.fetch(url)?.let{HlsLogic.variants(it,url)}.orEmpty().maxByOrNull{it.bandwidth}?.uri
+            }else null
+            Handler(Looper.getMainLooper()).post{
+                if(profile!=Profiles.active||account!=PlaylistStore.shownUrl||database!=PlaylistStore.dbKey){
+                    onResult(Refusal.ACCOUNT_CHANGED)
+                }else onResult(enqueueResult(app,item,url,best))
+            }
+        }
+    }''')
+patch("DownloadUi.kt",'''        message = if (DownloadStore.enqueue(ctx, item, url, variant)) "" else "Nicht genug freier Speicher für einen Download."''','''        message=DownloadStore.enqueueResult(ctx,item,url,variant)?.let(DownloadStore::refusalText).orEmpty()''')
+patch("DownloadUi.kt",'''        if (!HlsLogic.isHls(url)) { start(null); return }
+        busy = true''','''        DownloadStore.refusal(ctx,url)?.let{message=DownloadStore.refusalText(it);return}
+        if(!HlsLogic.isHls(url)){start(null);return}
+        if(BlofyScopedPlayback.reserved(url)){start(null);return}
+        busy = true''')
+patch("DownloadUi.kt",'''    DownloadStore.startBest(c, episodeDownloadItem(item, ep), url)
+    // Short confirmation for a single episode; batches show one message for all (see announceQueued)
+    if (announce) {
+        val title = episodeDownloadItem(item, ep).title
+        AppToast.show(c, Lang.tr("Download gestartet: {0}").replace("{0}", title))
+    }''','''    DownloadStore.startBest(c,episodeDownloadItem(item,ep),url){result->
+        if(result!=null)AppToast.show(c,DownloadStore.refusalText(result),true)
+        else if(announce)AppToast.show(c,if(Lang.code()=="ar")"أُرسل طلب تنزيل الحلقة" else "Episode download requested")
+    }''')
+patch("DownloadUi.kt",'''    AppToast.show(c, Lang.tr("{0} Folgen in der Warteschlange").replace("{0}", count.toString()))''','''    AppToast.show(c,if(Lang.code()=="ar")"طلبات تنزيل الحلقات: "+count else "Episode download requests: "+count)''')
+print("BLOFY_AUDIT_A07=DOWNLOAD_REFUSAL_FEEDBACK,ACCOUNT_SCOPE_RECHECK,NO_UNGUARDED_PROTECTED_MANIFEST_FETCH,REQUEST_NOT_COMPLETION")
