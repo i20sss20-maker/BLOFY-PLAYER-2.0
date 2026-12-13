@@ -9674,3 +9674,29 @@ class BlofyWatchlistMigrationCompletenessTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_PROFILE_WATCHLIST=DEFER_INCOMPLETE_CATALOG,REJECT_AMBIGUOUS_MATCH,NO_PROTECTION_GATE_CHANGE")
+
+
+# FINAL S01: one-character suggestions may remain bounded, but two-character
+# queries must scan the full packed index before applying visibility and the
+# downstream card budget. Keep the existing cancellation checkpoints.
+patch("SearchKeysLogic.kt",'''            if(n.length>2||l.size<120)exact(s,buf,base,from,to,qb,l,if(n.length<=2)120 else Int.MAX_VALUE,checkpoint)''','''            if(n.length>1||l.size<120)exact(s,buf,base,from,to,qb,l,if(n.length==1)120 else Int.MAX_VALUE,checkpoint)''')
+patch("SearchLogic.kt","Kind.MOVIE -> if(n.length>2||m.size<120)m.add(it); Kind.SERIES -> if(n.length>2||s.size<120)s.add(it); Kind.LIVE -> if(n.length>2||l.size<120)l.add(it)","Kind.MOVIE -> if(n.length>1||m.size<120)m.add(it); Kind.SERIES -> if(n.length>1||s.size<120)s.add(it); Kind.LIVE -> if(n.length>1||l.size<120)l.add(it)")
+# The previous regression explicitly expected the obsolete two-letter cap.
+# Compare the full two-letter hit set with the in-memory reference instead.
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/SearchKeysLogicTest.kt"
+t=p.read_text(encoding="utf-8")
+a='''                    assertEquals(120,actual.movies.size)
+                    assertEquals(120,actual.series.size)
+                    assertEquals(expected.first,actual.movies.toList())
+                    assertEquals(expected.second,actual.series.toList())'''
+b='''                    val count=if(q.length==1)120 else 250
+                    assertEquals(count,actual.movies.size)
+                    assertEquals(count,actual.series.size)
+                    assertEquals(expected.first,actual.movies.toList())
+                    assertEquals(expected.second,actual.series.toList())'''
+assert t.count(a)==1
+p.write_text(t.replace(a,b),encoding="utf-8")
+# Only one-letter results are called preliminary; downstream UI pagination /
+# limits remain untouched until independently audited on a constrained TV.
+patch("SearchScreen.kt","if(q.length in 1..2) item(key=\"shortQueryHint\")","if(q.length==1) item(key=\"shortQueryHint\")")
+print("BLOFY_FINAL_S01=TWO_CHARACTER_FULL_INDEX,ONE_CHARACTER_BOUND,CANCELLATION_RETAINED,REGRESSION_MAPPED_AND_ARRAY")
