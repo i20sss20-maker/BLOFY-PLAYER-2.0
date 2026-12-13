@@ -10207,3 +10207,44 @@ patch("BlofyPremium.kt",'''        if(parts.size>1) value=(collection.name ?: pr
     }
     resultState.value?.let { (title,parts) -> BlofyCollectionSectionInternal(title,parts,item,onOpen) }''')
 print("BLOFY_FINAL_S15=COLLECTION_SCOPE,BOUNDED_EXACT_ID_FALLBACK,OPTIONAL_FAILURE_CONTAINMENT,ONE_RETRY")
+
+
+# FINAL S16: scope filmography to the actual catalogue reference; prefer exact
+# IDs in memory mode, reject conflicting known IDs, preserve nonblank biography.
+patch("CastUi.kt",'''    val matchedEntries by androidx.compose.runtime.key(ref.id,ref.from,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult){
+        produceState<List<FilmoEntry>?>(null,info,all,PrivateCats.version,Parental.hideAdult){''','''    val filmographyInput=BlofyReferenceKey(all)
+    val matchedEntries by androidx.compose.runtime.key(ref.id,ref.from,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.hiddenNow,PrivateCats.version,Parental.hideAdult,filmographyInput){
+        produceState<List<FilmoEntry>?>(null,info){''')
+patch("CastUi.kt",'''            val find: (Ref)->Item? = DbMatch.finder() ?: if(catalog==null&&PlaylistStore.dbKey==null&&all.size<=30_000&&!Mem.heapTight(.72)){''','''            if(catalog==null&&PlaylistStore.dbKey==null&&all.size<=30_000&&!Mem.heapTight(.72)){
+                val wanted=requested.filter{it.tmdbId>0}.map{it.isTv to it.tmdbId}.toHashSet()
+                for((index,row) in all.withIndex()){
+                    if(index%128==0)kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if(row.kind!=Kind.MOVIE&&row.kind!=Kind.SERIES)continue
+                    val key=(row.kind==Kind.SERIES) to row.tmdb
+                    if(key in wanted&&visible(row))exact.putIfAbsent(key,row)
+                }
+            }
+            val find: (Ref)->Item? = DbMatch.finder() ?: if(catalog==null&&PlaylistStore.dbKey==null&&all.size<=30_000&&!Mem.heapTight(.72)){''')
+patch("CastUi.kt",'''                    try{find(r)?.takeIf(::visible)}''','''                    try{find(r)?.takeIf{candidate->
+                        if(!visible(candidate)||candidate.kind!=(if(r.isTv)Kind.SERIES else Kind.MOVIE))false
+                        else {
+                            val verified=MetaRepo.cached(candidate)?.takeIf{it.checked&&it.tmdbId>0}
+                            if(verified!=null)verified.tmdbId==r.tmdbId&&verified.isTv==r.isTv
+                            else candidate.tmdb<=0||candidate.tmdb==r.tmdbId
+                        }
+                    }}''')
+patch("CastUi.kt",'''            val origin=ref.from?.let{id->all.firstOrNull{it.id==id}?:DbMatch.byId(id)}?.takeIf(::visible)''','''            val origin=ref.from?.let{id->
+                if(PlaylistStore.dbKey!=null)DbMatch.byId(id)
+                else all.firstOrNull{it.id==id}
+            }?.takeIf(::visible)''')
+patch("CastUi.kt",'''                    titles=(central.titles+previous.titles).distinctBy{it.isTv to it.tmdbId})''','''                    titles=(central.titles+previous.titles).distinctBy{it.isTv to it.tmdbId},
+                    bio=central.bio?.takeIf{it.isNotBlank()}?:previous.bio,
+                    dept=central.dept?:previous.dept,born=central.born?:previous.born,place=central.place?:previous.place)''')
+patch("CastUi.kt",'''                    dept=central.dept?:native.dept,bio=central.bio?:native.bio,''','''                    dept=central.dept?:native.dept,bio=central.bio?.takeIf{it.isNotBlank()}?:native.bio,''')
+patch("BlofyPremium.kt",'''                for(row in all){
+                    if(!visible(row))continue''','''                for((index,row) in all.withIndex()){
+                    if(index%128==0)kotlinx.coroutines.yield()
+                    if(!visible(row))continue''')
+patch("SettingsHub.kt",'''    val accountPages=maxOf(1,(PlaylistStore.lists.size+9)/10)''','''    val accountPages=maxOf(1,(PlaylistStore.lists.size+9)/10)
+    LaunchedEffect(accountPages){accountPage=accountPage.coerceIn(0,accountPages-1)}''')
+print("BLOFY_FINAL_S16=REFERENCE_SCOPED_FILMOGRAPHY,EXACT_MEMORY_MATCH,CONFLICT_REJECTION,BIOGRAPHY_FALLBACK,ACCOUNT_PAGE_CLAMP,CANCELLABLE_COLLECTION_SCAN")
