@@ -10136,3 +10136,32 @@ patch("BlofyCinemaPresentation.kt","                var gap=15_000L\n           
 patch("BlofyCinemaPresentation.kt","                        gap=(gap*2).coerceAtMost(60_000L)","                        gap=(gap*2).coerceAtMost(120_000L)")
 patch("BlofyCinemaPresentation.kt","                        attempts=0;gap=15_000L","                        attempts=0;gap=60_000L")
 print("BLOFY_FINAL_S13=POSTER_PARTIAL_SCORE_RETRY_ALIGNED_WITH_COOLDOWN,BOUNDED_ATTEMPTS")
+
+
+# FINAL S14: recommendations must belong to the current title, catalogue
+# and visibility policy. Key large list inputs by reference, not structural
+# equality on the Compose thread. Optional recommendation failures must
+# not terminate the details screen.
+patch("DetailScreen.kt",'''    val similar by produceState(emptyList<Item>(),item.id,credits,blofyCentralDetail?.recommendedIds,all,PlaylistStore.dbKey) {
+        value=emptyList()''','''    val similarInput=BlofyReferenceKey(all)
+    val similarState=androidx.compose.runtime.key(item.id,item.kind,similarInput,Profiles.active,
+        PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.hiddenNow,PrivateCats.version,Parental.hideAdult){
+        produceState(emptyList<Item>(),credits,blofyCentralDetail?.recommendedIds){
+        value=emptyList()''')
+patch("DetailScreen.kt",'''        value=withContext(Dispatchers.IO){
+            val shown=PlaylistStore.shownFilter()
+            val known=if(ids.isEmpty())emptyList() else if(PlaylistStore.dbKey!=null)''','''        try{
+        value=withContext(Dispatchers.IO){
+            val shown=PlaylistStore.shownFilter()
+            val known=if(ids.isEmpty())emptyList() else if(PlaylistStore.dbKey!=null)''')
+patch("DetailScreen.kt",'''            PrivateCats.filter((exact+native).filter{it.id!=item.id&&shown(it)}).distinctBy{it.id}.take(30)
+        }
+    }''','''            PrivateCats.filter((exact+native).filter{it.id!=item.id&&it.kind==item.kind&&shown(it)}).distinctBy{it.id}.take(30)
+        }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY optional recommendations unavailable")}
+        catch(_:OutOfMemoryError){Diag.note("BLOFY optional recommendations deferred for memory")}
+        }
+    }
+    val similar=similarState.value''')
+print("BLOFY_FINAL_S14=SCOPED_RECOMMENDATION_STATE,REFERENCE_LIST_KEY,OPTIONAL_FAILURE_CONTAINMENT")
