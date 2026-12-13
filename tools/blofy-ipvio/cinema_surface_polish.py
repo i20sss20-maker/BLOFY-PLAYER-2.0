@@ -11021,3 +11021,96 @@ class BlofyMetadataTitleTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_RECOVERY_R5=EXPLICIT_RELEASE_YEAR,CONSISTENT_METADATA_KEYS,CONFLICTING_NATIVE_ID_REJECTED")
+
+# Stability audit A01: operate on the exact generated 7d301104 source.
+# Remove heavy Home recent-list scans from composition and release old
+# catalogue references on account replacement / memory trim. Do not cap the
+# actual library, remove features, or touch persistent account records.
+patch("HomeScreen.kt",'''    val provisional:Boolean=false
+)
+
+private fun buildHome''','''    val provisional:Boolean=false,
+    val recentMovies:List<Item> = RecentSortLogic.newestN(rowMovies,40){it.added},
+    val recentSeries:List<Item> = RecentSortLogic.newestN(rowSeries,40){it.added}
+)
+
+private fun buildHome''')
+patch("HomeScreen.kt",'''    val newMovies = remember(rowMovies) { RecentSortLogic.newestN(rowMovies, 40) { it.added } }   // #125: same order as the "Neu hinzugefügt" page
+    val newSeries = remember(rowSeries) { RecentSortLogic.newestN(rowSeries, 40) { it.added } }''','''    // HomeData is prepared off-main. The recent shelf must not scan
+    // the whole library during composition or while a DPAD event waits.
+    val newMovies = data.recentMovies
+    val newSeries = data.recentSeries''')
+patch("HomeScreen.kt",'''return HomeData(live, d.movies, d.series, liveP, d.movieP, d.seriesP, d.movieG, d.seriesG, d.topM, d.topS, d.byId, d.trendItems, d.genresOk, d.rowMovies, d.rowSeries)''','''return HomeData(live, d.movies, d.series, liveP, d.movieP, d.seriesP, d.movieG, d.seriesG, d.topM, d.topS, d.byId, d.trendItems, d.genresOk, d.rowMovies, d.rowSeries,d.provisional,d.recentMovies,d.recentSeries)''')
+patch("HomeScreen.kt",'''    class Tiles(val topM: List<Item>, val topS: List<Item>, val favs: Int, val watch: Int, val images: Map<Int, String>)
+    class Because(val srcIds: List<String>, val byId: Map<String, Item>, val row: Pair<Item, List<Item>>?)
+    @Volatile var tiles: Tiles? = null
+    @Volatile var because: Because? = null''','''    class Tiles(topM:List<Item>,topS:List<Item>,val favs:Int,val watch:Int,val images:Map<Int,String>){
+        private val movies=java.lang.ref.WeakReference(topM)
+        private val series=java.lang.ref.WeakReference(topS)
+        val topM get()=movies.get()
+        val topS get()=series.get()
+    }
+    class Because(val srcIds:List<String>,byId:Map<String,Item>,val row:Pair<Item,List<Item>>?){
+        private val source=java.lang.ref.WeakReference(byId)
+        val byId get()=source.get()
+    }
+    @Volatile var tiles: Tiles? = null
+    @Volatile var because: Because? = null
+    fun clear(){tiles=null;because=null}''')
+patch("HomeDb.kt",'''    @Volatile private var last: Pair<Any, Lists>? = null
+
+    /** The lists last computed for the Home data [key] (same object), so a recomposed Home shows them at once. */
+    fun cached(key: Any): Lists? = last?.takeIf { it.first === key }?.second''','''    @Volatile private var last: Pair<java.lang.ref.WeakReference<Any>, Lists>? = null
+
+    /** The cached results must not retain an obsolete HomeData graph. */
+    fun cached(key:Any):Lists?=last?.takeIf{it.first.get()===key}?.second
+    fun clear(){last=null}''')
+patch("HomeDb.kt",'''return Lists(topM, topS, trendItems).also { last = key to it }''','''return Lists(topM, topS, trendItems).also { last = java.lang.ref.WeakReference(key) to it }''')
+patch("HomeScreen.kt",'''internal fun clearHomeCache(){HomeCache.clear();AreaCache.clear()}''','''internal fun clearHomeCache(){HomeCache.clear();AreaCache.clear();HomeLookCache.clear();HomeDb.clear()}''')
+patch("Mem.kt",'''        runCatching { ScreenCaches.clear() }
+    }
+}''','''        runCatching { ScreenCaches.clear() }
+        runCatching { clearHomeCache() }
+    }
+}''')
+# Use explicit reference and visibility keys. Do not repeat optional metadata
+# enrichment when settings/live/detail covers the home page. Existing visible
+# results are retained during a temporary cover, but not across a scope change.
+patch("HomeScreen.kt",'''        produceState(HomeDb.cached(data)) {
+        if (data.provisional || PlaylistStore.dbKey == null || data.byId.isEmpty())''','''        produceState(HomeDb.cached(data),tab,hidden) {
+        if(hidden||tab !in 0..2)return@produceState
+        if (data.provisional || PlaylistStore.dbKey == null || data.byId.isEmpty())''')
+patch("HomeScreen.kt",'''val next=withContext(BgWork.io){HomeDb.lists(data,trend,noAdult){topRated(it)}}''','''val next=withContext(BgWork.index){HomeDb.lists(data,trend,noAdult){topRated(it)}}''')
+patch("HomeScreen.kt",'''    val because by produceState(becauseHit?.row, becauseIds, byId.size) {
+        if (becauseHit != null)''','''    val because by androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,BlofyReferenceKey(byId),becauseIds){
+        produceState(becauseHit?.row,tab,hidden) {
+        if(tab!=0||hidden)return@produceState
+        if (becauseHit != null)''')
+patch("HomeScreen.kt",'''        HomeLookCache.because = HomeLookCache.Because(becauseIds, byId, value)
+    }
+
+    // Check new episodes''','''        HomeLookCache.because = HomeLookCache.Because(becauseIds, byId, value)
+    }
+    }
+
+    // Check new episodes''')
+patch("HomeScreen.kt",'''    val tileImg by produceState(tilesHit?.images ?: emptyMap(), topM.size, topS.size, favVod.size, watchList.size) {
+        if (tilesHit != null)''','''    val tileImg by androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,BlofyReferenceKey(topM),BlofyReferenceKey(topS),BlofyReferenceKey(favVod),BlofyReferenceKey(watchList)){
+        produceState(tilesHit?.images ?: emptyMap(),tab,hidden) {
+        if(tab!=0||hidden)return@produceState
+        if (tilesHit != null)''')
+patch("HomeScreen.kt",'''        HomeLookCache.tiles = HomeLookCache.Tiles(topM, topS, favVod.size, watchList.size, HashMap(out))
+    }
+    val liveLogos''','''        HomeLookCache.tiles = HomeLookCache.Tiles(topM, topS, favVod.size, watchList.size, HashMap(out))
+    }
+    }
+    val liveLogos''')
+# A partial shelf can remain usable after a full index failure. Provide a
+# visible retry on the Home list instead of waiting forever on hidden state.
+patch("HomeScreen.kt",'''                            val wl = wlVod
+                            for (blockId''','''                            if(homeFailed&&data.provisional)item(key="blofy_home_retry_partial"){
+                                PillButton(if(Lang.code()=="ar")"إعادة تجهيز المكتبة كاملة" else "Retry full library view",modifier=Modifier.padding(start=RowPadX,top=12.dp),light=true){homeRetry++}
+                            }
+                            val wl = wlVod
+                            for (blockId''')
+print("BLOFY_AUDIT_A01=OFF_MAIN_RECENT_ROWS,WEAK_DERIVED_CACHE_OWNERS,TRIM_HOME_CACHE,SCOPED_OPTIONAL_JOBS,PARTIAL_RETRY")
