@@ -10315,3 +10315,20 @@ patch("BlofyCinemaPresentation.kt",'''                BlofyCentralServices.detai
                     if(detail!=null){value=detail.meta;break}
                 }''')
 print("BLOFY_FINAL_S18_S19=EXACT_SCORE_STATE,VERIFIED_KIND_FALLBACK,SCOPED_HERO_METADATA,BOUNDED_METADATA_RETRY")
+
+
+# FINAL S20/S21: remove informational legacy child-profile startup toast
+# only. Keep protection admission, PIN checks, migration and data untouched.
+# Give settings titles and controls room on narrow screens.
+patch("MainActivity.kt",'''        val deferredKids=getSharedPreferences("ipvio_profiles",MODE_PRIVATE).getInt("legacy_deferred_kids",0)
+        if(deferredKids>0){
+            android.widget.Toast.makeText(this,if(resources.configuration.locales[0].language=="ar")
+                "تم حفظ ملفات الأطفال القديمة دون إتاحتها في هذه النسخة."
+                else "Legacy child profiles are preserved but unavailable in this version.",android.widget.Toast.LENGTH_LONG).show()
+        }''','''        // Legacy protected profile records remain preserved; no repetitive startup notification.''')
+patch("SettingsHub.kt",'''    "الرقابة الأبوية" to "رمز الحماية وتصنيف المحتوى",''','''    "الحماية والخصوصية" to "رمز الحماية وتصنيف المحتوى",''')
+patch("SettingsHub.kt",'''    "الملفات الشخصية" to "السجل والمفضلة والرقابة",''','''    "الملفات الشخصية" to "السجل والمفضلة وإدارة الملفات",''')
+patch("SettingsHub.kt",'''Text(blofySettingTitle(page), raw=true, color = Color.White, fontSize = spx(38), fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)''','''Text(blofySettingTitle(page), raw=true, color = Color.White, fontSize = spx(if(settingsWidth<600)26 else 34), fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier=Modifier.weight(1f))''')
+patch("SettingsHub.kt",'''                }.fillMaxWidth().padding(dpx(26)),''','''                }.fillMaxWidth().padding(dpx(if(settingsWidth<600)10 else 20)),''')
+patch("DetailScreen.kt",'''widthIn(max = dpx(800)).padding(bottom = dpx(24)), verticalArrangement = Arrangement.spacedBy(dpx(16))''','''widthIn(max = dpx(800)).padding(bottom = dpx(32)), verticalArrangement = Arrangement.spacedBy(dpx(18))''')
+print("BLOFY_FINAL_S20_S21=NO_REPEATED_CHILD_TOAST,GENERAL_PROTECTION_RETAINED,RESPONSIVE_SETTINGS_HEADER,DETAIL_SPACING")
