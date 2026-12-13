@@ -10951,3 +10951,73 @@ patch("TrailerDialog.kt",'''                                    val msg = m?.mes
                                     val msg = m?.message()
                                     TrailerLogic.diagLine(msg)''')
 print("BLOFY_RECOVERY_R4=EXISTING_WEBVIEW_EXIT_HANDLERS_HARDENED,STILL_ART_FALLBACK,STALE_CALLBACK_REJECTED")
+
+# Recovery R5: a release year explicitly encoded in the provider title can
+# recover a safe identity even if the separate year column was never imported.
+# Use the SAME canonical input for detail, batch and cache lookup. Never
+# relax confidence, kind, known-ID or release-year verification.
+(src/"BlofyMetadataTitle.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyMetadataTitle {
+    data class Identity(val name:String,val year:Int?)
+    private val suffix=Regex("""\s+[(\[]([0-9]{4})[)\]]\s*$""")
+    private val imdbPattern=Regex("tt[0-9]{7,12}")
+    fun imdbId(value:String?):String?=value?.takeIf{imdbPattern.matches(it)}
+    fun parse(raw:String,year:Int?):Identity{
+        val clean=BlofyCinemaTitle.clean(raw).trim()
+        val match=suffix.find(clean)
+        val explicit=match?.groupValues?.get(1)?.toIntOrNull()?.takeIf{it in 1888..2100}
+        // Only remove a matching explicit year, never a bare trailing
+        // number or a contradictory provider year.
+        val title=if(explicit!=null&&(year==null||year==explicit)&&match!=null)
+            clean.substring(0,match.range.first).trim().ifBlank{clean}
+        else clean
+        return Identity(title.take(200),year?:explicit)
+    }
+}
+''',encoding="utf-8")
+patch("BlofyCentralServices.kt",'''        val name=BlofyCinemaTitle.clean(item.title).trim().take(200)
+        val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
+        val tmdb=known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0}
+        val imdb=known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
+        val year=item.year?:known?.year?.take(4)?.toIntOrNull()''','''        val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||it.tmdbId==item.tmdb)}
+        val tmdb=known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0}
+        val imdb=BlofyMetadataTitle.imdbId(known?.imdbId)
+        val identity=BlofyMetadataTitle.parse(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())
+        val name=identity.name
+        val year=identity.year''')
+patch("BlofyCentralServices.kt",'''        val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0}
+        return listOf(if(tv)"series" else "movie",BlofyCinemaTitle.clean(item.title).trim().take(200),
+            item.year?:native?.year?.take(4)?.toIntOrNull(),known?.tmdbId?:item.tmdb.takeIf{it>0},
+            known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))},if(Lang.code()=="ar")"ar" else "en").joinToString("|")''','''        val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0&&(item.tmdb<=0||item.tmdb==it.tmdbId)}
+        val identity=BlofyMetadataTitle.parse(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())
+        return listOf(if(tv)"series" else "movie",identity.name,identity.year,
+            known?.tmdbId?:item.tmdb.takeIf{it>0},BlofyMetadataTitle.imdbId(known?.imdbId),
+            if(Lang.code()=="ar")"ar" else "en").joinToString("|")''')
+patch("BlofyCentralServices.kt",'''        val name=BlofyCinemaTitle.clean(item.title).trim().take(200)
+        val year=item.year?:native?.year?.take(4)?.toIntOrNull()
+        val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0}
+        val trustedId=known?.tmdbId?:item.tmdb.takeIf{it>0}''','''        val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0&&(item.tmdb<=0||item.tmdb==it.tmdbId)}
+        val identity=BlofyMetadataTitle.parse(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())
+        val name=identity.name
+        val year=identity.year
+        val trustedId=known?.tmdbId?:item.tmdb.takeIf{it>0}''')
+patch("BlofyCentralServices.kt",'''        val knownImdb=known?.imdbId?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}''','''        val knownImdb=BlofyMetadataTitle.imdbId(known?.imdbId)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyMetadataTitleTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyMetadataTitleTest{
+    @Test fun explicitReleaseYearRecoversIdentity(){
+        assertEquals(BlofyMetadataTitle.Identity("John Wick",2014),BlofyMetadataTitle.parse("4K | John Wick (2014)",null))
+        assertEquals(BlofyMetadataTitle.Identity("Reacher",2022),BlofyMetadataTitle.parse("Reacher [2022]",2022))
+    }
+    @Test fun doNotGuessOrOverrideYear(){
+        assertEquals(BlofyMetadataTitle.Identity("Blade Runner 2049",null),BlofyMetadataTitle.parse("Blade Runner 2049",null))
+        assertEquals(BlofyMetadataTitle.Identity("John Wick (2014)",2023),BlofyMetadataTitle.parse("John Wick (2014)",2023))
+        assertEquals(BlofyMetadataTitle.Identity("1917",2019),BlofyMetadataTitle.parse("1917 (2019)",null))
+        assertNull(BlofyMetadataTitle.imdbId("not-an-id"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_RECOVERY_R5=EXPLICIT_RELEASE_YEAR,CONSISTENT_METADATA_KEYS,CONFLICTING_NATIVE_ID_REJECTED")
