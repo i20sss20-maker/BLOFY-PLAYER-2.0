@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -33,6 +36,54 @@ internal object BlofyInternetRemote {
     internal fun start(){if(BlofyCentralConnect.ENABLED){active=true;panel=true}}
     internal fun stop(){active=false;panel=false}
     private val rng=SecureRandom()
+    private val controlChars=Regex("[\\p{Cc}]")
+    private val posterPattern=Regex("https://image[.]tmdb[.]org/t/p/(?:w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](?:jpg|jpeg|png|webp)")
+    private val posterResize=Regex("/t/p/(?:w500|w780|original)/")
+    internal fun cleanText(raw:String,limit:Int):String=raw.replace(controlChars," ").trim().take(limit)
+    internal fun publicPoster(raw:String?):String?=raw?.takeIf{posterPattern.matches(it)}?.replace(posterResize,"/t/p/w185/")
+    internal fun score(raw:Double?):Double?=raw?.takeIf{it.isFinite()&&it>0&&it<=10}
+    internal fun verified(item:Item,m:Meta?):Meta?=m?.takeIf{
+        it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)
+    }
+    internal fun artwork(item:Item,row:JSONObject):JSONObject {
+        val m=MetaRepo.cached(item)
+        val native=verified(item,m)
+        val detail=verified(item,BlofyCentralServices.cachedDetail(item,m)?.meta)
+            ?.takeIf{native==null||native.tmdbId==it.tmdbId}
+        val scores=BlofyCentralServices.cachedPosterScores(item,m)
+        val imdb=score(scores?.imdb)?:score(detail?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+            ?:score(native?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+        val tmdb=score(scores?.tmdb)?:score(detail?.rating)?:score(native?.rating)
+        val poster=(scores?.artwork.orEmpty()+listOfNotNull(detail?.poster,native?.poster,item.logo))
+            .firstNotNullOfOrNull(::publicPoster)
+        val summary=(detail?.overview?:native?.overview)?.let{cleanText(it,360)}
+        if(!summary.isNullOrBlank()&&!summary.contains("://"))row.put("overview",summary)
+        imdb?.let{row.put("imdb",it)}
+        tmdb?.let{row.put("tmdb",it)}
+        poster?.let{row.put("poster",it)}
+        return row
+    }
+    // At most eight movie/series identities, using the existing bounded shared
+    // metadata queue; timeout is for the whole batch, not each individual row.
+    // Never start enrichment during playback, loading, or memory pressure.
+    internal suspend fun warmArtwork(items:List<Item>){
+        if(AppNav.playing||PlaylistStore.loading||Mem.heapTight(.70))return
+        withTimeoutOrNull(4000L){
+            withContext(BgWork.io){
+                coroutineScope{
+                    items.asSequence().filter{it.kind!=Kind.LIVE}.take(8).map{item->
+                        async{
+                            if(!AppNav.playing&&!PlaylistStore.loading&&!Mem.heapTight(.70)){
+                                try{
+                                    BlofyCentralServices.posterScores(item,MetaRepo.cached(item),wantArtwork=true)
+                                }catch(e:CancellationException){throw e}catch(_:Exception){}
+                            }
+                        }
+                    }.toList().awaitAll()
+                }
+            }
+        }
+    }
     fun handle():String=ByteArray(32).also(rng::nextBytes).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
     internal fun visible(c:Context,item:Item):Boolean =
         !DemoMode.active&&!PlaylistStore.loading&&!CatPlaceholder.isPlaceholder(item)&&
@@ -111,6 +162,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                 "search"->{
                                     handles.clear();episodeHandles.clear()
                                     val items=withContext(BgWork.io){BlofyInternetRemote.search(ctx,cmd.value)}
+                                    if(valid())BlofyInternetRemote.warmArtwork(items)
                                     if(valid()){
                                         val rows=JSONArray()
                                         items.forEach{item->
@@ -118,20 +170,15 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 val h=BlofyInternetRemote.handle()
                                                 handles[h]=item
                                                 val k=when(item.kind){Kind.MOVIE->"movie";Kind.SERIES->"series";Kind.LIVE->"live"}
-                                                val row=JSONObject().put("handle",h).put("title",item.title.take(120)).put("kind",k)
+                                                val title=BlofyInternetRemote.cleanText(item.title,120)
+                                                if(title.isBlank()){handles.remove(h);return@forEach}
+                                                val row=JSONObject().put("handle",h).put("title",title).put("kind",k)
                                                 item.year?.takeIf{it in 1888..2100}?.let{row.put("year",it)}
-                                                // Cache-only: never contact a metadata provider from the remote loop.
                                                 if(item.kind!=Kind.LIVE){
-                                                    val m=MetaRepo.cached(item)
-                                                    val scores=BlofyCentralServices.cachedPosterScores(item,m)
-                                                    val detail=BlofyCentralServices.cachedDetail(item,m)?.meta
-                                                    val summary=detail?.overview?.replace(Regex("[\\p{Cc}]")," ")?.trim()?.take(360)
-                                                    if(!summary.isNullOrBlank()&&!summary.contains("://"))row.put("overview",summary)
-                                                    scores?.imdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("imdb",it)}
-                                                    scores?.tmdb?.takeIf{it.isFinite()&&it>0&&it<=10}?.let{row.put("tmdb",it)}
-                                                    val poster=(scores?.artwork.orEmpty()+listOfNotNull(m?.poster,item.logo))
-                                                        .firstOrNull{it.matches(Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|original)/[A-Za-z0-9_-]{1,150}[.](jpg|jpeg|png|webp)"))}
-                                                    if(poster!=null)row.put("poster",poster)
+                                                    withContext(BgWork.io){
+                                                        try{BlofyInternetRemote.artwork(item,row)}
+                                                        catch(e:CancellationException){throw e}catch(_:Exception){row}
+                                                    }
                                                 }
                                                 if(item.kind==Kind.SERIES&&LazySeries.loaded(item)){
                                                     // Only completed local records; no provider calls
@@ -204,7 +251,11 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 val row=JSONObject().put("handle",cmd.value).put("kind","series")
                                                     .put("title",title.ifBlank{"Series"}).put("seasons",seasons)
                                                 item.year?.takeIf{it in 1888..2100}?.let{row.put("year",it)}
-                                                rows.put(row)
+                                                withContext(BgWork.io){
+                                                    try{BlofyInternetRemote.artwork(item,row)}
+                                                    catch(e:CancellationException){throw e}catch(_:Exception){row}
+                                                }
+                                                if(valid()&&BlofyInternetRemote.visible(ctx,item))rows.put(row)
                                             }
                                         }
                                     }
@@ -224,16 +275,30 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 .distinctBy{it.num}.sortedBy{it.num}.drop(page*12).take(12).toList()
                                         }
                                         if(valid()&&BlofyInternetRemote.visible(ctx,item)){
+                                            val meta=withContext(BgWork.io){
+                                                val native=MetaRepo.cached(item)
+                                                val known=BlofyInternetRemote.verified(item,native)
+                                                    ?:BlofyInternetRemote.verified(item,BlofyCentralServices.cachedDetail(item,native)?.meta)
+                                                if(known==null||season>500||AppNav.playing||PlaylistStore.loading||Mem.heapTight(.70))null
+                                                else try{withTimeoutOrNull(4000L){BlofyCentralServices.season(known.tmdbId,season)}}
+                                                catch(e:CancellationException){throw e}catch(_:Exception){null}
+                                            }
                                             val rows=JSONArray()
                                             for(ep in episodes){
+                                                if(!valid()||!BlofyInternetRemote.visible(ctx,item))break
                                                 val h=BlofyInternetRemote.handle()
                                                 episodeHandles[h]=item to ep
                                                 val label=ep.title.replace(Regex("[\\p{Cc}]")," ").trim().take(120)
-                                                rows.put(JSONObject().put("handle",h).put("kind","episode")
+                                                val row=JSONObject().put("handle",h).put("kind","episode")
                                                     .put("title",label.takeIf{it.isNotBlank()&&!it.contains("://")}?:("S"+ep.season+" E"+ep.num))
-                                                    .put("season",ep.season).put("episode",ep.num))
+                                                    .put("season",ep.season).put("episode",ep.num)
+                                                val info=meta?.episodes?.get(ep.num)
+                                                BlofyInternetRemote.publicPoster(info?.still)?.let{row.put("poster",it)}
+                                                BlofyInternetRemote.score(info?.rating)?.let{row.put("tmdb",it)}
+                                                BlofyInternetRemote.score(info?.imdb?.replace(',','.')?.toDoubleOrNull())?.let{row.put("imdb",it)}
+                                                rows.put(row)
                                             }
-                                            BlofyCentralConnect.publish(s,cmd.seq,rows)
+                                            if(valid())BlofyCentralConnect.publish(s,cmd.seq,rows)
                                         }
                                     }
                                 }
