@@ -11566,3 +11566,76 @@ patch("TrailerPreview.kt",'''                if(TrailerHole.stopCurrent===stop)T
                     runCatching{w.destroy()}
                 }''')
 print("BLOFY_AUDIT_A08=EXCLUSIVE_LIVE_PREVIEW_OWNER,STALE_CALLBACK_GUARDS,SAFE_TEXTURE_ATTACH,CANCELLABLE_SOURCE_RESOLVE,OWNED_TRAILER_DISPOSAL")
+
+# Audit A09: bound a buffering stall per media request. A previous VOD
+# could consume its two watchdog retries, leaving the next VOD buffering
+# forever. Keep the shared recovery budget and the same-quality policy.
+patch("PlayerScreen.kt",'''        var bufSince = 0L
+        var wdTries = 0
+        val firstFrameGuard=BlofyFirstFrameGuard()''','''        var bufSince=0L
+        var wdTries=0
+        var watchedRequest=cur
+        val firstFrameGuard=BlofyFirstFrameGuard()''')
+patch("PlayerScreen.kt",'''            override fun run() {
+                saveProgress()
+                val nowT = System.currentTimeMillis()''','''            override fun run() {
+                if(watchedRequest!==cur){
+                    watchedRequest=cur
+                    bufSince=0L
+                    wdTries=0
+                }
+                try{saveProgress()}catch(_:Exception){Diag.note("BLOFY progress checkpoint unavailable")}
+                val nowT = System.currentTimeMillis()''')
+patch("PlayerScreen.kt",'''                    else if (bufferNow - bufSince > LiveRecoverLogic.stallMs(cur.live) && (cur.live || wdTries < 2)) {
+                        // Live: reconnect without limit (like a receiver), movie/series: twice
+                        bufSince=bufferNow
+                        val liveNow=cur.live&&cur.archive==null
+                        if(recoverLater(300L,liveNow){''','''                    else if(bufferNow-bufSince>LiveRecoverLogic.stallMs(cur.live)){
+                        bufSince=bufferNow
+                        val liveNow=cur.live&&cur.archive==null
+                        if((liveNow||wdTries<2)&&recoverLater(300L,liveNow){''')
+patch("PlayerScreen.kt",'''                            pError=true
+                            buffering=false
+                            msg=if(Lang.code()=="ar")"تعذر استعادة البث. أعد المحاولة." else "Playback recovery exhausted. Please retry."''','''                            pError=true
+                            buffering=false
+                            // Stop the stalled request; don't leave a decoder and
+                            // transport running indefinitely behind an error.
+                            runCatching{player.stop()}
+                            msg=if(Lang.code()=="ar")"تعذر استعادة البث. أعد المحاولة." else "Playback recovery exhausted. Please retry."
+                            Diag.note("BLOFY playback stall recovery exhausted; live="+liveNow)''')
+patch("PlayerScreen.kt",'''                    if (player.playerError != null && resumeAfter) { retries = 0; player.prepare() }
+                    if (resumeAfter) {
+                        resumeAfter = false
+                        if (cur.live) player.seekToDefaultPosition()
+                        player.play()
+                    }''','''                    if(resumeAfter){
+                        resumeAfter=false
+                        val failure=player.playerError
+                        if(failure==null){
+                            if(cur.live)player.seekToDefaultPosition()
+                            player.play()
+                        }else if(PlaybackRecoveryPolicy.delayForSameUrlRetry(
+                                failure.errorCode,PlaybackRecoveryPolicy.httpStatus(failure),0,1)!=null){
+                            // A background/resume cycle is not a new recovery
+                            // budget and cannot bypass authorization failures.
+                            val liveNow=cur.live&&cur.archive==null
+                            player.playWhenReady=true
+                            if(!recoverLater(300L,liveNow){
+                                if(liveNow){
+                                    originalLiveClock.reset()
+                                    LiveTimeshift.reconnect(player)
+                                }else{
+                                    val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                                    player.prepare()
+                                    if(at>0L)player.seekTo(at)
+                                }
+                            }){
+                                player.pause()
+                                msg=if(Lang.code()=="ar")"تعذر استعادة التشغيل. أعد المحاولة." else "Playback recovery exhausted. Please retry."
+                            }
+                        }else{
+                            // Keep the original terminal error visible.
+                            player.pause()
+                        }
+                    }''')
+print("BLOFY_AUDIT_A09=PER_REQUEST_WATCHDOG,TERMINAL_STALL_RELEASE,BOUNDED_RESUME_RECOVERY,SAME_QUALITY_POLICY_RETAINED")
