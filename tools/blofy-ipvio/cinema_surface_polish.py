@@ -10248,3 +10248,51 @@ patch("BlofyPremium.kt",'''                for(row in all){
 patch("SettingsHub.kt",'''    val accountPages=maxOf(1,(PlaylistStore.lists.size+9)/10)''','''    val accountPages=maxOf(1,(PlaylistStore.lists.size+9)/10)
     LaunchedEffect(accountPages){accountPage=accountPage.coerceIn(0,accountPages-1)}''')
 print("BLOFY_FINAL_S16=REFERENCE_SCOPED_FILMOGRAPHY,EXACT_MEMORY_MATCH,CONFLICT_REJECTION,BIOGRAPHY_FALLBACK,ACCOUNT_PAGE_CLAMP,CANCELLABLE_COLLECTION_SCAN")
+
+
+# FINAL S17: missing artwork is independently retryable even if both scores
+# are present. Respect the existing per-identity cooldown and visible-card budget.
+patch("BlofyCentralServices.kt",'''    internal fun partialPosterRetry(now:Long,last:Long?,imdb:Double?,tmdb:Double?):Boolean=
+        (imdb==null||tmdb==null)&&(last==null||now-last>=60_000L)''','''    internal fun partialPosterRetry(now:Long,last:Long?,imdb:Double?,tmdb:Double?,missingArtwork:Boolean=false):Boolean=
+        (imdb==null||tmdb==null||missingArtwork)&&(last==null||now-last>=60_000L)''')
+patch("BlofyCentralServices.kt",'''    suspend fun posterScores(item:Item,m:Meta?):PosterScores? {''','''    suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {''')
+patch("BlofyCentralServices.kt",'''                if(v==null||!partialPosterRetry(now,posterAttempt[identity],v.imdb,v.tmdb))return v''','''                if(v==null||!partialPosterRetry(now,posterAttempt[identity],v.imdb,v.tmdb,wantArtwork&&v.artwork.isEmpty()))return v''')
+patch("BlofyCinemaPresentation.kt",'''    val entry by key(item.id,item.year,base?.tmdbId,base?.checked,Lang.code()){
+        produceState(BlofyCentralServices.cachedPosterScores(item,base)){
+            launch { BlofyCentralServices.posterScores(item,base) }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}
+        }
+    }''','''    val entry by key(item.id,item.kind,item.year,item.tmdb,base?.tmdbId,base?.checked,Lang.code()){
+        produceState(BlofyCentralServices.cachedPosterScores(item,base)){
+            launch {
+                for(gap in listOf(0L,15_000L,60_000L)){
+                    if(gap>0L)delay(gap)
+                    if(BlofyCentralServices.cachedPosterScores(item,base)?.artwork?.isNotEmpty()==true)break
+                    if(DevicePerf.lightNavigation)Calm.await(quietMs=650L,maxMs=2500L)
+                    BlofyCentralServices.posterScores(item,base,wantArtwork=true)
+                    value=BlofyCentralServices.cachedPosterScores(item,base)
+                }
+            }
+            BlofyCentralServices.observePosterScores(item,base).collect{value=it}
+        }
+    }''')
+patch("BlofyCinemaPresentation.kt",'''    val url=entry?.artwork?.firstOrNull()?:return
+    coil.compose.AsyncImage(url,BlofyCinemaTitle.display(item),modifier,
+        contentScale=androidx.compose.ui.layout.ContentScale.Crop)''','''    val candidates=remember(entry?.artwork){entry?.artwork.orEmpty().distinct().take(4)}
+    var index by remember(item.id,item.kind,candidates){mutableIntStateOf(0)}
+    val url=candidates.getOrNull(index)?:return
+    key(url){
+        coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),modifier=modifier,
+            contentScale=androidx.compose.ui.layout.ContentScale.Crop,onError={if(candidates.getOrNull(index)==url)index++})
+    }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPartialPosterRetryTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun missingRatingCanRefreshButCompleteScoresDoNot(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun completeScoresDoNotSuppressMissingArtwork(){
+        assertTrue(BlofyCentralServices.partialPosterRetry(60000L,0L,7.0,8.0,true))
+        assertFalse(BlofyCentralServices.partialPosterRetry(59999L,0L,7.0,8.0,true))
+        assertFalse(BlofyCentralServices.partialPosterRetry(90000L,null,7.0,8.0,false))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FINAL_S17=INDEPENDENT_ARTWORK_RETRY,BOUNDED_VISIBLE_REQUESTS,ARTWORK_CANDIDATE_FALLBACK,REGRESSION_TEST")
