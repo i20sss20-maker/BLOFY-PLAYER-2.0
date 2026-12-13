@@ -10769,3 +10769,129 @@ patch("HomeScreen.kt",'''    val t = rememberInfiniteTransition(label = "sk")
     }''')
 patch("HomeScreen.kt",'''graphicsLayer { alpha = a.value }, verticalArrangement = Arrangement.spacedBy(24.dp))''','''graphicsLayer { this.alpha = skeletonAlpha?.value?:0.12f }, verticalArrangement = Arrangement.spacedBy(24.dp))''')
 print("BLOFY_RECOVERY_R1=SERIAL_FULL_INDEX,CANCELLATION_CHECKPOINTS,EXPLICIT_RETRY,NO_CONSTRAINED_PREWARM,STATIC_LOADING")
+
+# Recovery R3: the existing catalogue title hash includes provider prefixes,
+# e.g. "4K | John Wick". Do not migrate that hash or rebuild the library.
+# On explicit filmography/collection entry, recover only missing references
+# using one cancellable, bounded, chunked pass. No global full-library index.
+(src/"BlofyReferenceRecovery.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyReferenceRecovery {
+    private data class NameKey(val tv:Boolean,val year:Int,val name:String)
+    private fun names(ref:Ref):List<String> =
+        listOfNotNull(ref.title,ref.alt).map{LibMatch.norm(BlofyCinemaTitle.clean(it))}.filter{it.isNotBlank()}.distinct()
+
+    fun resolve(
+        refs:List<Ref>, chunks:Sequence<List<Item>>,
+        allowed:(Item,Ref)->Boolean, checkpoint:()->Boolean
+    ):Map<Pair<Boolean,Int>,Item>{
+        val wanted=HashMap<NameKey,MutableList<Ref>>()
+        val years=HashSet<Pair<Boolean,Int>>()
+        for(ref in refs){
+            if(ref.tmdbId<=0)continue
+            val year=ref.year?.toIntOrNull()?.takeIf{it in 1888..2100}?:continue
+            years.add(ref.isTv to year)
+            for(name in names(ref))wanted.getOrPut(NameKey(ref.isTv,year,name)){ArrayList()}.add(ref)
+        }
+        if(wanted.isEmpty())return emptyMap()
+        val out=LinkedHashMap<Pair<Boolean,Int>,Item>()
+        val goal=wanted.values.flatten().map{it.isTv to it.tmdbId}.toSet().size
+        for(chunk in chunks){
+            if(!checkpoint())break
+            for((n,row) in chunk.withIndex()){
+                if(n%64==0&&!checkpoint())return out
+                if(row.kind==Kind.LIVE)continue
+                val tv=row.kind==Kind.SERIES
+                val year=row.year?:continue
+                if((tv to year) !in years)continue
+                val key=NameKey(tv,year,LibMatch.norm(BlofyCinemaTitle.clean(row.title)))
+                val choices=wanted[key].orEmpty().distinctBy{it.tmdbId}
+                val ref=if(row.tmdb>0)choices.firstOrNull{it.tmdbId==row.tmdb}
+                    else choices.singleOrNull()
+                if(ref==null)continue
+                val id=tv to ref.tmdbId
+                if(id in out||!allowed(row,ref))continue
+                out[id]=row
+                if(out.size==goal)return out
+            }
+        }
+        return out
+    }
+}
+''',encoding="utf-8")
+patch("CastUi.kt",'''            val list=requested.map{r->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()''','''            val preliminary=requested.map{r->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()''')
+patch("CastUi.kt",'''                FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,match)
+            }
+            // Include only the currently visible originating title.''','''                FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,match)
+            }
+            val missing=requested.filterIndexed{index,_ -> preliminary[index].item==null}
+            val job=kotlinx.coroutines.currentCoroutineContext()
+            val deadline=android.os.SystemClock.elapsedRealtime()+8000L
+            val chunks=if(catalog!=null)catalog.allInParts(256) else if(PlaylistStore.dbKey==null)all.asSequence().chunked(256) else emptySequence()
+            val recovered=if(missing.isEmpty()||Mem.heapTight(.72))emptyMap() else
+                try{
+                    BlofyReferenceRecovery.resolve(missing,chunks,{row,r->
+                        if(!visible(row)||PrivateCats.filter(listOf(row)).isEmpty())false
+                        else MetaRepo.cached(row)?.takeIf{it.checked&&it.tmdbId>0}
+                            ?.let{it.tmdbId==r.tmdbId&&it.isTv==r.isTv}?:true
+                    }){
+                        job.ensureActive()
+                        android.os.SystemClock.elapsedRealtime()<deadline&&!Mem.heapTight(.72)
+                    }
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyMap()}
+            val list=preliminary.mapIndexed{index,entry->
+                val r=requested[index]
+                val row=recovered[r.isTv to r.tmdbId]
+                if(entry.item==null&&row!=null)FilmoEntry(entry.title,entry.year,entry.isTv,entry.poster,row) else entry
+            }
+            // Include only the currently visible originating title.''')
+patch("BlofyPremium.kt",'''            val seen=HashSet<String>()
+            collection.parts.mapNotNull { ref ->''','''            val seen=HashSet<String>()
+            val initial=collection.parts.mapNotNull { ref ->''')
+patch("BlofyPremium.kt",'''                candidate?.takeIf { visible(it) && seen.add(it.id) }
+            }
+        }
+        if(parts.size>1)''','''                candidate?.takeIf { visible(it) && seen.add(it.id) }?.let{ref.tmdbId to it}
+            }.toMap()
+            val missing=collection.parts.filter{it.tmdbId !in initial}
+            val job=kotlinx.coroutines.currentCoroutineContext()
+            val deadline=android.os.SystemClock.elapsedRealtime()+8000L
+            val chunks=if(catalog!=null)catalog.allInParts(256) else if(dbKey==null)all.asSequence().chunked(256) else emptySequence()
+            val recovered=if(missing.isEmpty()||Mem.heapTight(.72))emptyMap() else
+                try{
+                    BlofyReferenceRecovery.resolve(missing,chunks,{row,r->
+                        if(!visible(row)||PrivateCats.filter(listOf(row)).isEmpty())false
+                        else MetaRepo.cached(row)?.takeIf{it.checked&&it.tmdbId>0}
+                            ?.let{it.tmdbId==r.tmdbId&&!it.isTv}?:true
+                    }){
+                        job.ensureActive()
+                        android.os.SystemClock.elapsedRealtime()<deadline&&!Mem.heapTight(.72)
+                    }
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyMap()}
+            collection.parts.mapNotNull{r->initial[r.tmdbId]?:recovered[false to r.tmdbId]}.distinctBy{it.id}
+        }
+        if(parts.size>1)''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyReferenceRecoveryTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyReferenceRecoveryTest{
+    private fun row(id:String,title:String,year:Int,kind:Kind=Kind.MOVIE)=Item(id,kind,title,year,"https://example.invalid/test",null,"Test")
+    private val ref=Ref(42,false,"John Wick",null,"2014",null)
+    @Test fun recoversProviderPrefixWithoutChangingCatalog(){
+        val rows=listOf(row("wrong-year","4K | John Wick",2023),row("wrong-kind","John Wick",2014,Kind.SERIES),row("right","4K | John Wick",2014))
+        val result=BlofyReferenceRecovery.resolve(listOf(ref),sequenceOf(rows),{_,_->true},{true})
+        assertEquals("right",result[false to 42]?.id)
+        assertEquals(3,rows.size)
+    }
+    @Test fun rejectAmbiguityAndHiddenRows(){
+        val rows=sequenceOf(listOf(row("right","John Wick",2014)))
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref,ref.copy(tmdbId=43)),rows,{_,_->true},{true}).isEmpty())
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref),rows,{_,_->false},{true}).isEmpty())
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref),rows,{_,_->true},{false}).isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_RECOVERY_R3=BOUNDED_PREFIX_AWARE_MATCH,EXACT_YEAR_KIND,AMBIGUITY_REJECTION,NO_CATALOG_MIGRATION")
