@@ -9885,3 +9885,32 @@ class BlofyDerivedCacheBudgetTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FINAL_S06=ON_DEMAND_SEARCH_WARMUP_POLICY,HEAP_AWARE_DERIVED_AREAS,CATALOG_UNCHANGED")
+
+
+# FINAL S07: each new live transport attempt must earn its own stable
+# playback interval. A network reconnect must not inherit played time
+# from the previous connection and accidentally replenish quick-EOF retries.
+patch("PlayerScreen.kt",'''                    recoverLater(retryDelay,liveNow){
+                        if(liveNow)LiveTimeshift.reconnect(player)
+                        else{''','''                    recoverLater(retryDelay,liveNow){
+                        if(liveNow){
+                            originalLiveClock.reset()
+                            LiveTimeshift.reconnect(player)
+                        }else{''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyOriginalPlayerTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun originalResumeAndBufferLimits(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun reconnectMustEarnNewStablePlaybackInterval(){
+        val clock=LiveActivePlaybackClock()
+        clock.update(true,1000L)
+        clock.update(false,21000L)
+        assertEquals(20000L,clock.elapsed(22000L))
+        clock.reset()
+        clock.update(true,23000L)
+        clock.update(false,24000L)
+        assertEquals(1000L,clock.elapsed(30000L))
+        assertNull(LiveCleanEndRecoveryPolicy.next(clock.elapsed(30000L),3))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FINAL_S07=LIVE_RECONNECT_ACTIVE_CLOCK_RESET,BOUNDED_QUICK_EOF_RECOVERY,NO_TRANSPORT_CHANGE")
