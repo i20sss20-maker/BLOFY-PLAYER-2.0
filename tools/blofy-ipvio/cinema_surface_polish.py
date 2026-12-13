@@ -10332,3 +10332,17 @@ patch("SettingsHub.kt",'''Text(blofySettingTitle(page), raw=true, color = Color.
 patch("SettingsHub.kt",'''                }.fillMaxWidth().padding(dpx(26)),''','''                }.fillMaxWidth().padding(dpx(if(settingsWidth<600)10 else 20)),''')
 patch("DetailScreen.kt",'''widthIn(max = dpx(800)).padding(bottom = dpx(24)), verticalArrangement = Arrangement.spacedBy(dpx(16))''','''widthIn(max = dpx(800)).padding(bottom = dpx(32)), verticalArrangement = Arrangement.spacedBy(dpx(18))''')
 print("BLOFY_FINAL_S20_S21=NO_REPEATED_CHILD_TOAST,GENERAL_PROTECTION_RETAINED,RESPONSIVE_SETTINGS_HEADER,DETAIL_SPACING")
+
+
+# FINAL S22: the UI must defer the additional-code decision to the existing
+# authoritative adapter (original signer, native account, pending-state and
+# protection checks). No change to redemption or server authorization rules.
+# Explicit saved-library recovery uses the already bounded loader admission.
+patch("BlofyNativeFeatures.kt",'''                    else if(adapter.canResume(ctx)){
+                        error=btext("يوجد اشتراك BLOFY محفوظ. الاستعادة تفتح الاشتراك السابق فقط؛ إضافة كود BLOFY ثانٍ غير مدعومة بعد. لم يُستخدم الكود الجديد.",
+                            "A BLOFY subscription is already saved. Restore opens the previous subscription only; adding a second BLOFY code is not supported yet. The new code was not redeemed.")
+                    }else {''','''                    else {''')
+patch("HomeScreen.kt",'''                                    if(!recovering&&!PlaylistStore.loading){''','''                                    if(!recovering&&!AppNav.playing){''')
+patch("HomeScreen.kt",'''else savedPlaylist?.let{PlaylistStore.load(ctx,it,false,true,ask=false)}?:false''','''else savedPlaylist?.let{PlaylistStore.load(ctx,it,false,true,ask=false,ownerRestore=true)}?:false''')
+patch("BlofyLoginFeedback.kt",'''"SAVED_ACCOUNT"->"يوجد اشتراك محفوظ. اختر استعادته." to "A saved subscription exists. Restore it."''','''"SAVED_ACCOUNT"->"هذا الجهاز أو الحساب غير مؤهل لإضافة كود آخر الآن. اختر استعادته؛ لم يُستخدم الكود الجديد." to "This device or account is not eligible for another code now. Restore it; the new code was not redeemed."''')
+print("BLOFY_FINAL_S22=ADAPTER_OWNED_ADDITIONAL_CODE_ADMISSION,BOUNDED_HOME_RESTORE,NO_AUTHORIZATION_GATE_CHANGE")
