@@ -10165,3 +10165,45 @@ patch("DetailScreen.kt",'''            PrivateCats.filter((exact+native).filter{
     }
     val similar=similarState.value''')
 print("BLOFY_FINAL_S14=SCOPED_RECOMMENDATION_STATE,REFERENCE_LIST_KEY,OPTIONAL_FAILURE_CONTAINMENT")
+
+
+# FINAL S15: scope collection state to the active catalog and visibility.
+# Recover verified IDs in bounded memory-mode catalogs even when titles differ.
+# Keep existing subscription/privacy checks and existing release-year order.
+patch("BlofyPremium.kt",'''    val result by produceState<Pair<String,List<Item>>?>(null,item.id,meta.tmdbId,dbKey,all,locale,Parental.hideAdult,centralCollectionId,Profiles.active,PrivateCats.version,PlaylistStore.shownUrl) {
+        value=null
+        val collectionId=centralCollectionId ?: BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
+        val collection=BlofyCentralServices.collection(collectionId) ?: return@produceState''','''    val input=BlofyReferenceKey(all)
+    val resultState=androidx.compose.runtime.key(item.id,item.kind,meta.tmdbId,meta.checked,dbKey,input,locale,
+        Profiles.active,PrivateCats.version,PlaylistStore.shownUrl,PlaylistStore.hiddenNow,Parental.hideAdult,centralCollectionId){
+        produceState<Pair<String,List<Item>>?>(null){
+        value=null
+        try{
+        val collectionId=centralCollectionId ?: BlofyProductionFacts.get(meta)?.collectionId ?: return@produceState
+        val collection=BlofyCentralServices.collection(collectionId) ?: run{
+            kotlinx.coroutines.delay(1500L)
+            BlofyCentralServices.collection(collectionId)
+        } ?: return@produceState''')
+patch("BlofyPremium.kt",'''            val mem=if(db==null && dbKey==null && all.size<=30_000 && !Mem.heapTight(.72)) all.asSequence().filter { it.kind==Kind.MOVIE &&
+                LibMatch.norm(it.title) in wanted }.groupBy { LibMatch.norm(it.title) } else emptyMap()''','''            val mem=if(db==null && dbKey==null && all.size<=30_000 && !Mem.heapTight(.72)){
+                val wantedIds=collection.parts.map{it.tmdbId}.toHashSet()
+                val byName=HashMap<String,MutableList<Item>>()
+                for(row in all){
+                    if(!visible(row))continue
+                    if(row.tmdb in wantedIds)exact.putIfAbsent(row.tmdb,row)
+                    val name=LibMatch.norm(row.title)
+                    if(name in wanted)byName.getOrPut(name){ArrayList()}.add(row)
+                }
+                byName
+            }else emptyMap()''')
+patch("BlofyPremium.kt",'''                val candidate=if(ref.tmdbId==meta.tmdbId) item else exact[ref.tmdbId] ?: try{LibMatch.findWith(ref) { _,n ->''','''                val candidate=item.takeIf{ref.tmdbId==meta.tmdbId&&visible(it)} ?: exact[ref.tmdbId] ?: try{LibMatch.findWith(ref) { _,n ->''')
+patch("BlofyPremium.kt",'''        if(parts.size>1) value=(collection.name ?: premiumText("سلسلة الأفلام","Film collection")) to parts
+    }
+    result?.let { (title,parts) -> BlofyCollectionSectionInternal(title,parts,item,onOpen) }''','''        if(parts.size>1) value=(collection.name ?: premiumText("سلسلة الأفلام","Film collection")) to parts
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY optional collection unavailable")}
+        catch(_:OutOfMemoryError){Diag.note("BLOFY optional collection deferred for memory")}
+        }
+    }
+    resultState.value?.let { (title,parts) -> BlofyCollectionSectionInternal(title,parts,item,onOpen) }''')
+print("BLOFY_FINAL_S15=COLLECTION_SCOPE,BOUNDED_EXACT_ID_FALLBACK,OPTIONAL_FAILURE_CONTAINMENT,ONE_RETRY")
