@@ -10346,3 +10346,17 @@ patch("HomeScreen.kt",'''                                    if(!recovering&&!Pl
 patch("HomeScreen.kt",'''else savedPlaylist?.let{PlaylistStore.load(ctx,it,false,true,ask=false)}?:false''','''else savedPlaylist?.let{PlaylistStore.load(ctx,it,false,true,ask=false,ownerRestore=true)}?:false''')
 patch("BlofyLoginFeedback.kt",'''"SAVED_ACCOUNT"->"يوجد اشتراك محفوظ. اختر استعادته." to "A saved subscription exists. Restore it."''','''"SAVED_ACCOUNT"->"هذا الجهاز أو الحساب غير مؤهل لإضافة كود آخر الآن. اختر استعادته؛ لم يُستخدم الكود الجديد." to "This device or account is not eligible for another code now. Restore it; the new code was not redeemed."''')
 print("BLOFY_FINAL_S22=ADAPTER_OWNED_ADDITIONAL_CODE_ADMISSION,BOUNDED_HOME_RESTORE,NO_AUTHORIZATION_GATE_CHANGE")
+
+
+# FINAL S24: use identity keys for immutable published catalogue and derived
+# collections, avoiding expensive structural equality on the composition thread.
+# Database ranking state is recreated when its catalogue or visibility scope changes.
+patch("HomeScreen.kt",'''    val all = remember(allRaw, areaK, tab) { if (areaK.isEmpty()) allRaw else AreaCache.get(allRaw, tab, areaK) }''','''    val all = remember(BlofyReferenceKey(allRaw), areaK, tab) { if (areaK.isEmpty()) allRaw else AreaCache.get(allRaw, tab, areaK) }''')
+patch("HomeScreen.kt",'''key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState(cached, all, order, wantIpvio, verP, trend, noAdult) {''','''key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,tab==0){ produceState(cached, BlofyReferenceKey(all), order, wantIpvio, verP, trend, noAdult) {''')
+patch("HomeScreen.kt",'''    val dbLists by produceState(HomeDb.cached(data), data) {''','''    val dbLists by androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,BlofyReferenceKey(data)){
+        produceState(HomeDb.cached(data)) {''')
+patch("HomeScreen.kt",'''    val topM = dbLists?.topM ?: data.topM''','''    }
+    val topM = dbLists?.topM ?: data.topM''')
+patch("HomeScreen.kt",'''remember(data.movieG, data.movieP, catVer, ignVer)''','''remember(BlofyReferenceKey(data.movieG), BlofyReferenceKey(data.movieP), catVer, ignVer)''')
+patch("HomeScreen.kt",'''remember(data.seriesG, data.seriesP, catVer, ignVer)''','''remember(BlofyReferenceKey(data.seriesG), BlofyReferenceKey(data.seriesP), catVer, ignVer)''')
+print("BLOFY_FINAL_S24=REFERENCE_KEYED_HOME_CATALOG,REFERENCE_KEYED_GROUPS,SCOPED_DB_RANKING_STATE")
