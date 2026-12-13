@@ -99,7 +99,7 @@ function display(items){
   for(const delta of [-1,1]){
    const b=document.createElement("button");b.textContent=t(delta<0?"previousPage":"nextPage");
    b.disabled=resultState==="searching"||episodeView.page+delta<0||(episodeView.page+delta)*12>=episodeView.count;
-   b.onclick=()=>requestEpisodes({...episodeView,page:episodeView.page+delta});nav.append(b);
+   b.onclick=()=>{if(episodeView&&resultState!=="searching")requestEpisodes({...episodeView,page:episodeView.page+delta})};nav.append(b);
   }
   box.append(nav);
  }
@@ -122,6 +122,7 @@ function display(items){
   b.disabled=selectionBusy;
   b.onclick=async()=>{
    if(selectionBusy||resultState!=="ready")return;
+   if(Date.now()>=resultUntil){rows=[];resultState="resultExpired";display(rows);status("resultExpired");return;}
    const my=epoch,revision=queryRevision;selectionBusy=true;setResultBusy(true);status("selecting");
    try{await send("select",item.handle);if(my===epoch&&revision===queryRevision)status("chosen")}
    catch(e){if(my===epoch&&revision===queryRevision)commandFailure(e,"resultExpired")}
@@ -168,6 +169,7 @@ async function poll(){
  const now=Date.now();
  if(!token||polling||now<pollAfter)return;
  const waiting=mode==="remote"&&lastSeq>shownSeq&&resultState==="searching";
+ if(document.hidden&&!waiting&&now-lastPollAt<10000)return;
  if(now-lastPollAt<(waiting?1000:2500))return;
  lastPollAt=now;
  polling=true;const my=epoch,current=token,seq=lastSeq,revision=queryRevision;
@@ -178,7 +180,7 @@ async function poll(){
    const results=await api("/phone/results",{token:current});
    if(my!==epoch||revision!==queryRevision||seq!==lastSeq)return;
    failures=0;pollAfter=0;
-   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows)}
+   if(results.ready&&results.seq===seq){shownSeq=seq;rows=Array.isArray(results.items)?results.items:[];resultState="ready";resultUntil=Date.now()+110000;display(rows);if(statusKey==="reconnecting"||statusKey==="limited")status("ready")}
    return;
   }
   const d=await api("/phone/status",{token:current});if(my!==epoch)return;
@@ -207,19 +209,22 @@ async function drainSearch(){
    try{
     const d=await send(job.type||"search",job.q);
     if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;lastPollAt=0;poll()}
-   }catch{if(job.my===epoch&&job.rev===queryRevision){resultState="retry";display(rows)}}
+   }catch(e){if(job.my===epoch&&job.rev===queryRevision){
+    if(e.status===401||e.status===403){reset();status("expired")}
+    else{resultState=e.status===429?"limited":"retry";display(rows)}
+   }}
   }
  }finally{searchWorker=false}
 }
 function inspectSeries(handle){
- if(!token||selectionBusy||resultState!=="ready"||!rows.some(x=>x.handle===handle&&x.kind==="series"))return;
+ if(!token||selectionBusy||resultState!=="ready"||Date.now()>=resultUntil||!rows.some(x=>x.handle===handle&&x.kind==="series"))return;
  clearTimeout(queryTimer);
  const my=epoch,rev=++queryRevision;
  inspectView=true;episodeView=null;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
  searchQueue={type:"inspect",q:handle,my,rev};drainSearch();
 }
 function requestEpisodes(view){
- if(!token||selectionBusy||!view||!Number.isInteger(view.page)||view.page<0||view.page*12>=view.count)return;
+ if(!token||selectionBusy||resultState!=="ready"||!view||!Number.isInteger(view.page)||view.page<0||view.page*12>=view.count||Date.now()>=resultUntil)return;
  clearTimeout(queryTimer);
  const my=epoch,rev=++queryRevision;
  episodeView=view;rows=[];lastSeq=0;shownSeq=0;searchDeadline=0;resultUntil=0;resultState="searching";display(rows);
