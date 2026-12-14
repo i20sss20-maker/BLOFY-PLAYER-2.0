@@ -29,7 +29,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: blofy-consolidated-source-${{ github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && github.sha || github.ref }}
+  group: blofy-consolidated-source-${{ (github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' || github.ref == 'refs/heads/dev/blofy-v60-original-engine') && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   source-check:
