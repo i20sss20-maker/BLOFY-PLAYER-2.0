@@ -25,11 +25,11 @@ jobs:
           ref: 950d2837946dd4d5313a53d4364a8221006d653f
           path: owntv
           persist-credentials: false
-      - name: Checkout matching Core source for license and provenance
+      - name: Checkout matching Core source for composite build and provenance
         uses: actions/checkout@v7
         with:
           repository: ahXN00/OwnTV_Core
-          ref: 2f5ff5368fd9218511a7632f44a3a97847aca359
+          ref: df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c
           path: owntv-core
           persist-credentials: false
       - name: Isolate application identity and preserve sources
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C owntv rev-parse HEAD)" = 950d2837946dd4d5313a53d4364a8221006d653f
-          test "$(git -C owntv-core rev-parse HEAD)" = 2f5ff5368fd9218511a7632f44a3a97847aca359
+          test "$(git -C owntv-core rev-parse HEAD)" = df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c
           grep -Fx 'owntvCore = "1.0.72"' owntv/gradle/libs.versions.toml
           for file in owntv/LICENSE owntv-core/LICENSE; do
             grep -q 'Version 3, 29 June 2007' "$file"
@@ -56,6 +56,7 @@ jobs:
           s=p.read_text()
           assert 'android:scheme="owntv"' in s
           p.write_text(s.replace('android:scheme="owntv"','android:scheme="blofyv60lab"'))
+          replace('owntv/gradle/libs.versions.toml','owntvCore = "1.0.72"','owntvCore = "1.0.73"')
           # BLOFY visual pass 1. Retain OwnTV's state, paging, navigation and playback.
           root=Path("owntv/app/src/main/java/tv/own/owntv")
           def kt(file,old,new,count=1):
@@ -82,7 +83,7 @@ jobs:
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.72 / 2f5ff5368fd9218511a7632f44a3a97847aca359' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 1: purple/dark palette, wordmark, full-width hero backdrop. OwnTV paging/playback retained. No account or dual-rating migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.73 (local source composite) / df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 1: purple/dark palette, wordmark, full-width hero backdrop. OwnTV paging/playback retained. No account or dual-rating migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - uses: actions/setup-java@v6
@@ -108,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
+          ./gradlew -Powntv.corePath="$GITHUB_WORKSPACE/owntv-core" :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
       - name: Verify isolated package and ARM APK
         shell: bash
         run: |
