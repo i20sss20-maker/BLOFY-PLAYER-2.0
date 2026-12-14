@@ -32,6 +32,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private fun premiumText(ar: String, en: String) = if (Lang.code() == "ar") ar else en
 
@@ -173,37 +175,45 @@ internal object BlofyStudioHubs {
         val entries: Long get() = categories.sumOf { it.count.toLong() }
     }
 
-    /** Use the full category index when SQLite mode retains only a window of titles in RAM. */
-    fun discover(ctx: Context, all: List<Item>, noAdult: Boolean): List<Hub> {
-        val groups = linkedMapOf<Pair<Kind,String>,MutableList<Item>>()
-        for (item in all) {
-            if (item.kind == Kind.LIVE || CatPlaceholder.isPlaceholder(item)) continue
-            if (noAdult && ParentalLogic.isAdult(item.group,item.title)) continue
-            if (studios.none { matches(it,item.group) }) continue
-            groups.getOrPut(item.kind to item.group) { ArrayList() }.add(item)
-        }
-        val categories = ArrayList<Category>()
-        if (PlaylistStore.dbKey != null) {
-            val catalog = PlaylistStore.catalog(ctx) ?: return emptyList()
-            for (kind in listOf(Kind.MOVIE,Kind.SERIES)) {
-                for ((category,count) in DbCats.shown(ctx,catalog,kind)) {
+    /** Discover from category names, not every title. DB shelves page titles
+     * when opened; the home row only needs category names and counts. */
+    suspend fun discover(ctx: Context, all: List<Item>, noAdult: Boolean): List<Hub> {
+        val job=currentCoroutineContext()
+        val matchesByName=HashMap<String,List<Studio>>()
+        fun studiosFor(name:String)=matchesByName.getOrPut(name){studios.filter{matches(it,name)}}
+        val categories=ArrayList<Category>()
+        if(PlaylistStore.dbKey!=null){
+            val catalog=PlaylistStore.catalog(ctx)?:throw IllegalStateException("Studio category index not ready")
+            for(kind in listOf(Kind.MOVIE,Kind.SERIES)){
+                for((category,count) in DbCats.shown(ctx,catalog,kind)){
+                    job.ensureActive()
                     val name=category.name
-                    if (PrivateCats.isPrivate(kind,name) || (noAdult && ParentalLogic.isAdult(name,""))) continue
-                    if (studios.none { matches(it,name) }) continue
-                    val visible = PrivateCats.filter(groups[kind to name].orEmpty()).distinctBy { it.id }
-                    categories.add(Category(kind,name,count,visible.ifEmpty { listOf(CatPlaceholder.of(kind,name)) },true))
+                    if(PrivateCats.isPrivate(kind,name)||(noAdult&&ParentalLogic.isAdult(name,"")))continue
+                    if(studiosFor(name).isEmpty())continue
+                    // Never copy the in-memory title window into every platform.
+                    categories.add(Category(kind,name,count,emptyList(),true))
                 }
             }
-        } else {
-            for ((key,items) in groups) {
-                if (PrivateCats.isPrivate(key.first,key.second)) continue
-                val visible=PrivateCats.filter(items).distinctBy { it.id }
-                if (visible.isNotEmpty()) categories.add(Category(key.first,key.second,visible.size,visible,false))
+        }else{
+            val groups=linkedMapOf<Pair<Kind,String>,MutableList<Item>>()
+            for((n,item) in all.withIndex()){
+                if(n%256==0)job.ensureActive()
+                if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))continue
+                if(noAdult&&ParentalLogic.isAdult(item.group,item.title))continue
+                if(studiosFor(item.group).isEmpty())continue
+                groups.getOrPut(item.kind to item.group){ArrayList()}.add(item)
+            }
+            for((group,items) in groups){
+                job.ensureActive()
+                if(PrivateCats.isPrivate(group.first,group.second))continue
+                val visible=PrivateCats.filter(items).distinctBy{it.id}
+                if(visible.isNotEmpty())categories.add(Category(group.first,group.second,visible.size,visible,false))
             }
         }
-        return studios.mapNotNull { studio ->
-            val matching=categories.filter { matches(studio,it.name) }
-            if (matching.isEmpty()) null else Hub(studio,matching)
+        job.ensureActive()
+        return studios.mapNotNull{studio->
+            val matching=categories.filter{studio in studiosFor(it.name)}
+            if(matching.isEmpty())null else Hub(studio,matching)
         }
     }
 }
@@ -241,19 +251,53 @@ private fun BlofyStudioCategories(hub: BlofyStudioHubs.Hub, onClose: () -> Unit,
     }
 }
 
+private class BlofyStudioListKey(private val value:List<Item>){
+    override fun equals(other:Any?)=other is BlofyStudioListKey&&other.value===value
+    override fun hashCode()=System.identityHashCode(value)
+}
+
 @Composable
 internal fun BlofyStudioRow(all: List<Item>, version: Int, noAdult: Boolean, onBrowse: (BrowseReq) -> Unit) {
     val ctx=LocalContext.current
     val dbKey=PlaylistStore.dbKey
-    val hubs by produceState(emptyList<BlofyStudioHubs.Hub>(), all, version, noAdult,dbKey) {
-        value=withContext(Dispatchers.Default) { BlofyStudioHubs.discover(ctx,all,noAdult) }
+    val account=PlaylistStore.shownUrl
+    val profile=Profiles.active
+    val listKey=BlofyStudioListKey(all)
+    val privateVersion=PrivateCats.version
+    val ignoredVersion=IgnoredGroups.version
+    val loading=PlaylistStore.loading
+    var retry by remember(account,profile,dbKey){mutableIntStateOf(0)}
+    var result by remember(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){
+        mutableStateOf<List<BlofyStudioHubs.Hub>?>(null)
     }
+    var failed by remember(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){mutableStateOf(false)}
+    LaunchedEffect(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){
+        if(loading&&all.isEmpty()&&dbKey==null)return@LaunchedEffect
+        try{
+            val next=withContext(if(dbKey!=null)Dispatchers.IO else Dispatchers.Default){
+                BlofyStudioHubs.discover(ctx,all,noAdult)
+            }
+            currentCoroutineContext().ensureActive()
+            if(PlaylistStore.shownUrl==account&&Profiles.active==profile&&PlaylistStore.dbKey==dbKey)result=next
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=true;Diag.note("BLOFY platform category index unavailable")}
+    }
+    val hubs=result.orEmpty()
     var selected by remember(all,version,dbKey) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }
     selected?.let { BlofyStudioCategories(it,{selected=null},onBrowse) }
-    if(hubs.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(top=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(premiumText("المنصات والاستوديوهات","Studios & platforms"),Modifier.padding(start=RowPadX),color=Color.White,fontSize=DS.TextSection,fontWeight=FontWeight.Bold,raw=true)
-        LazyRow(contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(hubs.isEmpty()){
+            Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                val message=when{
+                    failed->premiumText("تعذر تحميل المنصات","Could not load platforms")
+                    result==null||loading->premiumText("جاري تجهيز المنصات…","Loading platforms…")
+                    else->premiumText("لا توجد فئات منصات مطابقة في الاشتراك الحالي","No matching platform categories in this subscription")
+                }
+                Text(message,color=Muted,fontSize=DS.TextBody,raw=true)
+                if(failed||(result!=null&&!loading))PillButton(premiumText("إعادة تحميل المنصات","Retry platforms"),light=true){retry++}
+            }
+        }else LazyRow(contentPadding=PaddingValues(horizontal=RowPadX,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             items(hubs,key={it.studio.name}) { hub ->
                 val studio=hub.studio
                 var focused by remember { mutableStateOf(false) }
