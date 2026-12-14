@@ -137,7 +137,7 @@ object ExternalStreamConnectStore {
         val profile=checkNotNull(loadStaged(context))
         val p=prefs(context)
         val sealed=checkNotNull(p.getString("native_stage_v1",null))
-        check(parkedIds(context).size<20 || profile.providerId in parkedIds(context))
+        check(parkedIds(context).size<100 || profile.providerId in parkedIds(context))
         check(p.edit().putString(PARK_PREFIX+profile.providerId,sealed).remove("native_stage_v1").commit())
     }
     @Synchronized internal fun restoreParked(context:Context,id:String) {
