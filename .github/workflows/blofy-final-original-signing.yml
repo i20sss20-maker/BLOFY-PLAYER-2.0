@@ -39,7 +39,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' &&
       ((github.event_name == 'workflow_dispatch' && inputs.owner_qa_only) ||
-      (github.event_name == 'push' && github.event.head_commit.message == 'ci(signing): original certificate isolated QA for verified cleanup d185f9f'))
+      (github.event_name == 'push' && github.event.head_commit.message == 'ci(signing): original certificate isolated QA for verified 5ad973c'))
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 50
@@ -64,9 +64,9 @@ jobs:
       - name: Require an exact successful internal build
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id || '49074359500' }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id || '49074359500' }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit || 'd185f9f1dcbb5aa0584ace763a16e41d48ac5fe4' }}
+          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id || '49252594258' }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49252594258' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '5ad973c95749c761691fd444c7662a64df382889' }}
           PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: BLOFY-IPVIO-corresponding-source
-          run-id: ${{ inputs.verified_run_id || '49074359500' }}
+          run-id: ${{ inputs.verified_run_id || '49252594258' }}
           github-token: ${{ github.token }}
           path: verified-source
       - name: Prepare exact corresponding source and require all static gates
@@ -173,8 +173,8 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id || '49074359500' }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit || 'd185f9f1dcbb5aa0584ace763a16e41d48ac5fe4' }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49252594258' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '5ad973c95749c761691fd444c7662a64df382889' }}
         shell: bash
         run: |
           set -euo pipefail
