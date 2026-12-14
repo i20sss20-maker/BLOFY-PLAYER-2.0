@@ -334,6 +334,42 @@ jobs:
           scoped=(overlay/"BlofyScopedPlayback.kt").read_text()
           assert scoped.count("package com.ipvio.stream")==1
           (target/"BlofyScopedPlayback.kt").write_text(scoped.replace("package com.ipvio.stream","package tv.own.owntv.blofycontract",1))
+          # Native protected transport in the actual pinned Core / player source, not test-only.
+          # The account activation gate remains closed until catalogue promotion and every
+          # playback/backup/download path are integrated and verified.
+          paid_core=Path("owntv-core/core/src/main/java/tv/own/owntv/core/blofy")
+          paid_player=Path("owntv-core/player-core/src/main/java/tv/own/owntv/player")
+          paid_core.mkdir(parents=True,exist_ok=True)
+          for filename in ("BlofyPaidRoutes.kt","BlofyDeviceIdentity.kt","BlofyActivationTransport.kt","BlofyCodeInput.kt"):
+              content=(target/filename).read_text()
+              assert content.count("package tv.own.owntv.blofycontract")==1
+              content=content.replace("package tv.own.owntv.blofycontract","package tv.own.owntv.core.blofy",1)
+              # Cross-module APIs are public; actual tokens remain in AndroidKeyStore and never in URLs.
+              for symbol in ("BlofyPaidRoutes","BlofyDeviceIdentity","BlofyActivationTransport"):
+                  content=content.replace("internal object "+symbol,"object "+symbol)
+              (paid_core/filename).write_text(content)
+          content=(target/"BlofyScopedPlayback.kt").read_text()
+          assert content.count("package tv.own.owntv.blofycontract")==1
+          content=content.replace("package tv.own.owntv.blofycontract","package tv.own.owntv.player\n\nimport tv.own.owntv.core.blofy.BlofyPaidRoutes\nimport tv.own.owntv.core.blofy.BlofyDeviceIdentity",1)
+          # Treat a successful redirect or non-media response as a failed protected request.
+          old='chain.proceed(request.newBuilder().header("Authorization","Bearer "+bearer)\n                        .header("Cache-Control","no-store").build())'
+          new='chain.proceed(request.newBuilder().header("Authorization","Bearer "+bearer)\n                        .header("Cache-Control","no-store").build()).let { response ->\n                        val type=response.header("Content-Type").orEmpty().lowercase(java.util.Locale.ROOT)\n                        if(response.code in 300..399 || type.contains("mpegurl") || type.contains("dash+xml") || type.contains("text/html")) {\n                            response.close(); throw IOException("Unexpected protected media response")\n                        }\n                        response\n                    }'
+          assert content.count(old)==1
+          content=content.replace(old,new)
+          (paid_player/"BlofyScopedPlayback.kt").write_text(content)
+          def player_patch(filename,old,new,count=1):
+              replace(str(paid_player/filename),old,new,count)
+          player_patch("ExoSubtitleEngine.kt","val dataSource = androidx.media3.datasource.DefaultDataSource.Factory(context, http)","val dataSource = androidx.media3.datasource.DefaultDataSource.Factory(context, BlofyScopedPlayback.network(context,http))")
+          player_patch("LivePreviewEngine.kt","private var cachedHttpDataSource: OkHttpDataSource.Factory? = null","private var cachedHttpDataSource: androidx.media3.datasource.DataSource.Factory? = null")
+          player_patch("LivePreviewEngine.kt","private fun httpDataSourceFor(ua: String): OkHttpDataSource.Factory {","private fun httpDataSourceFor(ua: String): androidx.media3.datasource.DataSource.Factory {")
+          player_patch("LivePreviewEngine.kt","cachedHttpDataSource = OkHttpDataSource.Factory(diagnosticHttpClient).setUserAgent(ua)","cachedHttpDataSource = BlofyScopedPlayback.network(context, OkHttpDataSource.Factory(diagnosticHttpClient).setUserAgent(ua)")
+          player_patch("LivePreviewEngine.kt",'currentHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) },\n                )','currentHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) },\n                ))')
+          # Protected VOD is always Exo-only. Do not pass a scoped URI to MPV or perform a
+          # manual engine switch. Protected live must arrive through native LivePreviewEngine.
+          player_patch("OwnTVPlayer.kt","        val drmProtected = currentDrm != null","        val blofyProtected = BlofyScopedPlayback.reserved(url)\n        val drmProtected = currentDrm != null || blofyProtected")
+          player_patch("OwnTVPlayer.kt","        if (!isLive && startOnExo && resetRetries && !isArchive) {","        if (blofyProtected && (isLive || isArchive || !resetRetries)) {\n            stop()\n            _error.value = PlaybackFailure.StreamLink\n            return\n        }\n        if (!isLive && startOnExo && resetRetries && !isArchive) {")
+          player_patch("OwnTVPlayer.kt","    fun toggleVodEngine() {\n        if (isLiveContent) return\n        val url = currentUrl ?: return","    fun toggleVodEngine() {\n        if (isLiveContent) return\n        val url = currentUrl ?: return\n        if (BlofyScopedPlayback.reserved(url)) return")
+          player_patch("OwnTVPlayer.kt","    private fun fallbackToMpvVod(exoError: PlaybackFailure) {\n        if (!exoActive) return\n        val url = currentUrl ?: return","    private fun fallbackToMpvVod(exoError: PlaybackFailure) {\n        if (!exoActive) return\n        val url = currentUrl ?: return\n        if (BlofyScopedPlayback.reserved(url)) { failExoOnly(exoError); return }")
           # Brand labels are non-translatable resources; review only exact technical additions.
           rating_src=root/'ui/stage/BlofyPosterRatings.kt'
           rating_text=rating_src.read_text()
@@ -379,7 +415,7 @@ jobs:
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. BLOFY secure subscription, identity and pairing wire contracts staged in isolated test source only. External phone QR draft setup and foreground phone search pilot in isolated lab only. Cached episode browsing staged, up to 16 seasons and 12 episodes per page. Explicit phone selection invokes native movie or cached episode playback after a fresh scope check; short-lived approved VOD remote control staged in Shell. Native paid catalogue staging and account-scoped media adapters compile in the test tree only; paid redemption, protected playback registration, native episode reader is covered by isolated fixtures; runtime episode loading and catalogue promotion are disabled. Field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: local pinned 1.0.71 source / 0b60ef6d25e03a24193f1a5680cb239816fd8625 with BLOFY protected Exo transport' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. BLOFY secure subscription, identity and pairing wire contracts staged in isolated test source only. External phone QR draft setup and foreground phone search pilot in isolated lab only. Cached episode browsing staged, up to 16 seasons and 12 episodes per page. Explicit phone selection invokes native movie or cached episode playback after a fresh scope check; short-lived approved VOD remote control staged in Shell. Native paid catalogue staging and account-scoped media adapters compile in the test tree only; paid redemption, protected Exo transport installed in pinned Core source; native episode reader is covered by isolated fixtures. Account redemption, native episode loading, catalogue promotion, paid live routing, downloads and migration remain gated. Field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - name: Verify existing BLOFY CONNECT browser and broker contract without production access
@@ -412,7 +448,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
+          ./gradlew -Powntv.corePath="$GITHUB_WORKSPACE/owntv-core" :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
       - name: Verify isolated package and ARM APK
         shell: bash
         run: |
