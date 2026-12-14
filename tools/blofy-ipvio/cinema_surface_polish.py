@@ -11984,10 +11984,14 @@ patch("LivePreview.kt",'''    var started by remember(item.id, run) { mutableSta
     }
     var shown by remember(item.id,item.url){mutableStateOf(false)}
     var failed by remember(item.id,item.url){mutableStateOf(false)}
-    val openedAt=remember(item.id,item.url){longArrayOf(0L)}
+    val openedAt=remember(item.id,item.url){longArrayOf(0L)}\n    val resolvingAt=remember(item.id,item.url){longArrayOf(0L)}
     val player=remember(item.id,item.url){''')
 patch("LivePreview.kt",'''                            if(LivePreviewHub.player===p&&!AppNav.playing&&!failed)shown=true''','''                            if(LivePreviewHub.player===p&&!AppNav.playing&&!failed){
-                                if(!shown&&openedAt[0]>0L)Diag.note("BLOFY preview first frame ms="+(android.os.SystemClock.elapsedRealtime()-openedAt[0]))
+                                if(!shown&&openedAt[0]>0L){
+                                    val now=android.os.SystemClock.elapsedRealtime()
+                                    Diag.note("BLOFY preview first frame ms="+(now-openedAt[0]))
+                                    android.util.Log.i("BLOFY-QA","previewFirstFrameMs="+(now-openedAt[0])+" previewResolveMs="+(openedAt[0]-resolvingAt[0]).coerceAtLeast(0L)+" previewTotalMs="+(now-resolvingAt[0]).coerceAtLeast(0L))
+                                }
                                 shown=true
                             }''')
 patch("LivePreview.kt",'''        }.getOrNull()
@@ -12018,4 +12022,13 @@ patch("LivePreview.kt",'''        modifier = modifier.graphicsLayer { alpha = a 
     }
 }''')
 patch("LiveTab.kt","LivePreview(ch,true,Modifier.fillMaxSize())","LivePreview(ch,true,Modifier.fillMaxSize(),channelPanel=true)")
+patch("LivePreview.kt",'''        val url=try{
+            if(StalkerLogic.isItem(item.url))StalkerApi.resolve(ctx,item.url) else item.url''','''        resolvingAt[0]=android.os.SystemClock.elapsedRealtime()
+        val url=try{
+            if(StalkerLogic.isItem(item.url))StalkerApi.resolve(ctx,item.url) else item.url''')
+patch("LivePreview.kt",'''        if(failed&&LivePreviewHub.player===player)LivePreviewHub.stopNow()''','''        if(failed&&LivePreviewHub.player===player){
+            val elapsed=(android.os.SystemClock.elapsedRealtime()-resolvingAt[0]).coerceAtLeast(0L)
+            if(resolvingAt[0]>0L)android.util.Log.i("BLOFY-QA","previewFailedMs="+elapsed)
+            LivePreviewHub.stopNow()
+        }''')
 print("BLOFY_LIVE_PREVIEW_PANEL=FOCUS_DWELL,REAL_FIRST_FRAME_TIMING,VISIBLE_FAILURE_STATE,UNCHANGED_RESOURCE_GUARD")
