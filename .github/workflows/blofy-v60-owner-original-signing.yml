@@ -1,0 +1,94 @@
+name: BLOFY V60 original certificate owner-only isolated APK
+on:
+  push:
+    branches: [lab/blofy-v60-owntv-core]
+    paths: [.github/workflows/blofy-v60-owner-original-signing.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-owner-original-signing
+  cancel-in-progress: false
+jobs:
+  owner-sign:
+    if: >-
+      github.ref == 'refs/heads/lab/blofy-v60-owntv-core' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.event.head_commit.message == 'ci(v60): sign exact verified isolated APK with original owner certificate')
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 15
+    env:
+      VERIFIED_RUN: '49361870782'
+      VERIFIED_SHA: '76b4172afcbb8b0fc122deceb98c9881c9154c8d'
+      VERIFIED_ARTIFACT: '16796003890'
+      VERIFIED_DIGEST: '3cb538420f0b1c76b34dc86f7c5474f366502d422c4f94a97ebc8b2fcfbbb559'
+      ORIGINAL_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+    steps:
+      - name: Verify exact successful V60 run and artifact digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" | jq -e --arg sha "$VERIFIED_SHA" '.head_sha==$sha and .head_branch=="lab/blofy-v60-owntv-core" and .path==".github/workflows/blofy-v60-owntv-lab.yml" and .status=="completed" and .conclusion=="success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?per_page=100" | jq -e 'any(.jobs[]; .conclusion=="success" and (any(.steps[]; .name=="Test and build optimized ARM lab with pinned Core" and .conclusion=="success")) and (any(.steps[]; .name=="Verify isolated package and ARM APK" and .conclusion=="success")))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$VERIFIED_ARTIFACT" | jq -e --arg sha "$VERIFIED_SHA" --arg digest "sha256:$VERIFIED_DIGEST" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60-CINEMA-LAB-ARM"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$VERIFIED_ARTIFACT/zip" > "$RUNNER_TEMP/verified.zip"
+          echo "$VERIFIED_DIGEST  $RUNNER_TEMP/verified.zip" | sha256sum -c -
+          mkdir verified
+          unzip -q "$RUNNER_TEMP/verified.zip" -d verified
+          (cd verified && sha256sum -c SHA256SUMS.txt)
+          echo EXACT_V60_ARTIFACT=VERIFIED
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify package and re-sign without executing application code
+        env:
+          BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          for required in BLOFY_KEYSTORE_BASE64 BLOFY_STORE_PASS BLOFY_KEY_ALIAS BLOFY_KEY_PASS; do
+            test -n "${!required:-}" || { echo "::error::Original signing configuration unavailable: $required"; exit 1; }
+          done
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          apk=verified/BLOFY-V60-CINEMA-LAB-ARM.apk
+          "$tools/aapt" dump badging "$apk" | grep -F "package: name='tv.blofy.player.v60.lab'"
+          "$tools/apksigner" verify --print-certs "$apk" | grep -F 'CN=BLOFY V60 Isolated Lab'
+          work="$(mktemp -d "$RUNNER_TEMP/blofy-v60-sign.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$BLOFY_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$work/original.jks"
+          actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env BLOFY_STORE_PASS -alias "$BLOFY_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$actual" = "$ORIGINAL_CERT" || { echo "::error::Original certificate mismatch"; exit 1; }
+          echo ORIGINAL_CERTIFICATE=VERIFIED
+          "$tools/zipalign" -P 16 -f 4 "$apk" "$work/aligned.apk"
+          "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --v4-signing-enabled false --out "$work/signed.apk" "$work/aligned.apk"
+          "$tools/zipalign" -c -P 16 4 "$work/signed.apk"
+          mkdir owner-delivery
+          "$tools/apksigner" verify --verbose --print-certs "$work/signed.apk" > owner-delivery/SIGNATURE.txt
+          test "$(grep -c 'certificate SHA-256 digest:' owner-delivery/SIGNATURE.txt)" = 1
+          signed="$(awk '/Signer #1 certificate SHA-256 digest:/ {print toupper($NF)}' owner-delivery/SIGNATURE.txt)"
+          test "$signed" = "$ORIGINAL_CERT"
+          "$tools/aapt" dump badging "$work/signed.apk" > owner-delivery/APK-BADGING.txt
+          grep -F "package: name='tv.blofy.player.v60.lab'" owner-delivery/APK-BADGING.txt
+          grep -F "sdkVersion:'26'" owner-delivery/APK-BADGING.txt
+          unzip -Z1 "$work/signed.apk" | grep '^lib/arm64-v8a/' > owner-delivery/ARM64-LIBRARIES.txt
+          cp "$work/signed.apk" owner-delivery/BLOFY-V60-ORIGINAL-SIGNED-ISOLATED.apk
+          cp verified/BLOFY-V60-LAB-host-and-core-source.tar.gz owner-delivery/
+          cp verified/BUILD-IDENTITY.txt owner-delivery/
+          printf '%s\n' 'OWNER QA ONLY — ORIGINAL CERTIFICATE VERIFIED' 'Package tv.blofy.player.v60.lab: separate from existing BLOFY Stream installation.' 'Not an upgrade of tv.blofy.player.v2.stream. Paid BLOFY redemption, protected playback and migration are not enabled.' 'No server change or customer release.' "Verified source run: $VERIFIED_RUN" "Verified source commit: $VERIFIED_SHA" > owner-delivery/READ-ME-FIRST.txt
+          (cd owner-delivery && sha256sum BLOFY-V60-ORIGINAL-SIGNED-ISOLATED.apk BLOFY-V60-LAB-host-and-core-source.tar.gz > SHA256SUMS.txt)
+          echo ORIGINAL_SIGNED_ISOLATED_V60=PASS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-V60-ORIGINAL-SIGNED-OWNER-ISOLATED
+          path: owner-delivery/
+          retention-days: 7
+          if-no-files-found: error
