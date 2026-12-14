@@ -12713,3 +12713,72 @@ class BlofyRestoreRequestTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_RESTORE=BOUNDED_ADAPTER_LOCK,SELECTED_ACCOUNT_RECHECK,PROFILE_GUARD,NO_NEW_REDEMPTION")
+
+# First-frame recovery must share the main playback recovery budget, retain
+# the VOD checkpoint and never race a scheduled transport retry. Reset the
+# frame observation for a new media request even when it reuses the URL.
+patch("PlayerScreen.kt",'''                    watchedRequest=cur
+                    bufSince=0L
+                    wdTries=0''','''                    watchedRequest=cur
+                    bufSince=0L
+                    wdTries=0
+                    firstFrameGuard.resetObservation()''')
+patch("PlayerScreen.kt",'''                    player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
+                    nowT-lastSeekT>4000''','''                    player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
+                    !blofyRecovery.pending && nowT-lastSeekT>4000''')
+patch("PlayerScreen.kt",'''                    if(!switchSource("Video frame not rendered")) {
+                        val at=player.currentPosition.coerceAtLeast(0L)
+                        notice=if(Lang.code()=="ar") "إعادة محاولة عرض الفيديو" else "Retrying video rendering"
+                        runCatching { player.stop(); player.seekTo(at); player.prepare() }
+                    }''','''                    if(!switchSource("Video frame not rendered")){
+                        val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                        if(recoverLater(300L,false){
+                            runCatching{
+                                player.stop()
+                                player.prepare()
+                                if(at>0L)player.seekTo(at)
+                            }.onFailure{Diag.note("BLOFY first-frame reopen failed")}
+                        }){
+                            notice=if(Lang.code()=="ar")"إعادة محاولة عرض الفيديو" else "Retrying video rendering"
+                        }else if(!blofyRecovery.pending){
+                            pError=true
+                            buffering=false
+                            runCatching{player.stop()}
+                            msg=if(Lang.code()=="ar")"تعذر عرض الفيديو على هذا الجهاز. جرّب مشغلًا متوافقًا أو جودة أخرى." else "Video could not be rendered. Try a compatible player or another quality."
+                        }
+                    }''')
+patch("BlofyPremium.kt",'''    fun rendered(key:String) {
+        select(key)
+        seen=true
+        since=null
+    }''','''    // Reset observation, but retain the session-wide retry budget.
+    fun resetObservation(){
+        source=null
+        since=null
+        seen=false
+        attempted=false
+    }
+    fun rendered(key:String) {
+        select(key)
+        seen=true
+        since=null
+    }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun recoveryIsBoundedAcrossSources(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun reusedUrlIsObservedAgainWithoutResettingBudget(){
+        val g=BlofyFirstFrameGuard()
+        g.rendered("a")
+        g.resetObservation()
+        assertFalse(g.observe("a",1000,true))
+        assertTrue(g.observe("a",16000,true))
+        g.resetObservation()
+        assertFalse(g.observe("a",20000,true))
+        assertTrue(g.observe("a",35000,true))
+        g.resetObservation()
+        assertFalse(g.observe("a",40000,true))
+        assertFalse(g.observe("a",60000,true))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FIELD_PLAYER=REQUEST_SCOPED_FIRST_FRAME_OBSERVATION,SHARED_RECOVERY_BUDGET,VOD_CHECKPOINT,NO_CODEC_OR_QUALITY_PROMISE")
