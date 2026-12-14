@@ -11760,3 +11760,35 @@ patch("LiveNow.kt",'''            val fresh = ch?.let { BackdropFade(it, Animata
             val fresh=ch?.let{BackdropFade(it,Animatable(0f))}
             if(fresh!=null)layers.add(fresh)''')
 print("BLOFY_LIVE_TAB_PREVIEW_PANEL=SCOPED_PLAYER,FOCUS_DWELL,NO_EPG_CROSSFADE_DECODER,BOUNDED_BACKGROUND")
+
+
+# Field P0: never inherit a previous account's sublist when the new account
+# has no sublist. Keep persisted selections untouched.
+patch("PlaylistStore.kt",'''        if (savedFilter != null) setSublistForLoad(c, u, savedFilter, savedName)''','''        if(savedFilter!=null)setSublistForLoad(c,u,savedFilter,savedName)
+        else clearSublistForLoad()''')
+# A new activation is explicitly a new import, not a cache restore.
+# Do not publish a previously cached catalogue while redeeming a fresh code.
+patch("PlaylistStore.kt",'''        if (!usedCache) {
+            val r = withContext(Dispatchers.IO) { fromLocal(c, u, allowGz = skipNetworkWhenCached, ask = ask) }''','''        if(!usedCache&&(!save||skipNetworkWhenCached||resumed)){
+            val r=withContext(Dispatchers.IO){fromLocal(c,u,allowGz=skipNetworkWhenCached,ask=ask)}''')
+# Keep protected paid libraries independent even if an old multi-selection
+# flag survived migration. Retain external multi-playlist functionality.
+patch("PlaylistStore.kt",'''        return lists.filterIndexed { i, pl -> i != active && key(pl.url) in multi }.map { it.url }''','''        val main=lists.getOrNull(active)?.url
+        if(main!=null&&BlofyPaidLibrary.reserved(main))return emptyList()
+        return lists.filterIndexed{i,pl->i!=active&&key(pl.url) in multi&&!BlofyPaidLibrary.reserved(pl.url)}.map{it.url}''')
+patch("PlaylistStore.kt",'''    fun isShown(i: Int): Boolean = i == active || (i in lists.indices && key(lists[i].url) in multi)''','''    fun isShown(i:Int):Boolean=i==active||(i in lists.indices&&
+        lists.getOrNull(active)?.url?.let{!BlofyPaidLibrary.reserved(it)}!=false&&
+        !BlofyPaidLibrary.reserved(lists[i].url)&&key(lists[i].url) in multi)''')
+# Identify the real account type without disclosing its local scoped URL.
+patch("SettingsHub.kt",'''val srcType = when { StalkerLogic.parse(pl.url) != null -> "Stalker"; XtreamLogic.fromUrl(pl.url) != null -> "Xtream"; else -> "M3U" }''','''val srcType=when{
+                    BlofyPaidLibrary.reserved(pl.url)->"BLOFY"
+                    StalkerLogic.parse(pl.url)!=null->"Stalker"
+                    XtreamLogic.fromUrl(pl.url)!=null->"Xtream"
+                    else->"M3U"
+                }''')
+patch("SettingsHub.kt",'''                Text(pl.name + if (isActive)''','''                val displayName=if(BlofyPaidLibrary.reserved(pl.url)&&pl.name==PlaylistStore.hostOf(pl.url))"BLOFY" else pl.name
+                Text(displayName + if (isActive)''')
+patch("SettingsHub.kt",'''    Hint("Welche Sprachen geladen werden und welche Gruppen und Kategorien ausgeblendet sind, stellst du auf der Seite Genres & Kategorien ein.")''','''    Hint(if(Lang.code()=="ar")"اختر لغات المحتوى والمجموعات والتصنيفات الظاهرة من صفحة الأنواع والتصنيفات." else "Choose visible languages, groups and categories in Genres & Categories.")''')
+patch("SettingsHub.kt",'''        PillButton("+ Weitere Playlist hinzufügen", light = true) { onAdd() }
+        PillButton("Aktive Playlist neu laden"''','''        PillButton("Aktive Playlist neu laden"''')
+print("BLOFY_FIELD_ACCOUNT=FRESH_IMPORT,NO_STALE_SUBLIST,PROTECTED_LIBRARY_ISOLATION,TRUE_SOURCE_LABEL")
