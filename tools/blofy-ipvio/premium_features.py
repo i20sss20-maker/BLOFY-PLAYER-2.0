@@ -230,22 +230,24 @@ internal fun BlofyStudioPage(studioName: String, memory: BlofyStudioMemory, all:
     val profile=Profiles.active
     val privacy=PrivateCats.version
     val ignored=IgnoredGroups.version
-    val listKey=BlofyStudioListKey(all)
+    val studioScope=BlofyStudioHubs.scopeFor(all,noAdult)
     LaunchedEffect(profile,account,dbKey,noAdult,privacy,ignored) { memory.resetIfChanged(profile,account,dbKey,noAdult,privacy,ignored) }
     val studio = BlofyStudioHubs.studios.firstOrNull { it.name == studioName }
     val start = remember { FocusRequester() }
     var kind by memory.kind
     var retry by remember(studioName,profile,account,dbKey){mutableIntStateOf(0)}
-    var hub by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf<BlofyStudioHubs.Hub?>(null)}
-    var loaded by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf(false)}
-    var failed by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf(false)}
-    LaunchedEffect(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){
+    val initial=remember(studioScope,retry){BlofyStudioHubs.cached(studioScope)}
+    var hub by remember(studioName,studioScope,retry){mutableStateOf(initial?.firstOrNull{it.studio.name==studioName})}
+    var loaded by remember(studioName,studioScope,retry){mutableStateOf(initial!=null)}
+    var failed by remember(studioName,studioScope,retry){mutableStateOf(false)}
+    LaunchedEffect(studioName,studioScope,retry){
+        if(initial!=null&&retry==0)return@LaunchedEffect
         try{
             val next=withContext(if(dbKey!=null)Dispatchers.IO else Dispatchers.Default){
-                BlofyStudioHubs.discover(ctx,all,noAdult).firstOrNull{it.studio.name==studioName}
+                BlofyStudioHubs.load(ctx,all,studioScope,retry>0).firstOrNull{it.studio.name==studioName}
             }
             currentCoroutineContext().ensureActive()
-            if(Profiles.active==profile&&PlaylistStore.shownUrl==account&&PlaylistStore.dbKey==dbKey){
+            if(BlofyStudioHubs.scopeFor(all,noAdult)==studioScope){
                 hub=next
                 loaded=true
             }
@@ -1669,3 +1671,107 @@ closeout_patch(src/"Round17Logic.kt",'"%.1f s".format(ms.coerceAtLeast(0L) / 100
 closeout_patch(src/"SubSearchLogic.kt",'"%d.%dk".format(n / 1000, n % 1000 / 100)','"%d.%dk".format(java.util.Locale.ROOT, n / 1000, n % 1000 / 100)')
 closeout_patch(src/"SubSearchLogic.kt",'"%d.%dM".format(n / 1_000_000, n % 1_000_000 / 100_000)','"%d.%dM".format(java.util.Locale.ROOT, n / 1_000_000, n % 1_000_000 / 100_000)')
 print("BLOFY_CLOSEOUT=HOME_RULES_PALETTE_LOCALE")
+
+
+# Field P0: the LazyColumn disposes the platforms row on navigation/scroll.
+# Keep a small, account-scoped index outside the composition. In DB mode
+# the catalog marker (not Classifier.version or the VOD window identity)
+# invalidates the index. No metadata fetch or full catalog scan on return.
+patch("PlaylistStore.kt","    @Volatile var dbVodTotal: Int? = null","    @Volatile var dbVodTotal: Int? = null\n    internal var studioDbStamp by mutableStateOf(0L)\n        private set")
+patch("PlaylistStore.kt","        dbVodTotal = if (dbKey == null) null else typeCounts(c, u)?.let { it.movies + it.series }","        studioDbStamp=if(dbKey==null)0L else dbMarker(c,u)\n        dbVodTotal = if (dbKey == null) null else typeCounts(c, u)?.let { it.movies + it.series }")
+patch("BlofyPremium.kt",'''    /** Discover from category names, not every title. DB shelves page titles''','''    data class Scope(val profile:Int,val account:String?,val db:Int?,val stamp:Long,
+        val memory:Any?,val hidden:Set<String>,val noAdult:Boolean,val parental:Int,
+        val privacy:Int,val ignored:Int,val order:Int,val broken:Int)
+    fun scopeFor(all:List<Item>,noAdult:Boolean):Scope{
+        val db=PlaylistStore.dbKey
+        return Scope(Profiles.active,PlaylistStore.shownUrl,db,
+            if(db==null)0L else PlaylistStore.studioDbStamp,
+            if(db==null)BlofyStudioListKey(all)else null,
+            PlaylistStore.hiddenNow.toSet(),noAdult||Parental.hideAdult,Parental.version,
+            PrivateCats.version,IgnoredGroups.version,CatOrder.version,
+            if(DeadLinks.hide)DeadLinks.version+1 else 0)
+    }
+    private var cache:Pair<Scope,List<Hub>>?=null
+    @Synchronized fun cached(scope:Scope):List<Hub>?{
+        val hit=cache
+        if(hit?.first==scope)return hit.second
+        cache=null
+        return null
+    }
+    @Synchronized private fun store(scope:Scope,hubs:List<Hub>){
+        // DB entries contain category metadata only. A memory-mode index
+        // may hold title references: bound retention and never cache two accounts.
+        if(scope.db!=null||hubs.sumOf{it.entries}<=50000L)cache=scope to hubs
+    }
+    suspend fun load(ctx:Context,all:List<Item>,scope:Scope,force:Boolean=false):List<Hub>{
+        if(!force)cached(scope)?.let{return it}
+        val hubs=discover(ctx,all,scope.noAdult)
+        currentCoroutineContext().ensureActive()
+        if(scopeFor(all,scope.noAdult)!=scope)throw kotlinx.coroutines.CancellationException("Obsolete platform index")
+        store(scope,hubs)
+        return hubs
+    }
+
+    /** Discover from category names, not every title. DB shelves page titles''')
+patch("BlofyPremium.kt",'''                for((category,count) in DbCats.shown(ctx,catalog,kind)){
+                    job.ensureActive()
+                    val name=category.name
+                    if(PrivateCats.isPrivate(kind,name)||(noAdult&&ParentalLogic.isAdult(name,"")))continue
+                    if(studiosFor(name).isEmpty())continue
+                    // Never copy the in-memory title window into every platform.
+                    categories.add(Category(kind,name,count,emptyList(),true))
+                }''','''                val hidden=PlaylistStore.hiddenNow
+                val order=PlaylistStore.catOrder
+                val counts=CatCounts.get(catalog,kind)
+                // Match platform names BEFORE counting. Do not start CatCounts
+                // full-VOD prefetch just to render this small navigation row.
+                val matched=catalog.categories(kind).filter{category->
+                    job.ensureActive()
+                    val name=category.name
+                    studiosFor(name).isNotEmpty()&&!PrivateCats.isPrivate(kind,name)&&
+                        !(noAdult&&ParentalLogic.isAdult(name,""))&&
+                        (IgnoredGroups.isEmpty||IgnoredGroups.filter(listOf(CatPlaceholder.of(kind,name))).isNotEmpty())
+                }
+                for(category in if(order.isEmpty())matched else matched.sortedBy{order[it.name]?:1000000}){
+                    job.ensureActive()
+                    val count=counts?.get(category.id)?:catalog.count(category,hidden)
+                    if(count>0)categories.add(Category(kind,category.name,count,emptyList(),true))
+                }''')
+patch("BlofyPremium.kt",'''    val listKey=BlofyStudioListKey(all)
+    val privateVersion=PrivateCats.version
+    val ignoredVersion=IgnoredGroups.version
+    val loading=PlaylistStore.loading
+    var retry by remember(account,profile,dbKey){mutableIntStateOf(0)}
+    var result by remember(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){
+        mutableStateOf<List<BlofyStudioHubs.Hub>?>(null)
+    }
+    var failed by remember(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){mutableStateOf(false)}
+    LaunchedEffect(account,profile,dbKey,listKey,version,noAdult,privateVersion,ignoredVersion,retry,loading){
+        if(loading&&all.isEmpty()&&dbKey==null)return@LaunchedEffect
+        try{
+            val next=withContext(if(dbKey!=null)Dispatchers.IO else Dispatchers.Default){
+                BlofyStudioHubs.discover(ctx,all,noAdult)
+            }
+            currentCoroutineContext().ensureActive()
+            if(PlaylistStore.shownUrl==account&&Profiles.active==profile&&PlaylistStore.dbKey==dbKey)result=next
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=true;Diag.note("BLOFY platform category index unavailable")}
+    }''','''    val studioScope=BlofyStudioHubs.scopeFor(all,noAdult)
+    val loading=PlaylistStore.loading
+    var retry by remember(studioScope){mutableIntStateOf(0)}
+    val initial=remember(studioScope,retry){BlofyStudioHubs.cached(studioScope)}
+    var result by remember(studioScope,retry){mutableStateOf(initial)}
+    var failed by remember(studioScope,retry){mutableStateOf(false)}
+    LaunchedEffect(studioScope,retry,loading){
+        if(initial!=null&&retry==0)return@LaunchedEffect
+        if(loading&&all.isEmpty()&&dbKey==null)return@LaunchedEffect
+        try{
+            val next=withContext(if(dbKey!=null)Dispatchers.IO else Dispatchers.Default){
+                BlofyStudioHubs.load(ctx,all,studioScope,retry>0)
+            }
+            currentCoroutineContext().ensureActive()
+            if(BlofyStudioHubs.scopeFor(all,noAdult)==studioScope){result=next;failed=false}
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=true;Diag.note("BLOFY platform category index unavailable")}
+    }''')
+print("BLOFY_PLATFORM_RETURN=SHARED_SESSION_INDEX,CATALOG_STAMP,NO_CLASSIFIER_INVALIDATION,NO_FULL_COUNT_PREFETCH")
