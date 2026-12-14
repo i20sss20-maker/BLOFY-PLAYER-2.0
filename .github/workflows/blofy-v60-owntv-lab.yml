@@ -2,7 +2,7 @@ name: BLOFY V60 OwnTV isolated engine lab
 on:
   push:
     branches: [lab/blofy-v60-owntv-core]
-    paths: [.github/workflows/blofy-v60-owntv-lab.yml]
+    paths: [.github/workflows/blofy-v60-owntv-lab.yml, 'tools/blofy-v60/paid-core/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -323,6 +323,10 @@ jobs:
           assert reader.count("package tv.own.owntv.core.parser")==1
           reader=reader.replace("package tv.own.owntv.core.parser","package tv.own.owntv.blofycontract\n\nimport tv.own.owntv.core.parser.XtCategory\nimport tv.own.owntv.core.parser.XtLiveStream\nimport tv.own.owntv.core.parser.XtVod\nimport tv.own.owntv.core.parser.XtSeries",1)
           (target/"BlofyProtectedCatalogReader.kt").write_text(reader)
+          staging=Path("blofy-owner-source/tools/blofy-v60/paid-core/BlofyNativeCatalogStaging.kt").read_text()
+          assert staging.count("package tv.own.owntv.core.parser")==1
+          (target/"BlofyNativeCatalogStaging.kt").write_text(staging.replace("package tv.own.owntv.core.parser","package tv.own.owntv.blofycontract",1))
+
           scoped=(overlay/"BlofyScopedPlayback.kt").read_text()
           assert scoped.count("package com.ipvio.stream")==1
           (target/"BlofyScopedPlayback.kt").write_text(scoped.replace("package com.ipvio.stream","package tv.own.owntv.blofycontract",1))
@@ -371,7 +375,7 @@ jobs:
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. BLOFY secure subscription, identity and pairing wire contracts staged in isolated test source only. External phone QR draft setup and foreground phone search pilot in isolated lab only. Cached episode browsing staged, up to 16 seasons and 12 episodes per page. Explicit phone selection invokes native movie or cached episode playback after a fresh scope check; short-lived approved VOD remote control staged in Shell; paid redemption not integrated; field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. BLOFY secure subscription, identity and pairing wire contracts staged in isolated test source only. External phone QR draft setup and foreground phone search pilot in isolated lab only. Cached episode browsing staged, up to 16 seasons and 12 episodes per page. Explicit phone selection invokes native movie or cached episode playback after a fresh scope check; short-lived approved VOD remote control staged in Shell. Native paid catalogue staging and account-scoped media adapters compile in the test tree only; paid redemption, protected playback registration, native episode loading and catalogue promotion are disabled. Field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - name: Verify existing BLOFY CONNECT browser and broker contract without production access
