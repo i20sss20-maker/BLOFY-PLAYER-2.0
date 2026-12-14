@@ -45,8 +45,12 @@ internal class BlofyProtectedCatalogReader(private val bearer: String) {
     private fun String?.score(): Double? =
         this?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..10.0 }
 
-    private fun String?.art(): String? = this?.takeIf {
-        it.length <= 4096 && (it.startsWith("https://") || it.startsWith("http://"))
+    private fun String?.art(): String? {
+        val value = this?.takeIf { it.length <= 4096 } ?: return null
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null ||
+            uri.fragment != null || uri.rawQuery != null || value.contains(bearer)) return null
+        return value
     }
 
     private fun String?.epoch(): Long? = this?.toLongOrNull()?.takeIf { it > 0 }
@@ -119,8 +123,8 @@ internal class BlofyProtectedCatalogReader(private val bearer: String) {
             BlofyPaidRoutes.Action.MOVIE_CATEGORIES, BlofyPaidRoutes.Action.SERIES_CATEGORIES))
         val result = LinkedHashMap<String, XtCategory>()
         rows(action) { row ->
-            val id = row["category_id"].id() ?: return@rows
-            val name = row["category_name"].label() ?: return@rows
+            val id = row["category_id"].id() ?: throw IOException("Invalid category identity")
+            val name = row["category_name"].label() ?: throw IOException("Invalid category name")
             if (id !in result && result.size >= 100_000) throw IOException("Category limit")
             result[id] = XtCategory(id, name)
         }
@@ -130,8 +134,8 @@ internal class BlofyProtectedCatalogReader(private val bearer: String) {
     suspend fun streamLive(category: String?, onItem: suspend (XtLiveStream) -> Unit): Long {
         var valid = 0L
         rows(BlofyPaidRoutes.Action.LIVE, category) { row ->
-            val id = row["stream_id"].id() ?: return@rows
-            val name = row["name"].label() ?: return@rows
+            val id = row["stream_id"].id() ?: throw IOException("Invalid stream identity")
+            val name = row["name"].label() ?: throw IOException("Invalid item name")
             onItem(XtLiveStream(id, name, row["stream_icon"].art(), row["epg_channel_id"].label(),
                 row.category(), row["num"]?.toIntOrNull(), archive = false,
                 archiveDays = 0, directSource = null))
@@ -143,12 +147,12 @@ internal class BlofyProtectedCatalogReader(private val bearer: String) {
     suspend fun streamMovies(category: String?, onItem: suspend (XtVod) -> Unit): Long {
         var valid = 0L
         rows(BlofyPaidRoutes.Action.MOVIES, category) { row ->
-            val id = row["stream_id"].id() ?: return@rows
-            val name = row["name"].label() ?: return@rows
+            val id = row["stream_id"].id() ?: throw IOException("Invalid stream identity")
+            val name = row["name"].label() ?: throw IOException("Invalid item name")
             val extension = row["container_extension"]?.trim()?.lowercase()?.trimStart('.') ?: "mp4"
             // Fail closed on an unsupported protected format, not an unverified fallback URL.
             if (runCatching { BlofyPaidRoutes.media(BlofyPaidRoutes.Media.MOVIE, id, extension) }.isFailure)
-                return@rows
+                throw IOException("Unsupported protected media format")
             onItem(XtVod(id, name, row["stream_icon"].art(), row["rating"].score(),
                 row["plot"]?.take(4096), row.category(), extension, row["added"].epoch()))
             valid++
@@ -159,8 +163,8 @@ internal class BlofyProtectedCatalogReader(private val bearer: String) {
     suspend fun streamSeries(category: String?, onItem: suspend (XtSeries) -> Unit): Long {
         var valid = 0L
         rows(BlofyPaidRoutes.Action.SERIES, category) { row ->
-            val id = row["series_id"].id() ?: return@rows
-            val name = row["name"].label() ?: return@rows
+            val id = row["series_id"].id() ?: throw IOException("Invalid series identity")
+            val name = row["name"].label() ?: throw IOException("Invalid item name")
             val year = (row["year"] ?: row["releaseDate"] ?: row["release_date"])
                 ?.take(4)?.toIntOrNull()?.takeIf { it in 1888..2100 }
             onItem(XtSeries(id, name, row["cover"].art(), row["plot"]?.take(4096),
