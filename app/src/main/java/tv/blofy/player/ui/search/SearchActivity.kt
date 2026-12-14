@@ -405,11 +405,23 @@ class SearchActivity : AppCompatActivity() {
         // The code may activate multiple independent Xtream/M3U sources.
         // Search only their locally authorized indexes; never query one
         // provider with another provider’s credential.
-        val providers = withContext(Dispatchers.IO) { dao.providers().first().take(4) }
+        val providers = withContext(Dispatchers.IO) {
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                val active = dao.activeProviderId()
+                listOfNotNull(active?.let { dao.provider(it) })
+            } else dao.providers().first().take(4)
+        }
         val provider = providers.firstOrNull()
         if (provider == null) { showMessage(getString(R.string.login_add_playlist_first)); return }
         val repository = ContentRepository(dao)
         val selectedKind = activeKind
+        suspend fun ownerStillActive(): Boolean {
+            if (!BuildConfig.CODE_ONLY_LOGIN) return true
+            if (withContext(Dispatchers.IO) { dao.activeProviderId() } == provider.id) return true
+            results.removeAllViews()
+            finish()
+            return false
+        }
 
         val (sections, castCount) = withContext(Dispatchers.IO) {
             val wantedKinds = selectedKind?.let(::listOf) ?: SEARCH_ORDER
@@ -456,7 +468,7 @@ class SearchActivity : AppCompatActivity() {
         }
 
         if (input.text?.toString()?.trim() != q || activeKind != selectedKind ||
-            aiMode != requestedAsAi) return
+            aiMode != requestedAsAi || !ownerStillActive()) return
         if (!requestedAsAi) {
             renderSections(sections, selectedKind, provider.id, provider.liveFormat,
                 castCount, moveFocus)
@@ -471,7 +483,7 @@ class SearchActivity : AppCompatActivity() {
         showAiStatus(getString(R.string.stream_ai_searching))
         val prompt = AiConversationPolicy.prompt(lastAiQuestion, q)
         val aiResponse = StreamAiSearchClient.lookup(applicationContext, prompt, locale)
-        if (input.text?.toString()?.trim() != q || activeKind != selectedKind || !aiMode) return
+        if (input.text?.toString()?.trim() != q || activeKind != selectedKind || !aiMode || !ownerStillActive()) return
         val ai = when (aiResponse) {
             is StreamAiSearchClient.Outcome.Ready -> aiResponse.intent
             is StreamAiSearchClient.Outcome.Unavailable -> {
@@ -509,7 +521,7 @@ class SearchActivity : AppCompatActivity() {
             AiRecommendationRanker.rank(matches, AiConversationPolicy.wantsRecent(q))
                 .take(48) to names
         }
-        if (input.text?.toString()?.trim() != q || activeKind != selectedKind || !aiMode) return
+        if (input.text?.toString()?.trim() != q || activeKind != selectedKind || !aiMode || !ownerStillActive()) return
         if (expanded.isEmpty()) {
             // Providers sometimes omit ALL action/comedy genre tags. Never
             // present other films as exact matches; offer a clearly labeled
@@ -525,6 +537,7 @@ class SearchActivity : AppCompatActivity() {
                     }.distinctBy { it.key }
                 }.let { AiRecommendationRanker.rank(it, AiConversationPolicy.wantsRecent(q)) }
                     .take(18)
+                if (!ownerStillActive() || input.text?.toString()?.trim() != q || activeKind != selectedKind || !aiMode) return
                 if (verifiedAlternatives.isNotEmpty()) {
                     val byKind = listOf(KIND_MOVIE, KIND_SERIES)
                         .filter { selectedKind == null || selectedKind == it }
@@ -915,8 +928,21 @@ class SearchActivity : AppCompatActivity() {
     }
 
     private fun guardedOpen(providerId: String, format: String, stream: StreamEntity) {
-        RecentSearchStore.record(this, input.text?.toString().orEmpty())
-        openStream(providerId, format, stream)
+        lifecycleScope.launch {
+            if (BuildConfig.CODE_ONLY_LOGIN) {
+                val active = withContext(Dispatchers.IO) {
+                    BlofyDatabase.get(applicationContext).dao().activeProviderId()
+                }
+                if (active != providerId || stream.providerId != providerId) {
+                    results.removeAllViews()
+                    finish()
+                    return@launch
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            RecentSearchStore.record(this@SearchActivity, input.text?.toString().orEmpty())
+            openStream(providerId, format, stream)
+        }
     }
 
     private fun openStream(providerId: String, format: String, stream: StreamEntity) {
