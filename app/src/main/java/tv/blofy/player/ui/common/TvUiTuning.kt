@@ -109,6 +109,10 @@ object TvUiTuning {
     }
 
     private fun keepVisible(recycler: RecyclerView, child: View, edge: Int) {
+        // Posted focus callbacks may run after another DPAD press or after recycling.
+        // Never scroll the old list or a recycled child back into view.
+        if (!recycler.isAttachedToWindow || child.parent !== recycler ||
+            !child.hasFocus() || recycler.isComputingLayout) return
         val left = child.left - edge
         val right = child.right + edge
         val top = child.top - edge / 2
