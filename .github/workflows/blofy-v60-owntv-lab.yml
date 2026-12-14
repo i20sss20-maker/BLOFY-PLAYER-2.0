@@ -56,9 +56,38 @@ jobs:
           s=p.read_text()
           assert 'android:scheme="owntv"' in s
           p.write_text(s.replace('android:scheme="owntv"','android:scheme="blofyv60lab"'))
+          # BLOFY visual pass 1. Retain OwnTV's state, paging, navigation and playback.
+          root=Path("owntv/app/src/main/java/tv/own/owntv")
+          def kt(file,old,new,count=1):
+              replace(str(root/file),old,new,count)
+          colors="ui/theme/Color.kt"
+          palette={"DarkBackground":"08070D","DarkSurface":"100E17","DarkSurfaceContainerLowest":"08070D","DarkSurfaceContainerLow":"14111E","DarkSurfaceContainer":"1B1725","DarkSurfaceContainerHigh":"242031","DarkSurfaceContainerHighest":"30283D","DarkOnSurface":"F8F5FC","DarkOnSurfaceVariant":"C9C2D3","DarkOutline":"8C829A","DarkOutlineVariant":"473C54"}
+          for name,hexcode in palette.items():
+              kt(colors,f"val {name} = Color(OwnTVPalette.{name})",f"val {name} = Color(0xFF{hexcode})")
+          kt("ui/theme/OwnTVColors.kt",'    val roles = parseAccentHex(customAccent)?.let { rolesFrom(it, isDark) }','    val effectiveAccent = customAccent.ifBlank { if (accent == AccentColor.TEAL) "#9333EA" else "" }\n    val roles = parseAccentHex(effectiveAccent)?.let { rolesFrom(it, isDark) }')
+          kt("ui/theme/OwnTVColors.kt",'val onVideoRoles = parseAccentHex(customAccent)','val onVideoRoles = parseAccentHex(effectiveAccent)')
+          stage="ui/theme/StageTokens.kt"
+          for old,new in [('page = Color(0xFF05080A)','page = Color(0xFF08070D)'),('glassTint = Color(0xFF121A1E)','glassTint = Color(0xFF14111E)'),('glassOff = Color(0xFF121A1C)','glassOff = Color(0xFF1B1725)'),('wash = Color(5, 8, 10)','wash = Color(8, 7, 13)'),('text = Color(0xFFF1F5F3)','text = Color(0xFFF8F5FC)'),('muted = Color(0xFFA7B3AE)','muted = Color(0xFFC9C2D3)'),('val Poster = 16.mpx','val Poster = 12.mpx')]:
+              kt(stage,old,new)
+          brand="ui/components/BrandLockup.kt"
+          kt(brand,'import androidx.compose.ui.unit.dp','import androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.tv.material3.Text')
+          kt(brand,'''    Box(modifier.width(width).height(width * 182f / 988f)) {
+                  Image(painterResource(R.drawable.owntv_wordmark_own), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(own))
+                  Image(painterResource(R.drawable.owntv_wordmark_tv), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(tv))
+              }'''.replace("                  ","        ").replace("              }","    }"),'''    Box(modifier.width(width), contentAlignment = Alignment.Center) {
+                  Text("BLOFY", color = tv, fontWeight = FontWeight.ExtraBold, fontSize = (width.value / 5.0f).sp, maxLines = 1)
+              }'''.replace("                  ","        ").replace("              }","    }"))
+          home="features/home/HomeScreen.kt"
+          kt(home,'BoxWithConstraints(modifier.fillMaxWidth(1500f / 1920f))','BoxWithConstraints(modifier.fillMaxWidth())')
+          kt(home,'val height = maxWidth * (if (folded) 560f else 844f) / 1500f','val height = maxWidth * (if (folded) 560f else 960f) / 1920f')
+          kt(home,'backdropLeftWash(0f to 0.70f, 0.30f to 0.35f, 0.60f to 0f, 1f to 0f)','backdropLeftWash(0f to 0.88f, 0.30f to 0.58f, 0.70f to 0f, 1f to 0f)')
+          kt(home,'style = stageText(112, 800, (-3).mpxSp).copy(','style = stageText(96, 800, (-2).mpxSp).copy(')
+          kt(home,'lineHeight = 112.mpxSp,','lineHeight = 100.mpxSp,')
+          # Keep existing rating provenance. Provider scores must never be relabelled as IMDb/TMDB.
+          # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.72 / 2f5ff5368fd9218511a7632f44a3a97847aca359' 'Package: tv.blofy.player.v60.lab' 'OwnTV screen layout intentionally retained for baseline comparison. No BLOFY feature migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.72 / 2f5ff5368fd9218511a7632f44a3a97847aca359' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 1: purple/dark palette, wordmark, full-width hero backdrop. OwnTV paging/playback retained. No account or dual-rating migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - uses: actions/setup-java@v6
@@ -99,13 +128,13 @@ jobs:
           unzip -Z1 "$apk" | grep '^lib/arm64-v8a/' > delivery/ARM64-LIBRARIES.txt
           "$tools/apksigner" verify --verbose --print-certs "$apk" > delivery/SIGNATURE.txt
           grep -F 'CN=BLOFY V60 Isolated Lab' delivery/SIGNATURE.txt
-          cp "$apk" delivery/BLOFY-V60-ENGINE-LAB-ARM.apk
+          cp "$apk" delivery/BLOFY-V60-CINEMA-LAB-ARM.apk
           (cd delivery && sha256sum BLOFY-V60-ENGINE-LAB-ARM.apk BLOFY-V60-LAB-host-and-core-source.tar.gz > SHA256SUMS.txt)
           echo "ISOLATED_LAB_BUILD=PASS"
       - name: Upload private lab APK and exact host/core source
         uses: actions/upload-artifact@v7
         with:
-          name: BLOFY-V60-ENGINE-LAB-ARM
+          name: BLOFY-V60-CINEMA-LAB-ARM
           path: delivery/
           retention-days: 7
           if-no-files-found: error
