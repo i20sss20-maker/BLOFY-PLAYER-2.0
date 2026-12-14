@@ -61,6 +61,14 @@ internal object SavedStreamPlaylists {
     suspend fun beginAdd(context:Context)=gate.withLock {
         withContext(Dispatchers.IO+NonCancellable) { parkCurrent(context) }
     }
+    private fun resumePendingSections(context:Context,id:String) {
+        // Work scheduling is best effort: never undo a verified account switch
+        // because WorkManager is temporarily unavailable.
+        try { InitialCatalogContinuation.enqueue(context,id) }
+        catch(error:Exception) {
+            android.util.Log.w("BlofySavedPlaylists","continuation_schedule_failed:"+error.javaClass.simpleName)
+        }
+    }
     suspend fun readyForHome(context:Context,id:String):Boolean=withContext(Dispatchers.IO) {
         val dao=BlofyDatabase.get(context).dao()
         dao.activeProviderId()==id && CatalogSyncState.isReady(context,id) && dao.hasCatalog(id)
@@ -74,7 +82,7 @@ internal object SavedStreamPlaylists {
             // M3U and external selections retain their existing readiness gates.
             if(!ready && current.kind!=Kind.PAID)return@withContext false
             if(current.active) {
-                if(ready) InitialCatalogContinuation.enqueue(context,current.id)
+                if(ready) resumePendingSections(context,current.id)
                 return@withContext true
             }
             // Verify the target before parking a working subscription. A timeout
@@ -104,7 +112,7 @@ internal object SavedStreamPlaylists {
                         Kind.M3U -> LocalM3uSession.restoreParked(context,current.id)
                     }
                     check(dao.activeProviderId()==current.id)
-                    if(ready) InitialCatalogContinuation.enqueue(context,current.id)
+                    if(ready) resumePendingSections(context,current.id)
                     true
                 } catch(error:Exception) {
                     // Fail closed: archived sessions are still recoverable through
