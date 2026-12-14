@@ -51,6 +51,15 @@ jobs:
           test "$BUILD_PREVIEW" = true
           test "$FROM_SOURCE_GATE" = true
           test "$GITHUB_WORKFLOW" = "BLOFY consolidated source checks (NO APK)"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python - <<'PY'
+          import json, os
+          event=json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          assert event.get('head_commit',{}).get('message','').startswith('V60 QA BUILD:'), 'Private QA build not requested for this commit'
+          PY
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          fi
           echo V60_SOURCE_GATE=CALLER_DEPENDENCY
           echo OWNER_QA_FRESH_DEVICE_ONLY=YES
           echo PRODUCTION_APPROVED=NO
