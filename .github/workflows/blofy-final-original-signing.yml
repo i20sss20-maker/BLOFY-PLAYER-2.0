@@ -130,12 +130,26 @@ jobs:
           PY
           fi
           echo EXACT_VERIFIED_CANDIDATE_SOURCE=PASS
-      - uses: actions/download-artifact@v4
-        with:
-          name: BLOFY-IPVIO-corresponding-source
-          run-id: ${{ inputs.verified_run_id }}
-          github-token: ${{ github.token }}
-          path: verified-source
+      - name: Download exact corresponding source and verify artifact digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/artifacts?per_page=100" > "$RUNNER_TEMP/source-artifacts.json"
+          artifact="$(jq -ce '[.artifacts[]|select(.name=="BLOFY-IPVIO-corresponding-source" and .expired==false)]|select(length==1)|.[0]' "$RUNNER_TEMP/source-artifacts.json")"
+          id="$(jq -er '.id' <<<"$artifact")"
+          digest="$(jq -er '.digest|sub("^sha256:";"")' <<<"$artifact")"
+          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg sha "$VERIFIED_COMMIT" --arg digest "sha256:$digest" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-IPVIO-corresponding-source"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/verified-source.zip"
+          echo "$digest  $RUNNER_TEMP/verified-source.zip" | sha256sum -c -
+          mkdir -p verified-source
+          unzip -q "$RUNNER_TEMP/verified-source.zip" -d verified-source
+          test -f verified-source/BLOFY-IPVIO-preview-source.tar.gz
+          echo EXACT_CORRESPONDING_SOURCE_ARTIFACT=VERIFIED
       - name: Prepare exact corresponding source and require all static gates
         env:
           OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
