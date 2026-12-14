@@ -11792,3 +11792,64 @@ patch("SettingsHub.kt",'''    Hint("Welche Sprachen geladen werden und welche Gr
 patch("SettingsHub.kt",'''        PillButton("+ Weitere Playlist hinzufügen", light = true) { onAdd() }
         PillButton("Aktive Playlist neu laden"''','''        PillButton("Aktive Playlist neu laden"''')
 print("BLOFY_FIELD_ACCOUNT=FRESH_IMPORT,NO_STALE_SUBLIST,PROTECTED_LIBRARY_ISOLATION,TRUE_SOURCE_LABEL")
+
+
+# Field P0: direct rating controls on Home. Reuse the paged Browse path and
+# verified rating cache rather than scanning the catalogue on the UI.
+patch("BrowseScreen.kt",'''    val db: BrowseDbReq? = null, val blofyStudio: String? = null)''','''    val db: BrowseDbReq? = null, val blofyStudio: String? = null,
+    val homeRatingSource:Int=0,val homeMinRating:Int=0)''')
+patch("BrowseScreen.kt","    var sort by mutableIntStateOf(defaultSort(req.sort))","    var sort by mutableIntStateOf(if(req0.homeRatingSource in 1..2)2 else defaultSort(req.sort))")
+patch("BrowseScreen.kt","    var minRi by mutableIntStateOf(0)","    var minRi by mutableIntStateOf(req0.homeMinRating.coerceIn(0,5))")
+patch("BrowseScreen.kt","    var ratingSource by mutableIntStateOf(0)","    var ratingSource by mutableIntStateOf(req0.homeRatingSource.coerceIn(0,2))")
+patch("HomeScreen.kt","    val newSeries = data.recentSeries",'''    val newSeries = data.recentSeries
+    // Account-scoped state. No network request when selecting a threshold.
+    var homeRatingSource by remember(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){mutableStateOf(1)}
+    var homeRatingMin by remember(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){mutableStateOf(3)}''')
+patch("HomeScreen.kt",'''                            val wl = wlVod
+                            for (blockId''','''                            if(!HomeEdit.active&&!data.provisional&&(movies.isNotEmpty()||series.isNotEmpty()||(PlaylistStore.dbVodTotal?:0)>0))item(key="blofy_home_rating_filters"){
+                                val ar=Lang.code()=="ar"
+                                Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    Text(if(ar)"فلترة التقييمات" else "Rating filters",color=Tok.TextHi,fontSize=DS.TextSection,raw=true)
+                                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                        PillButton((if(homeRatingSource==1)"✓ " else "")+"IMDb",light=homeRatingSource==1){homeRatingSource=1}
+                                        PillButton((if(homeRatingSource==2)"✓ " else "")+"TMDB",light=homeRatingSource==2){homeRatingSource=2}
+                                    }
+                                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        for(idx in 2..5){
+                                            PillButton((if(homeRatingMin==idx)"✓ " else "")+"≥ "+(idx+4),light=homeRatingMin==idx){homeRatingMin=idx}
+                                        }
+                                    }
+                                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                        val source=if(homeRatingSource==1)"IMDb" else "TMDB"
+                                        val dbKey=PlaylistStore.dbKey
+                                        if(movies.isNotEmpty()||dbKey!=null)PillButton(if(ar)"الأفلام" else "Movies",light=true){
+                                            onBrowse(BrowseReq(source+" · "+(if(ar)"الأفلام" else "Movies"),movies,SORT_RATING,
+                                                db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
+                                        }
+                                        if(series.isNotEmpty()||dbKey!=null)PillButton(if(ar)"المسلسلات" else "Series",light=true){
+                                            onBrowse(BrowseReq(source+" · "+(if(ar)"المسلسلات" else "Series"),series,SORT_RATING,
+                                                db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
+                                        }
+                                    }
+                                }
+                            }
+                            val wl = wlVod
+                            for (blockId''')
+# The directory is already lazy. Do not allocate/scan title lists just to
+# render a category label. Browse's existing background filtering excludes
+# database placeholders and uses the whole-category paged request.
+patch("HomeScreen.kt",'''                                val visible=remember(l){l.filterNot{CatPlaceholder.isPlaceholder(it)}}
+                                Box(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=5.dp)){
+                                    ListButton(g,Modifier.fillMaxWidth()){
+                                        onBrowse(BrowseReq(g,visible,SORT_NEW,category=if(shelfGenres)null else g,db=db))''','''                                Box(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=5.dp)){
+                                    ListButton(g,Modifier.fillMaxWidth()){
+                                        onBrowse(BrowseReq(g,l,SORT_NEW,category=if(shelfGenres)null else g,db=db))''')
+patch("HomeScreen.kt",'''    val shelfRows=remember(tab,movieG,seriesG,shelfDbGroups,shelfGenres){
+        (if(shelfGenres)null else shelfDbGroups ?: null)?.entries?.toList()
+            ?:(if(tab==1)movieG else seriesG).entries.toList()
+    }''','''    val shelfRows=remember(tab,BlofyReferenceKey(movieG),BlofyReferenceKey(seriesG),shelfDbGroups?.let{BlofyReferenceKey(it)},shelfGenres){
+        if(tab !in 1..2)emptyList()
+        else (if(shelfGenres)null else shelfDbGroups)?.entries?.toList()
+            ?:(if(tab==1)movieG else seriesG).entries.toList()
+    }''')
+print("BLOFY_HOME_RATINGS=SOURCE_THRESHOLD_DIRECT_HOME,PAGED_BROWSE,NO_EAGER_CATEGORY_TITLE_SCAN")
