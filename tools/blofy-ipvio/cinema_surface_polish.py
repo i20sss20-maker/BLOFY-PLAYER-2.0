@@ -12964,3 +12964,21 @@ patch("BlofyCentralServices.kt",'''    fun trimTransientArtwork(){synchronized(p
         if(changed)posterChanged()
     }}''')
 print("BLOFY_FIELD_TRIM=NO_OP_INVALIDATION_SUPPRESSED,UNEXPIRED_SCORES_RETAINED,UNCHANGED_PLAYBACK_QUALITY")
+
+
+# Watchdog and activity-resume recovery share the same pending retry.
+# Never report a terminal stall while a valid retry is already scheduled;
+# do not pause the player while the existing recovery owns the request.
+patch("PlayerScreen.kt",'''                    else if(bufferNow-bufSince>LiveRecoverLogic.stallMs(cur.live)){''','''                    else if(!blofyRecovery.pending&&bufferNow-bufSince>LiveRecoverLogic.stallMs(cur.live)){''')
+patch("PlayerScreen.kt",'''                                player.pause()
+                                msg=if(Lang.code()=="ar")"تعذر استعادة التشغيل. أعد المحاولة." else "Playback recovery exhausted. Please retry."
+                            }
+                        }else{
+                            // Keep the original terminal error visible.''','''                                if(!blofyRecovery.pending){
+                                    player.pause()
+                                    msg=if(Lang.code()=="ar")"تعذر استعادة التشغيل. أعد المحاولة." else "Playback recovery exhausted. Please retry."
+                                }
+                            }
+                        }else{
+                            // Keep the original terminal error visible.''')
+print("BLOFY_FIELD_RECOVERY_PENDING=WATCHDOG_AND_RESUME_DEFER_TO_EXISTING_RETRY,NO_QUALITY_DOWNGRADE")
