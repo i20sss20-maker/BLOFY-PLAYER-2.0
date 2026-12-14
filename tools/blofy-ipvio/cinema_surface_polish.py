@@ -12513,3 +12513,59 @@ anchor="        assertEquals(5000L,BlofyPreviewDwell.millis(false,5000L))"
 assert t.count(anchor)==1
 p.write_text(t.replace(anchor,anchor+'\n        assertEquals(20000L,BlofyPreviewDwell.millis(false,5000L,true))\n        assertEquals(45000L,BlofyPreviewDwell.millis(false,45000L,true))'),encoding="utf-8")
 print("BLOFY_FIELD_PREVIEW_DWELL=BOUNDED_PENDING_KEY_WINDOW,TRANSIENT_RESOURCE_RETRY,POSTER_IDENTITY_GUARD")
+
+# Platform navigation: prevent a partially published catalogue from being
+# stored as a final empty platform index. Serialize discovery between the
+# home row and the detail page. Reuse only the identical visibility scope.
+patch("BlofyPremium.kt",'''    private var cache:Pair<Scope,List<Hub>>?=null''','''    private var cache:Pair<Scope,List<Hub>>?=null
+    private val discoveryLock=kotlinx.coroutines.sync.Mutex()
+    internal fun canCommitIndex(loading:Boolean,scopeMatches:Boolean):Boolean=!loading&&scopeMatches''')
+patch("BlofyPremium.kt",'''    suspend fun load(ctx:Context,all:List<Item>,scope:Scope,force:Boolean=false):List<Hub>{
+        if(!force)cached(scope)?.let{return it}
+        val hubs=discover(ctx,all,scope.noAdult)
+        currentCoroutineContext().ensureActive()
+        if(scopeFor(all,scope.noAdult)!=scope)throw kotlinx.coroutines.CancellationException("Obsolete platform index")
+        store(scope,hubs)
+        return hubs
+    }''','''    suspend fun load(ctx:Context,all:List<Item>,scope:Scope,force:Boolean=false):List<Hub>{
+        discoveryLock.lock()
+        try{
+            if(!force)cached(scope)?.let{return it}
+            if(!canCommitIndex(PlaylistStore.loading,scopeFor(all,scope.noAdult)==scope))
+                throw kotlinx.coroutines.CancellationException("Catalogue not committed")
+            val hubs=discover(ctx,all,scope.noAdult)
+            currentCoroutineContext().ensureActive()
+            if(!canCommitIndex(PlaylistStore.loading,scopeFor(all,scope.noAdult)==scope))
+                throw kotlinx.coroutines.CancellationException("Obsolete platform index")
+            store(scope,hubs)
+            return hubs
+        }finally{discoveryLock.unlock()}
+    }''')
+patch("BlofyPremium.kt",'''        if(loading&&all.isEmpty()&&dbKey==null)return@LaunchedEffect''','''        if(loading)return@LaunchedEffect''')
+patch("BlofyPremium.kt",'''    LaunchedEffect(studioName,studioScope,retry){
+        if(initial!=null&&retry==0)return@LaunchedEffect''','''    val studioLoading=PlaylistStore.loading
+    LaunchedEffect(studioName,studioScope,retry,studioLoading){
+        if(initial!=null&&retry==0)return@LaunchedEffect
+        if(studioLoading)return@LaunchedEffect''')
+# An existing index for the same scope survives a failed explicit refresh.
+# Any changed profile, catalogue generation, or privacy scope still resets it.
+patch("BlofyPremium.kt",'''        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=true;loaded=true}
+    }
+    BackHandler { onBack() }''','''        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=hub==null;loaded=true}
+    }
+    BackHandler { onBack() }''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPlatformCommitTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPlatformCommitTest{
+    @Test fun onlyCommittedCurrentScopeCanPublishAnIndex(){
+        assertTrue(BlofyStudioHubs.canCommitIndex(false,true))
+        assertFalse(BlofyStudioHubs.canCommitIndex(true,true))
+        assertFalse(BlofyStudioHubs.canCommitIndex(false,false))
+        assertFalse(BlofyStudioHubs.canCommitIndex(true,false))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_PLATFORM_COMMIT=SERIAL_INDEX_DISCOVERY,NO_PARTIAL_CATALOG_PUBLICATION,SCOPED_REFRESH")
