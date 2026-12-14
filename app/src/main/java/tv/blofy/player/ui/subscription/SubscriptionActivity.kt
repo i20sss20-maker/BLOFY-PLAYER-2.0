@@ -101,8 +101,14 @@ class SubscriptionActivity : AppCompatActivity() {
                 render(result.first, result.second)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                status.text = "تعذر تحميل الباقات • حاول لاحقًا"
+            } catch (error: Exception) {
+                status.text = if (isArabic()) "تعذر تحميل الباقات • حاول مرة أخرى" else "Could not load plans • try again"
+                while (content.childCount > 3) content.removeViewAt(3)
+                content.addView(actionButton(if (isArabic()) "إعادة المحاولة" else "Retry") { load() },
+                    LinearLayout.LayoutParams(-1, dp(52)))
+                content.addView(actionButton(getString(R.string.license_recovery_title)) {
+                    startActivity(Intent(this@SubscriptionActivity, tv.blofy.player.ui.account.AccountActivity::class.java))
+                }, LinearLayout.LayoutParams(-1, dp(52)))
             } finally {
                 loading = false
             }
@@ -199,7 +205,9 @@ class SubscriptionActivity : AppCompatActivity() {
                     .setPositiveButton("متابعة الدفع") { _, _ -> createOrder(plan, quote.couponCode) }
                     .show()
                 status.text = "السعر جاهز"
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 status.text = "تعذر حساب السعر • حاول مرة أخرى"
             }
         }
@@ -215,11 +223,12 @@ class SubscriptionActivity : AppCompatActivity() {
                 }
                 status.text = "تم تجهيز الطلب ${order.orderId.take(8)}… بانتظار الدفع"
 
-                val checkout = runCatching {
+                val checkout = try {
                     withContext(Dispatchers.IO) {
                         SubscriptionClient.checkoutUrl(applicationContext, endpoint, order.orderId)
                     }
-                }.getOrNull()
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
 
                 if (!checkout.isNullOrBlank()) {
                     AlertDialog.Builder(this@SubscriptionActivity)
@@ -243,7 +252,9 @@ class SubscriptionActivity : AppCompatActivity() {
                         .setPositiveButton("حسنًا", null)
                         .show()
                 }
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 status.text = "تعذر تجهيز الطلب • حاول مرة أخرى"
             }
         }
@@ -278,5 +289,6 @@ class SubscriptionActivity : AppCompatActivity() {
     }
 
     private fun formatDate(value: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(value))
+    private fun isArabic(): Boolean = androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar"
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 }
