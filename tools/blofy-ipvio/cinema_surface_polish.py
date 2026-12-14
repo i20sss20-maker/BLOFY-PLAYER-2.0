@@ -12870,3 +12870,15 @@ patch("BlofyCinemaPresentation.kt",'''            val verified=BlofyCentralServi
                 if(attempt<3)delay(1000L)
             }''')
 print("BLOFY_FIELD_PREVIEW_IDENTITY=RECHECK_LOCAL_CACHE,VERIFIED_SCREEN_META,BOUNDED_WAIT,ONE_REMOTE_LOOKUP")
+
+
+# Keep Compose's retained poster state and artwork candidate index within
+# the same catalog/profile and verified metadata identity. These are local
+# state keys, not new network requests or a change to persistent ratings.
+patch("BlofyCinemaPresentation.kt",'''    val fetched by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code()) {''','''    val fetched by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp) {''')
+patch("BlofyCinemaPresentation.kt",'''    val entry by key(item.id,item.kind,item.year,item.tmdb,base?.tmdbId,base?.checked,Lang.code()){''','''    val entry by key(item.id,item.kind,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){''')
+patch("BlofyCinemaPresentation.kt",'''    var index by remember(item.id,item.kind,candidates){mutableIntStateOf(0)}''','''    var index by remember(item.id,item.kind,item.title,item.year,item.tmdb,candidates,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){mutableIntStateOf(0)}''')
+print("BLOFY_FIELD_CARD_SCOPE=CATALOG_GENERATION,PROFILE,COMPLETE_MEDIA_IDENTITY,NO_STALE_COMPOSE_STATE")
