@@ -13415,3 +13415,73 @@ patch("PlaylistStore.kt",'''    @Synchronized private fun refilterLater(raw: Lis
         }
     }''')
 print("BLOFY_V60_FILTER_SCOPE=SNAPSHOT_GENERATION_PROFILE,NO_STALE_PUBLICATION,BASE_FILTERS_UNCHANGED")
+
+
+# V60 phase 09: optional channel indexing must not compete with the
+# decoder on a memory-constrained TV. Cancel index construction when the
+# playback screen leaves; keep exact lookup fallback, no catalogue loss.
+patch("BlofyTuneIndex.kt",'''    return androidx.compose.runtime.key(BlofyReferenceKey(items)) {
+        androidx.compose.runtime.produceState<BlofyTuneIndex<Item>?>(null) {
+            if (items.size in BlofyTuneIndex.MIN_SIZE..BlofyTuneIndex.MAX_SIZE) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    BlofyTuneIndex.build(items, { it.id }) {
+                        if (job?.isActive == false) throw kotlinx.coroutines.CancellationException("Channel index replaced")
+                    }
+                }
+            }
+        }
+    }''','''    val context=androidx.compose.ui.platform.LocalContext.current
+    val pressure=Mem.trimTick
+    return androidx.compose.runtime.key(BlofyReferenceKey(items),pressure) {
+        androidx.compose.runtime.produceState<BlofyTuneIndex<Item>?>(null) {
+            if(!BlofyTuneAdmission.allowed(items.size,Mem.tier(context),Mem.heapTight(.65),BlofyProcessMemory.constrained()))
+                return@produceState
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                try{
+                    BlofyTuneIndex.build(items,{it.id}){
+                        if(job?.isActive==false)throw kotlinx.coroutines.CancellationException("Channel index replaced")
+                        if(Mem.heapTight(.72)||BlofyProcessMemory.constrained())throw BlofyTunePressure()
+                    }
+                }catch(_:BlofyTunePressure){null}
+            }
+        }
+    }''')
+(src/"BlofyTuneAdmission.kt").write_text('''package com.ipvio.stream
+
+internal class BlofyTunePressure:RuntimeException()
+
+internal object BlofyTuneAdmission {
+    fun allowed(count:Int,tier:Int,heapTight:Boolean,constrained:Boolean):Boolean{
+        if(heapTight||constrained)return false
+        val cap=when(tier){0->4_000;1->12_000;else->BlofyTuneIndex.MAX_SIZE}
+        return count in BlofyTuneIndex.MIN_SIZE..cap
+    }
+}
+''',encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyTuneAdmissionTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyTuneAdmissionTest{
+    @Test fun budgetsFollowDeviceTier(){
+        assertTrue(BlofyTuneAdmission.allowed(4000,0,false,false))
+        assertFalse(BlofyTuneAdmission.allowed(4001,0,false,false))
+        assertTrue(BlofyTuneAdmission.allowed(12000,1,false,false))
+        assertFalse(BlofyTuneAdmission.allowed(12001,1,false,false))
+        assertTrue(BlofyTuneAdmission.allowed(30000,2,false,false))
+        assertFalse(BlofyTuneAdmission.allowed(30001,2,false,false))
+    }
+    @Test fun pressureDisablesOptionalIndexNotChannels(){
+        assertFalse(BlofyTuneAdmission.allowed(1000,2,true,false))
+        assertFalse(BlofyTuneAdmission.allowed(1000,2,false,true))
+        assertFalse(BlofyTuneAdmission.allowed(100,2,false,false))
+        val full=List(13000){it.toString()}
+        assertFalse(BlofyTuneAdmission.allowed(full.size,1,false,false))
+        assertEquals(12999,BlofyZapStep.next(full,"12998",1){it})
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_V60_INDEX_MEMORY=DEVICE_BUDGET,TRIM_INVALIDATION,NO_CHANNEL_TRUNCATION")
