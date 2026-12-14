@@ -12569,3 +12569,74 @@ class BlofyPlatformCommitTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_PLATFORM_COMMIT=SERIAL_INDEX_DISCOVERY,NO_PARTIAL_CATALOG_PUBLICATION,SCOPED_REFRESH")
+
+# Pairing recovery: preserve the actual terminal reason and allow a fresh
+# session without leaving the sign-in form. Never retry redemption itself.
+(src/"BlofyPairingPollPolicy.kt").write_text('''package com.ipvio.stream
+internal object BlofyPairingPollPolicy{
+    fun retry(failures:Int,now:Long,deadline:Long):Boolean=
+        failures in 1..5&&now<deadline
+    fun delayMs(failures:Int):Long=when{
+        failures<=0->1500L
+        failures==1->2000L
+        failures==2->3000L
+        else->5000L
+    }
+}
+''',encoding="utf-8")
+patch("BlofyCentralActivationDialog.kt",'''    var status by remember{mutableStateOf("")}''','''    var status by remember{mutableStateOf("")}
+    var retry by remember{mutableIntStateOf(0)}
+    var terminal by remember{mutableStateOf(false)}''')
+patch("BlofyCentralActivationDialog.kt",'''    LaunchedEffect(Unit){
+        var owned:BlofyCentralConnect.Session?=null
+        try{''','''    LaunchedEffect(retry){
+        var owned:BlofyCentralConnect.Session?=null
+        session=null;pending=false;approved=false;terminal=false
+        try{''')
+patch("BlofyCentralActivationDialog.kt",'''            if(s==null){status=tr("خدمة الربط غير متاحة. استخدم الدخول اليدوي.","Pairing unavailable. Use manual sign-in.");return@LaunchedEffect}''','''            if(s==null){
+                status=tr("خدمة الربط غير متاحة. استخدم الدخول اليدوي.","Pairing unavailable. Use manual sign-in.")
+                terminal=true
+                return@LaunchedEffect
+            }''')
+patch("BlofyCentralActivationDialog.kt",'''                    if(++failures>=3){status=tr("انقطع الاتصال. أعد فتح الربط.","Connection lost. Reopen pairing.");break}''','''                    failures++
+                    if(!BlofyPairingPollPolicy.retry(failures,SystemClock.elapsedRealtime(),deadline)){
+                        status=tr("انقطع الاتصال بخدمة الربط.","Pairing connection lost.")
+                        terminal=true;break
+                    }
+                    status=tr("جاري إعادة الاتصال بالربط…","Reconnecting to pairing…")''')
+patch("BlofyCentralActivationDialog.kt",'''                    failures=0;pending=state.pending''','''                    val recovered=failures>0
+                    failures=0;pending=state.pending
+                    if(recovered)status=if(approved)
+                        tr("أرسل بيانات الاشتراك من الجوال.","Send subscription details from your phone.")
+                        else tr("امسح الباركود من جوالك.","Scan the QR on your phone.")''')
+patch("BlofyCentralActivationDialog.kt",'''                            status=tr("تعذر قبول الكود. أعد الربط.","Invalid code. Reopen pairing.");break''','''                            status=tr("تعذر قبول الكود. أعد الربط.","Invalid code. Reopen pairing.")
+                            terminal=true;break''')
+patch("BlofyCentralActivationDialog.kt",'''                delay(2000)
+            }
+            if(!finished){pending=false;session=null;status=tr("انتهت جلسة الربط أو تعذر الاتصال.","Pairing expired or disconnected.")}''','''                delay(BlofyPairingPollPolicy.delayMs(failures))
+            }
+            if(!finished){
+                pending=false;session=null
+                if(!terminal)status=tr("انتهت جلسة الربط.","Pairing expired.")
+                terminal=true
+            }''')
+patch("BlofyCentralActivationDialog.kt",'''            Text(status,color=Muted,fontSize=DS.TextBody,raw=true)
+            ListButton(tr("رجوع","Back")''','''            Text(status,color=Muted,fontSize=DS.TextBody,raw=true)
+            if(terminal&&!busy)ListButton(tr("إعادة الربط","Retry pairing"),Modifier.fillMaxWidth(),center=true){
+                terminal=false;retry++
+            }
+            ListButton(tr("رجوع","Back")''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPairingPollPolicyTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPairingPollPolicyTest{
+    @Test fun transientFailuresAreBoundedByCountAndDeadline(){
+        assertTrue(BlofyPairingPollPolicy.retry(5,999L,1000L))
+        assertFalse(BlofyPairingPollPolicy.retry(6,999L,1000L))
+        assertFalse(BlofyPairingPollPolicy.retry(1,1000L,1000L))
+        assertEquals(1500L,BlofyPairingPollPolicy.delayMs(0))
+        assertEquals(5000L,BlofyPairingPollPolicy.delayMs(5))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_PAIRING=BOUNDED_RECONNECT,EXPLICIT_NEW_SESSION,TERMINAL_REASON_RETAINED,NO_REDEEM_OR_AUTH_GATE_CHANGE")
