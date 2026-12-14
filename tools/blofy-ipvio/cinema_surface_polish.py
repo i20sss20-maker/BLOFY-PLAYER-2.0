@@ -12212,9 +12212,10 @@ patch("BlofyReferenceRecovery.kt",'''                val tv=row.kind==Kind.SERIE
                     val ref=wantedIds[id]?:continue
                     if(id in out||!allowed(row,ref))continue
                     val expected=ref.year?.toIntOrNull()?.takeIf{it in 1888..2100}
-                    val parsed=BlofyMetadataTitle.parse(row.title,row.year).year
+                    val explicit=BlofyMetadataTitle.parse(row.title,null).year
+                    if(row.year!=null&&explicit!=null&&row.year!=explicit)continue
                     if(expected!=null&&((row.year!=null&&row.year!=expected)||
-                        (parsed!=null&&parsed!=expected)||(row.year!=null&&parsed==null)))continue
+                        (explicit!=null&&explicit!=expected)))continue
                     out[id]=row
                     if(out.size==goal)return out
                     continue
@@ -12243,6 +12244,8 @@ class BlofyYearlessCreditRecoveryTest{
     @Test fun conflictingKnownYearDoesNotMatch(){
         val rows=listOf(row("wrong-year",42,year=2023))
         assertTrue(BlofyReferenceRecovery.resolve(listOf(ref.copy(year="2014")),sequenceOf(rows),{_,_->true},{true}).isEmpty())
+        val contradictory=row("conflict",42,year=2014).copy(title="John Wick (2023)")
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref.copy(year="2014")),sequenceOf(listOf(contradictory)),{_,_->true},{true}).isEmpty())
     }
 }
 ''',encoding="utf-8")
@@ -12280,7 +12283,7 @@ patch("BlofyCentralServices.kt",'''                posterPending.entries.take(if
 # Read small cache-only batches under a moderate adaptive profile; retain
 # critical-memory, active-player, loading and hard heap protections.
 patch("BlofyCentralServices.kt",'''                if(Mem.heapTight(.72)||BlofyProcessMemory.constrained()||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''','''                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''')
-patch("BlofyCentralServices.kt",'''                val root=if(Mem.heapTight(.75)||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''','''                val root=if(Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''')
+patch("BlofyCentralServices.kt",'''                val root=if(Mem.heapTight(.75)||BlofyProcessMemory.constrained()||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''','''                val root=if(Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''')
 patch("BlofyCentralServices.kt",'''    suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
         val identity=posterIdentity(item,m)?:return null''','''    suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
         val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null''')
@@ -12352,3 +12355,9 @@ class BlofyPosterPreviewContractTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_POSTER_PREVIEW=BYTE_BOUNDED_BATCHES,MODERATE_RAM_CACHE_READS,SLOW_VISIBLE_RETRY,FOREGROUND_PERSON,VERIFIED_OFFICIAL_PREVIEW_FALLBACK")
+
+# Foreground collection and season enrichment should not queue behind
+# optional poster requests. Total concurrency and backoff remain unchanged.
+patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","collection").put("tmdbId",id))?:return@withLock null''','''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","collection").put("tmdbId",id),foregroundDetail=true)?:return@withLock null''')
+patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection)''','''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection,foregroundDetail=true)''')
+print("BLOFY_FIELD_ENRICHMENT_PRIORITY=PERSON_COLLECTION_SEASON,EXISTING_CONCURRENCY_AND_BACKOFF")
