@@ -101,6 +101,60 @@ $rows.Add('RENDERED_FRAME_RECORDS=' + $renderedCount)
 if ($renderedCount -eq 0) { $rows.Add('RENDERED_FRAME_EVIDENCE=NOT_AVAILABLE_OR_NOT_REPRODUCED') }
 $rows.Add('NOTE=Rendered dimensions are not proof of sustained playback or HDMI output resolution.')
 
+
+$rows.Add('=== V60 ENGINE STARTUP (DISTINCT METRICS) ===')
+$media3Times = [System.Collections.Generic.List[long]]::new()
+$vlcTimes = [System.Collections.Generic.List[long]]::new()
+$vlcSwTimes = [System.Collections.Generic.List[long]]::new()
+foreach ($line in $qa) {
+    if ($line -match 'engine=MEDIA3 firstFrameMs=(\d{1,9})\s*
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) {
+        $media3Times.Add([long]$Matches[1])
+    } elseif ($line -match 'engine=VLC_HW_AUTO playingEventMs=(\d{1,9})\s*
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) {
+        $vlcTimes.Add([long]$Matches[1])
+    } elseif ($line -match 'engine=VLC_SW playingEventMs=(\d{1,9})\s*
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) {
+        $vlcSwTimes.Add([long]$Matches[1])
+    }
+}
+function Add-EngineSummary {
+    param([string]$Label, [System.Collections.Generic.List[long]]$Values)
+    $n = $Values.Count
+    $rows.Add($Label + '_SAMPLES=' + $n)
+    if ($n -eq 0) { return }
+    $sorted = @($Values | Sort-Object)
+    $p50 = [int]([Math]::Ceiling($n * 0.5) - 1)
+    $p95 = [int]([Math]::Ceiling($n * 0.95) - 1)
+    $rows.Add($Label + '_P50_MS=' + $sorted[$p50])
+    $rows.Add($Label + '_P95_MS=' + $sorted[$p95])
+    foreach ($v in $Values) { $rows.Add($Label + '_MS=' + $v) }
+}
+Add-EngineSummary 'MEDIA3_FIRST_FRAME' $media3Times
+Add-EngineSummary 'VLC_HW_PLAYING_EVENT' $vlcTimes
+Add-EngineSummary 'VLC_SW_PLAYING_EVENT' $vlcSwTimes
+$rows.Add('MPV_EVIDENCE=NOT_INSTRUMENTED')
+$rows.Add('NOTE=VLC playing event is not a first video frame; these metrics cannot rank engine speed against each other.')
+$rows.Add('NOTE=Use a controlled single-engine trial and common visible-first-frame measurement for comparison. Existing log history may mix trials.')
+
 $rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
 $rows.Add('NO_APP_DATA_CHANGED=YES')
 $rows.Add('NO_APK_BUILT=YES')
