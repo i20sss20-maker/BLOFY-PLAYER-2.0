@@ -122,7 +122,9 @@ class PersonDetailsActivity : AppCompatActivity() {
         }
         root.addView(profileFacts,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(12)})
         if(tmdbId>0) lifecycleScope.launch {
-            val detail = tv.blofy.player.data.metadata.UniversalMetadataClient.fetchPerson(tmdbId) ?: return@launch
+            val detail = try { tv.blofy.player.data.metadata.UniversalMetadataClient.fetchPerson(tmdbId) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null } ?: return@launch
             if(isFinishing || isDestroyed) return@launch
             detail.profileUrl?.let { ArtworkLoader.load(portrait,it) }
             val ar=androidx.core.os.ConfigurationCompat.getLocales(resources.configuration).get(0)?.language=="ar"
@@ -160,11 +162,11 @@ class PersonDetailsActivity : AppCompatActivity() {
             textSize=15f
             setOnClickListener {
                 startActivity(Intent(this@PersonDetailsActivity, SearchActivity::class.java)
-                    .putExtra(SearchActivity.EXTRA_INITIAL_QUERY,"أفلام $personName"))
+                    .putExtra(SearchActivity.EXTRA_INITIAL_QUERY,personName))
             }
         },LinearLayout.LayoutParams(-1,dp(56)).apply {bottomMargin=dp(10)})
         lifecycleScope.launch {
-            val matches=withContext(Dispatchers.IO) {
+            val matches=try { withContext(Dispatchers.IO) {
                 val dao=BlofyDatabase.get(applicationContext).dao()
                 val providerId=dao.activeProviderId() ?: return@withContext emptyList<tv.blofy.player.data.local.StreamEntity>()
                 val candidates=ProviderMetadataCache.searchPeopleCandidates(
@@ -180,11 +182,18 @@ class PersonDetailsActivity : AppCompatActivity() {
                     if(found.size>=36) break
                 }
                 found.distinctBy { it.key }
+            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) castStatus.text = if (androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar")
+                    "تعذر قراءة الأعمال المحفوظة" else "Could not read cached credits"
+                return@launch
             }
+            if(isFinishing || isDestroyed) return@launch
             filmography.removeView(castStatus)
             if(matches.isEmpty()) {
                 filmography.addView(TextView(this@PersonDetailsActivity).apply {
-                    text=getString(R.string.stream_cast_none)
+                    text=if (androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar")
+                        "لم تُعثر على أعمال مؤكدة في بيانات التمثيل المحفوظة بعد." else "No confirmed titles in cached credits yet."
                     textSize=13.5f
                     setTextColor(BlofyTvDesign.TextMuted)
                     setPadding(dp(6),dp(6),dp(6),dp(14))
@@ -207,7 +216,7 @@ class PersonDetailsActivity : AppCompatActivity() {
             }
         }
         root.addView(TextView(this).apply {
-            text = "BLOFY PLAYER"
+            text = "BLOFY STREAM"
             textSize = 11f
             letterSpacing = .08f
             typeface = BlofyTvDesign.MediumTypeface
