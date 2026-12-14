@@ -605,6 +605,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun linkFocus(back: Button) {
+        cardRows.clear()
         sections.forEach { section ->
             cardRows.addAll((0 until section.childCount).map(section::getChildAt).chunked(section.columnCount))
         }
