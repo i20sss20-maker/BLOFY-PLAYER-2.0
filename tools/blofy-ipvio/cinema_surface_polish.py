@@ -12474,3 +12474,42 @@ anchor='        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"m
 assert t.count(anchor)==1
 p.write_text(t.replace(anchor,anchor+'\n        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"abcdefghij"))\n        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"abcdefghijkl"))'),encoding="utf-8")
 print("BLOFY_FIELD_HOME_PREVIEW=VERIFIED_OFFICIAL_FALLBACK,BOUNDED_CACHE,LOW_PRIORITY_LOOKUP,SCOPED_HERO_AND_BILLBOARD")
+
+# Field preview timing: give the official-key lookup time before the next
+# hero rotation, and retry transient resource contention only within this visit.
+# No infinite pinning for a missing trailer, no second decoder.
+patch("HomeScreen.kt",'''    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused){
+        if(featured.size<=1||General.heroSec<=0||mainVideo)return@LaunchedEffect
+        val dwell=BlofyPreviewDwell.millis(mainPreview,General.heroSec*1000L)''','''    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused,previewAllowed,stopped){
+        if(featured.size<=1||General.heroSec<=0||mainVideo)return@LaunchedEffect
+        val dwell=BlofyPreviewDwell.millis(mainPreview,General.heroSec*1000L,previewAllowed&&!stopped)''')
+patch("BlofyPreviewDwell.kt",'''    fun millis(preview:Boolean,configured:Long):Long=
+        if(preview)maxOf(35_000L,configured) else configured''','''    fun millis(preview:Boolean,configured:Long,eligible:Boolean=false):Long=when{
+        preview->maxOf(35_000L,configured)
+        eligible->maxOf(20_000L,configured)
+        else->configured
+    }''')
+patch("BlofyCinemaPresentation.kt",'''            delay(750L)
+            if(AppNav.playing||PlaylistStore.loading||!DevicePerf.cinematicPreviewAllowed)return@produceState
+            value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)''','''            delay(750L)
+            // A brief background load or pressure spike must not disable the
+            // preview for the entire visit. Bound all waiting to four seconds.
+            for(attempt in 0..3){
+                if(AppNav.playing)return@produceState
+                if(!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed){
+                    value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
+                    return@produceState
+                }
+                if(attempt<3)delay(1000L)
+            }''')
+# Ignore a mismatched detail-cache identity on cards just as on the filters.
+patch("BlofyCinemaPresentation.kt",'''val detail=if(fetched?.imdb==null||fetched?.tmdb==null)BlofyCentralServices.cachedDetail(item,base)?.meta?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(item.kind==Kind.SERIES)} else null''','''val detail=if(fetched?.imdb==null||fetched?.tmdb==null)BlofyCentralServices.cachedDetail(item,base)?.meta?.takeIf{
+        it.checked&&BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,it.isTv,it.tmdbId)&&
+            (known==null||known.tmdbId==it.tmdbId)
+    } else null''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="        assertEquals(5000L,BlofyPreviewDwell.millis(false,5000L))"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,anchor+'\n        assertEquals(20000L,BlofyPreviewDwell.millis(false,5000L,true))\n        assertEquals(45000L,BlofyPreviewDwell.millis(false,45000L,true))'),encoding="utf-8")
+print("BLOFY_FIELD_PREVIEW_DWELL=BOUNDED_PENDING_KEY_WINDOW,TRANSIENT_RESOURCE_RETRY,POSTER_IDENTITY_GUARD")

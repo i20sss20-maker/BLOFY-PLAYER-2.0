@@ -21,6 +21,10 @@ on:
         description: Compile isolated benchmark configuration without packaging
         type: boolean
         default: false
+      qa_unsigned_candidate:
+        description: Explicitly authorize an unsigned private candidate after source checks (repair mode defaults to no APK)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -224,7 +228,7 @@ jobs:
   # no production deployment, no device changes.
   unsigned-owner-candidate:
     needs: source-check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && inputs.qa_unsigned_candidate && inputs.qa_lint && inputs.qa_benchmark_compile
     uses: ./.github/workflows/blofy-ipvio-native.yml
     permissions:
       contents: read
