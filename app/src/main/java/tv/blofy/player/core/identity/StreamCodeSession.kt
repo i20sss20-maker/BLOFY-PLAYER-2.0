@@ -93,8 +93,9 @@ object StreamCodeSession {
         check(decodeToken(token)!=null)
         check(p.edit().putString(PARKED_TOKEN,token)
             .putLong("parked_activated",p.getLong(ACTIVATED_AT,0))
-            .putLong("parked_expires",p.getLong(EXPIRES_AT,0)).commit())
-        clearClaim(context)
+            .putLong("parked_expires",p.getLong(EXPIRES_AT,0))
+            .remove(PROVIDER_ID_KEY).remove(ENCRYPTED_TOKEN)
+            .remove(ACTIVATED_AT).remove(EXPIRES_AT).commit())
     }
     internal fun restoreParked(context:Context) {
         val p=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
