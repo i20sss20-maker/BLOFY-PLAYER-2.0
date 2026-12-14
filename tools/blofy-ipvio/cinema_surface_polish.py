@@ -13279,3 +13279,32 @@ class BlofyZapStepTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_V60_REMOTE_ZAP=LATEST_REQUEST,WRAP_SAFE,NO_EXTRA_PLAYER_OR_STREAM")
+
+
+# V60 phase 05: collect comparable evidence without logging content URLs,
+# credentials, channel names or altering engine selection. VLC's Playing
+# event is not a rendered-frame callback and is reported separately.
+patch("BlofyQuality.kt",
+    'if(started>0L){val ms=(SystemClock.elapsedRealtime()-started).coerceAtLeast(0L);BlofyHealth.firstFrame(ms);Diag.note("BLOFY firstFrameMs="+ms)}',
+    '''if(started>0L){
+                        val ms=(SystemClock.elapsedRealtime()-started).coerceAtLeast(0L)
+                        BlofyHealth.firstFrame(ms)
+                        Diag.note("BLOFY firstFrameMs="+ms)
+                        android.util.Log.i("BLOFY-QA","engine=MEDIA3 firstFrameMs="+ms)
+                    }''')
+patch("BlofyEngine.kt",'''        delay(200)
+        var lib:LibVLC?=null''','''        val attemptStarted=android.os.SystemClock.elapsedRealtime()
+        var playingReported=false
+        delay(200)
+        var lib:LibVLC?=null''')
+patch("BlofyEngine.kt",
+    'MediaPlayer.Event.Playing->{playing=true;ready=true}',
+    '''MediaPlayer.Event.Playing->{
+                        playing=true;ready=true
+                        if(!playingReported){
+                            playingReported=true
+                            val elapsed=(android.os.SystemClock.elapsedRealtime()-attemptStarted).coerceAtLeast(0L)
+                            android.util.Log.i("BLOFY-QA","engine="+(if(software)"VLC_SW" else "VLC_HW_AUTO")+" playingEventMs="+elapsed)
+                        }
+                    }''')
+print("BLOFY_V60_ENGINE_QA=MEDIA3_FIRST_FRAME,VLC_PLAYING_EVENT_DISTINCT,NUMERIC_ONLY")
