@@ -1,0 +1,111 @@
+name: BLOFY V60 OwnTV isolated engine lab
+on:
+  push:
+    branches: [lab/blofy-v60-owntv-core]
+    paths: [.github/workflows/blofy-v60-owntv-lab.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blofy-v60-owntv-lab
+  cancel-in-progress: false
+jobs:
+  isolated-arm:
+    if: github.ref == 'refs/heads/lab/blofy-v60-owntv-core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION_CODE: '99999'
+      VERSION_NAME: '99.99.99'
+    steps:
+      - name: Checkout pinned OwnTV host
+        uses: actions/checkout@v7
+        with:
+          repository: ahXN00/OwnTV
+          ref: 950d2837946dd4d5313a53d4364a8221006d653f
+          path: owntv
+          persist-credentials: false
+      - name: Checkout matching Core source for license and provenance
+        uses: actions/checkout@v7
+        with:
+          repository: ahXN00/OwnTV_Core
+          ref: 2f5ff5368fd9218511a7632f44a3a97847aca359
+          path: owntv-core
+          persist-credentials: false
+      - name: Isolate application identity and preserve sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C owntv rev-parse HEAD)" = 950d2837946dd4d5313a53d4364a8221006d653f
+          test "$(git -C owntv-core rev-parse HEAD)" = 2f5ff5368fd9218511a7632f44a3a97847aca359
+          grep -Fx 'owntvCore = "1.0.72"' owntv/gradle/libs.versions.toml
+          for file in owntv/LICENSE owntv-core/LICENSE; do
+            grep -q 'Version 3, 29 June 2007' "$file"
+          done
+          python - <<'PY'
+          from pathlib import Path
+          def replace(path,old,new,count=1):
+              p=Path(path)
+              s=p.read_text()
+              assert s.count(old)==count,(path,old,s.count(old))
+              p.write_text(s.replace(old,new))
+          replace("owntv/app/build.gradle.kts",'applicationId = "tv.own.owntv"','applicationId = "tv.blofy.player.v60.lab"')
+          replace("owntv/app/src/main/AndroidManifest.xml",'android:label="@string/app_name"','android:label="BLOFY V60 Engine Lab"')
+          replace("owntv/app/src/main/AndroidManifest.xml",'<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />','<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />')
+          p=Path("owntv/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          assert 'android:scheme="owntv"' in s
+          p.write_text(s.replace('android:scheme="owntv"','android:scheme="blofyv60lab"'))
+          PY
+          mkdir -p delivery
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.72 / 2f5ff5368fd9218511a7632f44a3a97847aca359' 'Package: tv.blofy.player.v60.lab' 'OwnTV screen layout intentionally retained for baseline comparison. No BLOFY feature migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Generate disposable isolated lab certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -keystore "$RUNNER_TEMP/lab.p12" -storetype PKCS12 -storepass lab-only-pass -keypass lab-only-pass -alias blofy-v60-lab -keyalg RSA -keysize 2048 -validity 365 -dname "CN=BLOFY V60 Isolated Lab"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/lab.p12" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=lab-only-pass" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=blofy-v60-lab" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=lab-only-pass" >> "$GITHUB_ENV"
+      - name: Test and build optimized ARM lab with pinned Core
+        working-directory: owntv
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
+      - name: Verify isolated package and ARM APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find owntv/app/build/outputs/apk/standard/release -maxdepth 1 -name '*.apk')
+          test "${#apks[@]}" = 1
+          apk="${apks[0]}"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$tools/aapt" dump badging "$apk" > delivery/APK-BADGING.txt
+          grep -F "package: name='tv.blofy.player.v60.lab'" delivery/APK-BADGING.txt
+          grep -F "sdkVersion:'26'" delivery/APK-BADGING.txt
+          unzip -Z1 "$apk" | grep '^lib/arm64-v8a/' > delivery/ARM64-LIBRARIES.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > delivery/SIGNATURE.txt
+          grep -F 'CN=BLOFY V60 Isolated Lab' delivery/SIGNATURE.txt
+          cp "$apk" delivery/BLOFY-V60-ENGINE-LAB-ARM.apk
+          (cd delivery && sha256sum BLOFY-V60-ENGINE-LAB-ARM.apk BLOFY-V60-LAB-host-and-core-source.tar.gz > SHA256SUMS.txt)
+          echo "ISOLATED_LAB_BUILD=PASS"
+      - name: Upload private lab APK and exact host/core source
+        uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-V60-ENGINE-LAB-ARM
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: error
