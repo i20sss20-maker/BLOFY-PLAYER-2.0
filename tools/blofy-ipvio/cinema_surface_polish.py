@@ -12402,3 +12402,75 @@ p.write_text(t.replace(anchor,'''    @Test fun conflictingMediaIdsNeverSupplyFil
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FIELD_RATING_FILTER=IDENTITY_GUARD,EXPLICIT_CACHE_REFRESH,NO_NETWORK_OR_CONTINUOUS_SORT")
+
+# Field preview follow-up: Home and the focused billboard must also consume
+# the R4 fallback, not only the detail page. Cache only validated official
+# keys and bounded negative results; respect the two-request gateway budget.
+patch("BlofyCentralServices.kt",'''        key?.takeIf{kind in setOf("movie","series")&&id>0&&returnedKind==kind&&returnedId==id&&TrailerLogic.validKey(it)}
+    suspend fun officialPreviewKey(meta:Meta):String?{
+        if(!ENABLED||!meta.checked||meta.tmdbId<=0||DemoMode.active||AppNav.playing)return null
+        val kind=if(meta.isTv)"series" else "movie"
+        val root=post("/api/metadata/v1/resolve",JSONObject().put("action","cinemaPreview").put("kind",kind)
+            .put("tmdbId",meta.tmdbId).put("wantYouTube",true),foregroundDetail=true)?:return null
+        if(root.optString("status")!="ready"||root.optString("source")!="blofy")return null
+        val data=root.optJSONObject("data")?:return null
+        return verifiedPreviewKey(kind,meta.tmdbId,data.optString("kind"),data.optInt("tmdbId"),text(data,"youtubeId",32))
+    }''','''        key?.takeIf{kind in setOf("movie","series")&&id>0&&returnedKind==kind&&returnedId==id&&it.length==11&&TrailerLogic.validKey(it)}
+    private data class PreviewKeyEntry(val key:String?,val expires:Long)
+    private val previewKeyCacheGuard=Any()
+    private val previewKeyCache=object:LinkedHashMap<Pair<Boolean,Int>,PreviewKeyEntry>(16,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Pair<Boolean,Int>,PreviewKeyEntry>?)=size>64
+    }
+    private val previewKeyLocks=Array(8){Mutex()}
+    suspend fun officialPreviewKey(meta:Meta,foreground:Boolean=true):String?{
+        if(!ENABLED||!meta.checked||meta.tmdbId<=0||DemoMode.active||AppNav.playing||PlaylistStore.loading)return null
+        val identity=meta.isTv to meta.tmdbId
+        val kind=if(meta.isTv)"series" else "movie"
+        return previewKeyLocks[(identity.hashCode() and Int.MAX_VALUE)%previewKeyLocks.size].withLock{
+            synchronized(previewKeyCacheGuard){
+                previewKeyCache[identity]?.takeIf{it.expires>SystemClock.elapsedRealtime()}?.let{return@withLock it.key}
+            }
+            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","cinemaPreview").put("kind",kind)
+                .put("tmdbId",meta.tmdbId).put("wantYouTube",true),foregroundDetail=foreground)?:return@withLock null
+            if(root.optString("status")!="ready"||root.optString("source")!="blofy")return@withLock null
+            val data=root.optJSONObject("data")?:return@withLock null
+            if(data.optString("kind")!=kind||data.optInt("tmdbId")!=meta.tmdbId)return@withLock null
+            val resolved=verifiedPreviewKey(kind,meta.tmdbId,data.optString("kind"),data.optInt("tmdbId"),text(data,"youtubeId",32))
+            synchronized(previewKeyCacheGuard){
+                previewKeyCache[identity]=PreviewKeyEntry(resolved,SystemClock.elapsedRealtime()+if(resolved==null)60_000L else 300_000L)
+            }
+            resolved
+        }
+    }''')
+# Separate preview state from artwork metadata so a trailer-only request
+# cannot replace the visible metadata or migrate its identity.
+with (src/"BlofyCinemaPresentation.kt").open("a",encoding="utf-8") as fp:
+    fp.write("""
+@Composable
+internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean):String?{
+    val direct=meta?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+    val resolved by key(item.id,item.kind,item.tmdb,item.year,meta?.tmdbId,direct,active,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){
+        produceState<String?>(direct){
+            if(!active||direct!=null||item.kind==Kind.LIVE||DemoMode.active)return@produceState
+            val verified=BlofyCentralServices.cachedDetail(item,meta)?.meta?:return@produceState
+            if(!verified.checked||!BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,verified.isTv,verified.tmdbId))return@produceState
+            delay(750L)
+            if(AppNav.playing||PlaylistStore.loading||!DevicePerf.cinematicPreviewAllowed)return@produceState
+            value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
+        }
+    }
+    return direct?:resolved
+}
+""")
+patch("HomeScreen.kt",'''    val mainPreview=previewAllowed&&!stopped&&TrailerLogic.validKey(previewMeta?.trailerKey)''','''    val previewKey=rememberBlofyOfficialPreviewKey(item,previewMeta,previewAllowed&&!stopped)
+    val mainPreview=previewAllowed&&!stopped&&TrailerLogic.validKey(previewKey)''')
+patch("HomeScreen.kt",'''        if(mainPreview)TrailerPreview(previewMeta?.trailerKey,active=true,''','''        if(mainPreview)TrailerPreview(previewKey,active=true,''')
+patch("Billboard.kt",'''            TrailerPreview(m?.trailerKey, active = true, trailerLang = m?.trailerLang,''','''            val officialKey=rememberBlofyOfficialPreviewKey(item,m,true)
+            TrailerPreview(officialKey, active = true, trailerLang = m?.trailerLang,''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPosterPreviewContractTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor='        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"bad"))'
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,anchor+'\n        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"abcdefghij"))\n        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"abcdefghijkl"))'),encoding="utf-8")
+print("BLOFY_FIELD_HOME_PREVIEW=VERIFIED_OFFICIAL_FALLBACK,BOUNDED_CACHE,LOW_PRIORITY_LOOKUP,SCOPED_HERO_AND_BILLBOARD")
