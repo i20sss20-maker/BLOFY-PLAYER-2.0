@@ -220,12 +220,14 @@ jobs:
               'Retry-After','https://api.blofyplayer.com/api/metadata/v1/config','providers','enabled','action','poster_batch','items',
               'https://api.blofyplayer.com/api/metadata/v1/resolve','application/json; charset=utf-8','status','ready','index','ttlMs','hit','%.1f', '/media/cinema-previews/[A-Za-z0-9][A-Za-z0-9_-]{0,127}[.]mp4','cinemaPreview','wantYouTube','data','clipPath','https://api.blofyplayer.com','netflix|نتفليكس|نتفلكس|disney|ديزني|hbo|max originals|apple[ +]*tv|ابل تي|أبل تي|prime video|amazon prime|شاهد|shahid|marvel|مارفل|osn|paramount|peacock|crunchyroll'
           }
-          approved_paths={'app/src/main/java/tv/own/owntv/features/shell/components/BlofyPlatformPicker.kt','app/src/main/java/tv/own/owntv/features/shell/components/BlofyApprovedBackdrop.kt','app/src/main/java/tv/own/owntv/ui/stage/BlofyPosterRatings.kt','app/src/main/java/tv/own/owntv/features/movies/MoviesScreen.kt','app/src/main/java/tv/own/owntv/features/series/SeriesScreen.kt','app/src/main/java/tv/own/owntv/features/home/HomeScreen.kt'}
+          approved_paths={'app/src/main/java/tv/own/owntv/features/shell/OwnTVShell.kt','app/src/main/java/tv/own/owntv/features/shell/components/BlofyPlatformPicker.kt','app/src/main/java/tv/own/owntv/features/shell/components/BlofyApprovedBackdrop.kt','app/src/main/java/tv/own/owntv/ui/stage/BlofyPosterRatings.kt','app/src/main/java/tv/own/owntv/features/movies/MoviesScreen.kt','app/src/main/java/tv/own/owntv/features/series/SeriesScreen.kt','app/src/main/java/tv/own/owntv/features/home/HomeScreen.kt'}
           entries={key:(min(count,inventory.get(key,0)),categories[key]) for key,count in safe.items() if inventory.get(key,0)>0}
           for key,count in inventory.items():
               extra=count-baseline.get(key,0)-safe.get(key,0)
               if extra<=0:continue
               assert key[0] in approved_paths and key[1] in {scan._normalize(t) for t in allowed},('unreviewed literal',key)
+              if key[0].endswith('/OwnTVShell.kt'):
+                  assert key[1]==scan._normalize(''),('unreviewed shell literal',key)
               entries[key]=(count-baseline.get(key,0),'empty' if not key[1] else categories.get(key,'technical'))
           scan.SAFE_MANIFEST.write_text(scan._serialize_safe(entries),encoding='utf-8')
           assert scan.cmd_generate(None)==0
