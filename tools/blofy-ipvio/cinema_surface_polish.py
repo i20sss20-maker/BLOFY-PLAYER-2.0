@@ -11947,3 +11947,75 @@ patch("LoadingOverlay.kt",'''                val t = rememberInfiniteTransition(
                 val sweep=t?.animateFloat(-0.3f,1.05f,infiniteRepeatable(tween(2400,easing=LinearEasing)),label="reloadSweepX")
                 val x=if(t!=null)(maxWidth+seg)*(sweep?.value?:0f)-seg else (maxWidth-seg)/2''')
 print("BLOFY_FIELD_LOADING=TRANSFER_VS_LIBRARY_READY,STATIC_WHEN_MOTION_OFF,NO_STALE_RELOAD_SUCCESS")
+
+
+# Field live preview: show an honest state in the channel panel, retain the
+# channel logo until a real video frame, and measure opening without URLs.
+# A shorter dwell applies only to the dedicated channel list, not the hero.
+patch("LivePreview.kt","import androidx.compose.runtime.Composable","import androidx.compose.runtime.Composable\nimport androidx.compose.foundation.layout.Box\nimport androidx.compose.foundation.layout.padding\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.unit.dp")
+patch("LivePreview.kt","fun LivePreview(item: Item, active: Boolean, modifier: Modifier = Modifier) {",'''fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel:Boolean=false){
+    val ar=Lang.code()=="ar"
+    @Composable fun status(message:String){
+        if(channelPanel)Box(modifier,contentAlignment=Alignment.BottomCenter){
+            Text(message,Modifier.padding(8.dp),color=Muted,fontSize=DS.TextHint,raw=true)
+        }
+    }''')
+patch("LivePreview.kt",'''    var started by remember(item.id, run) { mutableStateOf(false) }
+    LaunchedEffect(item.id, run) {
+        if (!run) return@LaunchedEffect
+        delay(BillboardLogic.LIVE_PREVIEW_DELAY_MS)
+        started = true
+    }
+    if (!started) return
+    var shown by remember(item.id) { mutableStateOf(false) }
+    var failed by remember(item.id) { mutableStateOf(false) }
+    val player = remember(item.id) {''','''    var started by remember(item.id,item.url,run,channelPanel){mutableStateOf(false)}
+    LaunchedEffect(item.id,item.url,run,channelPanel){
+        if(!run)return@LaunchedEffect
+        delay(if(channelPanel)900L else BillboardLogic.LIVE_PREVIEW_DELAY_MS)
+        started=true
+    }
+    if(!started){
+        if(active&&resumed&&!AppNav.playing&&!PlaylistStore.loading){
+            status(if(run){if(ar)"جاري تجهيز المعاينة…" else "Preparing preview…"}
+                else {if(ar)"المعاينة متوقفة مؤقتًا" else "Preview temporarily paused"})
+        }
+        return
+    }
+    var shown by remember(item.id,item.url){mutableStateOf(false)}
+    var failed by remember(item.id,item.url){mutableStateOf(false)}
+    val openedAt=remember(item.id,item.url){longArrayOf(0L)}
+    val player=remember(item.id,item.url){''')
+patch("LivePreview.kt",'''                            if(LivePreviewHub.player===p&&!AppNav.playing&&!failed)shown=true''','''                            if(LivePreviewHub.player===p&&!AppNav.playing&&!failed){
+                                if(!shown&&openedAt[0]>0L)Diag.note("BLOFY preview first frame ms="+(android.os.SystemClock.elapsedRealtime()-openedAt[0]))
+                                shown=true
+                            }''')
+patch("LivePreview.kt",'''        }.getOrNull()
+    } ?: return
+    DisposableEffect(player)''','''        }.getOrNull()
+    }
+    if(player==null){
+        status(if(ar)"تعذر إنشاء المعاينة" else "Preview unavailable")
+        return
+    }
+    DisposableEffect(player)''')
+patch("LivePreview.kt",'''        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
+        if (url == null || !openStream(player, url, C.TIME_UNSET)) failed = true''','''        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
+        openedAt[0]=android.os.SystemClock.elapsedRealtime()
+        if(url==null||!openStream(player,url,C.TIME_UNSET))failed=true''')
+patch("LivePreview.kt",'''    AndroidView(
+        factory={c->TextureView(c).also{tv->''','''    Box(modifier){
+    AndroidView(
+        factory={c->TextureView(c).also{tv->''')
+patch("LivePreview.kt",'''        modifier = modifier.graphicsLayer { alpha = a }
+    )
+}''','''        modifier=Modifier.matchParentSize().graphicsLayer{alpha=a}
+    )
+    if(channelPanel&&!shown)Box(Modifier.matchParentSize(),contentAlignment=Alignment.BottomCenter){
+        Text(if(failed){if(ar)"تعذرت المعاينة · اضغط لتشغيل القناة" else "Preview unavailable · Open channel"}
+            else {if(ar)"جاري فتح المعاينة…" else "Opening preview…"},Modifier.padding(8.dp),color=Muted,fontSize=DS.TextHint,raw=true)
+    }
+    }
+}''')
+patch("LiveTab.kt","LivePreview(ch,true,Modifier.fillMaxSize())","LivePreview(ch,true,Modifier.fillMaxSize(),channelPanel=true)")
+print("BLOFY_LIVE_PREVIEW_PANEL=FOCUS_DWELL,REAL_FIRST_FRAME_TIMING,VISIBLE_FAILURE_STATE,UNCHANGED_RESOURCE_GUARD")
