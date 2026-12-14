@@ -124,3 +124,57 @@ console.log("PRODUCTION_NETWORK_USED=NO");
  if(!denied)throw Error("draft replay accepted");
  b.revoke(s.ownerToken);
 }
+
+
+// Execute the actual browser script against a small DOM fixture. No network,
+// no customer tokens and no browser-specific layout claims.
+{
+ const {readFileSync}=await import("node:fs");
+ const {createContext,runInContext}=await import("node:vm");
+ class Element {
+  constructor(tag="div"){this.tagName=tag;this.children=[];this.dataset={};this.events={};this.hidden=false;this.isConnected=true;this.value="";this.textContent=""}
+  get childNodes(){return this.children}
+  append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node)}}
+  replaceChildren(){for(const node of this.children)node.parent=null;this.children=[]}
+  insertBefore(node,before){node.parent=this;this.children.splice(this.children.indexOf(before),0,node)}
+  remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}
+  contains(node){return this===node||this.children.some(x=>x.contains(node))}
+  querySelector(sel){return this.querySelectorAll(sel)[0]||null}
+  querySelectorAll(sel){const match=node=>sel.startsWith(".")?node.className===sel.slice(1):node.tagName===sel;return this.children.flatMap(node=>[...(match(node)?[node]:[]),...node.querySelectorAll(sel)])}
+  setAttribute(k,v){this[k]=String(v)}
+  getAttribute(k){return this[k]??null}
+  removeAttribute(k){delete this[k]}
+  addEventListener(name,fn){this.events[name]=fn}
+ }
+ const elements=new Map();
+ const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
+ const timers=[];
+ const context=createContext({
+  document:{getElementById:get,createElement:tag=>new Element(tag),documentElement:{},querySelectorAll:()=>[],addEventListener:()=>{},hidden:false},
+  navigator:{language:"en"},window:{setInterval:()=>{}},location:{hash:"",pathname:"/"},history:{replaceState:()=>{}},
+  URLSearchParams,Date,setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},
+ });
+ runInContext(readFileSync(new URL("./web/connect.js",import.meta.url),"utf8"),context);
+ const card=new Element("button"),icon=new Element("span"),copy=new Element("span");
+ icon.className="result-icon";copy.className="result-copy";card.append(icon,copy);
+ context.fixture=card;
+ runInContext('resultState="ready"; resultUntil=Date.now()+60000; paintArtwork(fixture,{poster:"https://image.tmdb.org/t/p/w185/fixture.jpg"})',context);
+ const image=card.querySelector(".result-poster");
+ assert.ok(image);
+ assert.equal(image.loading,"eager"); // Hidden lazy images may never intersect the viewport.
+ assert.equal(image.hidden,true);
+ image.events.error();
+ assert.equal(timers.length,1);
+ timers[0]();
+ assert.equal(image.src,"https://image.tmdb.org/t/p/w185/fixture.jpg");
+ image.events.load();
+ assert.equal(image.hidden,false);
+ assert.equal(icon.hidden,true);
+ // An obsolete image callback must not reveal old artwork after a new query.
+ image.hidden=true;icon.hidden=false;
+ runInContext("queryRevision++",context);
+ image.events.load();
+ assert.equal(image.hidden,true);
+ assert.equal(icon.hidden,false);
+ console.log("BLOFY_CONNECT_WEB_ARTWORK_REGRESSION=PASS");
+}
