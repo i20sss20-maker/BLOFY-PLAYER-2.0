@@ -117,7 +117,10 @@ class PairingBroker {
       s.episodeSeason=Number(season);
       s.searchSeq=seq;s.results=[];s.resultsUntil=0;
     }
-    s.queue.push({seq,type:message.type,value,until:this.now()+30000});return {accepted:true,seq};
+    // Activation draft is one-shot, but must survive a temporarily stalled TV.
+    // Retain it only within the existing approved session lifetime; remote commands keep 30s.
+    const until=s.mode==="remote"?Math.min(s.until,this.now()+30000):s.until;
+    s.queue.push({seq,type:message.type,value,until});return {accepted:true,seq};
   }
   take(t){
     const s=this.owner(t);if(!s.approved)this.fail("approval_required");
