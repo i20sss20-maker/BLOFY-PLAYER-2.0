@@ -100,7 +100,8 @@ function paintArtwork(b,item){
   const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";
   image.width=72;image.height=104;image.hidden=true;icon.hidden=false;
   let retried=false;
-  const current=()=>image.isConnected&&b.contains(image)&&image.getAttribute("src")===url&&resultState==="ready"&&Date.now()<resultUntil;
+  const revision=queryRevision,my=epoch;
+  const current=()=>my===epoch&&revision===queryRevision&&image.isConnected&&b.contains(image)&&image.getAttribute("src")===url&&resultState==="ready"&&Date.now()<resultUntil;
   image.addEventListener("load",()=>{if(current()){image.hidden=false;icon.hidden=true}});
   image.addEventListener("error",()=>{
    if(!current())return;
@@ -111,12 +112,12 @@ function paintArtwork(b,item){
    // tokens or cache-busting query parameters to the validated URL.
    setTimeout(()=>{if(current()){image.removeAttribute("src");image.src=url}},1500);
   });
-  image.loading="eager";b.insertBefore(image,copy);image.src=url;
+  b.insertBefore(image,copy);image.src=url;
  }else if(!url){old?.remove();icon.hidden=false}
- copy.querySelector(".result-scores")?.remove();
+ const oldScores=copy.querySelector(".result-scores");
  const scores=document.createElement("small");scores.className="result-scores";
  for(const key of ["imdb","tmdb"]){if(validScore(item[key])){const badge=document.createElement("span");badge.className="score-"+key;badge.textContent=(key==="imdb"?"IMDb":"TMDB")+" "+item[key].toFixed(1);scores.append(badge)}}
- if(scores.childNodes.length)copy.append(scores);
+ if(scores.childNodes.length){if(oldScores?.textContent!==scores.textContent){oldScores?.remove();copy.append(scores)}}else oldScores?.remove();
 }
 function refreshArtwork(items){
  if(!Array.isArray(items)||items.length!==rows.length)return;
