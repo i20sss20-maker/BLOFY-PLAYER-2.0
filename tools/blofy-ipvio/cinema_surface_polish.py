@@ -12933,3 +12933,34 @@ patch("BrowseScreen.kt",'''private fun blofyFacetMeta(i:Item):Meta?{
             (verified==null||verified.tmdbId==it.tmdbId)
     }''')
 print("BLOFY_FIELD_FILTER_SCOPE=ACCOUNT_AND_COMMITTED_GENERATION,VERIFIED_GENRES_COUNTRIES,NO_FULL_NETWORK_SCAN")
+
+
+# Memory reclamation is repeated under pressure. A no-op trim must not
+# invalidate every visible poster observer and create another rendering
+# burst. Preserve unexpired rating data and publish only actual changes.
+patch("BlofyCentralServices.kt",'''    fun trimTransientArtwork(){synchronized(posterLock){
+        val now=SystemClock.elapsedRealtime()
+        val it=posterCache.entries.iterator()
+        while(it.hasNext()){
+            val e=it.next();val v=e.value.value
+            if(e.value.until<=now||v==null||(v.imdb==null&&v.tmdb==null))it.remove()
+            else if(v.artwork.isNotEmpty())e.setValue(PosterEntry(v.copy(artwork=emptyList()),e.value.until))
+        }
+        posterChanged()
+    }}''','''    fun trimTransientArtwork(){synchronized(posterLock){
+        val now=SystemClock.elapsedRealtime()
+        val it=posterCache.entries.iterator()
+        var changed=false
+        while(it.hasNext()){
+            val e=it.next();val v=e.value.value
+            if(e.value.until<=now||v==null||(v.imdb==null&&v.tmdb==null)){
+                it.remove()
+                changed=true
+            }else if(v.artwork.isNotEmpty()){
+                e.setValue(PosterEntry(v.copy(artwork=emptyList()),e.value.until))
+                changed=true
+            }
+        }
+        if(changed)posterChanged()
+    }}''')
+print("BLOFY_FIELD_TRIM=NO_OP_INVALIDATION_SUPPRESSED,UNEXPIRED_SCORES_RETAINED,UNCHANGED_PLAYBACK_QUALITY")
