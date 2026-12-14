@@ -101,38 +101,16 @@ $rows.Add('RENDERED_FRAME_RECORDS=' + $renderedCount)
 if ($renderedCount -eq 0) { $rows.Add('RENDERED_FRAME_EVIDENCE=NOT_AVAILABLE_OR_NOT_REPRODUCED') }
 $rows.Add('NOTE=Rendered dimensions are not proof of sustained playback or HDMI output resolution.')
 
-
 $rows.Add('=== V60 ENGINE STARTUP (DISTINCT METRICS) ===')
 $media3Times = [System.Collections.Generic.List[long]]::new()
 $vlcTimes = [System.Collections.Generic.List[long]]::new()
 $vlcSwTimes = [System.Collections.Generic.List[long]]::new()
 foreach ($line in $qa) {
-    if ($line -match 'engine=MEDIA3 firstFrameMs=(\d{1,9})\s*
-$rows.Add('NO_APP_DATA_CHANGED=YES')
-$rows.Add('NO_APK_BUILT=YES')
-$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
-$rows | Set-Content -LiteralPath $Report -Encoding UTF8
-Write-Output ($rows -join [Environment]::NewLine)
-Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
-) {
+    if ($line -match 'engine=MEDIA3 firstFrameMs=(\d{1,9})\s*$') {
         $media3Times.Add([long]$Matches[1])
-    } elseif ($line -match 'engine=VLC_HW_AUTO playingEventMs=(\d{1,9})\s*
-$rows.Add('NO_APP_DATA_CHANGED=YES')
-$rows.Add('NO_APK_BUILT=YES')
-$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
-$rows | Set-Content -LiteralPath $Report -Encoding UTF8
-Write-Output ($rows -join [Environment]::NewLine)
-Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
-) {
+    } elseif ($line -match 'engine=VLC_HW_AUTO playingEventMs=(\d{1,9})\s*$') {
         $vlcTimes.Add([long]$Matches[1])
-    } elseif ($line -match 'engine=VLC_SW playingEventMs=(\d{1,9})\s*
-$rows.Add('NO_APP_DATA_CHANGED=YES')
-$rows.Add('NO_APK_BUILT=YES')
-$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
-$rows | Set-Content -LiteralPath $Report -Encoding UTF8
-Write-Output ($rows -join [Environment]::NewLine)
-Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
-) {
+    } elseif ($line -match 'engine=VLC_SW playingEventMs=(\d{1,9})\s*$') {
         $vlcSwTimes.Add([long]$Matches[1])
     }
 }
