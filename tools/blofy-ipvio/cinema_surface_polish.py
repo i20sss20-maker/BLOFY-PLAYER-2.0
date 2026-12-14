@@ -12982,3 +12982,16 @@ patch("PlayerScreen.kt",'''                                player.pause()
                         }else{
                             // Keep the original terminal error visible.''')
 print("BLOFY_FIELD_RECOVERY_PENDING=WATCHDOG_AND_RESUME_DEFER_TO_EXISTING_RETRY,NO_QUALITY_DOWNGRADE")
+
+
+# Field acceptance needs evidence of actual rendering, not a source label,
+# a decoder advertisement or a selected track. Log only numeric video
+# dimensions when Media3 renders its first frame, for live and VOD.
+# This is not proof of uninterrupted playback or physical HDMI output.
+patch("PlayerScreen.kt",'''            override fun onRenderedFirstFrame() { firstFrameGuard.rendered(cur.url) }''','''            override fun onRenderedFirstFrame(){
+                firstFrameGuard.rendered(cur.url)
+                val size=player.videoSize
+                if(size.width>0&&size.height>0)
+                    android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
+            }''')
+print("BLOFY_FIELD_UHD_EVIDENCE=FIRST_RENDERED_FRAME_DIMENSIONS_ONLY,NO_URI_OR_ACCOUNT_LOGGING,NO_FORCED_CODEC")
