@@ -46,7 +46,10 @@ internal object SavedPlaylistPicker {
                         checking.show()
                         activity.lifecycleScope.launch {
                             try {
-                                if(SavedStreamPlaylists.select(app,selected))go(HomeActivity::class.java)
+                                if(SavedStreamPlaylists.select(app,selected)) {
+                                    val ready=SavedStreamPlaylists.readyForHome(app,selected.id)
+                                    go(if(ready) HomeActivity::class.java else CodeOnlyLoginActivity::class.java)
+                                }
                                 else Toast.makeText(activity,tr("تعذر التحقق من القائمة. اشتراكك الحالي لم يتغير.","Could not verify the playlist. Current subscription unchanged."),Toast.LENGTH_LONG).show()
                             } catch(c:CancellationException){throw c}
                             catch(_:Exception) {
