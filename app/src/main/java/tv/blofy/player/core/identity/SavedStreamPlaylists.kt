@@ -36,7 +36,7 @@ internal object SavedStreamPlaylists {
                 result.add(Entry(id,Kind.EXTERNAL,"Xtream ${i+1}",id==active && ext?.providerId==id && !paid))
         }
         val m3u=LocalM3uSession.hint(context)
-        (LocalM3uSession.savedIds(context)+listOfNotNull(m3u)).forEachIndexed { i,id ->
+        (LocalM3uSession.savedIds(context)+listOfNotNull(m3u)).distinct().forEachIndexed { i,id ->
             val row=dao.provider(id)
             if(LocalM3uSession.matches(row))
                 result.add(Entry(id,Kind.M3U,row?.name?.take(80)?.ifBlank { "M3U ${i+1}" } ?: "M3U ${i+1}",id==active && id==m3u))
@@ -64,8 +64,8 @@ internal object SavedStreamPlaylists {
         withContext(Dispatchers.IO) {
             val dao=BlofyDatabase.get(context).dao()
             val current=list(context).firstOrNull { it.id==entry.id && it.kind==entry.kind } ?: return@withContext false
-            if(current.active)return@withContext true
             if(!CatalogSyncState.isReady(context,current.id) || !dao.hasCatalog(current.id))return@withContext false
+            if(current.active)return@withContext true
             // Verify the target before parking a working subscription. A timeout
             // is not permission to switch to an unverified paid/external account.
             val allowed=when(current.kind) {
