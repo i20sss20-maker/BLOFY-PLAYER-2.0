@@ -12813,3 +12813,21 @@ patch("PlayerScreen.kt",'''        } else if (loaded != playUrl) {
             LiveTimeshift.stop()''','''        } else {
             LiveTimeshift.stop()''')
 print("BLOFY_FIELD_PLAYBACK_REQUEST=RESET_BEFORE_OPEN,REUSED_URI_REOPEN,NO_SOURCE_OR_QUALITY_CHANGE")
+
+# The request-keyed effect now owns media opening, including shared URLs.
+# The old immediate episode open would prepare the same stream twice.
+patch("PlayerScreen.kt",'''        if (!openStream(player, v.url, 0L, SubSearch.item(ctx, v.url, subKey()))) { msg = PlayerLogic.MSG_FORMAT; buffering = false; return }
+        ping()''','''        // The request effect opens this episode once, with its own subtitle key.
+        ping()''')
+# Numeric startup/rebuffer observations must reset for every media item,
+# otherwise channel zapping is measured only for the first channel.
+patch("BlofyQuality.kt",'''            private var lastLog=0L
+            override fun onPlaybackStateChanged(eventTime:AnalyticsListener.EventTime,state:Int){''','''            private var lastLog=0L
+            override fun onMediaItemTransition(eventTime:AnalyticsListener.EventTime,
+                mediaItem:androidx.media3.common.MediaItem?,reason:Int){
+                started=if(mediaItem==null)0L else SystemClock.elapsedRealtime()
+                first=false
+                buffer=0L
+            }
+            override fun onPlaybackStateChanged(eventTime:AnalyticsListener.EventTime,state:Int){''')
+print("BLOFY_FIELD_PLAYBACK_OPEN=ONE_EPISODE_OPEN,PER_MEDIA_STARTUP_METRICS,NO_CREDENTIALS_OR_URI_LOGGING")
