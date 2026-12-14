@@ -1,7 +1,7 @@
 name: BLOFY consolidated source checks (NO APK)
 on:
   push:
-    branches: [dev/blofy-consolidated-repair, dev/blofy-stream-stability-ultimate]
+    branches: [dev/blofy-consolidated-repair, dev/blofy-stream-stability-ultimate, dev/blofy-v60-original-engine]
     paths:
       - .github/workflows/blofy-consolidated-source.yml
       - .github/workflows/blofy-ipvio-native.yml
