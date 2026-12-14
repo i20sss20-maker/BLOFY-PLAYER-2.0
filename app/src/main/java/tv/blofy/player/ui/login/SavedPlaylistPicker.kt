@@ -22,7 +22,11 @@ internal object SavedPlaylistPicker {
         }
         activity.lifecycleScope.launch {
             val entries=try { SavedStreamPlaylists.list(app) } catch(c:CancellationException){throw c}
-            catch(_:Exception){emptyList()}
+            catch(_:Exception){
+                if(!activity.isFinishing && !activity.isDestroyed)
+                    Toast.makeText(activity,tr("تعذر قراءة الاشتراكات المحفوظة، حاول مرة أخرى","Could not read saved subscriptions; try again"),Toast.LENGTH_LONG).show()
+                return@launch
+            }
             if(activity.isFinishing || activity.isDestroyed)return@launch
             val labels=entries.map { entry ->
                 entry.name+"  •  "+(if(entry.active) tr("متصل الآن","Connected") else tr("محفوظ","Saved"))
@@ -38,7 +42,6 @@ internal object SavedPlaylistPicker {
                         }
                     } else {
                         val selected=entries[index]
-                        if(selected.active) {go(HomeActivity::class.java);return@setItems}
                         val checking=AlertDialog.Builder(activity).setMessage(tr("جاري التحقق من الاشتراك المحفوظ…","Checking saved subscription…")).setCancelable(false).create()
                         checking.show()
                         activity.lifecycleScope.launch {
