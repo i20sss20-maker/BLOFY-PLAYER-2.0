@@ -36,7 +36,9 @@ object ArtworkLoader {
     private const val MAX_FAILED_URLS = 2_048
 
     private enum class Priority { DETAIL, VISIBLE, PREFETCH }
-    private data class Target(val width: Int, val height: Int, val diskBucket: Int)
+    private data class Target(val width: Int, val height: Int, val diskBucket: Int) {
+        val landscape: Boolean get() = diskBucket == 960 || diskBucket == 1280
+    }
     private data class Downloaded(val bitmap: Bitmap, val encoded: ByteArray?)
     private class ViewRequest {
         var local: FutureTask<Unit>? = null
@@ -126,7 +128,7 @@ object ArtworkLoader {
     private fun loadInternal(view:ImageView,candidates:List<String?>,onExhausted:(()->Unit)?,onReady:(()->Unit)?,placeholder:Boolean,
         landscape:Boolean=false,preserveCurrent:Boolean=false) {
         val urls = candidates.mapNotNull(::normalizeUrl).distinct()
-        val target = if(landscape) Target(1280,720,1280) else target(view.context)
+        val target = if(landscape) landscapeTarget(view.context) else target(view.context)
         val requestKey = urls.joinToString("|") + "@${target.diskBucket}"
         if(view.tag==requestKey) {
             if(displayed[view]==requestKey) { onReady?.invoke();return }
@@ -187,7 +189,7 @@ object ArtworkLoader {
             return
         }
         // Completion callbacks do not occupy a coordinator thread while a server is slow.
-        val priority=if(target.diskBucket==1280) Priority.DETAIL else Priority.VISIBLE
+        val priority=if(target.landscape) Priority.DETAIL else Priority.VISIBLE
         val lease = acquire(view.context.applicationContext, urls[index], priority, target) { result ->
             main.post {
                 if (viewRequests[view] !== request || view.tag != requestKey) return@post
@@ -240,7 +242,7 @@ object ArtworkLoader {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) { file.delete(); return@synchronized null }
-        if(target.diskBucket==1280 && bounds.outWidth<900)return@synchronized null
+        if(target.landscape && bounds.outWidth < (target.width * 7 / 10))return@synchronized null
         BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.RGB_565
             inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, target.width, target.height)
@@ -310,7 +312,7 @@ object ArtworkLoader {
 
     private fun saveDownloaded(context: android.content.Context, url: String, target: Target, bitmap: Bitmap, encoded: ByteArray? = null) {
         // No space or write permission must not turn a successfully decoded image into a failure.
-        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || target.diskBucket==1280) {
+        if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN || target.landscape) {
             // Ordinary posters are bounded, reusable across restarts and cache clearing;
             // explicit offline library pins remain independent and are never LRU-evicted.
             if (context.filesDir.usableSpace >= 64L * 1024L * 1024L) {
@@ -577,14 +579,14 @@ object ArtworkLoader {
         // Reuse existing artwork after an image-quality change or an upgrade from the old cache.
         val dir = File(cacheDir, "blofy_posters")
         val candidates = listOf(diskFile(cacheDir, url, target)) +
-            (if(target.diskBucket==1280) emptyList() else listOf(640, 420, 280,1280)).filter { it != target.diskBucket }
+            (if(target.landscape) listOf(1280,960) else listOf(640,420,280,1280,960)).filter { it != target.diskBucket }
                 .map { File(dir, hash("$url@$it") + ".jpg") } + File(dir, hash(url) + ".jpg")
         for (file in candidates) {
             if (!file.isFile || file.length() <= 0L) continue
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) { file.delete(); continue }
-            if(target.diskBucket==1280 && bounds.outWidth<900)continue
+            if(target.landscape && bounds.outWidth < (target.width * 7 / 10))continue
             val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.RGB_565
                 inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, target.width, target.height)
@@ -629,6 +631,14 @@ object ArtworkLoader {
             return@synchronized false
         }
         true
+    }
+
+    internal fun landscapeWidth(constrained: Boolean): Int = if (constrained) 960 else 1280
+
+    private fun landscapeTarget(context: android.content.Context): Target {
+        val width = landscapeWidth(CommercialRuntime.safeMode(context) ||
+            tv.blofy.player.core.device.DeviceClass.isLowMemory(context))
+        return Target(width, width * 9 / 16, width)
     }
 
     private fun target(context: android.content.Context): Target = when (CommercialRuntime.imageMode(context)) {
