@@ -13019,3 +13019,18 @@ patch("BlofyCentralServices.kt",'''                    posterCache[key]=entry
                 }
                 if(visibleChanged)posterChanged()''')
 print("BLOFY_FIELD_POSTER_MISS=NO_GLOBAL_OBSERVER_WAKEUP_FOR_UNCHANGED_RESULTS")
+
+
+# Field P0: a 150k-title library must not be structurally compared by
+# Compose's remember keys on a TV. Reuse existing reference-key semantics
+# for immutable committed catalogue snapshots, not for mutable user state.
+patch("HomeScreen.kt","remember(byId) { derivedStateOf","remember(BlofyReferenceKey(byId)) { derivedStateOf",5)
+patch("HomeScreen.kt","val candidates = remember(all, trendItems, rowMovies.size, rowSeries.size, tab)","val candidates = remember(BlofyReferenceKey(all), BlofyReferenceKey(trendItems), BlofyReferenceKey(rowMovies), BlofyReferenceKey(rowSeries), tab)")
+patch("HomeScreen.kt","remember(tab, byId) {","remember(tab, BlofyReferenceKey(byId)) {")
+patch("HomeScreen.kt","val nowChannels = remember(favLiveHome, histHome, live)","val nowChannels = remember(favLiveHome, histHome, BlofyReferenceKey(live),noAdult)")
+# Cache observer lookups include title normalization, SHA-256 keys and
+# synchronized maps. Run them off the main dispatcher; publish distinct
+# scores to Compose only. The existing request and memory caps remain.
+patch("BlofyCentralServices.kt","import kotlinx.coroutines.flow.map","import kotlinx.coroutines.flow.map\nimport kotlinx.coroutines.flow.flowOn")
+patch("BlofyCentralServices.kt","fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged()","fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged().flowOn(Dispatchers.Default)")
+print("BLOFY_FIELD_UI_P0=REFERENTIAL_HOME_KEYS,OFF_MAIN_POSTER_OBSERVER,NO_CONTENT_LIMIT_OR_PLAYBACK_CHANGE")
