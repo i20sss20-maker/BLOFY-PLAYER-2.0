@@ -28,7 +28,7 @@ internal object SimilarMoviePolicy {
         val source = genreKeys(film, metadataGenres, categoryNames[film.categoryId])
         if (source.isEmpty()) return emptyList()
         return candidates.asSequence()
-            .filter { it.kind == "movie" && it.key != film.key && !it.locked }
+            .filter { it.providerId == film.providerId && it.kind == "movie" && it.key != film.key && !it.locked }
             .map { entry ->
                 val localDetailGenres = cachedGenres[entry.key].orEmpty().joinToString(", ")
                 val shared = source.intersect(MovieGenres.identify(
@@ -39,7 +39,7 @@ internal object SimilarMoviePolicy {
             }
             .filter { it.second > 0 }
             .sortedWith(compareByDescending<Pair<StreamEntity, Int>> { it.second }
-                .thenByDescending { it.first.rating?.toDoubleOrNull()?.takeIf { r -> r in 0.0..10.0 } ?: 0.0 }
+                .thenByDescending { it.first.rating?.replace(',', '.')?.toDoubleOrNull()?.takeIf { r -> r in 0.0..10.0 } ?: 0.0 }
                 .thenByDescending { it.first.addedAt ?: 0L })
             .map { it.first }
             .distinctBy { it.key }
