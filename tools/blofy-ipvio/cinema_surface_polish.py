@@ -12995,3 +12995,27 @@ patch("PlayerScreen.kt",'''            override fun onRenderedFirstFrame() { fir
                     android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
             }''')
 print("BLOFY_FIELD_UHD_EVIDENCE=FIRST_RENDERED_FRAME_DIMENSIONS_ONLY,NO_URI_OR_ACCOUNT_LOGGING,NO_FORCED_CODEC")
+
+
+# Field regression: a cache-only miss is not a new visible rating. Do not
+# wake every poster observer after a batch of misses. Preserve positive
+# updates and expiration transitions. This is independent of provider coverage.
+patch("BlofyCentralServices.kt",'''                val now=SystemClock.elapsedRealtime()
+                batch.forEach{(key,reply)->
+                    val hit=hits[key]''','''                val now=SystemClock.elapsedRealtime()
+                var visibleChanged=false
+                batch.forEach{(key,reply)->
+                    val before=posterCache[key]
+                    val hit=hits[key]''')
+patch("BlofyCentralServices.kt",'''                    posterCache[key]=entry
+                    posterPending.remove(key)
+                    reply.complete(entry.value)
+                }
+                posterChanged()''','''                    posterCache[key]=entry
+                    if(before?.value!=entry.value||(before!=null&&before.until<=now&&entry.value!=null))
+                        visibleChanged=true
+                    posterPending.remove(key)
+                    reply.complete(entry.value)
+                }
+                if(visibleChanged)posterChanged()''')
+print("BLOFY_FIELD_POSTER_MISS=NO_GLOBAL_OBSERVER_WAKEUP_FOR_UNCHANGED_RESULTS")
