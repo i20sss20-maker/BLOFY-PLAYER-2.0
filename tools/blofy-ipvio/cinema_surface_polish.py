@@ -929,10 +929,8 @@ patch("DevicePerf.kt","    /** The app's image loader for the current [profile] 
     fun applyPressure(c:Context,next:Int){
         val level=next.coerceIn(0,2)
         if(level==pressure)return
-        val old=profile
         pressure=level
-        val updated=effectiveProfile()
-        profile=updated
+        profile=effectiveProfile()
         if(old.imageTier!=updated.imageTier||old.decoders!=updated.decoders){
             val app=c.applicationContext
             runCatching{
@@ -5258,8 +5256,11 @@ patch("DevicePerf.kt",'''        if(old.imageTier!=updated.imageTier||old.decode
                 Coil.setImageLoader(imageLoader(app))
                 previous.memoryCache?.clear()
             }
-        }''','''        if(level>=2&&old.imageTier!=updated.imageTier){
-            runCatching{Coil.imageLoader(c.applicationContext).memoryCache?.clear()}
+        }''','''        if(level>=2){
+            // Reclaim reloadable caches even when the image tier was already low.
+            // Preserve persistent library, subscriptions and the full player.
+            Mem.protectPreviews()
+            Mem.trim(c.applicationContext)
         }''')
 # Avoid hashing the same rating identity on every visible-card observation
 # or filter comparison. The bounded map contains no account credentials.
@@ -11671,3 +11672,9 @@ print("BLOFY_AUDIT_A09=PER_REQUEST_WATCHDOG,TERMINAL_STALL_RELEASE,BOUNDED_RESUM
 patch("DevicePerf.kt","    val automaticPreviewAllowed:Boolean get()=pressure==0","    val automaticPreviewAllowed:Boolean get()=pressure==0&&!BlofyProcessMemory.constrained()")
 patch("DevicePerf.kt","val cinematicPreviewAllowed:Boolean get()=BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)","val cinematicPreviewAllowed:Boolean get()=!BlofyProcessMemory.constrained()&&BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)")
 print("BLOFY_FIELD_NATIVE_PRESSURE=EARLIER_OPTIONAL_WORK_GUARD,SMALL_DEVICE_SAMPLING,UNCHANGED_FULL_PLAYER")
+
+# Low-memory TVs should start with a bounded image loader, not wait for an ANR.
+patch("DevicePerf.kt","    private val narrowAddressSpace:Boolean=android.os.Build.VERSION.SDK_INT>=23&&!android.os.Process.is64Bit()","    private val narrowAddressSpace:Boolean=android.os.Build.VERSION.SDK_INT>=23&&!android.os.Process.is64Bit()\n    private val boundedArtwork:Boolean get()=narrowAddressSpace||tier<=1")
+patch("DevicePerf.kt","Runtime.getRuntime().maxMemory(),narrowAddressSpace)","Runtime.getRuntime().maxMemory(),boundedArtwork)",2)
+patch("DevicePerf.kt","        .allowRgb565(true)","        .allowRgb565(true)\n        .allowHardware(!boundedArtwork)")
+print("BLOFY_FIELD_CACHE=PROACTIVE_RECLAIM,BOUNDED_TV_ARTWORK,NO_VIDEO_QUALITY_CHANGE")
