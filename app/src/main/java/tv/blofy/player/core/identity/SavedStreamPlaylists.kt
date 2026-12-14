@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import tv.blofy.player.data.CatalogSyncState
+import tv.blofy.player.data.InitialCatalogContinuation
 import tv.blofy.player.data.local.BlofyDatabase
 import tv.blofy.player.ui.login.StartupEntryState
 
@@ -60,12 +61,22 @@ internal object SavedStreamPlaylists {
     suspend fun beginAdd(context:Context)=gate.withLock {
         withContext(Dispatchers.IO+NonCancellable) { parkCurrent(context) }
     }
+    suspend fun readyForHome(context:Context,id:String):Boolean=withContext(Dispatchers.IO) {
+        val dao=BlofyDatabase.get(context).dao()
+        dao.activeProviderId()==id && CatalogSyncState.isReady(context,id) && dao.hasCatalog(id)
+    }
     suspend fun select(context:Context,entry:Entry):Boolean=gate.withLock {
         withContext(Dispatchers.IO) {
             val dao=BlofyDatabase.get(context).dao()
             val current=list(context).firstOrNull { it.id==entry.id && it.kind==entry.kind } ?: return@withContext false
-            if(!CatalogSyncState.isReady(context,current.id) || !dao.hasCatalog(current.id))return@withContext false
-            if(current.active)return@withContext true
+            val ready=CatalogSyncState.isReady(context,current.id) && dao.hasCatalog(current.id)
+            // Incomplete paid libraries can resume via the existing authenticated login.
+            // M3U and external selections retain their existing readiness gates.
+            if(!ready && current.kind!=Kind.PAID)return@withContext false
+            if(current.active) {
+                if(ready) InitialCatalogContinuation.enqueue(context,current.id)
+                return@withContext true
+            }
             // Verify the target before parking a working subscription. A timeout
             // is not permission to switch to an unverified paid/external account.
             val allowed=when(current.kind) {
@@ -93,6 +104,7 @@ internal object SavedStreamPlaylists {
                         Kind.M3U -> LocalM3uSession.restoreParked(context,current.id)
                     }
                     check(dao.activeProviderId()==current.id)
+                    if(ready) InitialCatalogContinuation.enqueue(context,current.id)
                     true
                 } catch(error:Exception) {
                     // Fail closed: archived sessions are still recoverable through
