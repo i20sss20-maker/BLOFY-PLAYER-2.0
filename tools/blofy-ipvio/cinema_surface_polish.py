@@ -4508,7 +4508,12 @@ form=form.replace(old,'''else error = BlofyLoginFeedback.message(BlofyAccountAda
 old='''catch (_: Exception) { error = btext("تعذر الاتصال بخدمة التفعيل.","Could not reach activation service.") }'''
 assert form.count(old)==1
 form=form.replace(old,'''catch(e:BlofyActivationTransport.LoginRejected){error=BlofyLoginFeedback.message("HTTP_"+e.http)}
-                            catch (_: Exception) { error = BlofyLoginFeedback.message("CONNECTION") }''')
+                            catch(e:kotlinx.coroutines.CancellationException){throw e}
+                            catch(e:Exception){
+                                val issue=BlofyActivationFailure.label(e)
+                                android.util.Log.i("BLOFY-RESTORE","result="+issue)
+                                error=BlofyLoginFeedback.message(issue)
+                            }''')
 old='''else error=btext("تعذر استعادة الاشتراك. بياناته محفوظة.","Could not restore subscription. Saved data retained.")'''
 assert form.count(old)==1
 form=form.replace(old,'''else error=BlofyLoginFeedback.message(BlofyAccountAdapter.lastIssue)''')
@@ -4612,10 +4617,15 @@ internal object BlofyLoginFeedback{
             "HTTP_400","HTTP_404","HTTP_422"->"السيرفر لم يقبل كود الاشتراك." to "The server did not accept the subscription code."
             "HTTP_401","HTTP_403","HTTP_409"->"السيرفر رفض التفعيل أو ربط الجهاز. تحقق من الاشتراك." to "The server denied activation or device binding."
             "HTTP_429"->"محاولات كثيرة. حاول مرة أخرى لاحقًا." to "Too many attempts. Try again later."
-            "CONNECTION"->"تعذر الاتصال أو قراءة رد خدمة التفعيل." to "Could not connect or read the activation response."
+            "ACTIVATION_DNS"->"تعذر الوصول إلى عنوان خدمة التفعيل. تحقق من اتصال الشبكة." to "Activation DNS lookup failed."
+            "ACTIVATION_TLS"->"تعذر التحقق من الاتصال الآمن بخدمة التفعيل." to "Secure activation connection failed."
+            "ACTIVATION_TIMEOUT"->"انتهت مهلة خدمة التفعيل. تحقق من الاشتراك المحفوظ قبل إعادة استخدام الكود." to "Activation timed out. Check saved subscription before retrying the code."
+            "ACTIVATION_RESPONSE"->"رد خدمة التفعيل غير مطابق. لا تكرر إدخال الكود." to "Activation response invalid. Do not repeat code redemption."
+            "ACTIVATION_LOCAL"->"تعذر إكمال حفظ أو استعادة الاشتراك على الجهاز." to "Local activation or recovery failed."
+            "CONNECTION"->"تعذر الاتصال بخدمة التفعيل." to "Could not connect to activation service."
             else->"تعذر إكمال الدخول. بياناتك محفوظة." to "Sign-in could not complete. Saved data retained."
         }
-        val label=if(issue.matches(Regex("HTTP_[1-5][0-9]{2}")))issue else if(issue in setOf("SAVED_ACCOUNT","SAVED_UNAVAILABLE","SESSION_INACTIVE","SESSION_UNAVAILABLE","SESSION_EPOCH","CATALOG_LOAD","BUSY","CONNECTION"))issue else "LOAD_FAILED"
+        val label=if(issue.matches(Regex("HTTP_[1-5][0-9]{2}")))issue else if(issue in setOf("SAVED_ACCOUNT","SAVED_UNAVAILABLE","SESSION_INACTIVE","SESSION_UNAVAILABLE","SESSION_EPOCH","CATALOG_LOAD","BUSY","CONNECTION","ACTIVATION_DNS","ACTIVATION_TLS","ACTIVATION_TIMEOUT","ACTIVATION_RESPONSE","ACTIVATION_LOCAL"))issue else "LOAD_FAILED"
         return (if(ar)pair.first else pair.second)+" · "+label
     }
     fun message(issue:String)=explain(issue,Lang.code()=="ar")
@@ -11678,3 +11688,41 @@ patch("DevicePerf.kt","    private val narrowAddressSpace:Boolean=android.os.Bui
 patch("DevicePerf.kt","Runtime.getRuntime().maxMemory(),narrowAddressSpace)","Runtime.getRuntime().maxMemory(),boundedArtwork)",2)
 patch("DevicePerf.kt","        .allowRgb565(true)","        .allowRgb565(true)\n        .allowHardware(!boundedArtwork)")
 print("BLOFY_FIELD_CACHE=PROACTIVE_RECLAIM,BOUNDED_TV_ARTWORK,NO_VIDEO_QUALITY_CHANGE")
+
+# Field CONNECTION is not always a network failure: decode and local vault
+# errors previously reached the same catch. Preserve single-shot redemption.
+(src/"BlofyActivationFailure.kt").write_text('''package com.ipvio.stream
+internal object BlofyActivationFailure {
+    fun label(e:Exception):String=when(e){
+        is java.net.UnknownHostException->"ACTIVATION_DNS"
+        is javax.net.ssl.SSLException->"ACTIVATION_TLS"
+        is java.io.InterruptedIOException->"ACTIVATION_TIMEOUT"
+        is org.json.JSONException->"ACTIVATION_RESPONSE"
+        is BlofyActivationTransport.InvalidResponse->"ACTIVATION_RESPONSE"
+        is java.io.IOException->"CONNECTION"
+        else->"ACTIVATION_LOCAL"
+    }
+}
+''',encoding="utf-8")
+patch("BlofyActivationTransport.kt","    class LoginRejected(val http:Int):Exception()","    class LoginRejected(val http:Int):Exception()\n    class InvalidResponse:Exception()")
+patch("BlofyActivationTransport.kt",'''            val src=r.body?.source()?:error("Empty activation response")
+            check(!src.request(8193L)){"Oversized activation response"}
+            decode(JSONObject(src.readUtf8()))''','''            val src=r.body?.source()?:throw InvalidResponse()
+            if(src.request(8193L))throw InvalidResponse()
+            val raw=src.readUtf8()
+            try{decode(JSONObject(raw))}
+            catch(_:Exception){throw InvalidResponse()}''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyActivationFailureTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyActivationFailureTest {
+    @Test fun failureLabelsNeverExposeExceptionText(){
+        assertEquals("ACTIVATION_DNS",BlofyActivationFailure.label(java.net.UnknownHostException("private")))
+        assertEquals("ACTIVATION_TLS",BlofyActivationFailure.label(javax.net.ssl.SSLException("private")))
+        assertEquals("ACTIVATION_TIMEOUT",BlofyActivationFailure.label(java.net.SocketTimeoutException("private")))
+        assertEquals("ACTIVATION_RESPONSE",BlofyActivationFailure.label(BlofyActivationTransport.InvalidResponse()))
+        assertEquals("ACTIVATION_LOCAL",BlofyActivationFailure.label(IllegalStateException("private")))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_ACTIVATION=SAFE_FAILURE_CLASSIFICATION,NO_AUTOMATIC_REDEEM_RETRY,NO_SECRET_LOGS")
