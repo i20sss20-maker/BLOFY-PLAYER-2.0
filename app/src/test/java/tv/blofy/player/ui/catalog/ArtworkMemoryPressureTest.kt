@@ -64,6 +64,11 @@ class ArtworkMemoryPressureTest {
         assertEquals(0, failures.size())
     }
 
+    @Test fun constrainedDevicesUseSmallerLandscapeDecodeBudget() {
+        assertEquals(960, ArtworkLoader.landscapeWidth(true))
+        assertEquals(1280, ArtworkLoader.landscapeWidth(false))
+    }
+
     @Test fun failedArtworkUrlsStayBoundedAcrossHugeBrokenCatalogs() {
         repeat(10_000) { failures.put("unavailable-$it", Long.MAX_VALUE) }
         assertTrue(failures.size() <= 2_048)
