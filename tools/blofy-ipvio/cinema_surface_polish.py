@@ -13342,3 +13342,22 @@ patch("Store.kt",'''        PlaylistStore.adopt(c, id)   // T-108f (F4): a title
         prefs(c).edit().putString("ids", ids.joinToString("\\n")).apply()
         PlaylistStore.adopt(c, id)''')
 print("BLOFY_V60_HISTORY=REUSE_EXISTING_CATALOG_INDEX,REFERENCE_RECORDED_BEFORE_ADOPTION,PRIVATE_GUARD_UNCHANGED")
+
+
+# V60 phase 07: bind every asynchronous URL resolution to its actual request.
+# A remote zap may replace cur before the next composition cancels the old
+# LaunchedEffect. Do not let an old resolver or subtitle lookup open media
+# for the new channel. The protected transport and fallback rules stay intact.
+patch("PlayerScreen.kt",'''    LaunchedEffect(cur.url,cur.itemId,cur.season,cur.episode) {
+        firstFrameGuard.resetObservation()''','''    LaunchedEffect(cur.url,cur.itemId,cur.season,cur.episode) {
+        val openingRequest=cur
+        firstFrameGuard.resetObservation()''')
+patch("PlayerScreen.kt",'''        val playUrl = if (StalkerLogic.isItem(cur.url)) StalkerApi.resolve(ctx, cur.url) else cur.url
+        if (playUrl == null) {''','''        val playUrl=if(StalkerLogic.isItem(openingRequest.url)) StalkerApi.resolve(ctx,openingRequest.url) else openingRequest.url
+        if(cur!=openingRequest||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
+        if (playUrl == null) {''')
+patch("PlayerScreen.kt",'''            val item = if (cur.live) null else SubSearch.item(ctx, playUrl, subKey())
+            if (!openStream(player, playUrl, if (cur.startMs > 0) cur.startMs else 0L, item))''','''            val item = if (openingRequest.live) null else SubSearch.item(ctx, playUrl, subKey())
+            if(cur!=openingRequest||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
+            if (!openStream(player, playUrl, openingRequest.startMs.coerceAtLeast(0L), item))''')
+print("BLOFY_V60_REQUEST_OWNERSHIP=CHECK_AFTER_RESOLVE_AND_SUBTITLES,NO_STALE_MEDIA_OPEN")
