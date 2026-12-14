@@ -70,12 +70,24 @@ jobs:
           echo ORIGINAL_CERTIFICATE=VERIFIED
           "$tools/zipalign" -P 16 -f 4 "$apk" "$work/aligned.apk"
           "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$BLOFY_KEY_ALIAS" --ks-pass env:BLOFY_STORE_PASS --key-pass env:BLOFY_KEY_PASS --v4-signing-enabled false --out "$work/signed.apk" "$work/aligned.apk"
+          echo APK_RESIGN=PASS
           "$tools/zipalign" -c -P 16 4 "$work/signed.apk"
+          echo APK_ALIGNMENT=PASS
           mkdir owner-delivery
           "$tools/apksigner" verify --verbose --print-certs "$work/signed.apk" > owner-delivery/SIGNATURE.txt
-          test "$(grep -c 'certificate SHA-256 digest:' owner-delivery/SIGNATURE.txt)" = 1
-          signed="$(awk '/Signer #1 certificate SHA-256 digest:/ {print toupper($NF)}' owner-delivery/SIGNATURE.txt)"
-          test "$signed" = "$ORIGINAL_CERT"
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          report=Path("owner-delivery/SIGNATURE.txt").read_text()
+          # New build-tools print one signer for each signature scheme (V2/V3).
+          # Require one unique certificate across every reported signer, not one line.
+          digests=re.findall(r"(?im)^.*signer.*certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$",report)
+          assert digests, "No signer certificate digest found"
+          assert {d.upper() for d in digests}=={os.environ["ORIGINAL_CERT"]}, "Signed APK certificate mismatch"
+          counts=re.findall(r"(?im)^Number of signers:\s*(\d+)\s*$",report)
+          assert all(c=="1" for c in counts), "Unexpected multiple signers"
+          print("SIGNED_APK_ORIGINAL_CERTIFICATE=PASS")
+          PY
           "$tools/aapt" dump badging "$work/signed.apk" > owner-delivery/APK-BADGING.txt
           grep -F "package: name='tv.blofy.player.v60.lab'" owner-delivery/APK-BADGING.txt
           grep -F "sdkVersion:'26'" owner-delivery/APK-BADGING.txt
