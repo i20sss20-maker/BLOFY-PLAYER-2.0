@@ -143,6 +143,18 @@ class TwoPaneFocusGuardRegressionTest {
         assertTrue(row(content, 1).hasFocus())
     }
 
+    @Test fun downFromTrailingColumnReachesShortFinalRow() {
+        content.layoutManager = GridLayoutManager(activity, 3)
+        content.adapter = Rows(5)
+        layout()
+        row(content, 2).requestFocus()
+        assertTrue(press(KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(row(content, 4).hasFocus())
+        assertTrue(press(KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(row(content, 4).hasFocus())
+        assertFalse(categories.hasFocus())
+    }
+
     @Test fun gridMovesWithinRowBeforeSwitchingPaneInLtr() {
         content.layoutManager = GridLayoutManager(activity, 3)
         content.adapter = Rows(5)
