@@ -9316,6 +9316,8 @@ patch("BlofyDeviceIdentity.kt","    @Synchronized private fun additionalEntry(c:
     @Synchronized internal fun canAddAnother(c:Context,profile:Int):Boolean=
         additionalAllowed(c,profile)&&!prefs(c).contains(PENDING_EXTERNAL)&&
             !additionalPrefs(c).contains(PENDING_PAID_ROUTE)
+    @Synchronized internal fun hasPendingRecovery(c:Context):Boolean=
+        additionalPrefs(c).contains(PENDING_PAID_ROUTE)||prefs(c).contains(PENDING_EXTERNAL)
     @Synchronized internal fun pendingAdditionalPaid(c:Context,profile:Int):String?=runCatching{
         val raw=additionalPrefs(c).getString(PENDING_PAID_ROUTE,null)?:return null
         raw.takeIf{additionalEntry(c,profile,it)!=null}
@@ -9370,6 +9372,13 @@ patch("BlofyAccountAdapter.kt",'''            val url=withContext(Dispatchers.IO
                 if(selected!=null&&BlofyPaidLibrary.reserved(selected)){''','''            val url=withContext(Dispatchers.IO){
                 BlofyDeviceIdentity.pendingAdditionalPaid(c,requestedProfile)?.let{return@withContext it}
                 BlofyDeviceIdentity.pendingExternal(c)?.let{return@withContext it}
+                // An unreadable pending activation is not proof it never existed.
+                // Preserve it and report a recovery failure instead of restoring
+                // the primary account and silently abandoning the new identity.
+                if(BlofyDeviceIdentity.hasPendingRecovery(c)){
+                    lastIssue="SAVED_UNAVAILABLE"
+                    return@withContext null
+                }
                 if(selected!=null&&BlofyPaidLibrary.reserved(selected)){''')
 patch("BlofyAccountAdapter.kt","            verified=account\n            if(scope==0&&restoreLegacy){",'''            verified=account
             // The account and catalogue have already committed. An archive
