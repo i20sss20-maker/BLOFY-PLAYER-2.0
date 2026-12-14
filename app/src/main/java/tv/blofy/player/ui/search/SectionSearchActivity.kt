@@ -45,7 +45,18 @@ class SectionSearchActivity : AppCompatActivity() {
     private lateinit var liveAdapter: LiveChannelAdapter
     private lateinit var provider: ProviderEntity
     private var pendingQuery: String? = null
-    private val searchRunner by lazy { CatalogSearchRunner(lifecycleScope, ::runSearch) }
+    private val searchRunner by lazy {
+        CatalogSearchRunner(lifecycleScope) { query, moveFocus ->
+            try { runSearch(query, moveFocus) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (input.text?.toString()?.trim() == query && !isFinishing && !isDestroyed) {
+                    status.text = if (androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]?.language == "ar")
+                        "تعذر البحث، أعد المحاولة" else "Search unavailable, try again"
+                }
+            }
+        }
+    }
     private val kind by lazy { intent.getStringExtra(EXTRA_KIND)?.lowercase().orEmpty() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -188,13 +199,15 @@ class SectionSearchActivity : AppCompatActivity() {
             return
         }
         val (results,artwork) = withContext(Dispatchers.IO) {
-            val found = ContentRepository(BlofyDatabase.get(applicationContext).dao())
+            val dao = BlofyDatabase.get(applicationContext).dao()
+            if (dao.activeProviderId() != provider.id) return@withContext null
+            val found = ContentRepository(dao)
                 .searchKind(provider.id, kind, q, RESULT_LIMIT)
             val saved = if(kind == KIND_LIVE) emptyMap() else
                 tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(applicationContext,found.map { it.key })
-            found to saved
-        }
-        if (input.text?.toString()?.trim() != q) return
+            if (dao.activeProviderId() != provider.id) null else found to saved
+        } ?: run { clearResults(); finish(); return }
+        if (input.text?.toString()?.trim() != q || isFinishing || isDestroyed) return
         if (kind == KIND_LIVE) liveAdapter.replace(results) else {
             posterAdapter.rememberArtworkUrls(artwork,reset=true,notifyExisting=true)
             posterAdapter.replace(results)
@@ -206,7 +219,10 @@ class SectionSearchActivity : AppCompatActivity() {
         }
         if (moveFocus && results.isNotEmpty()) {
             list.scrollToPosition(0)
-            list.post { list.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
+            list.post {
+                if (!isFinishing && !isDestroyed && input.text?.toString()?.trim() == q)
+                    list.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+            }
         }
     }
 
@@ -217,8 +233,17 @@ class SectionSearchActivity : AppCompatActivity() {
     }
 
     private fun guardedOpen(stream: StreamEntity) {
-        RecentSearchStore.record(this, input.text?.toString().orEmpty())
-        open(stream)
+        lifecycleScope.launch {
+            val active = withContext(Dispatchers.IO) { BlofyDatabase.get(applicationContext).dao().activeProviderId() }
+            if (isFinishing || isDestroyed) return@launch
+            if (active != provider.id || stream.providerId != provider.id) {
+                clearResults()
+                finish()
+                return@launch
+            }
+            RecentSearchStore.record(this@SectionSearchActivity, input.text?.toString().orEmpty())
+            open(stream)
+        }
     }
 
     private fun open(stream: StreamEntity) {
