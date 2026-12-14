@@ -12882,3 +12882,29 @@ patch("BlofyCinemaPresentation.kt",'''    val entry by key(item.id,item.kind,ite
 patch("BlofyCinemaPresentation.kt",'''    var index by remember(item.id,item.kind,candidates){mutableIntStateOf(0)}''','''    var index by remember(item.id,item.kind,item.title,item.year,item.tmdb,candidates,
         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){mutableIntStateOf(0)}''')
 print("BLOFY_FIELD_CARD_SCOPE=CATALOG_GENERATION,PROFILE,COMPLETE_MEDIA_IDENTITY,NO_STALE_COMPOSE_STATE")
+
+
+# Platform index readback: a stale reader must not evict the current index.
+# An explicit retry must keep the already displayed index for its exact
+# scope until a complete replacement succeeds. Scope changes still reset
+# all visible state; never reuse another account's index.
+patch("BlofyPremium.kt",'''        val hit=cache
+        if(hit?.first==scope)return hit.second
+        cache=null
+        return null''','''        val hit=cache
+        return if(hit?.first==scope)hit.second else null''')
+patch("BlofyPremium.kt",'''        if(scope.db!=null||hubs.sumOf{it.entries}<=50000L)cache=scope to hubs''','''        cache=if(scope.db!=null||hubs.sumOf{it.entries}<=50000L)scope to hubs else null''')
+patch("BlofyPremium.kt",'''    var result by remember(studioScope,retry){mutableStateOf(initial)}
+    var failed by remember(studioScope,retry){mutableStateOf(false)}''','''    var result by remember(studioScope){mutableStateOf(initial)}
+    var failed by remember(studioScope){mutableStateOf(false)}''')
+patch("BlofyPremium.kt",'''        catch(_:Exception){failed=true;Diag.note("BLOFY platform category index unavailable")}''','''        catch(_:Exception){failed=result==null;Diag.note("BLOFY platform category index unavailable")}''')
+patch("BlofyPremium.kt",'''    var hub by remember(studioName,studioScope,retry){mutableStateOf(initial?.firstOrNull{it.studio.name==studioName})}
+    var loaded by remember(studioName,studioScope,retry){mutableStateOf(initial!=null)}
+    var failed by remember(studioName,studioScope,retry){mutableStateOf(false)}''','''    var hub by remember(studioName,studioScope){mutableStateOf(initial?.firstOrNull{it.studio.name==studioName})}
+    var loaded by remember(studioName,studioScope){mutableStateOf(initial!=null)}
+    var failed by remember(studioName,studioScope){mutableStateOf(false)}''')
+patch("BlofyPremium.kt",'''                hub=next
+                loaded=true''','''                hub=next
+                failed=false
+                loaded=true''')
+print("BLOFY_FIELD_PLATFORM_RETRY=NON_DESTRUCTIVE_CACHE_MISS,SAME_SCOPE_VISIBLE_STATE,COMPLETE_REPLACEMENT,NO_CROSS_ACCOUNT_REUSE")
