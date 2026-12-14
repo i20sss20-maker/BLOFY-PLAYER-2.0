@@ -348,6 +348,22 @@ jobs:
               for symbol in ("BlofyPaidRoutes","BlofyDeviceIdentity","BlofyActivationTransport"):
                   content=content.replace("internal object "+symbol,"object "+symbol)
               (paid_core/filename).write_text(content)
+          # Catalogue mapping must not decrypt AndroidKeyStore for each of hundreds of thousands
+          # of rows. Reuse only the non-secret scope already stored in the validated playlist
+          # identity; the network adapter independently checks the real account on every open.
+          p=paid_core/"BlofyPaidRoutes.kt"
+          old="    fun matchesPlaylist(url:HttpUrl,bearer:String):Boolean=url==playlist(bearer)"
+          new=old+'''
+    fun scopedMediaForPlaylist(kind:Media,identifier:String,extension:String,source:HttpUrl):HttpUrl {
+        val parts=source.pathSegments
+        require(parts.size==3 && parts[0]=="__blofy_local_v1" && parts[1]=="catalog")
+        val scope=parts[2]
+        require(scope.matches(Regex("[0-9a-f]{32}")))
+        require(source==root.newBuilder().addPathSegments("__blofy_local_v1/catalog").addPathSegment(scope).build())
+        return media(kind,identifier,extension).newBuilder().addQueryParameter(LOCAL_SCOPE,scope).build()
+    }
+'''
+          replace(str(p),old,new)
           content=(target/"BlofyScopedPlayback.kt").read_text()
           assert content.count("package tv.own.owntv.blofycontract")==1
           content=content.replace("package tv.own.owntv.blofycontract","package tv.own.owntv.player\n\nimport tv.own.owntv.core.blofy.BlofyPaidRoutes\nimport tv.own.owntv.core.blofy.BlofyDeviceIdentity",1)
@@ -635,7 +651,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 ),'''    fun liveUrl(s: SourceEntity, streamId: String) =
-        if (paid(s)) BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.LIVE,streamId,"ts",token(s)).toString()
+        if (paid(s)) BlofyPaidRoutes.scopedMediaForPlaylist(BlofyPaidRoutes.Media.LIVE,streamId,"ts",checkNotNull(s.url.toHttpUrlOrNull())).toString()
         else "\${base(s)}/live/\${credentials(s)}/$streamId.ts"'''.replace('\\
           rating_src=root/'ui/stage/BlofyPosterRatings.kt'
           rating_text=rating_src.read_text()
@@ -1049,7 +1065,7 @@ jobs:
           path: delivery/
           retention-days: 7
           if-no-files-found: error
-),'''        if (paid(s)) BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.MOVIE,streamId,ext?:"mp4",token(s)).toString()
+),'''        if (paid(s)) BlofyPaidRoutes.scopedMediaForPlaylist(BlofyPaidRoutes.Media.MOVIE,streamId,ext?:"mp4",checkNotNull(s.url.toHttpUrlOrNull())).toString()
         else "\${base(s)}/movie/\${credentials(s)}/$streamId.\${ext ?: "mp4"}"'''.replace('\\
           rating_src=root/'ui/stage/BlofyPosterRatings.kt'
           rating_text=rating_src.read_text()
@@ -1463,7 +1479,7 @@ jobs:
           path: delivery/
           retention-days: 7
           if-no-files-found: error
-),'''        if (paid(s)) BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.SERIES,episodeId,ext?:"mp4",token(s)).toString()
+),'''        if (paid(s)) BlofyPaidRoutes.scopedMediaForPlaylist(BlofyPaidRoutes.Media.SERIES,episodeId,ext?:"mp4",checkNotNull(s.url.toHttpUrlOrNull())).toString()
         else "\${base(s)}/series/\${credentials(s)}/$episodeId.\${ext ?: "mp4"}"'''.replace('\\
           rating_src=root/'ui/stage/BlofyPosterRatings.kt'
           rating_text=rating_src.read_text()
