@@ -89,6 +89,25 @@ if ($restoreCount -eq 0) {
     $rows.Add('RESTORE_EVIDENCE=NOT_AVAILABLE_ON_INSTALLED_BUILD_OR_NOT_REPRODUCED')
 }
 
+$rows.Add('=== RENDERED VIDEO DIMENSIONS (NUMERIC ONLY) ===')
+$renderedCount = 0
+foreach ($line in $qa) {
+    if ($line -match '(renderedWidth=\d{1,5} renderedHeight=\d{1,5})\s*
+$rows.Add('NO_APP_DATA_CHANGED=YES')
+$rows.Add('NO_APK_BUILT=YES')
+$rows.Add('NOTE=Snapshot only. Missing metrics do not prove success. QA logs may include earlier sessions; compare controlled before/after observations.')
+$rows | Set-Content -LiteralPath $Report -Encoding UTF8
+Write-Output ($rows -join [Environment]::NewLine)
+Write-Output ('REPORT=' + (Resolve-Path -LiteralPath $Report).Path)
+) {
+        $rows.Add($Matches[1])
+        $renderedCount++
+    }
+}
+$rows.Add('RENDERED_FRAME_RECORDS=' + $renderedCount)
+if ($renderedCount -eq 0) { $rows.Add('RENDERED_FRAME_EVIDENCE=NOT_AVAILABLE_OR_NOT_REPRODUCED') }
+$rows.Add('NOTE=Rendered dimensions are not proof of sustained playback or HDMI output resolution.')
+
 $rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
 $rows.Add('NO_APP_DATA_CHANGED=YES')
 $rows.Add('NO_APK_BUILT=YES')
