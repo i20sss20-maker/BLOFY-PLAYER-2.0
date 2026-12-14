@@ -12247,3 +12247,108 @@ class BlofyYearlessCreditRecoveryTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_R7=YEARLESS_EXACT_ID_RECOVERY,NO_UNVERIFIED_TITLE_MATCH,CATALOG_GENERATION_INVALIDATION")
+
+# Field P0: the gateway caps resolve requests at 4096 bytes, not characters.
+# Arabic and long multilingual names must not cause an entire poster batch
+# to be rejected with HTTP 413. Keep the existing bounded queue and budget.
+patch("BlofyCentralServices.kt",'''    private suspend fun drainPosters(){''','''    internal fun posterBatchCount(sizes:List<Int>,limit:Int):Int{
+        var bytes=64
+        var count=0
+        for(size in sizes.take(limit.coerceIn(1,12))){
+            if(size<=0||size>3800-bytes-1)break
+            bytes+=size+1
+            count++
+        }
+        return count
+    }
+    private suspend fun drainPosters(){''')
+patch("BlofyCentralServices.kt",'''                posterPending.entries.take(if(DevicePerf.reduceVisuals)6 else 12).map{it.key to it.value}
+            }
+            val hits=HashMap<PosterIdentity,PosterEntry>()''','''                val limit=if(DevicePerf.reduceVisuals||BlofyProcessMemory.constrained())6 else 12
+                val candidates=posterPending.entries.take(limit).map{it.key to it.value}
+                val count=posterBatchCount(candidates.map{it.first.body().toString().toByteArray(Charsets.UTF_8).size},limit)
+                if(count==0){
+                    // A malformed oversized identity cannot block the queue.
+                    val first=candidates.first()
+                    posterPending.remove(first.first)
+                    first.second.complete(null)
+                    emptyList()
+                }else candidates.take(count)
+            }
+            if(batch.isEmpty())continue
+            val hits=HashMap<PosterIdentity,PosterEntry>()''')
+# Read small cache-only batches under a moderate adaptive profile; retain
+# critical-memory, active-player, loading and hard heap protections.
+patch("BlofyCentralServices.kt",'''                if(Mem.heapTight(.72)||BlofyProcessMemory.constrained()||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''','''                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null''')
+patch("BlofyCentralServices.kt",'''                val root=if(Mem.heapTight(.75)||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''','''                val root=if(Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)''')
+patch("BlofyCentralServices.kt",'''    suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
+        val identity=posterIdentity(item,m)?:return null''','''    suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
+        val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null''')
+# A visible card can recover once the server's coverage worker fills the
+# record. After the original burst, retry at a much slower rate, not forever
+# at the original short interval. Leaving the composition cancels the loop.
+patch("BlofyCinemaPresentation.kt",'''                        if(attempts>=3)break''','''                        if(attempts>=3){
+                            delay(180_000L)
+                            attempts=0
+                            gap=60_000L
+                        }''')
+# Opening an actor is an explicit foreground request, not a background shelf.
+patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id))''','''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","person").put("tmdbId",id),foregroundDetail=true)''')
+# Consume the restored first-party R4 preview route for details with a verified
+# TMDB identity but no official trailer key. Use only the official iframe
+# already supported by the app; never extract or proxy YouTube video.
+patch("BlofyCentralServices.kt",'''    data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)''','''    internal fun verifiedPreviewKey(kind:String,id:Int,returnedKind:String,returnedId:Int,key:String?):String?=
+        key?.takeIf{kind in setOf("movie","series")&&id>0&&returnedKind==kind&&returnedId==id&&TrailerLogic.validKey(it)}
+    suspend fun officialPreviewKey(meta:Meta):String?{
+        if(!ENABLED||!meta.checked||meta.tmdbId<=0||DemoMode.active||AppNav.playing)return null
+        val kind=if(meta.isTv)"series" else "movie"
+        val root=post("/api/metadata/v1/resolve",JSONObject().put("action","cinemaPreview").put("kind",kind)
+            .put("tmdbId",meta.tmdbId).put("wantYouTube",true),foregroundDetail=true)?:return null
+        if(root.optString("status")!="ready"||root.optString("source")!="blofy")return null
+        val data=root.optJSONObject("data")?:return null
+        return verifiedPreviewKey(kind,meta.tmdbId,data.optString("kind"),data.optInt("tmdbId"),text(data,"youtubeId",32))
+    }
+    data class SeriesFacts(val status:String?,val premiered:String?,val ended:String?,val runtime:Int?)''')
+patch("DetailScreen.kt",'''    LaunchedEffect(item.id,metaDone,TrailerLogic.validKey(meta?.trailerKey),General.trailerPreview){
+        if(centralEligible&&metaDone&&General.trailerPreview&&!TrailerLogic.validKey(meta?.trailerKey))
+            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+    }''','''    LaunchedEffect(item.id,item.kind,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,
+        metaDone,metaRetry,meta?.tmdbId,TrailerLogic.validKey(meta?.trailerKey),General.trailerPreview){
+        val current=meta
+        val verified=blofyCentralDetail?.meta
+        if(!centralEligible||!metaDone||!General.trailerPreview||current==null||
+            TrailerLogic.validKey(current.trailerKey))return@LaunchedEffect
+        if(verified==null||!verified.checked||verified.tmdbId<=0||
+            current.tmdbId!=verified.tmdbId||current.isTv!=verified.isTv){
+            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+            return@LaunchedEffect
+        }
+        val official=BlofyCentralServices.officialPreviewKey(verified)
+        val latest=meta
+        if(official!=null&&latest!=null&&latest.tmdbId==verified.tmdbId&&latest.isTv==verified.isTv&&
+            !TrailerLogic.validKey(latest.trailerKey)){
+            meta=latest.copy(trailerKey=official)
+            android.util.Log.i("BLOFY-QA","cinemaPreviewOfficialFallback=1")
+        }else if(official==null)android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+    }''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPosterPreviewContractTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPosterPreviewContractTest{
+    @Test fun posterBatchesFitGatewayByteBudget(){
+        assertEquals(12,BlofyCentralServices.posterBatchCount(List(12){120},12))
+        assertEquals(6,BlofyCentralServices.posterBatchCount(List(12){120},6))
+        assertEquals(4,BlofyCentralServices.posterBatchCount(List(12){800},12))
+        assertEquals(0,BlofyCentralServices.posterBatchCount(listOf(4000),12))
+        assertEquals(0,BlofyCentralServices.posterBatchCount(emptyList(),12))
+    }
+    @Test fun previewMustMatchVerifiedKindAndId(){
+        val key="abcdefghijk"
+        assertEquals(key,BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,key))
+        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"series",42,key))
+        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",43,key))
+        assertNull(BlofyCentralServices.verifiedPreviewKey("movie",42,"movie",42,"bad"))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_POSTER_PREVIEW=BYTE_BOUNDED_BATCHES,MODERATE_RAM_CACHE_READS,SLOW_VISIBLE_RETRY,FOREGROUND_PERSON,VERIFIED_OFFICIAL_PREVIEW_FALLBACK")
