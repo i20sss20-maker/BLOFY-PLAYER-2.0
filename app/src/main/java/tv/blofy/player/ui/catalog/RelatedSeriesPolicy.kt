@@ -17,7 +17,7 @@ internal object RelatedSeriesPolicy {
             categoryNames[current.categoryId])
         if (source.isEmpty()) return emptyList()
         return nearby.asSequence()
-            .filter { it.kind=="series" && it.key!=current.key && !it.locked }
+            .filter { it.providerId==current.providerId && it.kind=="series" && it.key!=current.key && !it.locked }
             .map { item ->
                 val genres=MovieGenres.identify(
                     listOfNotNull(item.genre,cachedGenres[item.key].orEmpty().joinToString(","))
@@ -26,7 +26,7 @@ internal object RelatedSeriesPolicy {
             }
             .filter { it.second>0 }
             .sortedWith(compareByDescending<Pair<StreamEntity,Int>> { it.second }
-                .thenByDescending { it.first.rating?.toDoubleOrNull() ?: 0.0 }
+                .thenByDescending { it.first.rating?.replace(',', '.')?.toDoubleOrNull()?.takeIf { r -> r in 0.0..10.0 } ?: 0.0 }
                 .thenBy { it.first.key })
             .map { it.first }.distinctBy {it.key}
             .take(limit.coerceIn(1,16)).toList()
