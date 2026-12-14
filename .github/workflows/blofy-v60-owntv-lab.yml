@@ -71,12 +71,7 @@ jobs:
               kt(stage,old,new)
           brand="ui/components/BrandLockup.kt"
           kt(brand,'import androidx.compose.ui.unit.dp','import androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.tv.material3.Text')
-          kt(brand,'''    Box(modifier.width(width).height(width * 182f / 988f)) {
-                  Image(painterResource(R.drawable.owntv_wordmark_own), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(own))
-                  Image(painterResource(R.drawable.owntv_wordmark_tv), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(tv))
-              }'''.replace("                  ","        ").replace("              }","    }"),'''    Box(modifier.width(width), contentAlignment = Alignment.Center) {
-                  Text("BLOFY", color = tv, fontWeight = FontWeight.ExtraBold, fontSize = (width.value / 5.0f).sp, maxLines = 1)
-              }'''.replace("                  ","        ").replace("              }","    }"))
+          kt(brand,"    Box(modifier.width(width).height(width * 182f / 988f)) {\n        Image(painterResource(R.drawable.owntv_wordmark_own), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(own))\n        Image(painterResource(R.drawable.owntv_wordmark_tv), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(tv))\n    }","    Box(modifier.width(width), contentAlignment = Alignment.Center) {\n        Text(\"BLOFY\", color = tv, fontWeight = FontWeight.ExtraBold, fontSize = (width.value / 5.0f).sp, maxLines = 1)\n    }")
           home="features/home/HomeScreen.kt"
           kt(home,'BoxWithConstraints(modifier.fillMaxWidth(1500f / 1920f))','BoxWithConstraints(modifier.fillMaxWidth())')
           kt(home,'val height = maxWidth * (if (folded) 560f else 844f) / 1500f','val height = maxWidth * (if (folded) 560f else 960f) / 1920f')
@@ -129,7 +124,7 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk" > delivery/SIGNATURE.txt
           grep -F 'CN=BLOFY V60 Isolated Lab' delivery/SIGNATURE.txt
           cp "$apk" delivery/BLOFY-V60-CINEMA-LAB-ARM.apk
-          (cd delivery && sha256sum BLOFY-V60-ENGINE-LAB-ARM.apk BLOFY-V60-LAB-host-and-core-source.tar.gz > SHA256SUMS.txt)
+          (cd delivery && sha256sum BLOFY-V60-CINEMA-LAB-ARM.apk BLOFY-V60-LAB-host-and-core-source.tar.gz > SHA256SUMS.txt)
           echo "ISOLATED_LAB_BUILD=PASS"
       - name: Upload private lab APK and exact host/core source
         uses: actions/upload-artifact@v7
