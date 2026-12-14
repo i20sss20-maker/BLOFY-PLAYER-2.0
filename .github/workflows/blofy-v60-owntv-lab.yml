@@ -79,11 +79,19 @@ jobs:
           kt(home,'backdropLeftWash(0f to 0.70f, 0.30f to 0.35f, 0.60f to 0f, 1f to 0f)','backdropLeftWash(0f to 0.88f, 0.30f to 0.58f, 0.70f to 0f, 1f to 0f)')
           kt(home,'style = stageText(112, 800, (-3).mpxSp).copy(','style = stageText(96, 800, (-2).mpxSp).copy(')
           kt(home,'lineHeight = 112.mpxSp,','lineHeight = 100.mpxSp,')
+          # Cinema pass 2: preserve navigation handlers and use the existing bounded image pipeline.
+          kt("features/shell/components/VodStage.kt","modifier.fillMaxWidth(1400f / 1920f).aspectRatio(1400f / 720f)","modifier.fillMaxWidth().aspectRatio(2f)")
+          kt("features/shell/components/VodStage.kt","backdropLeftWash(0f to 0.85f, 0.34f to 0.35f, 0.64f to 0f, 1f to 0f)","backdropLeftWash(0f to 0.9f, 0.34f to 0.55f, 0.70f to 0f, 1f to 0f)")
+          kt("features/series/SeriesScreen.kt","modifier.fillMaxWidth(1400f / 1920f).aspectRatio(2f)","modifier.fillMaxWidth().aspectRatio(2f)")
+          kt("features/shell/components/StageRail.kt","    MainSection.SEARCH, MainSection.HOME, MainSection.LIVE_TV, MainSection.SPORTS, MainSection.EPG,\n    MainSection.MOVIES, MainSection.SERIES, MainSection.DOWNLOADS, MainSection.FILES,","    MainSection.HOME, MainSection.MOVIES, MainSection.SERIES, MainSection.LIVE_TV,\n    MainSection.SEARCH, MainSection.SPORTS, MainSection.EPG, MainSection.DOWNLOADS, MainSection.FILES,")
+          kt("ui/stage/StageComponents.kt","style == StageFocus.POSTER -> 1.08f","style == StageFocus.POSTER -> 1.04f")
+          kt("ui/stage/StageComponents.kt","ownTvTween(170), label = \"stageLift\"","ownTvTween(100), label = \"stageLift\"")
+          kt("features/shell/components/StageRail.kt","            if (nowPlaying != null) {\n                RailItem(\n                    icon = if (nowPlaying.audioMode) OwnTVIcon.EQ else OwnTVIcon.PLAY,\n                    label = stringResource(R.string.shell_now_playing),\n                    trailing = if (nowPlaying.audioMode && counts) stringResource(R.string.shell_now_playing_audio) else null,\n                    detail = null,\n                    open = shown,\n                    namesAlpha = namesAlpha,\n                    active = false,\n                    accentIcon = true,\n                    onClick = onNowPlaying,\n                )\n                RailSeparator(shown)\n            }\n","")
           # Keep existing rating provenance. Provider scores must never be relabelled as IMDb/TMDB.
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.73 (local source composite) / df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 1: purple/dark palette, wordmark, full-width hero backdrop. OwnTV paging/playback retained. No account or dual-rating migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.73 (local source composite) / df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: purple/dark palette, wordmark, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. No account or dual-rating migration yet.' 'No production signing or server access. Use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - uses: actions/setup-java@v6
