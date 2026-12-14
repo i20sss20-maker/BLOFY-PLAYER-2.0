@@ -11154,13 +11154,19 @@ internal object BlofyProcessMemory {
         val footprint=s.pssKiB+s.swapKiB.coerceAtLeast(0L)
         val scarce=s.availableKiB<maxOf(s.lowThresholdKiB.coerceAtLeast(0)*2,s.totalKiB/8)
         val severe=s.availableKiB<maxOf(s.lowThresholdKiB.coerceAtLeast(0),s.totalKiB/16)
-        val constrained=scarce&&footprint>s.totalKiB/2
-        val critical=severe&&footprint>s.totalKiB*2/3
+        // Field QA: a 2 GB x86 device hit 544 MiB of native PSS before
+        // LOW_MEMORY/ANR. Admit optional work conservatively before swap
+        // and process pressure reach the previous >50% device threshold.
+        val small=s.totalKiB<=3L*1024*1024
+        val nativeHigh=small&&s.nativeKiB>=256L*1024&&s.pssKiB>=s.totalKiB/5
+        val nativeSevere=small&&s.nativeKiB>=384L*1024&&s.availableKiB<s.totalKiB/3
+        val constrained=(scarce&&footprint>s.totalKiB/2)||nativeHigh
+        val critical=(severe&&footprint>s.totalKiB*2/3)||nativeSevere
         return Decision(critical,critical||constrained)
     }
     fun sample(availableKiB:Long,totalKiB:Long,thresholdKiB:Long){
         val now=SystemClock.elapsedRealtime()
-        if(latest?.let{now-it.at<15_000L}==true)return
+        if(latest?.let{now-it.at<(if(totalKiB<=3L*1024*1024)5_000L else 15_000L)}==true)return
         try{
             val m=Debug.MemoryInfo()
             Debug.getMemoryInfo(m)
@@ -11218,6 +11224,13 @@ class BlofyProcessMemoryTest{
         val result=BlofyProcessMemory.evaluate(s(900_000,300_000,180_000))
         assertTrue(result.constrained)
         assertFalse(result.critical)
+    }
+    @Test fun earlyNativePressureOnSmallDevices(){
+        val base=s(803513,20172,700000)
+        assertTrue(BlofyProcessMemory.evaluate(base.copy(nativeKiB=556580)).constrained)
+        assertTrue(BlofyProcessMemory.evaluate(base.copy(nativeKiB=556580,availableKiB=500000)).critical)
+        assertFalse(BlofyProcessMemory.evaluate(base.copy(nativeKiB=200000)).constrained)
+        assertFalse(BlofyProcessMemory.evaluate(base.copy(nativeKiB=556580,totalKiB=8_000_000,availableKiB=4_000_000)).constrained)
     }
     @Test fun severePressureTriggersExistingAdaptiveProtection(){
         assertTrue(BlofyProcessMemory.evaluate(s(1_000_000,500_000,80_000)).critical)
@@ -11653,3 +11666,8 @@ patch("PlayerScreen.kt",'''                    if (player.playerError != null &&
                         }
                     }''')
 print("BLOFY_AUDIT_A09=PER_REQUEST_WATCHDOG,TERMINAL_STALL_RELEASE,BOUNDED_RESUME_RECOVERY,SAME_QUALITY_POLICY_RETAINED")
+
+# Field QA: release optional preview resources as soon as native pressure is sampled.
+patch("DevicePerf.kt","    val automaticPreviewAllowed:Boolean get()=pressure==0","    val automaticPreviewAllowed:Boolean get()=pressure==0&&!BlofyProcessMemory.constrained()")
+patch("DevicePerf.kt","val cinematicPreviewAllowed:Boolean get()=BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)","val cinematicPreviewAllowed:Boolean get()=!BlofyProcessMemory.constrained()&&BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)")
+print("BLOFY_FIELD_NATIVE_PRESSURE=EARLIER_OPTIONAL_WORK_GUARD,SMALL_DEVICE_SAMPLING,UNCHANGED_FULL_PLAYER")
