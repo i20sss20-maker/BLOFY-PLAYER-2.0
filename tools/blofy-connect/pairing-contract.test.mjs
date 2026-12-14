@@ -96,6 +96,8 @@ check(call("/tv/approve",{token:at.ownerToken,allow:true},"tv","a").body.approve
 check(call("/phone/send",{token:ap.phoneToken,message:{type:"activation_code",value:"ABCDEF"}},"phone","b").status,400);
 check(call("/phone/send",{token:ap.phoneToken,message:{type:"activation_code",value:"12345678"}},"phone","b").body.accepted,true);
 check(call("/phone/send",{token:ap.phoneToken,message:{type:"activation_code",value:"12345678"}},"phone","b").status,409);
+// A blocked TV may miss the old 30-second command TTL, but not the approved session.
+clock+=45000;
 check(call("/tv/take",{token:at.ownerToken},"tv","a").body.command.value,"12345678");
 check(call("/tv/take",{token:at.ownerToken},"tv","a").body.command,null);
 clock+=120001;check(call("/tv/status",{token:at.ownerToken},"tv","a").status,401);
