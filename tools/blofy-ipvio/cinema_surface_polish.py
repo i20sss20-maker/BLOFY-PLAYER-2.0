@@ -6834,7 +6834,7 @@ patch("CastUi.kt",'''            else list
     val owned = entries.mapNotNull { it.item }.distinctBy{it.id}''','''            else list
         }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(_:Exception){value=info?.titles.orEmpty().take(120).map{r->FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,null)}}
+        catch(_:Exception){value=info?.titles.orEmpty().distinctBy{it.isTv to it.tmdbId}.take(240).map{r->FilmoEntry(r.title,r.year?.toIntOrNull(),r.isTv,r.poster,null)}}
         catch(_:OutOfMemoryError){value=emptyList();Diag.note("BLOFY optional filmography matching stopped for memory")}
     }
     }
@@ -6842,7 +6842,7 @@ patch("CastUi.kt",'''            else list
     val owned = entries.mapNotNull { it.item }.distinctBy{it.id}''')
 patch("CastUi.kt",'''                    else -> FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,loaded&&(info==null||info?.titles.isNullOrEmpty()))''','''                    else -> if(!loaded||matchedEntries==null){
                         Text(if(Lang.code()=="ar")"جاري مطابقة الأعمال مع مكتبتك…" else "Matching filmography with your library…",color=Muted,fontSize=16.sp,raw=true)
-                    }else FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,info==null||info?.titles.isNullOrEmpty())''')
+                    }else FilmographyTab(entries,kindFilter,{kindFilter=it},onOpen,first,info==null||info?.titles.isNullOrEmpty()||entries.isEmpty())''')
 patch("CastUi.kt",'''    val tabNames = listOf("Übersicht", "Filmografie")''','''    val tabNames=if(Lang.code()=="ar")listOf("نظرة عامة","الأعمال") else listOf("Overview","Filmography")''')
 patch("CastUi.kt",'''                    Text("Biografie", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)''','''                    Text(if(Lang.code()=="ar")"السيرة الذاتية" else "Biography", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,raw=true)''')
 patch("CastUi.kt",'''if(i.titles.isNotEmpty())FactRow("Titel",i.titles.size.toString())''','''if(i.titles.isNotEmpty())FactRow(if(Lang.code()=="ar")"عدد الأعمال" else "Titles",i.titles.size.toString())''')
