@@ -49,7 +49,7 @@ internal object CastStrip {
             clipToPadding = false
         }
         val pending=LinkedHashMap<View,Pair<ImageView,String>>()
-        val portraits=ArrayList<ImageView>()
+        val portraits=LinkedHashMap<View,Pair<ImageView,String>>()
         people.take(24).forEach { person ->
             val card = LinearLayout(context).apply {
                 tag = "blofy_${section}_${person.name}"
@@ -104,9 +104,9 @@ internal object CastStrip {
                 if (!person.profileUrl.isNullOrBlank()) addView(image, FrameLayout.LayoutParams(-1, -1))
             }
             card.addView(portrait, LinearLayout.LayoutParams(dp(portraitWidth), dp(portraitHeight)))
-            person.profileUrl?.let { url ->
+            person.profileUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 pending[card]=image to url
-                portraits.add(image)
+                portraits[card]=image to url
             }
             card.addView(TextView(context).apply {
                 text = person.name
@@ -138,7 +138,10 @@ internal object CastStrip {
         val visible=android.graphics.Rect()
         val loadVisible=Runnable {
             if(scroll.isShown && scroll.getGlobalVisibleRect(visible)) {
-                val ready=pending.entries.filter { (card,_) -> card.getGlobalVisibleRect(visible) }.map { it.key }
+                val cardBounds=android.graphics.Rect()
+                val ready=pending.entries.filter { (card,_) ->
+                    card.getGlobalVisibleRect(cardBounds) && android.graphics.Rect.intersects(visible,cardBounds)
+                }.map { it.key }
                 ready.forEach { card ->
                     val (image,url)=pending.remove(card) ?: return@forEach
                     ArtworkLoader.loadLogo(image,url,onReady={ image.visibility=View.VISIBLE },onExhausted={ image.visibility=View.INVISIBLE })
@@ -163,7 +166,12 @@ internal object CastStrip {
                     v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
                 }
                 v.removeCallbacks(loadVisible)
-                portraits.forEach { ArtworkLoader.cancel(it,keepDisplayed=true) }
+                portraits.forEach { (card,pair) ->
+                    val image=pair.first
+                    ArtworkLoader.cancel(image,keepDisplayed=true)
+                    // A cancelled in-flight image must be eligible again on reattach.
+                    if(image.visibility!=View.VISIBLE || image.drawable==null) pending[card]=pair
+                }
             }
         })
         return scroll
