@@ -12727,11 +12727,20 @@ patch("PlayerScreen.kt",'''                    player.playbackState==Player.STAT
                     nowT-lastSeekT>4000''','''                    player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
                     !blofyRecovery.pending && nowT-lastSeekT>4000''')
 patch("PlayerScreen.kt",'''                    if(!switchSource("Video frame not rendered")) {
+                        if(onCompatibility(cur.copy(startMs=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))){
+                            saveProgress();player.stop();return
+                        }
                         val at=player.currentPosition.coerceAtLeast(0L)
                         notice=if(Lang.code()=="ar") "إعادة محاولة عرض الفيديو" else "Retrying video rendering"
                         runCatching { player.stop(); player.seekTo(at); player.prepare() }
                     }''','''                    if(!switchSource("Video frame not rendered")){
                         val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                        // Retain the original gated VLC compatibility route.
+                        if(onCompatibility(cur.copy(startMs=at))){
+                            try{saveProgress()}catch(_:Exception){Diag.note("BLOFY progress checkpoint unavailable")}
+                            runCatching{player.stop()}
+                            return
+                        }
                         if(recoverLater(300L,false){
                             runCatching{
                                 player.stop()
