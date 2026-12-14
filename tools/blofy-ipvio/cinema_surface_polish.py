@@ -12791,3 +12791,25 @@ p.write_text(t.replace(anchor,'''    @Test fun reusedUrlIsObservedAgainWithoutRe
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_FIELD_PLAYER=REQUEST_SCOPED_FIRST_FRAME_OBSERVATION,SHARED_RECOVERY_BUDGET,VOD_CHECKPOINT,NO_CODEC_OR_QUALITY_PROMISE")
+
+# Playback request identity: the same provider URL may be shared by two
+# channel entries or logical episodes. The load effect must not leave the
+# new request in a permanent loading state when the URL is already set.
+# Reset first-frame tracking before opening media, not on a later tick.
+patch("PlayerScreen.kt",'''    val blofyRecovery=remember { BlofyPlaybackRecovery() }''','''    val blofyRecovery=remember { BlofyPlaybackRecovery() }
+    val firstFrameGuard=remember { BlofyFirstFrameGuard() }''')
+patch("PlayerScreen.kt",'''        var watchedRequest=cur
+        val firstFrameGuard=BlofyFirstFrameGuard()''','''        var watchedRequest=cur''')
+patch("PlayerScreen.kt",'''                    wdTries=0
+                    firstFrameGuard.resetObservation()''','''                    wdTries=0''')
+patch("PlayerScreen.kt",'''    LaunchedEffect(cur.url,cur.itemId,cur.season,cur.episode) {
+        blofyRecovery.reset()''','''    LaunchedEffect(cur.url,cur.itemId,cur.season,cur.episode) {
+        firstFrameGuard.resetObservation()
+        blofyRecovery.reset()''')
+# Only this request-keyed effect opens a new media item. Reusing a URI is
+# not sufficient evidence that its current media belongs to the new request.
+# Preserve the selected source, checkpoint, subtitles and transport policy.
+patch("PlayerScreen.kt",'''        } else if (loaded != playUrl) {
+            LiveTimeshift.stop()''','''        } else {
+            LiveTimeshift.stop()''')
+print("BLOFY_FIELD_PLAYBACK_REQUEST=RESET_BEFORE_OPEN,REUSED_URI_REOPEN,NO_SOURCE_OR_QUALITY_CHANGE")
