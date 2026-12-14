@@ -13147,3 +13147,74 @@ class BlofyTuneIndexTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_V60_TUNE_INDEX=BACKGROUND,BOUNDED,FIRST_MATCH,STALE_SNAPSHOT_FALLBACK,NO_CHANNEL_LIMIT")
+
+
+# V60 phase 03: separate automatic live start latency from stall recovery.
+# Existing VOD, explicit buffer preferences and heap byte calculations stay
+# intact. A learned live stall can deepen the buffer without imposing a
+# five-second pre-roll on every subsequent channel. Trial only until A/B QA.
+(src/"BlofyV60LiveBuffer.kt").write_text('''package com.ipvio.stream
+
+internal object BlofyV60LiveBuffer {
+    fun resolve(base: IntArray, live: Boolean, mode: Int, learned: Int): IntArray {
+        val level = BufferLogic.level(mode, learned)
+        val scaled = BufferLogic.scale(base, level)
+        if (!live || mode != 0) return scaled
+        val out = scaled.copyOf()
+        // Automatic live only: keep the learned recovery threshold and
+        // byte budget. Bound initial pre-roll separately from recovery.
+        out[2] = minOf(out[2], if (level == 0) 1_000 else 2_000)
+        // Keep default live connections from sitting idle for a long
+        // duration at the high-water mark. Learned stability mode keeps
+        // its deeper window. This does not guarantee network liveness.
+        if (level == 0) out[1] = minOf(out[1], out[0] + 4_000)
+        return out
+    }
+}
+''',encoding="utf-8")
+patch("Mem.kt",
+    "val p=BufferLogic.scale(base,BufferLogic.level(AppSettings.bufferMode,AppSettings.bufferLearned))",
+    "val p=BlofyV60LiveBuffer.resolve(base,live,AppSettings.bufferMode,AppSettings.bufferLearned)")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyV60LiveBufferTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyV60LiveBufferTest {
+    @Test fun automaticLiveKeepsFastStartupAndLearnedRecovery() {
+        for (constrained in listOf(true, false)) {
+            val base = BlofyOriginalBuffer.plan(constrained, true)
+            for (learned in 0..2) {
+                val old = BufferLogic.scale(base, learned)
+                val actual = BlofyV60LiveBuffer.resolve(base, true, 0, learned)
+                assertEquals(if (learned == 0) 1000 else 2000, actual[2])
+                assertEquals(old[3], actual[3])
+                assertEquals(old[4], actual[4])
+                assertEquals(old[0], actual[0])
+                assertTrue(actual[0] >= maxOf(actual[2], actual[3]))
+                assertTrue(actual[1] >= actual[0])
+                assertEquals(if (learned == 0) minOf(old[1], old[0]+4000) else old[1], actual[1])
+            }
+        }
+    }
+    @Test fun manualPreferencesAndVodStayExactlyTheSame() {
+        for (constrained in listOf(true, false)) {
+            for (live in listOf(true,false)) {
+                val base = BlofyOriginalBuffer.plan(constrained,live)
+                for (mode in 0..3) for (learned in 0..2) {
+                    if (live && mode == 0) continue
+                    assertArrayEquals(BufferLogic.scale(base,BufferLogic.level(mode,learned)),
+                        BlofyV60LiveBuffer.resolve(base,live,mode,learned))
+                }
+            }
+        }
+    }
+    @Test fun automaticLiveDoesNotMutateBase() {
+        val base = BlofyOriginalBuffer.plan(true,true)
+        val before = base.copyOf()
+        BlofyV60LiveBuffer.resolve(base,true,0,0)
+        assertArrayEquals(before,base)
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_V60_LIVE_BUFFER=BOUNDED_AUTO_START,LEARNED_RECOVERY_RETAINED,MANUAL_AND_VOD_UNCHANGED,AB_PENDING")
