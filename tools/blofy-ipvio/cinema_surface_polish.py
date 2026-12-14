@@ -13047,3 +13047,103 @@ patch("PlayerScreen.kt",
     "val curIdx = remember(cur.itemId, zapSrc) { zapSrc.indexOfFirst { it.id == cur.itemId } }",
     "val curIdx = remember(cur.itemId, BlofyReferenceKey(zapSrc)) { zapSrc.indexOfFirst { it.id == cur.itemId } }")
 print("BLOFY_V60_TUNE_KEYS=REFERENCE_SNAPSHOTS,UNCHANGED_CHANNEL_LOOKUP_AND_TRANSPORT")
+
+
+# V60 phase 02: bounded asynchronous channel indices. The current committed
+# snapshot remains the source of truth; an absent/stale index falls back to
+# the original first-match lookup. No list truncation or extra stream open.
+(src/"BlofyTuneIndex.kt").write_text('''package com.ipvio.stream
+
+internal class BlofyTuneIndex<T> private constructor(
+    private val source: List<T>,
+    private val positions: Map<String, Int>
+) {
+    fun position(items: List<T>, id: String, key: (T) -> String): Int =
+        if (source === items) positions[id] ?: -1
+        else items.indexOfFirst { key(it) == id }
+
+    companion object {
+        const val MIN_SIZE = 512
+        const val MAX_SIZE = 30_000
+        fun <T> build(items: List<T>, key: (T) -> String,
+                      checkpoint: () -> Unit = {}): BlofyTuneIndex<T>? {
+            if (items.size !in MIN_SIZE..MAX_SIZE) return null
+            val positions = HashMap<String, Int>()
+            items.forEachIndexed { index, item ->
+                if (index % 128 == 0) checkpoint()
+                val id = key(item)
+                if (!positions.containsKey(id)) positions[id] = index
+            }
+            return BlofyTuneIndex(items, positions)
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+internal fun rememberBlofyTuneIndex(items: List<Item>): androidx.compose.runtime.State<BlofyTuneIndex<Item>?> {
+    return androidx.compose.runtime.key(BlofyReferenceKey(items)) {
+        androidx.compose.runtime.produceState<BlofyTuneIndex<Item>?>(null) {
+            if (items.size in BlofyTuneIndex.MIN_SIZE..BlofyTuneIndex.MAX_SIZE) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    BlofyTuneIndex.build(items, { it.id }) {
+                        if (job?.isActive == false) throw kotlinx.coroutines.CancellationException("Channel index replaced")
+                    }
+                }
+            }
+        }
+    }
+}
+''',encoding="utf-8")
+patch("PlayerScreen.kt",
+    "val curItem = remember(cur.itemId, BlofyReferenceKey(liveAll), BlofyReferenceKey(zapSrc)) { liveAll.firstOrNull { it.id == cur.itemId } ?: zapSrc.firstOrNull { it.id == cur.itemId } }",
+    """val liveTuneIndex = rememberBlofyTuneIndex(liveAll).value
+    val zapTuneIndex = if (liveAll === zapSrc) liveTuneIndex else rememberBlofyTuneIndex(zapSrc).value
+    val curItem = remember(cur.itemId, BlofyReferenceKey(liveAll), BlofyReferenceKey(zapSrc), liveTuneIndex, zapTuneIndex) {
+        val livePosition = liveTuneIndex?.position(liveAll, cur.itemId) { it.id } ?: liveAll.indexOfFirst { it.id == cur.itemId }
+        liveAll.getOrNull(livePosition) ?: run {
+            val zapPosition = zapTuneIndex?.position(zapSrc, cur.itemId) { it.id } ?: zapSrc.indexOfFirst { it.id == cur.itemId }
+            zapSrc.getOrNull(zapPosition)
+        }
+    }""")
+patch("PlayerScreen.kt",
+    "val curIdx = remember(cur.itemId, BlofyReferenceKey(zapSrc)) { zapSrc.indexOfFirst { it.id == cur.itemId } }",
+    "val curIdx = remember(cur.itemId, BlofyReferenceKey(zapSrc), zapTuneIndex) { zapTuneIndex?.position(zapSrc, cur.itemId) { it.id } ?: zapSrc.indexOfFirst { it.id == cur.itemId } }")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyTuneIndexTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyTuneIndexTest {
+    @Test fun duplicateIdsKeepFirstMatchAndUnknownIsMissing() {
+        val list = List(600) { if (it == 500) "10" else it.toString() }
+        val index = requireNotNull(BlofyTuneIndex.build(list, { it }))
+        assertEquals(10, index.position(list, "10") { it })
+        assertEquals(-1, index.position(list, "not-present") { it })
+        assertEquals(599, index.position(list, "599") { it })
+    }
+    @Test fun replacedSnapshotDoesNotReuseStalePositions() {
+        val first = List(600) { it.toString() }
+        val next = first.reversed()
+        val index = requireNotNull(BlofyTuneIndex.build(first, { it }))
+        assertEquals(599, index.position(next, "0") { it })
+        assertEquals(0, index.position(next, "599") { it })
+    }
+    @Test fun smallAndOversizedListsRemainUnindexed() {
+        assertNull(BlofyTuneIndex.build(List(10) { it.toString() }, { it }))
+        assertNull(BlofyTuneIndex.build(List(30_001) { it.toString() }, { it }))
+    }
+    @Test fun indexBuildSupportsCancellation() {
+        var checked = 0
+        try {
+            BlofyTuneIndex.build(List(1024) { it.toString() }, { it }) {
+                if (++checked == 2) throw IllegalStateException("cancel")
+            }
+            fail("Expected checkpoint to stop the build")
+        } catch (e: IllegalStateException) {
+            assertEquals("cancel", e.message)
+        }
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_V60_TUNE_INDEX=BACKGROUND,BOUNDED,FIRST_MATCH,STALE_SNAPSHOT_FALLBACK,NO_CHANNEL_LIMIT")
