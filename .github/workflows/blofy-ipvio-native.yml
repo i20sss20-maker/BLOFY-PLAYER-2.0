@@ -227,14 +227,6 @@ jobs:
           central.write_text(c.replace('const val ENABLED=false','const val ENABLED=true'))
           PY
           printf '\nOwner QA: original package, manual activation gated by original signer; internet pairing enabled after owner gateway cutover; physical device validation pending. No production publication.\n' >> ipvio/BLOFY-NOTICE.md
-      - name: Preserve corresponding source
-        run: |
-          mkdir -p delivery
-          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-IPVIO-preview-source.tar.gz -C ipvio .
-      - uses: actions/upload-artifact@v7
-        with:
-          name: BLOFY-IPVIO-corresponding-source
-          path: delivery/BLOFY-IPVIO-preview-source.tar.gz
       - name: V60 CI pinned dependency resolution
         if: ${{ github.ref == 'refs/heads/dev/blofy-v60-original-engine' }}
         run: |
@@ -257,6 +249,14 @@ jobs:
           ''',1)
           p.write_text(s)
           PY
+      - name: Preserve corresponding source
+        run: |
+          mkdir -p delivery
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-IPVIO-preview-source.tar.gz -C ipvio .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLOFY-IPVIO-corresponding-source
+          path: delivery/BLOFY-IPVIO-preview-source.tar.gz
       - name: Upstream unit tests
         if: ${{ github.event_name == 'push' || inputs.build_preview }}
         working-directory: ipvio
