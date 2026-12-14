@@ -88,6 +88,11 @@ internal object SavedStreamPlaylists {
                 if(ready) resumePendingSections(context,current.id)
                 return@withContext true
             }
+            // A staged import may have failed before it was ever archived.
+            // Resume the exact already-selected credential without parking it again.
+            if(current.kind==Kind.EXTERNAL && !StreamCodeSession.isClaimed(context) &&
+                ExternalStreamConnectStore.loadStaged(context)?.providerId==current.id &&
+                dao.activeProviderId()==null) return@withContext true
             // Verify the target before parking a working subscription. A timeout
             // is not permission to switch to an unverified paid/external account.
             val allowed=when(current.kind) {
