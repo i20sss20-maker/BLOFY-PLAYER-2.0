@@ -33,7 +33,9 @@ internal object SavedStreamPlaylists {
         val externalIds=(ExternalStreamConnectStore.parkedIds(context)+listOfNotNull(ext?.providerId)).distinct()
         externalIds.forEachIndexed { i,id ->
             val profile=if(ext?.providerId==id) ext else ExternalStreamConnectStore.parked(context,id)
-            if(profile!=null && dao.provider(id)!=null)
+            // Credentials are committed before the first import; a missing
+            // provider row must not hide an otherwise recoverable saved account.
+            if(profile!=null)
                 result.add(Entry(id,Kind.EXTERNAL,"Xtream ${i+1}",id==active && ext?.providerId==id && !paid))
         }
         val m3u=LocalM3uSession.hint(context)
