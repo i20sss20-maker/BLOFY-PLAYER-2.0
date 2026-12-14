@@ -23,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,13 +110,20 @@ internal object BlofyInternetRemote {
     internal fun visible(c:Context,item:Item):Boolean =
         !DemoMode.active&&!PlaylistStore.loading&&!CatPlaceholder.isPlaceholder(item)&&
             !PrivateCats.isPrivateId(item.id)&&PrivateCats.filter(listOf(item)).isNotEmpty()&&PlaylistStore.shownFilter()(item)
-    internal fun search(c:Context,q:String):List<Item>{
+    internal fun search(c:Context,q:String,checkpoint:()->Unit={}):List<Item>{
         if(q.trim().length !in 2..80||DemoMode.active||PlaylistStore.loading)return emptyList()
+        val owner=BlofySearchAliases.scope()
+        checkpoint()
         val all=PrivateCats.visible(PlaylistStore.channels)
         val idx=SearchCache.build(all)
+        checkpoint()
+        val db=SearchDb.find(c,q,checkpoint)
         val (m0,s0,l)=idx.find(q)
-        val db=SearchDb.find(c,q)
+        checkpoint()
+        if(owner!=BlofySearchAliases.scope()||PlaylistStore.loading)return emptyList()
         val (m,s)=BlofySearchAliases.resolve(c,idx,q,db?.first?:m0,db?.second?:s0)
+        checkpoint()
+        if(owner!=BlofySearchAliases.scope()||PlaylistStore.loading)return emptyList()
         // Keep the transmitted result set small and let each kind appear.
         return (m.asSequence().filter{visible(c,it)}.take(4).toList()+
             s.asSequence().filter{visible(c,it)}.take(4).toList()+
@@ -185,7 +193,10 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                             when(cmd.type){
                                 "search"->{
                                     handles.clear();episodeHandles.clear()
-                                    val items=withContext(BgWork.io){BlofyInternetRemote.search(ctx,cmd.value)}
+                                    val items=withContext(BgWork.io){
+                                        val job=kotlinx.coroutines.currentCoroutineContext()
+                                        BlofyInternetRemote.search(ctx,cmd.value){job.ensureActive()}
+                                    }
                                     if(valid()){
                                         val rows=JSONArray()
                                         items.forEach{item->
