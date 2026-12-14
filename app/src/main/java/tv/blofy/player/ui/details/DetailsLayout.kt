@@ -234,10 +234,12 @@ internal class DetailsLayout(private val activity: AppCompatActivity) {
         }
         // Keep a real portrait visible if a landscape image has not arrived.
         // A missing or failed backdrop must not leave half of the TV black.
-        tv.blofy.player.ui.catalog.ArtworkLoader.load(poster,posters) {
-            if (!heroArtworkReady) poster.visibility=View.INVISIBLE
-        }
+        // Keep the portrait placeholder visible until real landscape artwork succeeds.
+        // A failed poster request must not hide the only fallback.
         if (!heroArtworkReady) poster.visibility=View.VISIBLE
+        tv.blofy.player.ui.catalog.ArtworkLoader.load(poster,posters) {
+            poster.visibility=if(heroArtworkReady) View.INVISIBLE else View.VISIBLE
+        }
         tv.blofy.player.ui.catalog.ArtworkLoader.loadVerifiedBackdrop(backdrop,official,backdrops,
             onReady={heroArtworkReady=true;poster.visibility=View.INVISIBLE},
             onExhausted={
