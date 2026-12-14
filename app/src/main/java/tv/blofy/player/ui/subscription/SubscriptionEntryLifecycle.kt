@@ -14,7 +14,7 @@ import tv.blofy.player.ui.settings.SettingsActivity
 /** Adds a commercial subscription entry without coupling playback/settings internals to billing. */
 class SubscriptionEntryLifecycle : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-        if (activity !is SettingsActivity) return
+        if (activity !is SettingsActivity || tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) return
         val root = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
         if (root.findViewWithTag<View>(TAG) != null) return
         val density = activity.resources.displayMetrics.density
