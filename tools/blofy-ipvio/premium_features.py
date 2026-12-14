@@ -1677,7 +1677,7 @@ print("BLOFY_CLOSEOUT=HOME_RULES_PALETTE_LOCALE")
 # Keep a small, account-scoped index outside the composition. In DB mode
 # the catalog marker (not Classifier.version or the VOD window identity)
 # invalidates the index. No metadata fetch or full catalog scan on return.
-patch("PlaylistStore.kt","    @Volatile var dbVodTotal: Int? = null","    @Volatile var dbVodTotal: Int? = null\n    internal var studioDbStamp by mutableStateOf(0L)\n        private set")
+patch("PlaylistStore.kt","    @Volatile var dbVodTotal: Int? = null\n        private set","    @Volatile var dbVodTotal: Int? = null\n        private set\n    internal var studioDbStamp by mutableStateOf(0L)\n        private set")
 patch("PlaylistStore.kt","        dbVodTotal = if (dbKey == null) null else typeCounts(c, u)?.let { it.movies + it.series }","        studioDbStamp=if(dbKey==null)0L else dbMarker(c,u)\n        dbVodTotal = if (dbKey == null) null else typeCounts(c, u)?.let { it.movies + it.series }")
 patch("BlofyPremium.kt",'''    /** Discover from category names, not every title. DB shelves page titles''','''    data class Scope(val profile:Int,val account:String?,val db:Int?,val stamp:Long,
         val memory:Any?,val hidden:Set<String>,val noAdult:Boolean,val parental:Int,
