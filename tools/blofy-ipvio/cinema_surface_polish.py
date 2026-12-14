@@ -12361,3 +12361,44 @@ print("BLOFY_FIELD_POSTER_PREVIEW=BYTE_BOUNDED_BATCHES,MODERATE_RAM_CACHE_READS,
 patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","collection").put("tmdbId",id))?:return@withLock null''','''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","collection").put("tmdbId",id),foregroundDetail=true)?:return@withLock null''')
 patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection)''','''            val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection,foregroundDetail=true)''')
 print("BLOFY_FIELD_ENRICHMENT_PRIORITY=PERSON_COLLECTION_SEASON,EXISTING_CONCURRENCY_AND_BACKOFF")
+
+# Rating filters use the same media identity as the poster cache. Do not
+# accept a checked legacy metadata entry that conflicts with the provider ID.
+patch("BrowseScreen.kt",'''    val verified=m?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)}''','''    val verified=m?.takeIf{it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}''')
+patch("BrowseScreen.kt",'''            it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)&&
+                (verified==null||verified.tmdbId==it.tmdbId)''','''            it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)&&
+                (verified==null||verified.tmdbId==it.tmdbId)''')
+patch("BlofyBrowseRating.kt",'''    fun firstValid(primary:Double?,detail:Double?,native:Double?):Double?=''', '''    fun matchesIdentity(series:Boolean,providerId:Int,matchedSeries:Boolean,matchedId:Int):Boolean=
+        matchedId>0&&series==matchedSeries&&(providerId<=0||providerId==matchedId)
+    fun firstValid(primary:Double?,detail:Double?,native:Double?):Double?=''')
+# Explicitly refresh rating results using the existing cancellable DB path.
+# A new rating may have arrived while the cached results remained open;
+# do not continuously re-sort the whole library underneath D-pad focus.
+patch("BrowseScreen.kt",'''    var dbRetry by remember { mutableIntStateOf(0) }''','''    var dbRetry by remember { mutableIntStateOf(0) }
+    var ratingRefresh by remember { mutableIntStateOf(0) }''')
+patch("BrowseScreen.kt",'''val listOrNull by androidx.compose.runtime.key(req,key,dbRetry){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, req, key, dbRetry) {''','''val listOrNull by androidx.compose.runtime.key(req,key,dbRetry,ratingRefresh){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, req, key, dbRetry,ratingRefresh) {''')
+patch("BrowseScreen.kt",'''                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it}''','''                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it}
+                    }
+                    item {
+                        SmallPill(if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results"){
+                            if(ready&&(state.minRi>0||state.sort in listOf(2,3,9,10)||state.ratingSource!=0)){
+                                state.lastKey=null
+                                state.lastList=null
+                                state.focused=0
+                                restoreIdx=0
+                                ratingRefresh++
+                            }
+                        }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyBrowseRatingTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun ratingSourceNeverSubstitutesAnotherSource(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun conflictingMediaIdsNeverSupplyFilterScores(){
+        assertTrue(BlofyBrowseRating.matchesIdentity(false,42,false,42))
+        assertTrue(BlofyBrowseRating.matchesIdentity(true,0,true,42))
+        assertFalse(BlofyBrowseRating.matchesIdentity(false,42,false,43))
+        assertFalse(BlofyBrowseRating.matchesIdentity(false,42,true,42))
+        assertFalse(BlofyBrowseRating.matchesIdentity(false,0,false,0))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_FIELD_RATING_FILTER=IDENTITY_GUARD,EXPLICIT_CACHE_REFRESH,NO_NETWORK_OR_CONTINUOUS_SORT")
