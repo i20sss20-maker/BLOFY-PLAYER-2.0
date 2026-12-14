@@ -129,8 +129,10 @@ object TwoPaneFocusGuard {
         }
 
         if (direction == View.FOCUS_DOWN) {
-            val next = position + columns
-            if (next < count) focusItem(owner, next)
+            // A short final row must remain reachable from every column.
+            if (position / columns < (count - 1) / columns) {
+                focusItem(owner, (position + columns).coerceAtMost(count - 1))
+            }
             return true
         }
         if (direction == View.FOCUS_UP) {
