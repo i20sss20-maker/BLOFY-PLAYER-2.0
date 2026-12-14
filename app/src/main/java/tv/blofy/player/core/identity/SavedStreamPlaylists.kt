@@ -78,9 +78,10 @@ internal object SavedStreamPlaylists {
             val dao=BlofyDatabase.get(context).dao()
             val current=list(context).firstOrNull { it.id==entry.id && it.kind==entry.kind } ?: return@withContext false
             val ready=CatalogSyncState.isReady(context,current.id) && dao.hasCatalog(current.id)
-            // Incomplete paid libraries can resume via the existing authenticated login.
-            // M3U and external selections retain their existing readiness gates.
-            if(!ready && current.kind!=Kind.PAID)return@withContext false
+            // Paid and external libraries can resume via authenticated login.
+            // Never select an incomplete M3U catalogue without its import flow.
+            if(!ready && current.kind==Kind.M3U)return@withContext false
+            if(current.kind==Kind.EXTERNAL && !NativeExternalCatalogSession.qaEnabled(context))return@withContext false
             if(current.active) {
                 if(ready) resumePendingSections(context,current.id)
                 return@withContext true
@@ -106,12 +107,21 @@ internal object SavedStreamPlaylists {
                         }
                         Kind.EXTERNAL -> {
                             ExternalStreamConnectStore.restoreParked(context,current.id)
-                            dao.activateExistingProvider(current.id)
-                            ExternalStreamConnectStore.forgetParked(context,current.id)
+                            if(ready) {
+                                dao.activateExistingProvider(current.id)
+                                ExternalStreamConnectStore.forgetParked(context,current.id)
+                            } else {
+                                // Resume must import into a disabled provider. Keep the
+                                // archived credential until the import is committed.
+                                dao.deactivateProvider(current.id)
+                            }
                         }
                         Kind.M3U -> LocalM3uSession.restoreParked(context,current.id)
                     }
-                    check(dao.activeProviderId()==current.id)
+                    if(current.kind==Kind.EXTERNAL && !ready) {
+                        check(dao.activeProviderId()==null &&
+                            ExternalStreamConnectStore.loadStaged(context)?.providerId==current.id)
+                    } else check(dao.activeProviderId()==current.id)
                     if(ready) resumePendingSections(context,current.id)
                     true
                 } catch(error:Exception) {
