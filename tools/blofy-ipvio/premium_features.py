@@ -197,13 +197,14 @@ with (src/"BlofyPremium.kt").open("a") as out:
  * Never retain catalogue cards, tokens or a previous subscription's row positions. */
 internal class BlofyStudioMemory {
     val kind = mutableStateOf<Kind?>(null)
-    private var identity: Triple<Int,Int?,Boolean>? = null
+    private data class Scope(val profile:Int,val account:String?,val db:Int?,val noAdult:Boolean,val privacy:Int,val ignored:Int)
+    private var identity:Scope?=null
     private val vertical = mutableMapOf<Kind?,LazyListState>()
     private val horizontal = object : LinkedHashMap<Pair<Kind,String>,LazyListState>(16,.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Kind,String>,LazyListState>?) = size > 96
     }
-    fun resetIfChanged(account: Int, db: Int?, noAdult: Boolean) {
-        val next=Triple(account,db,noAdult)
+    fun resetIfChanged(profile:Int,account:String?,db:Int?,noAdult:Boolean,privacy:Int,ignored:Int) {
+        val next=Scope(profile,account,db,noAdult,privacy,ignored)
         if(identity != next) {
             identity=next
             kind.value=null
@@ -225,22 +226,31 @@ internal fun BlofyStudioPage(studioName: String, memory: BlofyStudioMemory, all:
     val ctx = LocalContext.current
     val dbKey = PlaylistStore.dbKey
     val noAdult = Parental.hideAdult
-    val accountKey = System.identityHashCode(all)
-    LaunchedEffect(accountKey,dbKey,noAdult) { memory.resetIfChanged(accountKey,dbKey,noAdult) }
+    val account=PlaylistStore.shownUrl
+    val profile=Profiles.active
+    val privacy=PrivateCats.version
+    val ignored=IgnoredGroups.version
+    val listKey=BlofyStudioListKey(all)
+    LaunchedEffect(profile,account,dbKey,noAdult,privacy,ignored) { memory.resetIfChanged(profile,account,dbKey,noAdult,privacy,ignored) }
     val studio = BlofyStudioHubs.studios.firstOrNull { it.name == studioName }
     val start = remember { FocusRequester() }
     var kind by memory.kind
-    var retry by remember(studioName, dbKey) { mutableIntStateOf(0) }
-    var hub by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf<BlofyStudioHubs.Hub?>(null) }
-    var loaded by remember(studioName, all, dbKey, noAdult, retry) { mutableStateOf(false) }
-    LaunchedEffect(studioName, all, dbKey, noAdult, retry) {
-        try {
-            hub = withContext(Dispatchers.IO) {
-                BlofyStudioHubs.discover(ctx, all, noAdult).firstOrNull { it.studio.name == studioName }
+    var retry by remember(studioName,profile,account,dbKey){mutableIntStateOf(0)}
+    var hub by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf<BlofyStudioHubs.Hub?>(null)}
+    var loaded by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf(false)}
+    var failed by remember(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){mutableStateOf(false)}
+    LaunchedEffect(studioName,profile,account,listKey,dbKey,noAdult,privacy,ignored,retry){
+        try{
+            val next=withContext(if(dbKey!=null)Dispatchers.IO else Dispatchers.Default){
+                BlofyStudioHubs.discover(ctx,all,noAdult).firstOrNull{it.studio.name==studioName}
             }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { hub = null }
-        loaded = true
+            currentCoroutineContext().ensureActive()
+            if(Profiles.active==profile&&PlaylistStore.shownUrl==account&&PlaylistStore.dbKey==dbKey){
+                hub=next
+                loaded=true
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){failed=true;loaded=true}
     }
     BackHandler { onBack() }
     LaunchedEffect(studioName) { runCatching { start.requestFocus() } }
@@ -262,15 +272,17 @@ internal fun BlofyStudioPage(studioName: String, memory: BlofyStudioMemory, all:
             FocusButton(premiumText("الأفلام","Movies"),primary=kind==Kind.MOVIE,compact=true) { kind=Kind.MOVIE }
             FocusButton(premiumText("المسلسلات","Series"),primary=kind==Kind.SERIES,compact=true) { kind=Kind.SERIES }
         }
-        val visible = hub?.categories.orEmpty().filter { kind == null || it.kind == kind }
+        val selectedKind=kind
+        val visible=remember(hub,selectedKind){hub?.categories.orEmpty().filter{selectedKind==null||it.kind==selectedKind}}
         if (!loaded) {
             Text(premiumText("جاري تحميل المكتبة…","Loading library…"),Modifier.padding(RowPadX),color=Muted,raw=true)
-        } else if (hub == null) {
-            FocusButton(premiumText("إعادة تحميل المكتبة","Reload library"),Modifier.padding(RowPadX),compact=true) { retry++ }
+        } else if(failed) {
+            Text(premiumText("تعذر تحميل المنصة","Could not load platform"),Modifier.padding(RowPadX),color=Muted,raw=true)
+            FocusButton(premiumText("إعادة تحميل المنصة","Retry platform"),Modifier.padding(RowPadX),compact=true){retry++}
         } else if (visible.isEmpty()) {
             Text(premiumText("لا يوجد محتوى في هذا القسم","No content in this section"),Modifier.padding(RowPadX),color=Muted,raw=true)
         } else {
-            key(kind, dbKey) {
+            key(kind,profile,account,dbKey,privacy,ignored,noAdult) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=memory.vertical(kind),verticalArrangement=Arrangement.spacedBy(12.dp),
                     contentPadding=PaddingValues(bottom=24.dp)) {
                     items(visible,key={it.kind.name+"|"+it.name}) { cat ->
@@ -287,9 +299,17 @@ private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, db
     val ctx=LocalContext.current
     var retry by remember(cat.kind,cat.name,dbKey,noAdult) { mutableIntStateOf(0) }
     var paged by remember(cat,dbKey,noAdult,retry) { mutableStateOf<BrowsePaged?>(null) }
-    var loaded by remember(cat,dbKey,noAdult,retry) { mutableStateOf(!cat.db) }
-    LaunchedEffect(cat,dbKey,noAdult,retry) {
-        if (!cat.db) return@LaunchedEffect
+    var loaded by remember(cat,dbKey,noAdult,retry){mutableStateOf(false)}
+    var memory by remember(cat,dbKey,noAdult,retry){mutableStateOf<List<Item>>(emptyList())}
+    LaunchedEffect(cat,dbKey,noAdult,retry){
+        if(!cat.db){
+            memory=withContext(Dispatchers.Default){
+                val shown=PlaylistStore.shownFilter()
+                PrivateCats.filter(cat.items.filter{!CatPlaceholder.isPlaceholder(it)&&shown(it)&&(!noAdult||!ParentalLogic.isAdult(it.group,it.title))})
+            }
+            loaded=true
+            return@LaunchedEffect
+        }
         paged=withContext(Dispatchers.IO) {
             val shown=PlaylistStore.shownFilter()
             BrowseDb.open(ctx,BrowseDbReq(cat.kind,cat.name),0,
@@ -307,12 +327,7 @@ private fun BlofyStudioShelf(cat: BlofyStudioHubs.Category, noAdult: Boolean, db
     LaunchedEffect(p,rowState) {
         if(p!=null) snapshotFlow { rowState.firstVisibleItemIndex }.collect { p.want(it) }
     }
-    val memory=remember(cat,noAdult) {
-        val shown=PlaylistStore.shownFilter()
-        if(cat.db) emptyList() else PrivateCats.filter(cat.items.filter { !CatPlaceholder.isPlaceholder(it) &&
-            shown(it) && (!noAdult || !ParentalLogic.isAdult(it.group,it.title)) })
-    }
-    Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
+     Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
         Text((if(cat.kind==Kind.MOVIE) premiumText("أفلام","Movies") else premiumText("مسلسلات","Series"))+
             " · "+cat.name,Modifier.padding(horizontal=RowPadX),color=Color.White,
             fontSize=DS.TextLead,fontWeight=FontWeight.Bold,raw=true)
