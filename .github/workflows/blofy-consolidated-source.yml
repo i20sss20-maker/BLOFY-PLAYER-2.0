@@ -240,11 +240,11 @@ jobs:
           test -z "$(find ipvio -type f -name '*.apk' -not -path '*/.git/*' -print -quit)"
           echo APK_BUILT=NO
 
-  # Only this branch, only after all source checks pass. No signing secrets,
+  # Explicit owner QA request only, after all source checks pass. No signing secrets,
   # no production deployment, no device changes.
   unsigned-owner-candidate:
     needs: source-check
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' || github.ref == 'refs/heads/dev/blofy-v60-original-engine') && inputs.qa_unsigned_candidate && inputs.qa_lint && inputs.qa_benchmark_compile
+    if: ${{ (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' || github.ref == 'refs/heads/dev/blofy-v60-original-engine') && inputs.qa_unsigned_candidate && inputs.qa_lint && inputs.qa_benchmark_compile) || (github.event_name == 'push' && github.ref == 'refs/heads/dev/blofy-v60-original-engine' && startsWith(github.event.head_commit.message, 'V60 QA BUILD:')) }}
     uses: ./.github/workflows/blofy-ipvio-native.yml
     permissions:
       contents: read
