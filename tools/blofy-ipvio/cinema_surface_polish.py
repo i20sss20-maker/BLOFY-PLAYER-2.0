@@ -12140,3 +12140,55 @@ patch("DevicePerf.kt",'''    val automaticPreviewAllowed:Boolean get()=pressure=
 patch("LivePreview.kt",'''val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed''','''val run=active&&resumed&&!AppNav.playing&&!PlaylistStore.loading&&
         (if(channelPanel)DevicePerf.focusedLivePreviewAllowed else !DevicePerf.reduceVisuals&&DevicePerf.automaticPreviewAllowed)''')
 print("BLOFY_FIELD_PREVIEW=FOCUSED_LIVE_ADMISSION,CRITICAL_MEMORY_GUARD_RETAINED")
+
+
+# Cinematic previews: a moderate adaptive profile is not itself a critical
+# resource event. Admit one official preview only with measured headroom,
+# while retaining the normal hard stops for trim, high heap and critical RAM.
+patch("BlofyProcessMemory.kt",'''    fun constrained():Boolean=decision().constrained''','''    fun constrained():Boolean=decision().constrained
+    fun previewHeadroom():Boolean{
+        val s=latest?:return false
+        if(SystemClock.elapsedRealtime()-s.at>15_000L)return false
+        return safePreviewHeadroom(s)
+    }
+    internal fun safePreviewHeadroom(s:Sample):Boolean{
+        if(s.totalKiB<=0||s.pssKiB<=0||s.nativeKiB<0||s.swapKiB<0)return false
+        if(evaluate(s).critical)return false
+        return s.availableKiB>=maxOf(s.totalKiB/4,s.lowThresholdKiB.coerceAtLeast(0)*2)&&
+            s.pssKiB+s.swapKiB<=s.totalKiB/2&&s.nativeKiB<256L*1024
+    }''')
+patch("DevicePerf.kt",'''val cinematicPreviewAllowed:Boolean get()=!BlofyProcessMemory.constrained()&&BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65),Mem.heapTight(.78),Mem.previewPressure)''','''val cinematicPreviewAllowed:Boolean get(){
+        if(BlofyProcessMemory.decision().critical)return false
+        val safe=BlofyProcessMemory.previewHeadroom()
+        return (!BlofyProcessMemory.constrained()||safe)&&
+            BlofyTrailerAdmission.allowed(pressure,Mem.heapTight(.65)&&!safe,Mem.heapTight(.78),Mem.previewPressure)
+    }''')
+# Distinguish missing metadata/key from runtime/player rejection without
+# collecting title, URL, account, or provider identifiers.
+patch("TrailerPreview.kt",'''    if (!TrailerLogic.validKey(key)) return''','''    LaunchedEffect(active,TrailerLogic.validKey(key)){
+        if(active&&!TrailerLogic.validKey(key))android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+    }
+    if (!TrailerLogic.validKey(key)) return''')
+# The detail composable only mounts TrailerPreview for a valid key, so
+# record the absent-key case there too, once the current fetch settles.
+patch("DetailScreen.kt",'''    val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing''','''    val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing
+    LaunchedEffect(item.id,metaDone,TrailerLogic.validKey(meta?.trailerKey),General.trailerPreview){
+        if(centralEligible&&metaDone&&General.trailerPreview&&!TrailerLogic.validKey(meta?.trailerKey))
+            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+    }''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyPreviewHeadroomTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyPreviewHeadroomTest{
+    @Test fun currentFieldHeadroomCanAdmitOnePreview(){
+        val s=BlofyProcessMemory.Sample(0,566092,34644,145164,0,594212,1972L*1024,100000)
+        assertTrue(BlofyProcessMemory.safePreviewHeadroom(s))
+        assertFalse(BlofyProcessMemory.safePreviewHeadroom(s.copy(availableKiB=80000)))
+        assertFalse(BlofyProcessMemory.safePreviewHeadroom(s.copy(nativeKiB=400000)))
+        assertFalse(BlofyProcessMemory.safePreviewHeadroom(s.copy(pssKiB=1100000)))
+        assertFalse(BlofyProcessMemory.safePreviewHeadroom(s.copy(swapKiB=-1)))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_CINEMA_PREVIEW_HEADROOM=MEASURED_SAFE_ADMISSION,NO_CRITICAL_BYPASS,NUMERIC_KEY_AND_FRAME_EVIDENCE")
