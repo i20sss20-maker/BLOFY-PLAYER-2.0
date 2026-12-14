@@ -11853,3 +11853,64 @@ patch("HomeScreen.kt",'''    val shelfRows=remember(tab,movieG,seriesG,shelfDbGr
             ?:(if(tab==1)movieG else seriesG).entries.toList()
     }''')
 print("BLOFY_HOME_RATINGS=SOURCE_THRESHOLD_DIRECT_HOME,PAGED_BROWSE,NO_EAGER_CATEGORY_TITLE_SCAN")
+
+
+# Follow-up: disclose an incomplete category index instead of presenting a
+# temporary memory window as the complete library; retry only the index.
+patch("HomeScreen.kt",'''    LaunchedEffect(shelfDbKey,shelfAccount,tab,data,areaK,catVer,ignVer,noAdult,PrivateCats.version,shelfGenres){
+        if(tab !in 1..2||shelfDbKey==null||shelfGenres)return@LaunchedEffect
+        try{''','''    var shelfIndexRetry by remember(shelfDbKey,shelfAccount,tab){mutableStateOf(0)}
+    var shelfIndexFailed by remember(shelfDbKey,shelfAccount,tab,BlofyReferenceKey(data),areaK,catVer,ignVer,noAdult,PrivateCats.version,shelfGenres){mutableStateOf(false)}
+    LaunchedEffect(shelfDbKey,shelfAccount,tab,BlofyReferenceKey(data),areaK,catVer,ignVer,noAdult,PrivateCats.version,shelfGenres,shelfIndexRetry){
+        if(tab !in 1..2||shelfDbKey==null||shelfGenres)return@LaunchedEffect
+        shelfIndexFailed=false
+        try{''')
+patch("HomeScreen.kt",'''            if(PlaylistStore.dbKey==shelfDbKey&&PlaylistStore.shownUrl==shelfAccount)shelfDbGroups=indexed
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY category index temporarily unavailable")}''','''            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if(PlaylistStore.dbKey==shelfDbKey&&PlaylistStore.shownUrl==shelfAccount){
+                shelfDbGroups=indexed
+                shelfIndexFailed=indexed==null
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){
+            shelfIndexFailed=true
+            Diag.note("BLOFY category index temporarily unavailable")
+        }''')
+patch("HomeScreen.kt",'''                            items(count=shelfRows.size,key={index->"directory$tab:"+shelfRows[index].key}){index->''','''                            if(shelfDbKey!=null&&!shelfGenres&&shelfDbGroups==null)item(key="directoryIndexStatus$tab"){
+                                Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    val ar=Lang.code()=="ar"
+                                    Text(if(shelfIndexFailed){
+                                        if(ar)"تعذر إكمال فهرس الفئات. المعروض مؤقتًا." else "Category index incomplete. Showing available categories."
+                                    }else{
+                                        if(ar)"جاري تجهيز جميع الفئات…" else "Loading all categories…"
+                                    },color=Muted,fontSize=15.sp,raw=true)
+                                    if(shelfIndexFailed)PillButton(if(ar)"إعادة تحميل الفئات" else "Retry categories",light=true){shelfIndexRetry++}
+                                }
+                            }
+                            items(count=shelfRows.size,key={index->"directory$tab:"+shelfRows[index].key}){index->''')
+# Single shared threshold rule, with no substitution between explicit
+# IMDb and TMDB sources. An absent rating must not match a positive minimum.
+patch("BlofyBrowseRating.kt","    fun sortForSource(source:Int):Int=",'''    fun matchesMinimum(score:Double?,minimum:Double):Boolean=
+        minimum<=0.0||(valid(score)?.let{it>=minimum}==true)
+    fun sortForSource(source:Int):Int=''')
+patch("BrowseScreen.kt",'''        val r = if(minR>0) blofySourceScore(i,when(k.ratingSource){1->9;2->10;else->2}) ?: 0.0 else 0.0
+        r >= minR &&''','''        val r=if(minR>0)blofySourceScore(i,BlofyBrowseRating.sortForSource(k.ratingSource))else null
+        BlofyBrowseRating.matchesMinimum(r,minR) &&''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyBrowseRatingTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun ratingSourceNeverSubstitutesAnotherSource(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun minimumUsesOnlySelectedSourceAndIncludesBoundary(){
+        val imdb=BlofyBrowseRating.score(6.9,9.2,BlofyBrowseRating.sortForSource(1))
+        val tmdb=BlofyBrowseRating.score(6.9,9.2,BlofyBrowseRating.sortForSource(2))
+        assertFalse(BlofyBrowseRating.matchesMinimum(imdb,7.0))
+        assertTrue(BlofyBrowseRating.matchesMinimum(tmdb,9.0))
+        assertTrue(BlofyBrowseRating.matchesMinimum(7.0,7.0))
+        assertFalse(BlofyBrowseRating.matchesMinimum(null,6.0))
+        assertFalse(BlofyBrowseRating.matchesMinimum(Double.NaN,6.0))
+        assertTrue(BlofyBrowseRating.matchesMinimum(null,0.0))
+        assertFalse(BlofyBrowseRating.matchesMinimum(BlofyBrowseRating.score(null,9.8,9),6.0))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_CATEGORY_INDEX=PARTIAL_STATUS,SCOPED_RETRY,NO_LIBRARY_REIMPORT; RATING_THRESHOLD=EXACT_SOURCE,BOUNDARY_TESTS")
