@@ -9372,7 +9372,12 @@ patch("BlofyAccountAdapter.kt",'''            val url=withContext(Dispatchers.IO
                 BlofyDeviceIdentity.pendingExternal(c)?.let{return@withContext it}
                 if(selected!=null&&BlofyPaidLibrary.reserved(selected)){''')
 patch("BlofyAccountAdapter.kt","            verified=account\n            if(scope==0&&restoreLegacy){",'''            verified=account
-            withContext(Dispatchers.IO){BlofyDeviceIdentity.finishAdditionalPaid(c,scope,url)}
+            // The account and catalogue have already committed. An archive
+            // marker cleanup failure must not report a successful restore as failed.
+            try{
+                withContext(Dispatchers.IO){BlofyDeviceIdentity.finishAdditionalPaid(c,scope,url)}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){PlaylistDiag.log("recovery","pending_marker_cleanup_failed")}
             if(scope==0&&restoreLegacy){''')
 print("BLOFY_ADDITIONAL_CODE_ENTRY=EXPLICIT_REDEMPTION,PRIMARY_RETAINED,SECONDARY_PENDING_RECOVERY,EXTERNAL_RESPONSE_PRESERVED,ORIGINAL_RELEASE_GATE_CLOSED")
 
