@@ -32,6 +32,12 @@ jobs:
           ref: 0b60ef6d25e03a24193f1a5680cb239816fd8625
           path: owntv-core
           persist-credentials: false
+      - name: Checkout exact BLOFY source for isolated subscription contract tests
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: blofy-owner-source
+          persist-credentials: false
       - name: Isolate application identity and preserve sources
         shell: bash
         run: |
@@ -239,6 +245,24 @@ jobs:
           for locale,label in [("","Related works"),("-ar","أعمال مشابهة")]:
               p=Path("owntv/app/src/main/res/values"+locale)/"blofy_platforms.xml"
               p.write_text(p.read_text().replace("</resources>",'<string name="blofy_related">'+label+'</string></resources>'))
+          # Compile the existing BLOFY security contracts in the OwnTV test environment.
+          # Deliberately test-only: no production redemption, account migration or remote network call.
+          overlay=Path("blofy-owner-source/tools/blofy-ipvio/overlay")
+          target=Path("owntv/app/src/test/java/tv/own/owntv/blofycontract")
+          target.mkdir(parents=True,exist_ok=True)
+          for name in ["BlofyActivationTransport.kt","BlofyDeviceIdentity.kt","BlofyPaidRoutes.kt","BlofyCentralConnect.kt","BlofyPaidRoutesTest.kt","BlofyCodeInputTest.kt"]:
+              source=(overlay/name).read_text()
+              assert source.count("package com.ipvio.stream")==1, name
+              if name=="BlofyCentralConnect.kt":
+                  assert "const val ENABLED=false" in source, "Remote pairing must remain disabled until its gateway and native integration pass"
+              (target/name).write_text(source.replace("package com.ipvio.stream","package tv.own.owntv.blofycontract",1))
+          native=(overlay/"BlofyNativeFeatures.kt").read_text()
+          start=native.index("object BlofyCodeInput {")
+          end=native.index("\nprivate fun btext(",start)
+          normalizer=native[start:end]
+          assert normalizer.count("fun normalize(")==1
+          (target/"BlofyCodeInput.kt").write_text("package tv.own.owntv.blofycontract\n"+normalizer)
+          (target/"BlofyPairingGateTest.kt").write_text("package tv.own.owntv.blofycontract\nimport org.junit.Assert.assertFalse\nimport org.junit.Test\nclass BlofyPairingGateTest { @Test fun pairingRemainsDisabledUntilIntegrationVerified() { assertFalse(BlofyCentralConnect.ENABLED) } }\n")
           # Brand labels are non-translatable resources; review only exact technical additions.
           rating_src=root/'ui/stage/BlofyPosterRatings.kt'
           rating_text=rating_src.read_text()
@@ -280,7 +304,7 @@ jobs:
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. No BLOFY account migration or remote integration yet; field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual ratings, platform shortcuts, bounded Trending rating filter, approved clips, awards, person and collection metadata, cached recommendations. BLOFY secure subscription, identity and pairing wire contracts staged in isolated test source only. No BLOFY account migration or remote integration yet; field tests required.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - uses: actions/setup-java@v6
