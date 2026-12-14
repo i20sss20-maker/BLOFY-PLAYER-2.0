@@ -12831,3 +12831,42 @@ patch("BlofyQuality.kt",'''            private var lastLog=0L
             }
             override fun onPlaybackStateChanged(eventTime:AnalyticsListener.EventTime,state:Int){''')
 print("BLOFY_FIELD_PLAYBACK_OPEN=ONE_EPISODE_OPEN,PER_MEDIA_STARTUP_METRICS,NO_CREDENTIALS_OR_URI_LOGGING")
+
+
+# Field preview: the central identity can arrive after the first composition.
+# A cache miss is not a terminal result. Keep the original bounded wait and
+# allow verified metadata already supplied by the screen to satisfy the gate.
+patch("BlofyCinemaPresentation.kt",'''    val resolved by key(item.id,item.kind,item.tmdb,item.year,meta?.tmdbId,direct,active,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){''','''    val resolved by key(item.id,item.kind,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){''')
+patch("BlofyCinemaPresentation.kt",'''            val verified=BlofyCentralServices.cachedDetail(item,meta)?.meta?:return@produceState
+            if(!verified.checked||!BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,verified.isTv,verified.tmdbId))return@produceState
+            delay(750L)
+            // A brief background load or pressure spike must not disable the
+            // preview for the entire visit. Bound all waiting to four seconds.
+            for(attempt in 0..3){
+                if(AppNav.playing)return@produceState
+                if(!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed){
+                    value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
+                    return@produceState
+                }
+                if(attempt<3)delay(1000L)
+            }''','''            fun valid(candidate:Meta?):Boolean=candidate!=null&&candidate.checked&&
+                BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,candidate.isTv,candidate.tmdbId)
+            delay(750L)
+            // Re-read local identity while enrichment is arriving. Do not
+            // issue provider requests before identity verification, or retry
+            // an actual network lookup within this focus visit.
+            for(attempt in 0..3){
+                if(AppNav.playing)return@produceState
+                if(!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed){
+                    val cached=BlofyCentralServices.cachedDetail(item,meta)?.meta
+                    val verified=if(valid(meta))meta else cached?.takeIf{valid(it)}
+                    if(verified!=null){
+                        value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
+                        return@produceState
+                    }
+                }
+                if(attempt<3)delay(1000L)
+            }''')
+print("BLOFY_FIELD_PREVIEW_IDENTITY=RECHECK_LOCAL_CACHE,VERIFIED_SCREEN_META,BOUNDED_WAIT,ONE_REMOTE_LOOKUP")
