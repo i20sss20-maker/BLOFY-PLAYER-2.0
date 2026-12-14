@@ -57,7 +57,18 @@ internal object NativeExternalCatalogSession {
             check(row.baseUrl == ExternalXtreamCatalogTransport.ORIGIN &&
                 CatalogSyncState.isReady(context,row.id) && dao.hasCatalog(row.id))
             dao.activateExistingProvider(row.id)
-            tv.blofy.player.data.InitialCatalogContinuation.enqueue(context,row.id)
+            // The verified, committed stage is now the active durable copy.
+            // Do not undo activation if optional archive cleanup or scheduling fails.
+            try {
+                if(row.id in ExternalStreamConnectStore.parkedIds(context))
+                    ExternalStreamConnectStore.forgetParked(context,row.id)
+            } catch(error:Exception) {
+                android.util.Log.w("BlofyExternalCatalog","archive_cleanup_failed:"+error.javaClass.simpleName)
+            }
+            try { tv.blofy.player.data.InitialCatalogContinuation.enqueue(context,row.id) }
+            catch(error:Exception) {
+                android.util.Log.w("BlofyExternalCatalog","continuation_schedule_failed:"+error.javaClass.simpleName)
+            }
         }
     }
 
