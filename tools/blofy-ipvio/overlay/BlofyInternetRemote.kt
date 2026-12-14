@@ -193,9 +193,17 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                             when(cmd.type){
                                 "search"->{
                                     handles.clear();episodeHandles.clear()
-                                    val items=withContext(BgWork.io){
-                                        val job=kotlinx.coroutines.currentCoroutineContext()
-                                        BlofyInternetRemote.search(ctx,cmd.value){job.ensureActive()}
+                                    val items=try{
+                                        withContext(BgWork.io){
+                                            val job=kotlinx.coroutines.currentCoroutineContext()
+                                            BlofyInternetRemote.search(ctx,cmd.value){job.ensureActive()}
+                                        }
+                                    }catch(e:CancellationException){throw e}
+                                    catch(_:Exception){
+                                        // Keep the approved connection; do not publish a false empty library.
+                                        Diag.note("BLOFY Connect search unavailable")
+                                        delay(2500)
+                                        continue
                                     }
                                     if(valid()){
                                         val rows=JSONArray()
@@ -217,7 +225,7 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                 if(item.kind==Kind.SERIES&&LazySeries.loaded(item)){
                                                     // Only completed local records; no provider calls
                                                     // or large episode scans on the UI thread.
-                                                    val seasons=withContext(BgWork.io){
+                                                    val seasons=try{withContext(BgWork.io){
                                                         val counts=java.util.TreeMap<Int,Int>()
                                                         val seen=HashSet<Pair<Int,Int>>()
                                                         val episodes=LazySeries.full(item).episodes
@@ -232,7 +240,8 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                                                 put(JSONObject().put("number",number).put("count",count))
                                                             }
                                                         }
-                                                    }
+                                                    }}catch(e:CancellationException){throw e}
+                                                    catch(_:Exception){JSONArray()}
                                                     if(seasons.length()>0)row.put("seasons",seasons)
                                                 }
                                                 if(valid()&&BlofyInternetRemote.visible(ctx,item))rows.put(row)
@@ -268,18 +277,19 @@ internal fun BlofyInternetRemoteHost(onSelect:(Item)->Unit,onEpisode:(Item,Episo
                                         }
                                         if(published&&valid()&&!AppNav.playing&&!Mem.heapTight(.70)&&!BlofyProcessMemory.constrained()){
                                             val targets=handles.toMap()
-                                            val missing=(0 until rows.length()).any{n->
+                                            val missing=(0 until rows.length()).mapNotNull{n->
                                                 val row=rows.getJSONObject(n)
-                                                row.optString("kind")!="live"&&(!row.has("poster")||!row.has("imdb")||!row.has("tmdb"))
+                                                if(row.optString("kind")!="live"&&(!row.has("poster")||!row.has("imdb")||!row.has("tmdb")))
+                                                    targets[row.optString("handle")] else null
                                             }
-                                            if(missing){
+                                            if(missing.isNotEmpty()){
                                                 val original=rows.toString()
                                                 val now=SystemClock.elapsedRealtime()
                                                 val allowDetail=now-lastDetailWarm>=30_000L
                                                 if(allowDetail)lastDetailWarm=now
                                                 artworkJob=launch{
                                                     try{
-                                                        BlofyInternetRemote.warmArtwork(targets.values.toList(),allowDetail)
+                                                        BlofyInternetRemote.warmArtwork(missing,allowDetail)
                                                         if(valid()&&!AppNav.playing&&!PlaylistStore.loading&&!BlofyProcessMemory.constrained()&&last==cmd.seq){
                                                             val refreshed=withContext(BgWork.io){
                                                                 JSONArray(original).apply{
