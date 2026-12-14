@@ -240,7 +240,7 @@ async function poll(){
   failures=0;
   if(statusKey==="reconnecting"||statusKey==="limited")status("ready");
   if(!d.approved){status("pending");return}
-  if(mode===null){mode=d.mode;if(!["remote","activate","activate_v2"].includes(mode))throw Error("invalid_mode");status("ready");el(mode==="activate_v2"?"activate":mode).hidden=false;el("subscriptionTypes").hidden=mode!=="activate_v2"}
+  if(mode===null){if(!["remote","activate","activate_v2"].includes(d.mode))throw Error("invalid_mode");mode=d.mode;status("ready");el(mode==="activate_v2"?"activate":mode).hidden=false;el("subscriptionTypes").hidden=mode!=="activate_v2"}
 
 
  }catch(e){
@@ -260,10 +260,13 @@ async function drainSearch(){
    if(job.my!==epoch||job.rev!==queryRevision)continue;
    try{
     const d=await send(job.type||"search",job.q);
-    if(job.my===epoch&&job.rev===queryRevision){lastSeq=d.seq;searchDeadline=Date.now()+35000;lastPollAt=0;poll()}
+    if(job.my===epoch&&job.rev===queryRevision){
+     if(!Number.isSafeInteger(d.seq)||d.seq<=0)throw Error("invalid_search_sequence");
+     lastSeq=d.seq;searchDeadline=Date.now()+35000;lastPollAt=0;poll();
+    }
    }catch(e){if(job.my===epoch&&job.rev===queryRevision){
     if(e.status===401||e.status===403){reset();status("expired")}
-    else{resultState=e.status===429?"limited":"retry";display(rows)}
+    else{lastSeq=0;searchDeadline=0;resultState=e.status===429?"limited":"retry";display(rows)}
    }}
   }
  }finally{searchWorker=false}
