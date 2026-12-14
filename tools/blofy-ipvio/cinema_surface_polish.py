@@ -11914,3 +11914,36 @@ p.write_text(t.replace(anchor,'''    @Test fun minimumUsesOnlySelectedSourceAndI
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_CATEGORY_INDEX=PARTIAL_STATUS,SCOPED_RETRY,NO_LIBRARY_REIMPORT; RATING_THRESHOLD=EXACT_SOURCE,BOUNDARY_TESTS")
+
+
+# Field loader: download completion is not library readiness. While the
+# database is still being saved/sorted, show the real phase, not a stuck
+# 100% label. Keep cancellation and saved-account behavior unchanged.
+patch("LoadingOverlay.kt",'''    val t = rememberInfiniteTransition(label = "load")
+    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(3200, easing = LinearEasing)), label = "spin")
+    val sweep by t.animateFloat(-0.3f, 1.05f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "sweep")''','''    val t=if(moving)rememberInfiniteTransition(label="load")else null
+    val spin=t?.animateFloat(0f,360f,infiniteRepeatable(tween(3200,easing=LinearEasing)),label="spin")
+    val sweep=t?.animateFloat(-0.3f,1.05f,infiniteRepeatable(tween(2400,easing=LinearEasing)),label="sweep")''')
+patch("LoadingOverlay.kt","BrandMark(Modifier.size(96.dp).rotate(if (moving) spin else 0f))","BrandMark(Modifier.size(96.dp).rotate(spin?.value?:0f))")
+patch("LoadingOverlay.kt","val x = if (moving) (barW + seg) * sweep - seg else (barW - seg) / 2","val x = if (moving) (barW + seg) * (sweep?.value?:0f) - seg else (barW - seg) / 2")
+patch("LoadingOverlay.kt","    val known = total > 0 || done","    val known = total>0 && !done")
+patch("LoadingOverlay.kt",'''            Crossfade(PlaylistStore.phase, animationSpec = tween(if (moving) 450 else 0), label = "phase") { p ->
+                Text(p, color = Muted, fontSize = DS.TextLead)
+            }''','''            Crossfade(PlaylistStore.phase,animationSpec=tween(if(moving)180 else 0),label="phase"){p->
+                Text(p,color=Muted,fontSize=DS.TextLead)
+            }
+            if(done)Text(if(Lang.code()=="ar")"اكتمل نقل البيانات، جاري تجهيز المكتبة" else "Data transfer complete · Preparing library",
+                color=Accent2,fontSize=DS.TextHint,raw=true)''')
+patch("LoadingOverlay.kt",'''        if (ReloadStatusLogic.showDone(wasLoading, loading, err)) { done = true; delay(ReloadStatusLogic.DONE_SHOWN_MS); done = false }
+        wasLoading = loading
+        if (loading) done = false''','''        val completed=ReloadStatusLogic.showDone(wasLoading,loading,err)
+        wasLoading=loading
+        done=completed
+        if(completed){delay(ReloadStatusLogic.DONE_SHOWN_MS);done=false}''')
+patch("LoadingOverlay.kt","        val f = ReloadStatusLogic.fraction(PlaylistStore.totalBytes, read, PlaylistStore.downloadDone)","        val f=if(PlaylistStore.downloadDone)null else ReloadStatusLogic.fraction(PlaylistStore.totalBytes,read,false)")
+patch("LoadingOverlay.kt",'''                val t = rememberInfiniteTransition(label = "reloadSweep")
+                val sweep by t.animateFloat(-0.3f, 1.05f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "reloadSweepX")
+                val x = if (Look.motion > 0) (maxWidth + seg) * sweep - seg else (maxWidth - seg) / 2''','''                val t=if(Look.motion>0)rememberInfiniteTransition(label="reloadSweep")else null
+                val sweep=t?.animateFloat(-0.3f,1.05f,infiniteRepeatable(tween(2400,easing=LinearEasing)),label="reloadSweepX")
+                val x=if(t!=null)(maxWidth+seg)*(sweep?.value?:0f)-seg else (maxWidth-seg)/2''')
+print("BLOFY_FIELD_LOADING=TRANSFER_VS_LIBRARY_READY,STATIC_WHEN_MOTION_OFF,NO_STALE_RELOAD_SUCCESS")
