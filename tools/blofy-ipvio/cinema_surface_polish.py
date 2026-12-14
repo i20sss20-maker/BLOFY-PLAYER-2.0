@@ -12640,3 +12640,76 @@ class BlofyPairingPollPolicyTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_PAIRING=BOUNDED_RECONNECT,EXPLICIT_NEW_SESSION,TERMINAL_REASON_RETAINED,NO_REDEEM_OR_AUTH_GATE_CHANGE")
+
+# Explicit saved-account recovery should not fail immediately just because
+# the adapter is completing a previous operation. Wait for a bounded time
+# and reject a changed account/profile before touching the saved library.
+(src/"BlofyRestoreRequest.kt").write_text('''package com.ipvio.stream
+internal object BlofyRestoreRequest{
+    fun unchanged(profile:Int,currentProfile:Int,selected:String?,current:String?,playing:Boolean):Boolean=
+        profile==currentProfile&&selected==current&&!playing
+}
+''',encoding="utf-8")
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    override suspend fun resumeAndLoad(")
+b=t.index("    private suspend fun load(",a)
+block=t[a:b]
+anchor='''        val requestedProfile=Profiles.active
+        if(!lock.tryLock()){lastIssue="BUSY";return false}'''
+assert block.count(anchor)==1
+block=block.replace(anchor,'''        val requestedProfile=Profiles.active
+        val requestedSelection=PlaylistStore.savedUrl(c)
+        val deadline=android.os.SystemClock.elapsedRealtime()+5000L
+        while(!lock.tryLock()){
+            if(!BlofyRestoreRequest.unchanged(requestedProfile,Profiles.active,requestedSelection,
+                PlaylistStore.savedUrl(c),AppNav.playing)||android.os.SystemClock.elapsedRealtime()>=deadline){
+                lastIssue=if(requestedProfile!=Profiles.active)"CATALOG_PROFILE" else
+                    if(requestedSelection!=PlaylistStore.savedUrl(c))"CATALOG_SELECTION" else "BUSY"
+                return false
+            }
+            kotlinx.coroutines.delay(100L)
+        }''')
+anchor='''            if(AppNav.playing){lastIssue="BUSY";return false}
+            val selected=PlaylistStore.savedUrl(c)'''
+assert block.count(anchor)==1
+block=block.replace(anchor,'''            if(!BlofyRestoreRequest.unchanged(requestedProfile,Profiles.active,requestedSelection,
+                PlaylistStore.savedUrl(c),AppNav.playing)){
+                lastIssue=if(requestedProfile!=Profiles.active)"CATALOG_PROFILE" else
+                    if(requestedSelection!=PlaylistStore.savedUrl(c))"CATALOG_SELECTION" else "BUSY"
+                return false
+            }
+            val selected=requestedSelection''')
+p.write_text(t[:a]+block+t[b:],encoding="utf-8")
+# Re-check the selection after asynchronous encrypted-store access; the
+# user must explicitly select the new account rather than restore a stale one.
+p=src/"BlofyAccountAdapter.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index("    override suspend fun resumeAndLoad(")
+b=t.index("    private suspend fun load(",a)
+block=t[a:b]
+anchor='''            val restored=load(c,url,restoreLegacy=true,requestedProfile=requestedProfile)'''
+assert block.count(anchor)==1
+block=block.replace(anchor,'''            if(!BlofyRestoreRequest.unchanged(requestedProfile,Profiles.active,requestedSelection,
+                PlaylistStore.savedUrl(c),AppNav.playing)){
+                lastIssue=if(requestedProfile!=Profiles.active)"CATALOG_PROFILE" else
+                    if(requestedSelection!=PlaylistStore.savedUrl(c))"CATALOG_SELECTION" else "BUSY"
+                return false
+            }
+            val restored=load(c,url,restoreLegacy=true,requestedProfile=requestedProfile)''')
+p.write_text(t[:a]+block+t[b:],encoding="utf-8")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyRestoreRequestTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyRestoreRequestTest{
+    @Test fun delayedRestoreNeverSwitchesProfilesOrAccounts(){
+        assertTrue(BlofyRestoreRequest.unchanged(0,0,"a","a",false))
+        assertTrue(BlofyRestoreRequest.unchanged(0,0,null,null,false))
+        assertFalse(BlofyRestoreRequest.unchanged(0,1,"a","a",false))
+        assertFalse(BlofyRestoreRequest.unchanged(0,0,"a","b",false))
+        assertFalse(BlofyRestoreRequest.unchanged(0,0,null,"b",false))
+        assertFalse(BlofyRestoreRequest.unchanged(0,0,"a","a",true))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_RESTORE=BOUNDED_ADAPTER_LOCK,SELECTED_ACCOUNT_RECHECK,PROFILE_GUARD,NO_NEW_REDEMPTION")
