@@ -13308,3 +13308,37 @@ patch("BlofyEngine.kt",
                         }
                     }''')
 print("BLOFY_V60_ENGINE_QA=MEDIA3_FIRST_FRAME,VLC_PLAYING_EVENT_DISTINCT,NUMERIC_ONLY")
+
+
+# V60 phase 06: avoid repeated full catalogue scans on channel selection
+# when appendItems already owns an index for the exact committed snapshot.
+# No additional long-lived index, no skipped records, no account changes.
+patch("PlaylistStore.kt",
+    "        if (primaryItems.any { it.id == id }) return",
+    "        if (containsPrimaryId(id)) return")
+patch("PlaylistStore.kt",'''    @Synchronized private fun resetIds() { idsFor = null; ids = HashSet() }''','''    @Synchronized private fun resetIds() { idsFor = null; ids = HashSet() }
+
+    // The mutable set is read under the same lock as its existing writer.
+    // An unindexed/replaced list still uses its original first-match scan.
+    private fun containsPrimaryId(id:String):Boolean{
+        val snapshot=primaryItems
+        val indexed=synchronized(this){
+            if(idsFor===snapshot) ids.contains(id) else null
+        }
+        return indexed ?: snapshot.any{it.id==id}
+    }''')
+
+# The database reference worker reads History.ids. Publish the new history
+# entry before requesting adoption, so a newly played database-only title
+# is not missed by a fast worker. Keep private-category filtering unchanged.
+patch("Store.kt",'''        PlaylistStore.adopt(c, id)   // T-108f (F4): a title read from the database stays in memory for the history rows
+        ids.remove(id)
+        ids.add(0, id)
+        while (ids.size > 80) ids.removeAt(ids.lastIndex)
+        prefs(c).edit().putString("ids", ids.joinToString("\\n")).apply()''','''        // The background reference worker must see the newly selected ID.
+        ids.remove(id)
+        ids.add(0, id)
+        while (ids.size > 80) ids.removeAt(ids.lastIndex)
+        prefs(c).edit().putString("ids", ids.joinToString("\\n")).apply()
+        PlaylistStore.adopt(c, id)''')
+print("BLOFY_V60_HISTORY=REUSE_EXISTING_CATALOG_INDEX,REFERENCE_RECORDED_BEFORE_ADOPTION,PRIVATE_GUARD_UNCHANGED")
