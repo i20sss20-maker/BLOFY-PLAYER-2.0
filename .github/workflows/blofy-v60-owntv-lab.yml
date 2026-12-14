@@ -22,23 +22,23 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ahXN00/OwnTV
-          ref: 950d2837946dd4d5313a53d4364a8221006d653f
+          ref: 4205733704dcf6b06eed5f0cd88da3f26d86b5fd
           path: owntv
           persist-credentials: false
-      - name: Checkout matching Core source for composite build and provenance
+      - name: Checkout released Core source for provenance
         uses: actions/checkout@v7
         with:
           repository: ahXN00/OwnTV_Core
-          ref: df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c
+          ref: 0b60ef6d25e03a24193f1a5680cb239816fd8625
           path: owntv-core
           persist-credentials: false
       - name: Isolate application identity and preserve sources
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C owntv rev-parse HEAD)" = 950d2837946dd4d5313a53d4364a8221006d653f
-          test "$(git -C owntv-core rev-parse HEAD)" = df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c
-          grep -Fx 'owntvCore = "1.0.72"' owntv/gradle/libs.versions.toml
+          test "$(git -C owntv rev-parse HEAD)" = 4205733704dcf6b06eed5f0cd88da3f26d86b5fd
+          test "$(git -C owntv-core rev-parse HEAD)" = 0b60ef6d25e03a24193f1a5680cb239816fd8625
+          grep -Fx 'owntvCore = "1.0.71"' owntv/gradle/libs.versions.toml
           for file in owntv/LICENSE owntv-core/LICENSE; do
             grep -q 'Version 3, 29 June 2007' "$file"
           done
@@ -56,7 +56,6 @@ jobs:
           s=p.read_text()
           assert 'android:scheme="owntv"' in s
           p.write_text(s.replace('android:scheme="owntv"','android:scheme="blofyv60lab"'))
-          replace('owntv/gradle/libs.versions.toml','owntvCore = "1.0.72"','owntvCore = "1.0.73"')
           # BLOFY visual pass 1. Retain OwnTV's state, paging, navigation and playback.
           root=Path("owntv/app/src/main/java/tv/own/owntv")
           def kt(file,old,new,count=1):
@@ -65,8 +64,8 @@ jobs:
           palette={"DarkBackground":"08070D","DarkSurface":"100E17","DarkSurfaceContainerLowest":"08070D","DarkSurfaceContainerLow":"14111E","DarkSurfaceContainer":"1B1725","DarkSurfaceContainerHigh":"242031","DarkSurfaceContainerHighest":"30283D","DarkOnSurface":"F8F5FC","DarkOnSurfaceVariant":"C9C2D3","DarkOutline":"8C829A","DarkOutlineVariant":"473C54"}
           for name,hexcode in palette.items():
               kt(colors,f"val {name} = Color(OwnTVPalette.{name})",f"val {name} = Color(0xFF{hexcode})")
-          kt("ui/theme/OwnTVColors.kt",'    val roles = parseAccentHex(customAccent)?.let { rolesFrom(it, isDark) }','    val effectiveAccent = customAccent.ifBlank { if (accent == AccentColor.TEAL) "#9333EA" else "" }\n    val roles = parseAccentHex(effectiveAccent)?.let { rolesFrom(it, isDark) }')
-          kt("ui/theme/OwnTVColors.kt",'val onVideoRoles = parseAccentHex(customAccent)','val onVideoRoles = parseAccentHex(effectiveAccent)')
+          kt("ui/theme/OwnTVColors.kt",'    val roles = parseAccentHex(customAccent)?.let { rolesFrom(it, isDark) } ?: AccentRoles(','    val blofyDefault = customAccent.isBlank() && accent == AccentColor.TEAL\n    val roles = parseAccentHex(customAccent)?.let { rolesFrom(it, isDark) } ?: if (blofyDefault) rolesFrom(Color(0xFF9333EA), isDark) else AccentRoles(')
+          kt("ui/theme/OwnTVColors.kt",'    val onVideoRoles = parseAccentHex(customAccent)?.let { rolesFrom(it, true) } ?: AccentRoles(','    val onVideoRoles = parseAccentHex(customAccent)?.let { rolesFrom(it, true) } ?: if (blofyDefault) rolesFrom(Color(0xFF9333EA), true) else AccentRoles(')
           stage="ui/theme/StageTokens.kt"
           for old,new in [('page = Color(0xFF05080A)','page = Color(0xFF08070D)'),('glassTint = Color(0xFF121A1E)','glassTint = Color(0xFF14111E)'),('glassOff = Color(0xFF121A1C)','glassOff = Color(0xFF1B1725)'),('wash = Color(5, 8, 10)','wash = Color(8, 7, 13)'),('text = Color(0xFFF1F5F3)','text = Color(0xFFF8F5FC)'),('muted = Color(0xFFA7B3AE)','muted = Color(0xFFC9C2D3)'),('val Poster = 16.mpx','val Poster = 12.mpx')]:
               kt(stage,old,new)
@@ -83,7 +82,7 @@ jobs:
           kt("features/shell/components/VodStage.kt","modifier.fillMaxWidth(1400f / 1920f).aspectRatio(1400f / 720f)","modifier.fillMaxWidth().aspectRatio(2f)")
           kt("features/shell/components/VodStage.kt","backdropLeftWash(0f to 0.85f, 0.34f to 0.35f, 0.64f to 0f, 1f to 0f)","backdropLeftWash(0f to 0.9f, 0.34f to 0.55f, 0.70f to 0f, 1f to 0f)")
           kt("features/series/SeriesScreen.kt","modifier.fillMaxWidth(1400f / 1920f).aspectRatio(2f)","modifier.fillMaxWidth().aspectRatio(2f)")
-          kt("features/shell/components/StageRail.kt","    MainSection.SEARCH, MainSection.HOME, MainSection.LIVE_TV, MainSection.SPORTS, MainSection.EPG,\n    MainSection.MOVIES, MainSection.SERIES, MainSection.DOWNLOADS, MainSection.FILES,","    MainSection.HOME, MainSection.MOVIES, MainSection.SERIES, MainSection.LIVE_TV,\n    MainSection.SEARCH, MainSection.SPORTS, MainSection.EPG, MainSection.DOWNLOADS, MainSection.FILES,")
+          kt("features/shell/components/StageRail.kt","    MainSection.SEARCH, MainSection.HOME, MainSection.LIVE_TV, MainSection.SPORTS, MainSection.EPG,\n    MainSection.MOVIES, MainSection.SERIES, MainSection.DOWNLOADS,","    MainSection.HOME, MainSection.MOVIES, MainSection.SERIES, MainSection.LIVE_TV,\n    MainSection.SEARCH, MainSection.SPORTS, MainSection.EPG, MainSection.DOWNLOADS,")
           kt("ui/stage/StageComponents.kt","style == StageFocus.POSTER -> 1.08f","style == StageFocus.POSTER -> 1.04f")
           kt("ui/stage/StageComponents.kt","ownTvTween(170), label = \"stageLift\"","ownTvTween(100), label = \"stageLift\"")
           kt("features/shell/components/StageRail.kt","            if (nowPlaying != null) {\n                RailItem(\n                    icon = if (nowPlaying.audioMode) OwnTVIcon.EQ else OwnTVIcon.PLAY,\n                    label = stringResource(R.string.shell_now_playing),\n                    trailing = if (nowPlaying.audioMode && counts) stringResource(R.string.shell_now_playing_audio) else null,\n                    detail = null,\n                    open = shown,\n                    namesAlpha = namesAlpha,\n                    active = false,\n                    accentIcon = true,\n                    onClick = onNowPlaying,\n                )\n                RailSeparator(shown)\n            }\n","")
@@ -157,11 +156,46 @@ jobs:
           kt("features/movies/MoviesScreen.kt","rating = movie.rating?.takeIf { it > 0 }?.let(::vodRating),","rating = movie.rating?.takeIf { it > 0 }?.let(::vodRating),\n                                    blofyRatingIdentity = tv.own.owntv.ui.stage.BlofyRatingIdentity.of(\"movie\",movie.canonicalTitle.ifBlank{movie.name},movie.parsedYear?:movie.year),",2)
           kt("features/series/SeriesScreen.kt","rating = show.rating?.takeIf { it > 0 }?.let(::vodRating),","rating = show.rating?.takeIf { it > 0 }?.let(::vodRating),\n                                    blofyRatingIdentity = tv.own.owntv.ui.stage.BlofyRatingIdentity.of(\"series\",show.canonicalTitle.ifBlank{show.name},show.parsedYear?:show.year),",2)
           kt("features/home/HomeScreen.kt","rating = item.snapshot.rating?.let(::ratingText),","rating = item.snapshot.rating?.let(::ratingText),\n                    blofyRatingIdentity = tv.own.owntv.ui.stage.BlofyRatingIdentity.of(if(item is TrendingHomeItem.Movie) \"movie\" else \"series\",item.snapshot.canonicalTitle.ifBlank{item.snapshot.localizedTitle},item.snapshot.year,item.snapshot.tmdbId),")
+          # Brand labels are non-translatable resources; review only exact technical additions.
+          rating_src=root/'ui/stage/BlofyPosterRatings.kt'
+          rating_text=rating_src.read_text()
+          rating_text=rating_text.replace('RatingBadge("IMDb",','RatingBadge(androidx.compose.ui.res.stringResource(tv.own.owntv.R.string.blofy_imdb_brand),').replace('RatingBadge("TMDB",','RatingBadge(androidx.compose.ui.res.stringResource(tv.own.owntv.R.string.blofy_tmdb_brand),')
+          rating_src.write_text(rating_text)
+          values=Path('owntv/app/src/main/res/values')
+          (values/'blofy_rating_brands.xml').write_text('<resources><string name="blofy_imdb_brand" translatable="false">IMDb</string><string name="blofy_tmdb_brand" translatable="false">TMDB</string></resources>')
+          import importlib.util
+          checker=Path('owntv/tools/i18n/check_hardcoded_strings.py').resolve()
+          spec=importlib.util.spec_from_file_location('blofy_i18n_check',checker)
+          scan=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(scan)
+          baseline=scan._parse(scan.BASELINE.read_text(encoding='utf-8'))
+          safe,categories,errors=scan._safe_entries()
+          assert not errors,errors
+          inventory=scan._inventory()
+          allowed={
+              'movie','series','ar','en','://','kind','title','year','tmdbId','locale','SHA-256','%02x','',
+              'blofy_poster_scores_v1.db','CREATE TABLE scores (id TEXT PRIMARY KEY, imdb REAL, tmdb REAL, expires INTEGER NOT NULL)',
+              'CREATE INDEX scores_expiry ON scores(expires)','scores','imdb','tmdb','expires','id=? AND expires>?','id',
+              'expires<=?','DELETE FROM scores WHERE id IN (SELECT id FROM scores ORDER BY expires DESC LIMIT -1 OFFSET 6000)',
+              'Retry-After','https://api.blofyplayer.com/api/metadata/v1/config','providers','enabled','action','poster_batch','items',
+              'https://api.blofyplayer.com/api/metadata/v1/resolve','application/json; charset=utf-8','status','ready','index','ttlMs','hit','%.1f'
+          }
+          approved_paths={'app/src/main/java/tv/own/owntv/ui/stage/BlofyPosterRatings.kt','app/src/main/java/tv/own/owntv/features/movies/MoviesScreen.kt','app/src/main/java/tv/own/owntv/features/series/SeriesScreen.kt','app/src/main/java/tv/own/owntv/features/home/HomeScreen.kt'}
+          entries={key:(min(count,inventory.get(key,0)),categories[key]) for key,count in safe.items() if inventory.get(key,0)>0}
+          for key,count in inventory.items():
+              extra=count-baseline.get(key,0)-safe.get(key,0)
+              if extra<=0:continue
+              assert key[0] in approved_paths and key[1] in {scan._normalize(t) for t in allowed},('unreviewed literal',key)
+              entries[key]=(count-baseline.get(key,0),'empty' if not key[1] else categories.get(key,'technical'))
+          scan.SAFE_MANIFEST.write_text(scan._serialize_safe(entries),encoding='utf-8')
+          assert scan.cmd_generate(None)==0
+          assert not scan._subset(scan._parse(scan.BASELINE.read_text(encoding='utf-8')),baseline),'new translatable baseline entry'
+          print('BLOFY_I18N_REVIEW=PASS')
           # Keep existing rating provenance. Provider scores must never be relabelled as IMDb/TMDB.
           # No extra metadata requests, observers, image loaders or full-library state.
           PY
           mkdir -p delivery
-          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: 950d2837946dd4d5313a53d4364a8221006d653f' 'Core: 1.0.73 (local source composite) / df2883bb7905a2fb5e3cba38e0a9abe9b9eead5c' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual-rating pilot for paged movies/series and Trending posters; no BLOFY account migration yet.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
+          printf '%s\n' 'PRIVATE ISOLATED ENGINE BASELINE; NOT A PRODUCTION UPGRADE.' 'Host: OwnTV v5.2.2 / 4205733704dcf6b06eed5f0cd88da3f26d86b5fd' 'Core: 1.0.71 (released v5.2.2 dependency) / 0b60ef6d25e03a24193f1a5680cb239816fd8625' 'Package: tv.blofy.player.v60.lab' 'BLOFY V60 visual pass 2: original BLOFY mark, wordmark, TV banner, purple/dark palette, full-width Home/VOD/episode backdrops, reordered rail, shorter focus transitions. OwnTV paging/playback retained. Dual-rating pilot for paged movies/series and Trending posters; no BLOFY account migration yet.' 'No production signing or server mutation. Read-only BLOFY metadata requests by public work identity; use only authorized test sources.' 'GPL-3.0 licenses retained. Additional third-party corresponding-source review required before distribution.' > delivery/BUILD-IDENTITY.txt
           cp delivery/BUILD-IDENTITY.txt owntv/BLOFY-LAB-NOTICE.txt
           tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-V60-LAB-host-and-core-source.tar.gz owntv owntv-core
       - uses: actions/setup-java@v6
@@ -187,7 +221,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew -Powntv.corePath="$GITHUB_WORKSPACE/owntv-core" :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
+          ./gradlew :app:testStandardDebugUnitTest :app:assembleStandardRelease --stacktrace
       - name: Verify isolated package and ARM APK
         shell: bash
         run: |
