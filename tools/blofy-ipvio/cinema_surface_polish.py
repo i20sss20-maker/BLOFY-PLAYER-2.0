@@ -11726,3 +11726,37 @@ class BlofyActivationFailureTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_ACTIVATION=SAFE_FAILURE_CLASSIFICATION,NO_AUTOMATIC_REDEEM_RETRY,NO_SECRET_LOGS")
+
+
+# Field: the Live TV channel list originally rendered EPG and a logo only.
+# Host the existing protected, exclusive preview player in that panel, not
+# inside the EPG crossfade (which may keep two channel compositions alive).
+patch("LiveTab.kt",'''private fun FocusedNowPanel(focused: State<Item?>, fallback: Item?, compact: Boolean = false) { LiveNowPanel(focused.value ?: fallback, compact = compact) }''','''private fun FocusedNowPanel(focused:State<Item?>,fallback:Item?,compact:Boolean=false,preview:Boolean=false){
+    val ch=focused.value?:fallback
+    if(ch==null)return
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(dpx(12))){
+        if(!compact&&preview&&focused.value!=null&&ch.kind==Kind.LIVE&&
+            PlaylistStore.shownFilter()(ch)&&!PrivateCats.isPrivateId(ch.id)&&!DemoMode.active){
+            Box(Modifier.fillMaxWidth().heightIn(max=dpx(230)).aspectRatio(16f/9f)
+                .clip(RoundedCornerShape(DS.RadiusPanel)).background(Bg)){
+                if(!ch.logo.isNullOrBlank())AsyncImage(ch.logo,null,
+                    Modifier.align(Alignment.Center).size(dpx(96)),contentScale=ContentScale.Fit)
+                key(Profiles.active,PlaylistStore.shownUrl,ch.id,ch.url){
+                    LivePreview(ch,true,Modifier.fillMaxSize())
+                }
+            }
+        }
+        LiveNowPanel(ch,compact=compact)
+    }
+}''')
+patch("LiveTab.kt",'''                } else FocusedNowPanel(focusedState, list.firstOrNull())''','''                } else FocusedNowPanel(focusedState,list.firstOrNull(),
+                    preview=inChannels&&sel!="REC"&&addList==null&&ask==null&&!plOpen&&!askDelete)''')
+patch("LiveTab.kt",'''top = dpx(if (sel == "SEARCH") 70 else 150)''','''top = dpx(if (sel == "SEARCH") 70 else 30)''')
+# Cancelled backdrop animations previously retained every pending layer.
+# Keep at most the outgoing and incoming glow even under fast D-pad movement.
+patch("LiveNow.kt",'''            val fresh = ch?.let { BackdropFade(it, Animatable(0f)) }
+            if (fresh != null) layers.add(fresh)''','''            val outgoing=layers.lastOrNull()
+            layers.removeAll{it!==outgoing}
+            val fresh=ch?.let{BackdropFade(it,Animatable(0f))}
+            if(fresh!=null)layers.add(fresh)''')
+print("BLOFY_LIVE_TAB_PREVIEW_PANEL=SCOPED_PLAYER,FOCUS_DWELL,NO_EPG_CROSSFADE_DECODER,BOUNDED_BACKGROUND")
