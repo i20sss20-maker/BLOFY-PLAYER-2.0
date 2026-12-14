@@ -13226,20 +13226,12 @@ print("BLOFY_V60_LIVE_BUFFER=BOUNDED_AUTO_START,LEARNED_RECOVERY_RETAINED,MANUAL
 (src/"BlofyZapStep.kt").write_text('''package com.ipvio.stream
 
 internal object BlofyZapStep {
-    fun <T> next(items: List<T>, currentId: String, previousIndex: Int,
+    fun <T> next(items: List<T>, currentId: String,
                  delta: Int, index: BlofyTuneIndex<T>? = null,
                  key: (T) -> String): Int {
         if (items.size < 2) return -1
-        val current = if (previousIndex in items.indices &&
-                          key(items[previousIndex]) == currentId &&
-                          (index == null || index.position(items, currentId, key) == previousIndex)) {
-            // The caller's remembered index was a first-match lookup. The
-            // list is a committed snapshot; validate against the live ID.
-            previousIndex
-        } else {
-            index?.position(items, currentId, key)
-                ?: items.indexOfFirst { key(it) == currentId }
-        }
+        val current = index?.position(items, currentId, key)
+            ?: items.indexOfFirst { key(it) == currentId }
         val start = current.coerceAtLeast(0)
         val size = items.size.toLong()
         return (((start.toLong() + delta.toLong()) % size + size) % size).toInt()
@@ -13252,7 +13244,7 @@ patch("PlayerScreen.kt",'''    fun zap(d: Int) {
         switchTo(zapSrc[(i + d + zapSrc.size) % zapSrc.size], zapSrc)
     }''','''    fun zap(d: Int) {
         val selectedList=zapSrc
-        val next=BlofyZapStep.next(selectedList,cur.itemId,curIdx,d,zapTuneIndex){it.id}
+        val next=BlofyZapStep.next(selectedList,cur.itemId,d,zapTuneIndex){it.id}
         if(next>=0)switchTo(selectedList[next],selectedList)
     }''')
 (Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyZapStepTest.kt").write_text('''package com.ipvio.stream
@@ -13263,25 +13255,26 @@ import org.junit.Test
 class BlofyZapStepTest {
     @Test fun repeatedRemoteEventsUseLatestRequestNotOldComposition() {
         val items = listOf("a","b","c","d")
-        val next = BlofyZapStep.next(items,"a",0,1){it}
+        val next = BlofyZapStep.next(items,"a",1){it}
         assertEquals(1,next)
-        assertEquals(2,BlofyZapStep.next(items,items[next],0,1){it})
-        assertEquals(0,BlofyZapStep.next(items,"b",0,-1){it})
+        assertEquals(2,BlofyZapStep.next(items,items[next],1){it})
+        assertEquals(0,BlofyZapStep.next(items,"b",-1){it})
     }
     @Test fun wrapsAndHandlesEmptyUnknownAndLargeSteps() {
         val items = listOf("a","b","c")
-        assertEquals(0,BlofyZapStep.next(items,"c",2,1){it})
-        assertEquals(2,BlofyZapStep.next(items,"a",0,-1){it})
-        assertEquals(1,BlofyZapStep.next(items,"missing",-1,1){it})
-        assertEquals(-1,BlofyZapStep.next(emptyList<String>(),"a",-1,1){it})
-        assertEquals(-1,BlofyZapStep.next(listOf("a"),"a",0,1){it})
-        assertEquals(1,BlofyZapStep.next(items,"a",0,Int.MAX_VALUE){it})
+        assertEquals(0,BlofyZapStep.next(items,"c",1){it})
+        assertEquals(2,BlofyZapStep.next(items,"a",-1){it})
+        assertEquals(1,BlofyZapStep.next(items,"missing",1){it})
+        assertEquals(-1,BlofyZapStep.next(emptyList<String>(),"a",1){it})
+        assertEquals(-1,BlofyZapStep.next(listOf("a"),"a",1){it})
+        assertEquals(1,BlofyZapStep.next(items,"a",Int.MAX_VALUE){it})
+        assertEquals(1,BlofyZapStep.next(listOf("a","b","a","c"),"a",1){it})
     }
     @Test fun changedListUsesCorrectItemWithOldIndex() {
         val original = List(600){it.toString()}
         val index = requireNotNull(BlofyTuneIndex.build(original,{it}))
         val replacement = original.reversed()
-        assertEquals(0,BlofyZapStep.next(replacement,"0",0,1,index){it})
+        assertEquals(0,BlofyZapStep.next(replacement,"0",1,index){it})
     }
 }
 ''',encoding="utf-8")
