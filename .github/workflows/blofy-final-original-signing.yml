@@ -1,5 +1,8 @@
 name: BLOFY V60 original-signature isolated owner QA
 on:
+  push:
+    branches: [dev/blofy-v60-original-engine]
+    paths: [.github/workflows/blofy-final-original-signing.yml]
   workflow_dispatch:
     inputs:
       verified_source_run_id:
@@ -35,7 +38,8 @@ jobs:
     # Production environment approval and original keystore verification remain mandatory.
     if: >-
       github.ref == 'refs/heads/dev/blofy-v60-original-engine' &&
-      github.event_name == 'workflow_dispatch' && inputs.owner_qa_only
+      ((github.event_name == 'workflow_dispatch' && inputs.owner_qa_only) ||
+       (github.event_name == 'push' && github.event.head_commit.message == 'V60 SIGN OWNER QA: exact verified build 49397686763'))
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 50
@@ -60,10 +64,10 @@ jobs:
       - name: Require an exact successful internal build
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          VERIFIED_SOURCE_RUN: ${{ inputs.verified_source_run_id || '49397686763' }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49397686763' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '7322fba65f3010cb7203adc4ec000d74f03f8ca7' }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -133,8 +137,8 @@ jobs:
       - name: Download exact corresponding source and verify artifact digest
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49397686763' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '7322fba65f3010cb7203adc4ec000d74f03f8ca7' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -152,8 +156,8 @@ jobs:
           echo EXACT_CORRESPONDING_SOURCE_ARTIFACT=VERIFIED
       - name: Prepare exact corresponding source and require all static gates
         env:
-          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          OWNER_QA_ONLY: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -178,11 +182,11 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Download exact already-verified unsigned QA artifact (no rebuild)
-        if: ${{ inputs.owner_qa_only }}
+        if: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_RUN: ${{ inputs.verified_run_id }}
-          VERIFIED_COMMIT: ${{ inputs.verified_commit }}
+          VERIFIED_RUN: ${{ inputs.verified_run_id || '49397686763' }}
+          VERIFIED_COMMIT: ${{ inputs.verified_commit || '7322fba65f3010cb7203adc4ec000d74f03f8ca7' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -207,12 +211,12 @@ jobs:
           echo EXACT_UNSIGNED_QA_ARTIFACT=VERIFIED
       - name: Verify original signer and sign privately
         env:
-          OWNER_QA_ONLY: ${{ inputs.owner_qa_only }}
+          OWNER_QA_ONLY: ${{ github.event_name == 'push' || inputs.owner_qa_only }}
           BLOFY_KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
           BLOFY_STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
           BLOFY_KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
           BLOFY_KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
-          PREVIOUS_VERSION: ${{ inputs.previous_version_code }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version_code || '2000157' }}
         shell: bash
         run: |
           set -euo pipefail
