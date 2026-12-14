@@ -97,7 +97,7 @@ function paintArtwork(b,item){
  const url=posterUrl(item.poster),old=b.querySelector(".result-poster");
  if(url&&old?.getAttribute("src")!==url){
   old?.remove();
-  const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";
+  const image=document.createElement("img");image.className="result-poster";image.alt="";image.loading="eager";image.decoding="async";image.referrerPolicy="no-referrer";
   image.width=72;image.height=104;image.hidden=true;icon.hidden=false;
   let retried=false;
   const revision=queryRevision,my=epoch;
