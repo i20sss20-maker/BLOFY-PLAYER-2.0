@@ -187,7 +187,23 @@ jobs:
           s=p.read_text()
           old='plugins {\n    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"\n}\n'
           assert s.count(old)==1, 'Unexpected upstream JDK resolver configuration'
-          p.write_text(s.replace(old,''))
+          s=s.replace(old,'')
+          # Resolve the exact pinned Kotlin Compose compiler module directly.
+          # This avoids the extra plugin-marker lookup that failed in CI.
+          # No version substitution, alternate mirror, or test bypass.
+          if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine':
+              anchor='pluginManagement {\n'
+              assert s.count(anchor)==1
+              s=s.replace(anchor,anchor+'''    resolutionStrategy {
+                  eachPlugin {
+                      if (requested.id.id == "org.jetbrains.kotlin.plugin.compose" && requested.version == "2.2.10") {
+                          useModule("org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.2.10")
+                      }
+                  }
+              }
+          ''',1)
+              print('V60_COMPOSE_PLUGIN=PINNED_DIRECT_MODULE')
+          p.write_text(s)
           PY
           echo CI_ONLY_JDK_RESOLVER_REMOVED=YES
       - name: Compile Kotlin and run unit tests without packaging
