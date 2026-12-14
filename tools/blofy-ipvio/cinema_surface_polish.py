@@ -13034,3 +13034,16 @@ patch("HomeScreen.kt","val nowChannels = remember(favLiveHome, histHome, live)",
 patch("BlofyCentralServices.kt","import kotlinx.coroutines.flow.map","import kotlinx.coroutines.flow.map\nimport kotlinx.coroutines.flow.flowOn")
 patch("BlofyCentralServices.kt","fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged()","fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged().flowOn(Dispatchers.Default)")
 print("BLOFY_FIELD_UI_P0=REFERENTIAL_HOME_KEYS,OFF_MAIN_POSTER_OBSERVER,NO_CONTENT_LIMIT_OR_PLAYBACK_CHANGE")
+
+
+# V60 original UI / engine phase 01: keep catalogue snapshots as identity keys.
+# The player recomposes during progress and buffering. Do not compare entire
+# channel lists on that path. Preserve the lookup order, selected item, source,
+# transport, decoding and existing UI. These lists are committed snapshots.
+patch("PlayerScreen.kt",
+    "val curItem = remember(cur.itemId, liveAll, zapSrc) { liveAll.firstOrNull { it.id == cur.itemId } ?: zapSrc.firstOrNull { it.id == cur.itemId } }",
+    "val curItem = remember(cur.itemId, BlofyReferenceKey(liveAll), BlofyReferenceKey(zapSrc)) { liveAll.firstOrNull { it.id == cur.itemId } ?: zapSrc.firstOrNull { it.id == cur.itemId } }")
+patch("PlayerScreen.kt",
+    "val curIdx = remember(cur.itemId, zapSrc) { zapSrc.indexOfFirst { it.id == cur.itemId } }",
+    "val curIdx = remember(cur.itemId, BlofyReferenceKey(zapSrc)) { zapSrc.indexOfFirst { it.id == cur.itemId } }")
+print("BLOFY_V60_TUNE_KEYS=REFERENCE_SNAPSHOTS,UNCHANGED_CHANNEL_LOOKUP_AND_TRANSPORT")
