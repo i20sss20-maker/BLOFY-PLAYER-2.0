@@ -12192,3 +12192,58 @@ class BlofyPreviewHeadroomTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_CINEMA_PREVIEW_HEADROOM=MEASURED_SAFE_ADMISSION,NO_CRITICAL_BYPASS,NUMERIC_KEY_AND_FRAME_EVIDENCE")
+
+# Field R7: the bounded recovery pass must still consider exact provider IDs
+# when the source omits the release year. Never use a yearless title-only match.
+patch("BlofyReferenceRecovery.kt",'''        val wanted=HashMap<NameKey,MutableList<Ref>>()
+        val years=HashSet<Pair<Boolean,Int>>()''','''        val wanted=HashMap<NameKey,MutableList<Ref>>()
+        val wantedIds=refs.filter{it.tmdbId>0}.associateBy{it.isTv to it.tmdbId}
+        val years=HashSet<Pair<Boolean,Int>>()''')
+patch("BlofyReferenceRecovery.kt",'''        if(wanted.isEmpty())return emptyMap()
+        val out=LinkedHashMap<Pair<Boolean,Int>,Item>()
+        val goal=wanted.values.flatten().map{it.isTv to it.tmdbId}.toSet().size''','''        if(wantedIds.isEmpty())return emptyMap()
+        val out=LinkedHashMap<Pair<Boolean,Int>,Item>()
+        val goal=wantedIds.size''')
+patch("BlofyReferenceRecovery.kt",'''                val tv=row.kind==Kind.SERIES
+                if(row.year!=null&&(tv to row.year) !in years)continue
+                val identity=BlofyMetadataTitle.parse(row.title,row.year)''','''                val tv=row.kind==Kind.SERIES
+                if(row.tmdb>0){
+                    val id=tv to row.tmdb
+                    val ref=wantedIds[id]?:continue
+                    if(id in out||!allowed(row,ref))continue
+                    val expected=ref.year?.toIntOrNull()?.takeIf{it in 1888..2100}
+                    val parsed=BlofyMetadataTitle.parse(row.title,row.year).year
+                    if(expected!=null&&((row.year!=null&&row.year!=expected)||
+                        (parsed!=null&&parsed!=expected)||(row.year!=null&&parsed==null)))continue
+                    out[id]=row
+                    if(out.size==goal)return out
+                    continue
+                }
+                if(row.year!=null&&(tv to row.year) !in years)continue
+                val identity=BlofyMetadataTitle.parse(row.title,row.year)''')
+# Refresh the actor's catalog matches when the committed database generation
+# changes, even if the visible browse window remains the same object.
+patch("CastUi.kt",'''PlaylistStore.shownUrl,PlaylistStore.hiddenNow,PrivateCats.version,Parental.hideAdult,filmographyInput){''','''PlaylistStore.shownUrl,PlaylistStore.hiddenNow,PrivateCats.version,Parental.hideAdult,PlaylistStore.studioDbStamp,filmographyInput){''')
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyYearlessCreditRecoveryTest.kt").write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyYearlessCreditRecoveryTest{
+    private val ref=Ref(42,false,"John Wick",null,null,null)
+    private fun row(id:String,tmdb:Int,kind:Kind=Kind.MOVIE,year:Int?=null)=
+        Item(id,kind,"John Wick",year,"https://example.invalid/test",null,"Test").copy(tmdb=tmdb)
+    @Test fun yearlessIdCanRecoverButUnknownAndWrongKindCannot(){
+        val rows=listOf(row("unknown",0),row("wrong-id",43),row("wrong-kind",42,Kind.SERIES),row("right",42))
+        assertEquals("right",BlofyReferenceRecovery.resolve(listOf(ref),sequenceOf(rows),{_,_->true},{true})[false to 42]?.id)
+    }
+    @Test fun visibilityAndCancellationStillApply(){
+        val rows=listOf(row("hidden",42))
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref),sequenceOf(rows),{_,_->false},{true}).isEmpty())
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref),sequenceOf(rows),{_,_->true},{false}).isEmpty())
+    }
+    @Test fun conflictingKnownYearDoesNotMatch(){
+        val rows=listOf(row("wrong-year",42,year=2023))
+        assertTrue(BlofyReferenceRecovery.resolve(listOf(ref.copy(year="2014")),sequenceOf(rows),{_,_->true},{true}).isEmpty())
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_R7=YEARLESS_EXACT_ID_RECOVERY,NO_UNVERIFIED_TITLE_MATCH,CATALOG_GENERATION_INVALIDATION")
