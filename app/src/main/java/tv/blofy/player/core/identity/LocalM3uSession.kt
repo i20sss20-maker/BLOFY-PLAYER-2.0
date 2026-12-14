@@ -48,7 +48,7 @@ internal object LocalM3uSession {
     internal suspend fun park(context:Context) = withContext(Dispatchers.IO) {
         val id=hint(context) ?: return@withContext
         val p=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-        check(savedIds(context).size<20 || id in savedIds(context))
+        check(savedIds(context).size<100 || id in savedIds(context))
         check(p.edit().putStringSet(SAVED,savedIds(context)+id).remove(KEY).commit())
         BlofyDatabase.get(context).dao().deactivateProvider(id)
     }
