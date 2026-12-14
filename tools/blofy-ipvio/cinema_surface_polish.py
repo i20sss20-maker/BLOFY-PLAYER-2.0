@@ -12032,3 +12032,109 @@ patch("LivePreview.kt",'''        if(failed&&LivePreviewHub.player===player)Live
             LivePreviewHub.stopNow()
         }''')
 print("BLOFY_LIVE_PREVIEW_PANEL=FOCUS_DWELL,REAL_FIRST_FRAME_TIMING,VISIBLE_FAILURE_STATE,UNCHANGED_RESOURCE_GUARD")
+
+
+# Field P0 metadata recovery. Never treat a deferred request as a permanent
+# missing title. Keep a foreground detail lane separate from optional batches
+# within the existing two-request concurrency budget; honor server backoff.
+patch("BlofyCentralServices.kt",'''    private val metadataSlots=kotlinx.coroutines.sync.Semaphore(2)''','''    private val metadataSlots=kotlinx.coroutines.sync.Semaphore(2)
+    private val backgroundMetadataSlots=kotlinx.coroutines.sync.Semaphore(1)''')
+patch("BlofyCentralServices.kt",'''private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false)''','''private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false)''')
+patch("BlofyCentralServices.kt",'''            if(isMetadata) metadataSlots.withPermit {
+                if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil)null
+                else fetch()
+            } else fetch()''','''            suspend fun admitted():JSONObject?=metadataSlots.withPermit{
+                if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil)null
+                else fetch()
+            }
+            if(isMetadata){
+                if(foregroundDetail||pauseInspection)admitted()
+                else backgroundMetadataSlots.withPermit{admitted()}
+            }else fetch()''')
+patch("BlofyCentralServices.kt",'''    suspend fun detail(item:Item, native:Meta?,pauseInspection:Boolean=false):Detail? {''','''    suspend fun detail(item:Item,native:Meta?,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):Detail? {''')
+patch("BlofyCentralServices.kt",'''            val root=post("/api/metadata/v1/resolve",body,pauseInspection=pauseInspection)?:return@withLock null''','''            val root=post("/api/metadata/v1/resolve",body,pauseInspection=pauseInspection,foregroundDetail=foregroundDetail)?:return@withLock null''')
+# Recover yearless titles only when the gateway independently verifies a
+# matching title. A conflicting explicit year or ID still fails closed.
+patch("BlofyCentralServices.kt",'''        if(name.isBlank()||(year!=null&&year !in 1888..2100)||(year==null&&trustedId==null)||name.contains("://"))return null''','''        if(name.isBlank()||(year!=null&&year !in 1888..2100)||name.contains("://"))return null''')
+patch("BlofyCentralServices.kt",'''            if(year==null&&trustedId!=id)return@withLock null''','''            if(year==null&&trustedId==null){
+                val names=listOfNotNull(text(t,"title",200),text(t,"originalTitle",200),text(t,"name",200),text(t,"originalName",200))
+                if(!BlofyDetailIdentity.exactYearless(name,names))return@withLock null
+            }''')
+(src/"BlofyDetailIdentity.kt").write_text('''package com.ipvio.stream
+internal object BlofyDetailIdentity{
+    private fun normalized(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
+        .lowercase(java.util.Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
+    fun exactYearless(title:String,verifiedNames:List<String>):Boolean{
+        val needle=normalized(title)
+        return needle.length>=3&&verifiedNames.any{normalized(it)==needle}
+    }
+}
+''',encoding="utf-8")
+# Use the already verified detail cache for the same item when the provider
+# omitted a year. Never use an unrelated title or substitute IMDb for TMDB.
+patch("BlofyCentralServices.kt",'''        val identity=posterIdentity(item,m)?:return null
+        val ratingKey=identity.ratingKey''','''        val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null
+        val ratingKey=identity.ratingKey''')
+# Prioritize real detail pages. Retain any positive result while retrying;
+# never replace it with null, and cancel retries on navigation.
+patch("DetailScreen.kt",'''    var metaDone by remember(item.id) { mutableStateOf(!MetaRepo.usable(item) || item.kind == Kind.LIVE) }''','''    var metaRetry by remember(item.id,item.kind,item.year,item.tmdb,Lang.code()){mutableIntStateOf(0)}
+    val centralEligible=BlofyCentralServices.ENABLED&&showActions&&!embedded&&!DemoMode.active&&item.kind!=Kind.LIVE
+    var metaDone by remember(item.id,item.kind,item.year,item.tmdb,Lang.code(),metaRetry){mutableStateOf(!centralEligible&&(!MetaRepo.usable(item)||item.kind==Kind.LIVE))}''')
+patch("DetailScreen.kt",'''    LaunchedEffect(item.id, needAge) {
+        val central=if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE)
+            BlofyCentralServices.detail(item,meta) else null
+        if(central!=null){
+            blofyCentralDetail=central
+            meta=central.meta
+        }else{
+            MetaRepo.extended(ctx,item,needAge=needAge)?.let { meta=it }
+            if(BlofyCentralServices.ENABLED && showActions && !embedded && !DemoMode.active && item.kind != Kind.LIVE){
+                BlofyCentralServices.detail(item,meta)?.let{blofyCentralDetail=it;meta=it.meta}
+            }
+        }
+        metaDone=true
+    }''','''    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible){
+        metaDone=false
+        try{
+            if(centralEligible){
+                for(attempt in 0..2){
+                    if(attempt>0)delay(if(attempt==1)2500L else 15000L)
+                    val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true)}
+                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){null}
+                    if(central!=null){
+                        blofyCentralDetail=central
+                        meta=central.meta
+                        break
+                    }
+                    if(attempt==0&&MetaRepo.usable(item)){
+                        try{MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}}
+                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){}
+                    }
+                }
+            }else{
+                MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){Diag.note("BLOFY foreground detail request failed")}
+        finally{metaDone=true}
+    }''')
+patch("DetailScreen.kt",'''                        if (showActions && (descOverflow || descExpanded) && (descExpanded || (meta?.overview?.length ?: 0) > FULL_TEXT_CHARS)) {''','''                        if(centralEligible&&metaDone&&blofyCentralDetail==null){
+                            DetailPill(if(Lang.code()=="ar")"إعادة تحميل التفاصيل" else "Retry details"){metaRetry++}
+                        }
+                        if (showActions && (descOverflow || descExpanded) && (descExpanded || (meta?.overview?.length ?: 0) > FULL_TEXT_CHARS)) {''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt"
+p.write_text('''package com.ipvio.stream
+import org.junit.Assert.*
+import org.junit.Test
+class BlofyDetailIdentityTest{
+    @Test fun yearlessNeedsExactVerifiedTitle(){
+        assertTrue(BlofyDetailIdentity.exactYearless("Mehmed: Fetihler Sultanı",listOf("Mehmed Fetihler Sultanı")))
+        assertFalse(BlofyDetailIdentity.exactYearless("Alive",listOf("Alive Again")))
+        assertFalse(BlofyDetailIdentity.exactYearless("Goat",emptyList()))
+        assertFalse(BlofyDetailIdentity.exactYearless("IT",listOf("It")))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_FIELD_METADATA_P0=FOREGROUND_LANE,BOUNDED_RETRY,EXACT_YEARLESS_GATEWAY_MATCH,MANUAL_RETRY")
