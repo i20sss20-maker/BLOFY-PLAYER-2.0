@@ -12908,3 +12908,28 @@ patch("BlofyPremium.kt",'''                hub=next
                 failed=false
                 loaded=true''')
 print("BLOFY_FIELD_PLATFORM_RETRY=NON_DESTRUCTIVE_CACHE_MISS,SAME_SCOPE_VISIBLE_STATE,COMPLETE_REPLACEMENT,NO_CROSS_ACCOUNT_REUSE")
+
+
+# Scope browse and facet reuse to the committed catalogue generation as
+# well as the account, even when a refresh preserves the database key.
+# Apply the same verified identity rule to genres and countries as ratings.
+patch("BrowseScreen.kt","val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false)","val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false,val account:String?=null,val generation:Long=0L)")
+patch("BrowseScreen.kt","ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult)","ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp)")
+patch("BrowseScreen.kt",'''    val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,Parental.hideAdult,Lang.code())''','''    val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,
+        PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,Lang.code())''')
+patch("BrowseScreen.kt",'''private fun blofyFacetMeta(i:Item):Meta?{
+    val native=MetaRepo.cached(i)
+    val verified=native?.takeIf{it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)}
+    if(verified!=null&&verified.genres.isNotEmpty()&&verified.countries.isNotEmpty())return verified
+    val central=BlofyCentralServices.cachedDetail(i,native)?.meta?.takeIf{
+        it.checked&&it.tmdbId>0&&it.isTv==(i.kind==Kind.SERIES)&&
+            (verified==null||verified.tmdbId==it.tmdbId)
+    }''','''private fun blofyFacetMeta(i:Item):Meta?{
+    val native=MetaRepo.cached(i)
+    val verified=native?.takeIf{it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}
+    if(verified!=null&&verified.genres.isNotEmpty()&&verified.countries.isNotEmpty())return verified
+    val central=BlofyCentralServices.cachedDetail(i,verified)?.meta?.takeIf{
+        it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)&&
+            (verified==null||verified.tmdbId==it.tmdbId)
+    }''')
+print("BLOFY_FIELD_FILTER_SCOPE=ACCOUNT_AND_COMMITTED_GENERATION,VERIFIED_GENRES_COUNTRIES,NO_FULL_NETWORK_SCAN")
