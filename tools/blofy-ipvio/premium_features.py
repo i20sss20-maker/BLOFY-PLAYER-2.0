@@ -656,9 +656,7 @@ print("BLOFY_CINEMA_POLISH=DUAL_RATINGS_QUALITY_MARKERS_BRAND_STUDIO_LIGHT; NO_N
 
 # Source-only hardening: the X-Ray lookup may resolve after the dialog opens.
 # X-Ray effect now lives in overlay/BlofyPremium.kt; keyed by title, season and episode.
-# Avoid retaining the entire memory window in category objects while using SQLite.
-patch("BlofyPremium.kt", "        for (item in all) {\n            if (item.kind == Kind.LIVE", "        if (PlaylistStore.dbKey == null) for (item in all) {\n            if (item.kind == Kind.LIVE")
-patch("BlofyPremium.kt", "                    val visible = PrivateCats.filter(groups[kind to name].orEmpty()).distinctBy { it.id }\n                    categories.add(Category(kind,name,count,visible.ifEmpty { listOf(CatPlaceholder.of(kind,name)) },true))", "                    categories.add(Category(kind,name,count,emptyList(),true))")
+# SQLite studio discovery now lives directly in the overlay; it never copies the title window.
 # The visible row may change when the source/filter is changed; only reuse matching navigation coordinates.
 
 patch("BlofyPremium.kt", "                        RowPosterCard(i,126.dp,Modifier,overlay=0) { onOpen(i) }", "                        RowPosterCard(i,126.dp,Modifier.onFocusChanged { focus -> if(focus.isFocused) p?.want(idx) },overlay=0,expand=false) { onOpen(i) }")
