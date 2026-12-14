@@ -13361,3 +13361,57 @@ patch("PlayerScreen.kt",'''            val item = if (cur.live) null else SubSea
             if(cur!=openingRequest||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
             if (!openStream(player, playUrl, openingRequest.startMs.coerceAtLeast(0L), item))''')
 print("BLOFY_V60_REQUEST_OWNERSHIP=CHECK_AFTER_RESOLVE_AND_SUBTITLES,NO_STALE_MEDIA_OPEN")
+
+
+# V60 phase 08: background filter ownership follows the exact catalogue
+# snapshot, not just its filter version. A cancelled job cannot clear the
+# pending state of its successor. Preserve synchronous base/privacy filters.
+patch("PlaylistStore.kt",'''    @Volatile private var pendingVer = -1
+    private var refilterJob: Job? = null''','''    @Volatile private var pendingVer = -1
+    private var pendingRaw: List<Item>? = null
+    private var refilterGeneration=0L
+    private var refilterJob: Job? = null''')
+patch("PlaylistStore.kt",'''    @Synchronized private fun refilterLater(raw: List<Item>, ver: Int) {
+        if (pendingVer == ver) return
+        pendingVer = ver
+        refilterJob?.cancel()
+        refilterJob = refilterScope.launch {
+            val r = shownOf(raw)
+            withContext(Dispatchers.Main) {
+                if (rawChannels === raw && filterVer() == ver) {
+                    filtered = r; filteredFor = raw; filteredVer = ver; filteredBase = baseVer()
+                    refilterTick++
+                }
+                if (pendingVer == ver) pendingVer = -1
+            }
+        }
+    }''','''    @Synchronized private fun refilterLater(raw: List<Item>, ver: Int) {
+        if(pendingVer==ver&&pendingRaw===raw&&refilterJob?.isActive==true)return
+        refilterJob?.cancel()
+        pendingVer=ver
+        pendingRaw=raw
+        val generation=++refilterGeneration
+        val profile=Profiles.active
+        val scope=primaryUrl
+        refilterJob=refilterScope.launch {
+            try{
+                val r=shownOf(raw)
+                withContext(Dispatchers.Main){
+                    synchronized(this@PlaylistStore){
+                        if(generation==refilterGeneration&&rawChannels===raw&&filterVer()==ver&&Profiles.active==profile&&primaryUrl==scope){
+                            filtered=r;filteredFor=raw;filteredVer=ver;filteredBase=baseVer()
+                            refilterTick++
+                        }
+                    }
+                }
+            }finally{
+                synchronized(this@PlaylistStore){
+                    if(generation==refilterGeneration){
+                        pendingVer=-1
+                        pendingRaw=null
+                    }
+                }
+            }
+        }
+    }''')
+print("BLOFY_V60_FILTER_SCOPE=SNAPSHOT_GENERATION_PROFILE,NO_STALE_PUBLICATION,BASE_FILTERS_UNCHANGED")
