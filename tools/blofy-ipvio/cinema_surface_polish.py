@@ -11808,28 +11808,20 @@ patch("HomeScreen.kt","    val newSeries = data.recentSeries",'''    val newSeri
 patch("HomeScreen.kt",'''                            val wl = wlVod
                             for (blockId''','''                            if(!HomeEdit.active&&!data.provisional&&(movies.isNotEmpty()||series.isNotEmpty()||(PlaylistStore.dbVodTotal?:0)>0))item(key="blofy_home_rating_filters"){
                                 val ar=Lang.code()=="ar"
-                                Column(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    Text(if(ar)"فلترة التقييمات" else "Rating filters",color=Tok.TextHi,fontSize=DS.TextSection,raw=true)
-                                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                                        PillButton((if(homeRatingSource==1)"✓ " else "")+"IMDb",light=homeRatingSource==1){homeRatingSource=1}
-                                        PillButton((if(homeRatingSource==2)"✓ " else "")+"TMDB",light=homeRatingSource==2){homeRatingSource=2}
+                                Row(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=6.dp),
+                                    horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                                    PillButton((if(homeRatingSource==1)"✓ " else "")+"IMDb",light=homeRatingSource==1){homeRatingSource=1}
+                                    PillButton((if(homeRatingSource==2)"✓ " else "")+"TMDB",light=homeRatingSource==2){homeRatingSource=2}
+                                    PillButton("≥ "+(homeRatingMin+4),light=true){homeRatingMin=if(homeRatingMin>=5)2 else homeRatingMin+1}
+                                    val source=if(homeRatingSource==1)"IMDb" else "TMDB"
+                                    val dbKey=PlaylistStore.dbKey
+                                    if(movies.isNotEmpty()||dbKey!=null)PillButton(if(ar)"الأفلام" else "Movies",light=false){
+                                        onBrowse(BrowseReq(source+" · "+(if(ar)"الأفلام" else "Movies"),movies,SORT_RATING,
+                                            db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
                                     }
-                                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                        for(idx in 2..5){
-                                            PillButton((if(homeRatingMin==idx)"✓ " else "")+"≥ "+(idx+4),light=homeRatingMin==idx){homeRatingMin=idx}
-                                        }
-                                    }
-                                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                                        val source=if(homeRatingSource==1)"IMDb" else "TMDB"
-                                        val dbKey=PlaylistStore.dbKey
-                                        if(movies.isNotEmpty()||dbKey!=null)PillButton(if(ar)"الأفلام" else "Movies",light=true){
-                                            onBrowse(BrowseReq(source+" · "+(if(ar)"الأفلام" else "Movies"),movies,SORT_RATING,
-                                                db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
-                                        }
-                                        if(series.isNotEmpty()||dbKey!=null)PillButton(if(ar)"المسلسلات" else "Series",light=true){
-                                            onBrowse(BrowseReq(source+" · "+(if(ar)"المسلسلات" else "Series"),series,SORT_RATING,
-                                                db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
-                                        }
+                                    if(series.isNotEmpty()||dbKey!=null)PillButton(if(ar)"المسلسلات" else "Series",light=false){
+                                        onBrowse(BrowseReq(source+" · "+(if(ar)"المسلسلات" else "Series"),series,SORT_RATING,
+                                            db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
                                     }
                                 }
                             }
@@ -12120,10 +12112,10 @@ patch("DetailScreen.kt",'''    LaunchedEffect(item.id, needAge) {
         catch(_:Exception){Diag.note("BLOFY foreground detail request failed")}
         finally{metaDone=true}
     }''')
-patch("DetailScreen.kt",'''                        if (showActions && (descOverflow || descExpanded) && (descExpanded || (meta?.overview?.length ?: 0) > FULL_TEXT_CHARS)) {''','''                        if(centralEligible&&metaDone&&blofyCentralDetail==null){
+patch("DetailScreen.kt",'''                        credits?.directors?.takeIf { it.isNotEmpty() }?.let { ds ->''','''                        if(centralEligible&&metaDone&&blofyCentralDetail==null){
                             DetailPill(if(Lang.code()=="ar")"إعادة تحميل التفاصيل" else "Retry details"){metaRetry++}
                         }
-                        if (showActions && (descOverflow || descExpanded) && (descExpanded || (meta?.overview?.length ?: 0) > FULL_TEXT_CHARS)) {''')
+                        credits?.directors?.takeIf { it.isNotEmpty() }?.let { ds ->''')
 p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt"
 p.write_text('''package com.ipvio.stream
 import org.junit.Assert.*
@@ -12138,3 +12130,13 @@ class BlofyDetailIdentityTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_FIELD_METADATA_P0=FOREGROUND_LANE,BOUNDED_RETRY,EXACT_YEARLESS_GATEWAY_MATCH,MANUAL_RETRY")
+
+
+# Field P0: the user explicitly focused a live channel; allow one bounded
+# preview on moderate load, not on a critical memory/thermal event.
+# Preserve the strict guard for passive artwork and other background work.
+patch("DevicePerf.kt",'''    val automaticPreviewAllowed:Boolean get()=pressure==0&&!BlofyProcessMemory.constrained()''','''    val automaticPreviewAllowed:Boolean get()=pressure==0&&!BlofyProcessMemory.constrained()
+    val focusedLivePreviewAllowed:Boolean get()=pressure<2&&!BlofyProcessMemory.decision().critical&&!Mem.previewPressure&&!Mem.heapTight(.78)''')
+patch("LivePreview.kt",'''val run = active && resumed && !AppNav.playing && !PlaylistStore.loading && !DevicePerf.reduceVisuals && DevicePerf.automaticPreviewAllowed''','''val run=active&&resumed&&!AppNav.playing&&!PlaylistStore.loading&&
+        (if(channelPanel)DevicePerf.focusedLivePreviewAllowed else !DevicePerf.reduceVisuals&&DevicePerf.automaticPreviewAllowed)''')
+print("BLOFY_FIELD_PREVIEW=FOCUSED_LIVE_ADMISSION,CRITICAL_MEMORY_GUARD_RETAINED")
