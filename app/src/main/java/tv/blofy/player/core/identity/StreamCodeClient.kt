@@ -109,6 +109,16 @@ object StreamCodeClient {
     suspend fun verifySession(accessToken: String): Boolean? =
         sessionStatus(accessToken)?.active
 
+    // Only recheck the newly issued token; never replay a redemption POST.
+    // A positive server verdict remains mandatory for entering the library.
+    suspend fun verifyFreshSession(accessToken: String): Boolean? {
+        val first = verifySession(accessToken)
+        if (first == true) return true
+        kotlinx.coroutines.delay(400L)
+        val second = verifySession(accessToken)
+        return if (second == true) true else if (first == false && second == false) false else null
+    }
+
     suspend fun redeem(rawCode: String, deviceKey: String): Activated = withContext(Dispatchers.IO) {
         val code = normalizeCode(rawCode)
         require(code.isNotEmpty()) { "أدخل كود التفعيل الصحيح" }
