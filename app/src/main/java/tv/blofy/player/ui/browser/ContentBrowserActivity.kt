@@ -655,8 +655,10 @@ class ContentBrowserActivity : AppCompatActivity() {
             liveLoading = false
             if (liveItems.isNotEmpty()) hideCatalogStatus()
             else if (categoryId != null) {
-                loadLiveStreams(null)
-                return@launch
+                // An empty or not-yet-imported category must not silently
+                // switch the selected category or show unrelated channels.
+                showCatalogStatus(getString(R.string.browser_empty_category, allCategory().name),
+                    retry = true, onRetry = { loadNextLivePage(reset = true) })
             } else showCatalogStatus(getString(R.string.browser_no_saved_catalog, getString(R.string.home_live)), retry = true)
             saveLiveMemorySnapshot()
             restoreFocusedLiveRowIfNeeded()
@@ -681,12 +683,22 @@ class ContentBrowserActivity : AppCompatActivity() {
     private fun liveMemoryKey(): String = "${provider.id}:live:${currentCategoryId ?: ALL_CATEGORY_ID}"
 
     private fun startInitialPreview(page: List<StreamEntity>) {
-        if (page.isEmpty()) return
-        lifecycleScope.launch {
-            val saved = savedStreamKey()?.let { BlofyDatabase.get(applicationContext).dao().stream(it) }
+        if (page.isEmpty() || !::provider.isInitialized || !previewForeground ||
+            browserNavigationPending || previewJob?.isActive == true) return
+        restorePreviewJob?.cancel()
+        val owner = provider.id
+        val generation = liveGeneration
+        val key = savedStreamKey()
+        restorePreviewJob = lifecycleScope.launch {
+            // Prefer the already loaded page. A slow saved-row read must not
+            // delay the first picture or override a newer remote selection.
+            val saved = key?.let { id -> page.firstOrNull { it.key == id } }
                 ?.takeIf(::canRestorePreview)
-            val target = saved ?: page.firstOrNull { !it.locked }
-            if (target != null) schedulePreview(target, immediate = previewSession == null)
+            val target = saved ?: page.firstOrNull(::canRestorePreview)
+            if (!previewForeground || browserNavigationPending ||
+                provider.id != owner || liveGeneration != generation ||
+                previewJob?.isActive == true || savedStreamKey() != key) return@launch
+            if (target != null) schedulePreview(target, immediate = true)
         }
     }
 
@@ -752,12 +764,18 @@ class ContentBrowserActivity : AppCompatActivity() {
 
     private fun schedulePreview(stream: StreamEntity, immediate: Boolean = false) {
         if (browserNavigationPending || !previewForeground || !previewEnabled || !::provider.isInitialized) return
-        previewJob?.cancel()
         if (stream.locked) { stopPreview(); return }
-        if (stream.key == lastPreviewKey && previewSession != null) return
+        if (!canRestorePreview(stream)) return
+        val activePlayer = previewSession?.player
+        if (stream.key == lastPreviewKey && activePlayer != null &&
+            activePlayer.playerError == null &&
+            activePlayer.playbackState in listOf(androidx.media3.common.Player.STATE_BUFFERING,
+                androidx.media3.common.Player.STATE_READY)) return
+        previewJob?.cancel()
+        val generation = liveGeneration
         previewJob = lifecycleScope.launch {
-            if (!immediate) delay(if (BuildConfig.INFINITY_REBUILD) 450L else 220L)
-            startPreview(stream)
+            if (!immediate) delay(220L)
+            if (generation == liveGeneration && canRestorePreview(stream)) startPreview(stream)
         }
     }
 
