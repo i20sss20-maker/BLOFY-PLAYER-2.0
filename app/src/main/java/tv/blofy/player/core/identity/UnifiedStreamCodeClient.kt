@@ -21,6 +21,7 @@ internal object UnifiedStreamCodeClient {
 
     private val client by lazy {
         OkHttpClient.Builder()
+            .dns(tv.blofy.player.core.network.BlofyActivationDns)
             .connectTimeout(if (Build.VERSION.SDK_INT <= 28) 15 else 8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(40, TimeUnit.SECONDS)
