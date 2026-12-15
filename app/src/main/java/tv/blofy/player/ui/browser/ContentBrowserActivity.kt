@@ -103,6 +103,10 @@ class ContentBrowserActivity : AppCompatActivity() {
     private var catalogLastRowId = 0L
     private var catalogLoading = false
     private var catalogGeneration = 0
+    private var catalogPageEpoch = 0L
+
+    private fun currentCatalogEpoch(): Long =
+        tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext, provider.id)
 
     private val kind by lazy { intent.getStringExtra(EXTRA_KIND) ?: KIND_LIVE }
     private val deviceKind by lazy { DeviceClass.detect(this) }
@@ -492,9 +496,11 @@ class ContentBrowserActivity : AppCompatActivity() {
             loadLiveStreams(categoryId)
             return
         }
-        if (currentCategoryId == categoryId && (catalogItems.isNotEmpty() || catalogLoading)) return
+        if (currentCategoryId == categoryId && catalogPageEpoch == currentCatalogEpoch() &&
+            (catalogItems.isNotEmpty() || catalogLoading)) return
         saveCatalogMemorySnapshot()
         currentCategoryId = categoryId
+        catalogPageEpoch = currentCatalogEpoch()
         refreshExactCount(categoryId)
         catalogGeneration += 1
         streamsJob?.cancel()
@@ -577,10 +583,11 @@ class ContentBrowserActivity : AppCompatActivity() {
         )
     }
 
-    private fun catalogMemoryKey(): String = "${provider.id}:$kind:${currentCategoryId ?: ALL_CATEGORY_ID}"
+    private fun catalogMemoryKey(): String = "${provider.id}:$kind:${currentCategoryId ?: ALL_CATEGORY_ID}:${catalogPageEpoch}"
 
     private fun loadLiveStreams(categoryId: String?) {
-        if (currentCategoryId == categoryId && (liveItems.isNotEmpty() || liveLoading)) return
+        if (currentCategoryId == categoryId && catalogPageEpoch == currentCatalogEpoch() &&
+            (liveItems.isNotEmpty() || liveLoading)) return
         saveLiveMemorySnapshot()
         currentCategoryId = categoryId
         refreshExactCount(categoryId)
@@ -680,7 +687,7 @@ class ContentBrowserActivity : AppCompatActivity() {
         )
     }
 
-    private fun liveMemoryKey(): String = "${provider.id}:live:${currentCategoryId ?: ALL_CATEGORY_ID}"
+    private fun liveMemoryKey(): String = "${provider.id}:live:${currentCategoryId ?: ALL_CATEGORY_ID}:${catalogPageEpoch}"
 
     private fun startInitialPreview(page: List<StreamEntity>) {
         if (page.isEmpty() || !::provider.isInitialized || !previewForeground ||
@@ -886,7 +893,10 @@ class ContentBrowserActivity : AppCompatActivity() {
         super.onResume()
         previewForeground = true
         browserNavigationPending = false
-        if (::provider.isInitialized) refreshExactCount(currentCategoryId)
+        if (::provider.isInitialized) {
+            if (catalogPageEpoch != currentCatalogEpoch()) loadStreams(currentCategoryId)
+            else refreshExactCount(currentCategoryId)
+        }
         restoreFocusedLiveRowIfNeeded()
         if (resumedOnce && previewEnabled && ::provider.isInitialized) {
             lastPreviewKey = null
