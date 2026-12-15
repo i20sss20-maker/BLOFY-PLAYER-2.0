@@ -29,7 +29,10 @@ class BlofyPlaybackSession(
     context: Context,
     private val profile: ProviderProfile,
     private val contentKind: String = "unknown",
-    private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = ::createPlaybackPlayer,
+    private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = { ctx, cfg ->
+        createPlaybackPlayerWithTransport(ctx, TransportFactory.create(ctx, cfg),
+            livePreview = contentKind == "live_preview")
+    },
     private val onTerminalError: ((String) -> Unit)? = null,
     private val previewOnly:Boolean=false
 ) {
@@ -836,7 +839,8 @@ private fun createPlaybackPlayer(context: Context, profile: ProviderProfile): Ex
 @OptIn(markerClass = [UnstableApi::class])
 internal fun createPlaybackPlayerWithTransport(
     context: Context,
-    transport: androidx.media3.datasource.DataSource.Factory
+    transport: androidx.media3.datasource.DataSource.Factory,
+    livePreview: Boolean = false
 ): ExoPlayer {
     val builder = ExoPlayer.Builder(context)
         .setRenderersFactory(
@@ -855,12 +859,12 @@ internal fun createPlaybackPlayerWithTransport(
         val device = StreamDeviceCompatibility.current(context)
         builder.setLoadControl(DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                device.playerMinBufferMs,
-                device.playerMaxBufferMs,
-                1_500,
-                3_000
+                if (livePreview) 5_000 else device.playerMinBufferMs,
+                if (livePreview) 15_000 else device.playerMaxBufferMs,
+                if (livePreview) 750 else 1_500,
+                if (livePreview) 2_000 else 3_000
             )
-            .setTargetBufferBytes(device.playerTargetBufferBytes)
+            .setTargetBufferBytes(if (livePreview) 12 * 1024 * 1024 else device.playerTargetBufferBytes)
             .build())
     }
     return builder.build()
