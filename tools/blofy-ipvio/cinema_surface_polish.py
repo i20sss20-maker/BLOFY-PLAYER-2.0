@@ -13828,3 +13828,18 @@ patch("HomeScreen.kt",'''private fun topRated(list: List<Item>): List<Item> {
     }.map { it.first }
 }''')
 print("BLOFY_V60_STABILITY_P05=SHARED_HOME_BROWSE_RANKING,IMDB_THEN_TMDB,NO_UNATTRIBUTED_RATINGS")
+
+
+# P07: the separate movie/series tab also has a "show all" ranking route.
+# It must use the complete account-visible kind, not the home preview.
+patch("HomeScreen.kt",'''BrowseReq("Top bewertet · $noun", top, SORT_RATING)''','''BrowseReq("Top bewertet · $noun", base, SORT_RATING,
+                                    db=if(PlaylistStore.dbKey!=null)BrowseDbReq(kind,null)else null,forceRequestedSort=true)''')
+# Reset follows the explicitly requested ranking order, not the global
+# default preference. The old default remains for ordinary browse routes.
+p=src/"BrowseScreen.kt"
+t=p.read_text(encoding="utf-8")
+old="state.sort = defaultSort(req.sort)"
+assert t.count(old)>=1,"missing browse reset anchor"
+t=t.replace(old,"state.sort = if(req.forceRequestedSort)req.sort else defaultSort(req.sort)")
+p.write_text(t,encoding="utf-8")
+print("BLOFY_V60_STABILITY_P07=ALL_TOP_ROUTES_FULL_CATALOGUE,RESET_PRESERVES_REQUESTED_ORDER")
