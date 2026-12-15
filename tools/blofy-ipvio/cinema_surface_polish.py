@@ -13780,3 +13780,24 @@ patch("HomeScreen.kt",'''PillButton("≥ "+(homeRatingMin+4),light=true){homeRat
                                         homeRatingMin=(homeRatingMin+1)%6
                                     }''')
 print("BLOFY_V60_STABILITY_P03=TOP_HEADER_AND_HOME_OPEN_FULL_CATALOGUE,EXPLICIT_SORT,ALL_THRESHOLDS")
+
+
+# V60 P04: minimal cinema home requested by owner. Keep hero and search,
+# continue watching and the two highest-rated shelves. Other content remains
+# available in its existing sidebar destinations, without changing accounts.
+patch("HomeLayout.kt",'private val BLOFY_HOME_ORDER=listOf("hero","resume","blofy_studios","newm","news","trend","topm","tops","because","mg","sg","wl","hist")','private val BLOFY_HOME_ORDER=listOf("hero","resume","topm","tops")')
+patch("HomeScreen.kt","for (blockId in BillboardLogic.homeOrder(HomeLayout.order, General.homeClassic))","for (blockId in listOf(\"resume\",\"topm\",\"tops\"))")
+p=src/"HomeScreen.kt"
+t=p.read_text(encoding="utf-8")
+a=t.index('                            if(!HomeEdit.active&&!data.provisional&&(movies.isNotEmpty()||series.isNotEmpty()||(PlaylistStore.dbVodTotal?:0)>0))item(key="blofy_home_rating_filters"){')
+b=t.index("                            val wl = wlVod",a)
+t=t[:a]+t[b:]
+a=t.index("    // Account-scoped state. No network request when selecting a threshold.")
+b=t.index("\n",t.index("    var homeRatingMin by remember",a))
+t=t[:a]+t[b+1:]
+p.write_text(t,encoding="utf-8")
+# The ranking route is useful even while no local scores are known. Never
+# replace missing scores with arbitrary titles to fill the home shelf.
+patch("HomeScreen.kt",''' "topm" -> { if (topM.size >= 8)''',''' "topm" -> { if (topM.isNotEmpty())''')
+patch("HomeScreen.kt",''' "tops" -> { if (topS.size >= 8)''',''' "tops" -> { if (topS.isNotEmpty())''')
+print("BLOFY_V60_STABILITY_P04=HERO_CONTINUE_WATCHING_TOP_MOVIES_TOP_SERIES_ONLY,NO_HOME_FILTER_STRIP")
