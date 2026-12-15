@@ -13618,3 +13618,54 @@ patch("PlayerScreen.kt",'''        if(cur!=openingRequest||kotlinx.coroutines.cu
         android.util.Log.i("BLOFY-QA","playbackResolveMs="+(android.os.SystemClock.elapsedRealtime()-resolveAt).coerceAtLeast(0L))
         if (playUrl == null) {''')
 print("BLOFY_V601_P06=OFF_MAIN_SAVED_SUBTITLE_LOOKUP,REQUEST_OWNERSHIP_RETAINED,RESOLVER_TIMING")
+
+
+# V60.1 P07: repeated visible-card score/artwork checks should not compete
+# with DPAD composition. Keep immediate cached badges on entry and preserve
+# the existing identity, source labels, retention and retry schedule.
+patch("BlofyCinemaPresentation.kt","val cached=BlofyCentralServices.cachedPosterScores(item,base)","val cached=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)}")
+patch("BlofyCinemaPresentation.kt","value=BlofyCentralServices.cachedPosterScores(item,base)","value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)}",2)
+patch("BlofyCinemaPresentation.kt","if(BlofyCentralServices.cachedPosterScores(item,base)?.artwork?.isNotEmpty()==true)break","if(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)?.artwork?.isNotEmpty()==true})break")
+# Title normalization is deterministic for the exact raw title and year.
+# A tiny bounded LRU avoids repeated regex allocations across visible cards.
+# Oversized inputs bypass retention; never hold a full catalogue in this cache.
+patch("BlofyMetadataTitle.kt","    fun parse(raw:String,year:Int?):Identity{","""    private data class Input(val raw:String,val year:Int?)
+    private const val CAP=512
+    private val cache=object:LinkedHashMap<Input,Identity>(64,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Input,Identity>?)=size>CAP
+    }
+    internal fun cachedCount():Int=synchronized(cache){cache.size}
+    internal fun clearCache()=synchronized(cache){cache.clear()}
+    fun parse(raw:String,year:Int?):Identity{
+        if(raw.length>512)return parseNow(raw,year)
+        val key=Input(raw,year)
+        synchronized(cache){cache[key]?.let{return it}}
+        val result=parseNow(raw,year)
+        return synchronized(cache){cache.getOrPut(key){result}}
+    }
+    private fun parseNow(raw:String,year:Int?):Identity{""")
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyMetadataTitleCacheTest.kt").write_text('''package com.ipvio.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyMetadataTitleCacheTest{
+    @Test fun exactTitleAndYearAreSeparateAndCacheIsBounded(){
+        BlofyMetadataTitle.clearCache()
+        try{
+            val first=BlofyMetadataTitle.parse("Example (2024)",null)
+            assertSame(first,BlofyMetadataTitle.parse("Example (2024)",null))
+            assertEquals(2024,first.year)
+            val conflict=BlofyMetadataTitle.parse("Example (2024)",2023)
+            assertEquals(2023,conflict.year)
+            assertEquals("Example (2024)",conflict.name)
+            repeat(600){BlofyMetadataTitle.parse("Title "+it,2024)}
+            assertTrue(BlofyMetadataTitle.cachedCount()<=512)
+            val size=BlofyMetadataTitle.cachedCount()
+            BlofyMetadataTitle.parse("x".repeat(600),2024)
+            assertEquals(size,BlofyMetadataTitle.cachedCount())
+        }finally{BlofyMetadataTitle.clearCache()}
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_V601_P07=OFF_MAIN_REPEATED_POSTER_LOOKUPS,BOUNDED_EXACT_TITLE_MEMO,UNCHANGED_RATING_IDENTITY")
