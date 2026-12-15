@@ -614,6 +614,13 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                         }
                     }
                 } else StreamCodeClient.redeem(code, binding)
+                // Keep the typed code and existing library intact until the
+                // freshly issued bearer is positively verified.
+                when (StreamCodeClient.verifyFreshSession(result.accessToken)) {
+                    true -> Unit
+                    false -> error("BLOFY_SESSION_NOT_CONFIRMED")
+                    null -> error("BLOFY_SESSION_CHECK_UNAVAILABLE")
+                }
                 check(!SavedStreamPlaylists.hasParkedPaid(applicationContext)) { "Saved paid playlist must be restored, not overwritten" }
                 if (NativeExternalCatalogSession.hasStaged(applicationContext))
                     NativeExternalCatalogSession.park(applicationContext)
@@ -652,6 +659,10 @@ class CodeOnlyLoginActivity : AppCompatActivity() {
                 statusText.text = when {
                     classified != StreamConnectionDiagnostics.Cause.OTHER ->
                         StreamConnectionDiagnostics.guidance(this@CodeOnlyLoginActivity, classified)
+                    message == "BLOFY_SESSION_NOT_CONFIRMED" ->
+                        getString(R.string.stream_ui_subscription_inactive)
+                    message == "BLOFY_SESSION_CHECK_UNAVAILABLE" ->
+                        getString(R.string.stream_ui_check_retry)
                     message == "الكود مستخدم أو غير متاح. تواصل مع المسؤول" ->
                         getString(R.string.stream_ui_code_used)
                     message == "محاولات كثيرة، أعد المحاولة لاحقًا" ->
