@@ -11958,7 +11958,7 @@ patch("LivePreview.kt","fun LivePreview(item: Item, active: Boolean, modifier: M
 patch("LivePreview.kt",'''    var started by remember(item.id, run) { mutableStateOf(false) }
     LaunchedEffect(item.id, run) {
         if (!run) return@LaunchedEffect
-        delay(BillboardLogic.LIVE_PREVIEW_DELAY_MS)
+        delay(minOf(BillboardLogic.LIVE_PREVIEW_DELAY_MS, 350L))
         started = true
     }
     if (!started) return
@@ -11967,7 +11967,7 @@ patch("LivePreview.kt",'''    var started by remember(item.id, run) { mutableSta
     val player = remember(item.id) {''','''    var started by remember(item.id,item.url,run,channelPanel){mutableStateOf(false)}
     LaunchedEffect(item.id,item.url,run,channelPanel){
         if(!run)return@LaunchedEffect
-        delay(if(channelPanel)900L else BillboardLogic.LIVE_PREVIEW_DELAY_MS)
+        delay(if(channelPanel)300L else minOf(BillboardLogic.LIVE_PREVIEW_DELAY_MS,350L))
         started=true
     }
     if(!started){
