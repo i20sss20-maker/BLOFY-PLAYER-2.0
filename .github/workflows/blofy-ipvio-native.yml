@@ -41,6 +41,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
+      - name: V60 cinema owner QA admission
+        if: ${{ github.ref == 'refs/heads/dev/blofy-v60-cinema-qa' }}
+        env:
+          BUILD_PREVIEW: ${{ inputs.build_preview }}
+          FROM_SOURCE_GATE: ${{ inputs.from_source_gate }}
+        run: |
+          set -euo pipefail
+          test "$BUILD_PREVIEW" = true
+          test "$FROM_SOURCE_GATE" = true
+          test "$GITHUB_WORKFLOW" = "BLOFY consolidated source checks (NO APK)"
+          test "$GITHUB_EVENT_NAME" = push
+          python - <<'PY'
+          import json, os
+          event=json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          assert event.get('head_commit',{}).get('message','').startswith('V60 CINEMA QA BUILD:')
+          PY
+          echo CINEMA_SOURCE_GATE=CALLER_DEPENDENCY
+          echo PRODUCTION_APPROVED=NO
       - name: V60 owner QA admission (no production release)
         if: ${{ github.ref == 'refs/heads/dev/blofy-v60-original-engine' }}
         env:
@@ -137,8 +155,8 @@ jobs:
               if s.count(old)!=count: raise RuntimeError(f'Anchor drift {path}: {old}')
               p.write_text(s.replace(old,new))
           replace('app/build.gradle.kts','applicationId = "com.ipvio.stream"','applicationId = "tv.blofy.player.v2.stream"')
-          replace('app/build.gradle.kts','versionCode = 22',('versionCode = 2000160' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine' else 'versionCode = 2000158' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-stream-stability-ultimate' else 'versionCode = 2000157'))
-          replace('app/build.gradle.kts','versionName = "1.5.6"',('versionName = "60.0.0-ORIGINAL-QA"' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine' else 'versionName = "59.0.15-STABILITY-QA"' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-stream-stability-ultimate' else 'versionName = "59.0.14-OWNER-QA"'))
+          replace('app/build.gradle.kts','versionCode = 22',('versionCode = 2000162' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-cinema-qa' else 'versionCode = 2000160' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine' else 'versionCode = 2000158' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-stream-stability-ultimate' else 'versionCode = 2000157'))
+          replace('app/build.gradle.kts','versionName = "1.5.6"',('versionName = "60.0.2-CINEMA-QA"' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-cinema-qa' else 'versionName = "60.0.0-ORIGINAL-QA"' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine' else 'versionName = "59.0.15-STABILITY-QA"' if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-stream-stability-ultimate' else 'versionName = "59.0.14-OWNER-QA"'))
           replace('app/build.gradle.kts','manifestPlaceholders["appLabel"] = "IPVIO Stream"','manifestPlaceholders["appLabel"] = "BLOFY STREAM"',3)
           replace('app/src/main/res/values/strings.xml','>IPVIO Stream<','>BLOFY STREAM<')
           replace('app/src/main/java/com/ipvio/stream/Look.kt','const val BRAND_GREEN = 0x4ADE80','const val BRAND_GREEN = 0x9333EA')
@@ -237,7 +255,7 @@ jobs:
           PY
           printf '\nOwner QA: original package, manual activation gated by original signer; internet pairing enabled after owner gateway cutover; physical device validation pending. No production publication.\n' >> ipvio/BLOFY-NOTICE.md
       - name: V60 CI pinned dependency resolution
-        if: ${{ github.ref == 'refs/heads/dev/blofy-v60-original-engine' }}
+        if: ${{ github.ref == 'refs/heads/dev/blofy-v60-original-engine' || github.ref == 'refs/heads/dev/blofy-v60-cinema-qa' }}
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -301,6 +319,9 @@ jobs:
           elif [ "$GITHUB_REF" = refs/heads/dev/blofy-v60-original-engine ]; then
             code=2000160
             version=60.0.0-ORIGINAL-QA
+          elif [ "$GITHUB_REF" = refs/heads/dev/blofy-v60-cinema-qa ]; then
+            code=2000162
+            version=60.0.2-CINEMA-QA
           fi
           apk="owner-delivery/BLOFY-STREAM-${version}-UNSIGNED.apk"
           "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$apk"
@@ -314,5 +335,5 @@ jobs:
       - if: ${{ github.event_name == 'push' || inputs.build_preview }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.ref == 'refs/heads/dev/blofy-v60-original-engine' && 'BLOFY-V60-ORIGINAL-QA-UNSIGNED' || github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && 'BLOFY-STREAM-5915-STABILITY-UNSIGNED' || 'BLOFY-STREAM-5914-OWNER-UNSIGNED' }}
+          name: ${{ github.ref == 'refs/heads/dev/blofy-v60-cinema-qa' && 'BLOFY-V60.0.2-CINEMA-QA-UNSIGNED' || github.ref == 'refs/heads/dev/blofy-v60-original-engine' && 'BLOFY-V60-ORIGINAL-QA-UNSIGNED' || github.ref == 'refs/heads/dev/blofy-stream-stability-ultimate' && 'BLOFY-STREAM-5915-STABILITY-UNSIGNED' || 'BLOFY-STREAM-5914-OWNER-UNSIGNED' }}
           path: owner-delivery/
