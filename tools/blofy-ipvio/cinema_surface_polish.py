@@ -13830,10 +13830,15 @@ patch("HomeScreen.kt",'''private fun topRated(list: List<Item>): List<Item> {
 print("BLOFY_V60_STABILITY_P05=SHARED_HOME_BROWSE_RANKING,IMDB_THEN_TMDB,NO_UNATTRIBUTED_RATINGS")
 
 
-# P07: the separate movie/series tab also has a "show all" ranking route.
-# It must use the complete account-visible kind, not the home preview.
-patch("HomeScreen.kt",'''BrowseReq("Top bewertet · $noun", top, SORT_RATING)''','''BrowseReq("Top bewertet · $noun", base, SORT_RATING,
-                                    db=if(PlaylistStore.dbKey!=null)BrowseDbReq(kind,null)else null,forceRequestedSort=true)''')
+# P07/P10: the cinema directory replaced the old nested tab shelves
+# earlier in this script. Its ranked header is already patched in P03.
+# Verify both facts instead of patching an unreachable upstream route.
+p=src/"HomeScreen.kt"
+t=p.read_text(encoding="utf-8")
+assert 'BrowseReq("Top bewertet · $noun", top, SORT_RATING)' not in t
+assert 'BrowseReq("Top bewertet · $vodNoun", vodBase, SORT_RATING, db=vodDb,forceRequestedSort=true)' in t
+assert 'BrowseReq(noun,base,SORT_NEW,db=if(shelfDbKey!=null)BrowseDbReq(kind,null)else null)' in t
+print("BLOFY_V60_STABILITY_P10=REMOVED_OBSOLETE_ROUTE_VERIFIED_ACTIVE_DIRECTORY")
 # Reset follows the explicitly requested ranking order, not the global
 # default preference. The old default remains for ordinary browse routes.
 p=src/"BrowseScreen.kt"
