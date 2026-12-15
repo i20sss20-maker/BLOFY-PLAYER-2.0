@@ -1,0 +1,116 @@
+name: BLOFY V60 original native private candidate
+on:
+  push:
+    branches: [dev/blofy-v60-original-engine]
+    paths: [.github/workflows/blofy-v60-original-native-candidate.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blofy-v60-original-native-candidate
+  cancel-in-progress: false
+jobs:
+  native-candidate:
+    if: github.ref == 'refs/heads/dev/blofy-v60-original-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ANDROID_NDK_VERSION: '28.0.13004108'
+      ANDROID_BUILD_TOOLS_VERSION: '35.0.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install native Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "ndk;$ANDROID_NDK_VERSION" "cmake;3.22.1"
+          if ! command -v ninja >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ninja-build; fi
+      - name: Verify original source regressions
+        run: |
+          gradle --no-daemon --max-workers=2 -PBLOFY_ACTIVATION_BASE_URL=http://127.0.0.1:9 -PBLOFY_UPDATE_BASE_URL=http://127.0.0.1:9 -PBLOFY_UNIFIED_STREAM_RELEASE=true -PBLOFY_INFINITY_CANDIDATE=false :app:testStreamCodeOnlyUnitTest --tests 'tv.blofy.player.core.identity.StreamCodeClientTest' --tests 'tv.blofy.player.ui.browser.LivePreviewLayoutTest' --tests 'tv.blofy.player.ui.catalog.CatalogSortPolicyTest' --tests 'tv.blofy.player.data.CatalogSectionRetryTest'
+      - name: Build existing licensed native FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NDK_PATH="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          bash tools/build_media3_ffmpeg.sh
+          test -s build/ffmpeg-native/media3-decoder-ffmpeg-1.6.1.aar
+          for flag in config_gpl=0 config_nonfree=0 config_version3=0 page_size_compatible=16384; do
+            grep -Fxq "$flag" build/ffmpeg-native/build-info.txt
+          done
+      - name: Prepare private original-package unsigned build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text()
+          replacements={
+              'versionCode = if (infinityCandidate) 2000142 else 2000141':'versionCode = 2000161',
+              'versionName = if (infinityCandidate) "58.0.0" else "2.0.0-rc07.57.0.3"':'versionName = "60.0.1-NATIVE-QA"',
+              'create("streamCodeOnly") {\n            initWith(getByName("release"))':'create("streamCodeOnly") {\n            initWith(getByName("release"))\n            signingConfig = null',
+          }
+          for old,new in replacements.items():
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          git diff -- app/build.gradle.kts > "$RUNNER_TEMP/build-recipe.patch"
+          gradle --no-daemon --max-workers=2 -PBLOFY_FFMPEG_AAR="$GITHUB_WORKSPACE/build/ffmpeg-native/media3-decoder-ffmpeg-1.6.1.aar" -PBLOFY_ACTIVATION_BASE_URL=https://api.blofyplayer.com -PBLOFY_UPDATE_BASE_URL=https://updates.blofyplayer.com -PBLOFY_UNIFIED_STREAM_RELEASE=true -PBLOFY_INFINITY_CANDIDATE=false :app:lintStreamCodeOnly :app:assembleStreamCodeOnly
+      - name: Verify APK identity and native libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find app/build/outputs/apk/streamCodeOnly -maxdepth 1 -name '*.apk')
+          test "${#apks[@]}" = 1
+          mkdir -p native-candidate
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          out=native-candidate/BLOFY-STREAM-60.0.1-NATIVE-UNSIGNED-QA.apk
+          "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$out"
+          "$tools/zipalign" -c -P 16 -v 4 "$out"
+          "$tools/aapt" dump badging "$out" > native-candidate/BADGING.txt
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000161'" native-candidate/BADGING.txt
+          grep -Fq "versionName='60.0.1-NATIVE-QA-STREAM'" native-candidate/BADGING.txt
+          ! grep -Fq application-debuggable native-candidate/BADGING.txt
+          if "$tools/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
+          unzip -tq "$out"
+          unzip -Z1 "$out" > native-candidate/ENTRIES.txt
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            for lib in libffmpegJNI.so libvlc.so libvlcjni.so; do
+              grep -Fxq "lib/$abi/$lib" native-candidate/ENTRIES.txt
+            done
+          done
+          cp "$RUNNER_TEMP/build-recipe.patch" native-candidate/
+          cp build/ffmpeg-native/build-info.txt native-candidate/
+          printf 'source_commit=%s\npackage=tv.blofy.player.v2.stream\nversion_code=2000161\nui=native_blofy_cinema\nsigned=false\nproduction_release=false\nruntime_certified=false\n' "$GITHUB_SHA" > native-candidate/BUILD-IDENTITY.txt
+          (cd native-candidate && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V60-NATIVE-PRIVATE-UNSIGNED
+          path: native-candidate/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-V60-NATIVE-QA-REPORTS
+          path: |
+            app/build/test-results/testStreamCodeOnlyUnitTest/
+            app/build/reports/lint-results-streamCodeOnly.*
+            build/ffmpeg-native/compliance/
+          if-no-files-found: ignore
+          retention-days: 7
