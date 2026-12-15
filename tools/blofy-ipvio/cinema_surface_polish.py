@@ -13669,3 +13669,25 @@ class BlofyMetadataTitleCacheTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_V601_P07=OFF_MAIN_REPEATED_POSTER_LOOKUPS,BOUNDED_EXACT_TITLE_MEMO,UNCHANGED_RATING_IDENTITY")
+
+
+# V60.1 P08: a verified screen identity may request the official detail
+# trailer even if central detail enrichment has not returned. Reject any
+# explicit provider ID/kind conflict and keep the existing server route.
+patch("DetailScreen.kt",'''        val verified=blofyCentralDetail?.meta
+        if(!centralEligible||!metaDone||!General.trailerPreview||current==null||
+            TrailerLogic.validKey(current.trailerKey))return@LaunchedEffect
+        if(verified==null||!verified.checked||verified.tmdbId<=0||
+            current.tmdbId!=verified.tmdbId||current.isTv!=verified.isTv){''','''        if(!centralEligible||!metaDone||!General.trailerPreview||current==null||
+            TrailerLogic.validKey(current.trailerKey))return@LaunchedEffect
+        val central=blofyCentralDetail?.meta
+        val verified=central?.takeIf{it.checked&&it.tmdbId==current.tmdbId&&it.isTv==current.isTv}
+            ?:current.takeIf{it.checked}
+        if(verified==null||!BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,verified.isTv,verified.tmdbId)){''')
+# Use all inputs that define the actual title identity and account
+# generation; an old trailer result must not survive a catalogue refresh.
+patch("BlofyCinemaPresentation.kt",'''    val resolved by key(item.id,item.kind,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl){''','''    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){''')
+patch("BlofyCinemaPresentation.kt","val direct=meta?.trailerKey?.takeIf{TrailerLogic.validKey(it)}","val direct=meta?.takeIf{it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}?.trailerKey?.takeIf{TrailerLogic.validKey(it)}")
+print("BLOFY_V601_P08=VERIFIED_DETAIL_PREVIEW_FALLBACK,GENERATION_SCOPED_HERO,CONFLICT_REJECTION")
