@@ -13691,3 +13691,14 @@ patch("BlofyCinemaPresentation.kt",'''    val resolved by key(item.id,item.kind,
         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){''')
 patch("BlofyCinemaPresentation.kt","val direct=meta?.trailerKey?.takeIf{TrailerLogic.validKey(it)}","val direct=meta?.takeIf{it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}?.trailerKey?.takeIf{TrailerLogic.validKey(it)}")
 print("BLOFY_V601_P08=VERIFIED_DETAIL_PREVIEW_FALLBACK,GENERATION_SCOPED_HERO,CONFLICT_REJECTION")
+
+
+# V60.1 P09: BrowseReq contains the full immutable title snapshot. Compose
+# structural key equality can otherwise walk large catalogues on the UI.
+# Reuse the exact request identity already used by the result cache, and
+# preserve the existing account/generation/privacy/rating filter scope.
+patch("BrowseScreen.kt","androidx.compose.runtime.key(req,ver,facetScope){produceState(facetHit,req,ver,facetScope){","androidx.compose.runtime.key(BlofyReferenceKey(req),ver,facetScope){produceState(facetHit,BlofyReferenceKey(req),ver,facetScope){")
+patch("BrowseScreen.kt","androidx.compose.runtime.key(req,key,dbRetry,ratingRefresh){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, req, key, dbRetry,ratingRefresh) {","androidx.compose.runtime.key(BlofyReferenceKey(req),key,dbRetry,ratingRefresh){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, BlofyReferenceKey(req), key, dbRetry,ratingRefresh) {")
+patch("BrowseScreen.kt","val browseKind = remember(req) { req.items.firstOrNull()?.kind }","val browseKind = remember(BlofyReferenceKey(req)) { req.items.firstOrNull()?.kind }")
+patch("BrowseScreen.kt","produceState(state.lastLangs?.takeIf { it.first === req.items }?.second ?: emptyList(), req) {","produceState(state.lastLangs?.takeIf { it.first === req.items }?.second ?: emptyList(), BlofyReferenceKey(req)) {")
+print("BLOFY_V601_P09=REFERENTIAL_BROWSE_FACETS_RESULTS_AND_LANGUAGE_KEYS,UNCHANGED_FILTER_SCOPE")
