@@ -101,16 +101,24 @@ internal object BlofyActivationTransport {
         })
     }
     private fun decodeStatus(r:Response):Status {
-        return when {
-            r.code==401||r.code==403 -> Status.Inactive
-            !r.isSuccessful -> Status.Unavailable
-            else -> {
-                val src=r.body?.source()?:return Status.Unavailable
-                if(src.request(8193L))return Status.Unavailable
-                val d=JSONObject(src.readUtf8())
-                if(!d.optBoolean("ok")||!d.optBoolean("active"))Status.Inactive
-                else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})
-            }
+        val src=r.body?.source()?:return Status.Unavailable
+        if(src.request(8193L))return Status.Unavailable
+        return decodeStatusPayload(r.code,src.readUtf8())
+    }
+
+    internal fun decodeStatusPayload(code:Int,raw:String):Status {
+        if(raw.length>8192)return Status.Unavailable
+        val d=try{JSONObject(raw)}catch(_:Exception){return Status.Unavailable}
+        // Only a definitive application-API rejection is inactive.
+        // A generic reverse proxy response cannot invalidate a saved account.
+        if(code==401 && d.opt("ok")==false && d.optString("error")=="stream_app_session_invalid")
+            return Status.Inactive
+        if(code !in 200..299 || d.opt("ok")!=true)return Status.Unavailable
+        return when(d.opt("active")){
+            true -> Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},
+                d.optLong("expiresAt").takeIf{it>0})
+            false -> Status.Inactive
+            else -> Status.Unavailable
         }
     }
 }
