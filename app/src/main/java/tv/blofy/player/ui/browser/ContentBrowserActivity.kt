@@ -590,6 +590,7 @@ class ContentBrowserActivity : AppCompatActivity() {
             (liveItems.isNotEmpty() || liveLoading)) return
         saveLiveMemorySnapshot()
         currentCategoryId = categoryId
+        catalogPageEpoch = currentCatalogEpoch()
         refreshExactCount(categoryId)
         rememberCategory(categoryId)
         lastPreviewKey = null
