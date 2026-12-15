@@ -13532,3 +13532,14 @@ patch("BlofyHealth.kt","fun loadStarted(){count(CATALOG_LOAD)}","fun loadStarted
 patch("BlofyHealth.kt","\"lastCatalogMs=\"+lastCatalogMs.get(),","\"lastCatalogMs=\"+lastCatalogMs.get(),\n            \"localReadMs=\"+localReadMs.get(),")
 patch("PlaylistStore.kt","val r=withContext(Dispatchers.IO){fromLocal(c,u,allowGz=skipNetworkWhenCached,ask=ask)}","val readAt=android.os.SystemClock.elapsedRealtime()\n            val r=try{withContext(Dispatchers.IO){fromLocal(c,u,allowGz=skipNetworkWhenCached,ask=ask)}}finally{\n                BlofyHealth.localReadFinished(android.os.SystemClock.elapsedRealtime()-readAt)\n            }")
 print("BLOFY_V601_P02=REFERENTIAL_CHANNEL_PUBLICATION,SHORT_STALL_SAMPLING,CACHE_READ_TIMING")
+
+
+# V60.1 P04: search and focus use snapshot identity, not deep equality.
+# A blank add-to-list search can publish the entire channel catalogue.
+patch("LiveTab.kt",'''    val searchState=remember(live,genreProfile,genreCatalog,PlaylistStore.shownUrl,genrePolicy,srcK,query,addTo,searchOn){
+        mutableStateOf<List<Item>>(emptyList())
+    }''','''    val searchState=remember(BlofyReferenceKey(live),genreProfile,genreCatalog,PlaylistStore.shownUrl,genrePolicy,srcK,query,addTo,searchOn){
+        mutableStateOf<List<Item>>(emptyList(),androidx.compose.runtime.referentialEqualityPolicy())
+    }''')
+patch("LiveTab.kt","LaunchedEffect(restoreId,bundleState,bundled,if(LiveGenre.isGenreKey(sel))genres else null)","LaunchedEffect(restoreId,bundleState,bundled?.let{BlofyReferenceKey(it)},if(LiveGenre.isGenreKey(sel))BlofyReferenceKey(genres) else null)")
+print("BLOFY_V601_P04=LIVE_SEARCH_SNAPSHOT_KEYS,REFERENTIAL_RESULTS,FOCUS_RESTORE_KEYS")
