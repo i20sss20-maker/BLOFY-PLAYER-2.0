@@ -13724,3 +13724,42 @@ patch("PlaylistStore.kt",'''                    show(c, u, cached.items, cached.
                     BlofyHealth.cachePhases(t1-t0,android.os.SystemClock.elapsedRealtime()-publishAt)
                     // Start-up timing for Settings > Diagnostics''')
 print("BLOFY_V601_P10=CACHE_DECODE_AND_PUBLICATION_TIMING,OWNER_QA_ONLY")
+
+
+# V60 stability P02: the explicit IMDb/TMDB order also defines the automatic
+# minimum-rating source. Refresh the result AND facet snapshots together.
+# Cache-only ranking must not masquerade as a complete server rating index.
+patch("BlofyBrowseRating.kt","    fun sortForSource(source:Int):Int=",'''    fun thresholdSort(source:Int,order:Int):Int=when{
+        source==1||source==2->sortForSource(source)
+        order==9||order==10->order
+        else->2
+    }
+    fun sortForSource(source:Int):Int=''')
+patch("BrowseScreen.kt","blofySourceScore(i,BlofyBrowseRating.sortForSource(k.ratingSource))","blofySourceScore(i,BlofyBrowseRating.thresholdSort(k.ratingSource,k.sort))")
+patch("BrowseScreen.kt",'''                            if(ready&&(state.minRi>0||state.sort in listOf(2,3,9,10)||state.ratingSource!=0)){
+                                state.lastKey=null
+                                state.lastList=null''','''                            if(ready){
+                                state.lastKey=null
+                                state.lastList=null
+                                state.lastFacets=null
+                                BrowseFacetsDb.clear()''')
+# Recompute the facet snapshot on the same explicit refresh, without launching
+# a request for every title or changing any subscription visibility rules.
+patch("BrowseScreen.kt","    var ratingRefresh by remember { mutableIntStateOf(0) }","")
+patch("BrowseScreen.kt","    val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,","    var ratingRefresh by remember { mutableIntStateOf(0) }\n    val facetScope=listOf(ratingRefresh,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,")
+patch("BrowseScreen.kt",'''SmallPill(if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results")''','''SmallPill(if(Lang.code()=="ar")"تحديث التقييمات والتصنيفات" else "Refresh ratings and genres")''')
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyBrowseRatingTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun ratingSourceNeverSubstitutesAnotherSource(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun automaticMinimumUsesExplicitRankingSource(){
+        assertEquals(9,BlofyBrowseRating.thresholdSort(0,9))
+        assertEquals(10,BlofyBrowseRating.thresholdSort(0,10))
+        assertEquals(2,BlofyBrowseRating.thresholdSort(0,0))
+        assertEquals(10,BlofyBrowseRating.thresholdSort(2,9))
+        assertEquals(9,BlofyBrowseRating.thresholdSort(1,10))
+        assertFalse(BlofyBrowseRating.matchesMinimum(
+            BlofyBrowseRating.score(8.1,9.5,BlofyBrowseRating.thresholdSort(0,9)),9.0))
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_V60_STABILITY_P02=SOURCE_ALIGNED_MINIMUM,EXPLICIT_FACET_REFRESH,NO_FAKE_RATINGS")
