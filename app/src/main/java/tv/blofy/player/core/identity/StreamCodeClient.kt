@@ -68,21 +68,43 @@ object StreamCodeClient {
                 .header("Cache-Control","no-store").build()
             try {
                 client.newCall(request).awaitResponse().use { response ->
-                    if(response.code==401||response.code==403)
-                        return@withContext SessionStatus(false)
-                    if(!response.isSuccessful)return@withContext null
-                    val body=JSONObject(response.body?.string().orEmpty())
-                    if(!body.optBoolean("ok")||!body.optBoolean("active"))
-                        return@withContext SessionStatus(false)
-                    SessionStatus(active=true,
-                        daysRemaining=body.optInt("daysRemaining",-1)
-                            .takeIf { it>=0 },
-                        expiresAt=body.optLong("expiresAt",0)
-                            .takeIf { it>0 })
+                    val source = response.body?.source() ?: return@withContext null
+                    source.request(8193)
+                    if (source.buffer.size > 8192) return@withContext null
+                    decodeSessionStatus(response.code, source.readUtf8())
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         }
+
+    // A proxy denial, maintenance page or incomplete JSON is not an
+    // authoritative subscription verdict. Never turn it into an inactive code.
+    internal fun decodeSessionStatus(status: Int, raw: String): SessionStatus? {
+        if (raw.length > 8192) return null
+        val body = try {
+            com.google.gson.JsonParser.parseString(raw).asJsonObject
+        } catch (_: Exception) { return null }
+        fun boolean(name: String): Boolean? = body.get(name)?.let {
+            if (it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) it.asBoolean else null
+        }
+        fun number(name: String): Long? = body.get(name)?.let {
+            if (it.isJsonPrimitive && it.asJsonPrimitive.isNumber)
+                it.asString.toLongOrNull() else null
+        }
+        val error = body.get("error")?.let {
+            if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString else null
+        }
+        if (status == 401 && boolean("ok") == false &&
+            error == "stream_app_session_invalid") return SessionStatus(false)
+        if (status !in 200..299 || boolean("ok") != true) return null
+        return when (boolean("active")) {
+            true -> SessionStatus(true,
+                number("daysRemaining")?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt(),
+                number("expiresAt")?.takeIf { it > 0L })
+            false -> SessionStatus(false)
+            null -> null
+        }
+    }
 
     suspend fun verifySession(accessToken: String): Boolean? =
         sessionStatus(accessToken)?.active
