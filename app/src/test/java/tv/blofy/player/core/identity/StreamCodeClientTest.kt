@@ -34,4 +34,28 @@ class StreamCodeClientTest {
         assertEquals(null, StreamCodeClient.decodeSessionStatus(200, """{"ok":true,"active":"false"}"""))
         assertEquals(null, StreamCodeClient.decodeSessionStatus(503, """{"ok":false,"error":"stream_app_session_invalid"}"""))
     }
+
+    @Test fun freshSessionRecoversAfterTransientGatewayFailures() = kotlinx.coroutines.runBlocking {
+        val replies = listOf<Boolean?>(null, false, true).iterator()
+        val pauses = mutableListOf<Long>()
+        assertEquals(true, StreamCodeClient.confirmFreshSession({ replies.next() }, { pauses.add(it); Unit }))
+        assertEquals(listOf(400L, 1200L), pauses)
+    }
+
+    @Test fun twoConsecutiveAuthoritativeDenialsStopWithoutThirdRequest() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        assertEquals(false, StreamCodeClient.confirmFreshSession({ calls++; false }, {}))
+        assertEquals(2, calls)
+    }
+
+    @Test fun inconclusiveGatewayResultsNeverInvalidateSubscription() = kotlinx.coroutines.runBlocking {
+        val replies = listOf<Boolean?>(false, null, false).iterator()
+        assertEquals(null, StreamCodeClient.confirmFreshSession({ replies.next() }, {}))
+    }
+
+    @Test fun positiveSessionDoesNotWaitOrRepeat() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        assertEquals(true, StreamCodeClient.confirmFreshSession({ calls++; true }, { error("Unexpected delay") }))
+        assertEquals(1, calls)
+    }
 }
