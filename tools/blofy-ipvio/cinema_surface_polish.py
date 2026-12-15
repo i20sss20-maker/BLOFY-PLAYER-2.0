@@ -13485,3 +13485,29 @@ class BlofyTuneAdmissionTest{
 }
 ''',encoding="utf-8")
 print("BLOFY_V60_INDEX_MEMORY=DEVICE_BUDGET,TRIM_INVALIDATION,NO_CHANNEL_TRUNCATION")
+
+
+# V60.1 P01: physical memory pressure is not represented by a large JVM heap.
+# Reuse immutable live catalogue identity rather than scanning list equality.
+patch("LiveTab.kt","val genreState=remember(live,genreProfile,genreCatalog,genrePolicy,srcK){","val genreState=remember(BlofyReferenceKey(live),genreProfile,genreCatalog,genrePolicy,srcK){")
+patch("LiveTab.kt","val bundleState=remember(rawList,bundleOn,sel,genreProfile,genreCatalog,genrePolicy,srcK){","val bundleState=remember(BlofyReferenceKey(rawList),bundleOn,sel,genreProfile,genreCatalog,genrePolicy,srcK){")
+patch("LiveTab.kt","val byIdLazy = remember(live,myLists) {","val byIdLazy = remember(BlofyReferenceKey(live),myLists) {")
+patch("DevicePerf.kt","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory(),narrowAddressSpace)","BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory(),narrowAddressSpace,Mem.totalMb(c).toLong())")
+patch("DevicePerf.kt","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory(),narrowAddressSpace)","BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory(),narrowAddressSpace,Mem.totalMb(c).toLong())")
+patch("BlofyArtworkBudget.kt","fun cacheFraction(requested:Double,heapBytes:Long,narrowAddressSpace:Boolean=false):Double{","fun cacheFraction(requested:Double,heapBytes:Long,narrowAddressSpace:Boolean=false,ramMiB:Long=Long.MAX_VALUE):Double{")
+patch("BlofyArtworkBudget.kt","return if(requested.isFinite())requested.coerceIn(0.0,capped) else 0.0","val physicalCap=if(ramMiB in 1L..2048L)minOf(capped,.08) else capped\n        return if(requested.isFinite())requested.coerceIn(0.0,physicalCap) else 0.0")
+patch("BlofyArtworkBudget.kt","fun decoders(requested:Int,heapBytes:Long,narrowAddressSpace:Boolean=false):Int{","fun decoders(requested:Int,heapBytes:Long,narrowAddressSpace:Boolean=false,ramMiB:Long=Long.MAX_VALUE):Int{")
+patch("BlofyArtworkBudget.kt","return requested.coerceIn(1,limit)","return requested.coerceIn(1,if(ramMiB in 1L..2048L)minOf(limit,2) else limit)")
+p=Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyArtworkBudgetTest.kt"
+t=p.read_text(encoding="utf-8")
+anchor="    @Test fun neverIncreaseExistingLowerBudget(){"
+assert t.count(anchor)==1
+p.write_text(t.replace(anchor,'''    @Test fun physicalRamConstrainsArtworkDespiteLargeHeap(){
+        assertEquals(.08,BlofyArtworkBudget.cacheFraction(.18,512*mib,false,1972),0.00001)
+        assertEquals(2,BlofyArtworkBudget.decoders(4,512*mib,false,1972))
+        assertEquals(1,BlofyArtworkBudget.decoders(1,512*mib,false,1972))
+        assertEquals(1,BlofyArtworkBudget.decoders(4,512*mib,true,1972))
+        assertEquals(.18,BlofyArtworkBudget.cacheFraction(.18,512*mib,false,4096),0.00001)
+    }
+'''+anchor),encoding="utf-8")
+print("BLOFY_V601_P01=LIVE_REFERENCE_KEYS,PHYSICAL_RAM_ARTWORK_BUDGET,NO_VIDEO_OR_CATALOG_LIMIT")
