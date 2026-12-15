@@ -1,7 +1,7 @@
 name: BLOFY consolidated source checks (NO APK)
 on:
   push:
-    branches: [dev/blofy-consolidated-repair, dev/blofy-stream-stability-ultimate, dev/blofy-v60-original-engine]
+    branches: [dev/blofy-consolidated-repair, dev/blofy-stream-stability-ultimate, dev/blofy-v60-original-engine, dev/blofy-v60-stability-p01]
     paths:
       - .github/workflows/blofy-consolidated-source.yml
       - .github/workflows/blofy-ipvio-native.yml
@@ -191,7 +191,7 @@ jobs:
           # Resolve the exact pinned Kotlin Compose compiler module directly.
           # This avoids the extra plugin-marker lookup that failed in CI.
           # No version substitution, alternate mirror, or test bypass.
-          if __import__('os').environ.get('GITHUB_REF')=='refs/heads/dev/blofy-v60-original-engine':
+          if __import__('os').environ.get('GITHUB_REF') in ('refs/heads/dev/blofy-v60-original-engine','refs/heads/dev/blofy-v60-stability-p01'):
               anchor='pluginManagement {\n'
               assert s.count(anchor)==1
               s=s.replace(anchor,anchor+'''    resolutionStrategy {
