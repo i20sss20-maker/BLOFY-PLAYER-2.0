@@ -13597,3 +13597,24 @@ class BlofyCacheReadEfficiencyTest {
 }
 ''',encoding="utf-8")
 print("BLOFY_V601_P05=BOUNDED_UTF8_REUSE,SKIP_REDUNDANT_COUNTERS,UNCHANGED_CACHE_FORMAT")
+
+
+# V60.1 P06: saved subtitle lookup touches SharedPreferences and filesystem.
+# Keep it off the player/UI dispatcher and capture the key before suspension.
+# Live requests still bypass subtitle lookup. The exact request ownership
+# check already installed by V60 remains immediately before player opening.
+patch("PlayerScreen.kt","val item = if (openingRequest.live) null else SubSearch.item(ctx, playUrl, subKey())",'''val item=if(openingRequest.live)null else {
+                val savedSubtitleKey=subKey()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    SubSearch.item(ctx.applicationContext,playUrl,savedSubtitleKey)
+                }
+            }''')
+# Separate resolver latency from Media3 first-frame time; no identifiers or
+# addresses in QA logs. This does not alter resolver or engine selection.
+patch("PlayerScreen.kt","val playUrl=if(StalkerLogic.isItem(openingRequest.url)) StalkerApi.resolve(ctx,openingRequest.url) else openingRequest.url",'''val resolveAt=android.os.SystemClock.elapsedRealtime()
+        val playUrl=if(StalkerLogic.isItem(openingRequest.url)) StalkerApi.resolve(ctx,openingRequest.url) else openingRequest.url''')
+patch("PlayerScreen.kt",'''        if(cur!=openingRequest||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
+        if (playUrl == null) {''','''        if(cur!=openingRequest||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
+        android.util.Log.i("BLOFY-QA","playbackResolveMs="+(android.os.SystemClock.elapsedRealtime()-resolveAt).coerceAtLeast(0L))
+        if (playUrl == null) {''')
+print("BLOFY_V601_P06=OFF_MAIN_SAVED_SUBTITLE_LOOKUP,REQUEST_OWNERSHIP_RETAINED,RESOLVER_TIMING")
