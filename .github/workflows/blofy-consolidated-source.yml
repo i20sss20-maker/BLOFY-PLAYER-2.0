@@ -224,7 +224,7 @@ jobs:
           fi
           exit "$rc"
       - name: Validate opt-in benchmark configuration
-        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.qa_benchmark_compile) }}
+        if: ${{ success() && (github.event_name == 'push' || inputs.qa_benchmark_compile) }}
         working-directory: ipvio
         run: |
           set -o pipefail
