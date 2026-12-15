@@ -13801,3 +13801,30 @@ p.write_text(t,encoding="utf-8")
 patch("HomeScreen.kt",''' "topm" -> { if (topM.size >= 8)''',''' "topm" -> { if (topM.isNotEmpty())''')
 patch("HomeScreen.kt",''' "tops" -> { if (topS.size >= 8)''',''' "tops" -> { if (topS.isNotEmpty())''')
 print("BLOFY_V60_STABILITY_P04=HERO_CONTINUE_WATCHING_TOP_MOVIES_TOP_SERIES_ONLY,NO_HOME_FILTER_STRIP")
+
+
+# V60 P05: use one ranking policy for the home shelves and Browse.
+# Do not interpret a mixed native rating as an IMDb or TMDB rating.
+patch("BrowseScreen.kt","private fun blofySourceScore(i:Item,sort:Int):Double? {","internal fun blofySourceScore(i:Item,sort:Int):Double? {")
+patch("HomeScreen.kt",'''private fun topRated(list: List<Item>): List<Item> {
+    val scored = list.mapNotNull { i ->
+        val m = MetaRepo.cached(i)
+        val sc = m?.score()
+        if (m != null && (m.votes >= 300 || m.tmdbId <= 0) && sc != null) Triple(i, sc, m) else null
+    }.sortedByDescending { it.second }
+    return TopRatedLogic.distinctByKey(scored) { t -> TopRatedLogic.keyOf(t.first.tmdb, t.third.tmdbId, t.third.isTv) }.map { it.first }
+}''','''private fun topRated(list: List<Item>): List<Item> {
+    // Use the same source-specific scores as Browse. The mixed Xtream
+    // rating field cannot establish IMDb or TMDB provenance.
+    val scored = list.mapNotNull { i ->
+        val m = MetaRepo.cached(i)?.takeIf{
+            it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)
+        }
+        val sc = blofySourceScore(i,2) ?: return@mapNotNull null
+        Triple(i,sc,m?.tmdbId?:0)
+    }.sortedByDescending { it.second }
+    return TopRatedLogic.distinctByKey(scored) { t ->
+        TopRatedLogic.keyOf(t.first.tmdb,t.third,t.first.kind==Kind.SERIES)
+    }.map { it.first }
+}''')
+print("BLOFY_V60_STABILITY_P05=SHARED_HOME_BROWSE_RANKING,IMDB_THEN_TMDB,NO_UNATTRIBUTED_RATINGS")
