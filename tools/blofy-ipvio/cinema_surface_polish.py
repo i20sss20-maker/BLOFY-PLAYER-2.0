@@ -13702,3 +13702,22 @@ patch("BrowseScreen.kt","androidx.compose.runtime.key(req,key,dbRetry,ratingRefr
 patch("BrowseScreen.kt","val browseKind = remember(req) { req.items.firstOrNull()?.kind }","val browseKind = remember(BlofyReferenceKey(req)) { req.items.firstOrNull()?.kind }")
 patch("BrowseScreen.kt","produceState(state.lastLangs?.takeIf { it.first === req.items }?.second ?: emptyList(), req) {","produceState(state.lastLangs?.takeIf { it.first === req.items }?.second ?: emptyList(), BlofyReferenceKey(req)) {")
 print("BLOFY_V601_P09=REFERENTIAL_BROWSE_FACETS_RESULTS_AND_LANGUAGE_KEYS,UNCHANGED_FILTER_SCOPE")
+
+
+# V60.1 P10: distinguish cache decoding from publication/rebuild in the
+# numeric QA report. Existing storage/account behavior is unchanged.
+patch("BlofyHealth.kt","private val localReadMs=AtomicLong(-1L)","""private val localReadMs=AtomicLong(-1L)
+    private val cacheDecodeMs=AtomicLong(-1L)
+    private val cachePublishMs=AtomicLong(-1L)
+    fun cachePhases(decode:Long,publish:Long){
+        cacheDecodeMs.set(decode.coerceAtLeast(0L))
+        cachePublishMs.set(publish.coerceAtLeast(0L))
+    }""")
+patch("BlofyHealth.kt","fun loadStarted(){localReadMs.set(-1L);count(CATALOG_LOAD)}","fun loadStarted(){localReadMs.set(-1L);cacheDecodeMs.set(-1L);cachePublishMs.set(-1L);count(CATALOG_LOAD)}")
+patch("BlofyHealth.kt","\"localReadMs=\"+localReadMs.get(),","\"localReadMs=\"+localReadMs.get(),\n            \"cacheDecodeMs=\"+cacheDecodeMs.get(),\n            \"cachePublishMs=\"+cachePublishMs.get(),")
+patch("PlaylistStore.kt",'''                    show(c, u, cached.items, cached.epg, cached.order, cached.counts, cached.bytes, hidden)
+                    // Start-up timing for Settings > Diagnostics''','''                    val publishAt=android.os.SystemClock.elapsedRealtime()
+                    show(c, u, cached.items, cached.epg, cached.order, cached.counts, cached.bytes, hidden)
+                    BlofyHealth.cachePhases(t1-t0,android.os.SystemClock.elapsedRealtime()-publishAt)
+                    // Start-up timing for Settings > Diagnostics''')
+print("BLOFY_V601_P10=CACHE_DECODE_AND_PUBLICATION_TIMING,OWNER_QA_ONLY")
