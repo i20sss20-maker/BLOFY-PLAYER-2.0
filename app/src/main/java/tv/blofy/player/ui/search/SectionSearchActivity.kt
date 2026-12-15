@@ -198,18 +198,16 @@ class SectionSearchActivity : AppCompatActivity() {
             pendingQuery = q
             return
         }
-        val (results,artwork) = withContext(Dispatchers.IO) {
+        val owner = provider.id
+        val results = withContext(Dispatchers.IO) {
             val dao = BlofyDatabase.get(applicationContext).dao()
-            if (dao.activeProviderId() != provider.id) return@withContext null
-            val found = ContentRepository(dao)
-                .searchKind(provider.id, kind, q, RESULT_LIMIT)
-            val saved = if(kind == KIND_LIVE) emptyMap() else
-                tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(applicationContext,found.map { it.key })
-            if (dao.activeProviderId() != provider.id) null else found to saved
+            if (dao.activeProviderId() != owner) return@withContext null
+            val found = ContentRepository(dao).searchKind(owner, kind, q, RESULT_LIMIT)
+            if (dao.activeProviderId() != owner) null else found
         } ?: run { clearResults(); finish(); return }
-        if (input.text?.toString()?.trim() != q || isFinishing || isDestroyed) return
+        if (input.text?.toString()?.trim() != q || isFinishing || isDestroyed || provider.id != owner) return
         if (kind == KIND_LIVE) liveAdapter.replace(results) else {
-            posterAdapter.rememberArtworkUrls(artwork,reset=true,notifyExisting=true)
+            posterAdapter.rememberArtworkUrls(emptyMap(), reset = true)
             posterAdapter.replace(results)
         }
         status.text = if (results.isEmpty()) {
@@ -222,6 +220,25 @@ class SectionSearchActivity : AppCompatActivity() {
             list.post {
                 if (!isFinishing && !isDestroyed && input.text?.toString()?.trim() == q)
                     list.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+            }
+        }
+        // Local artwork is supplemental: show matching titles and let the
+        // remote respond immediately, even if the metadata database is slow.
+        if (kind != KIND_LIVE && results.isNotEmpty()) {
+            val artwork = try {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    withContext(Dispatchers.IO) {
+                        val dao = BlofyDatabase.get(applicationContext).dao()
+                        if (dao.activeProviderId() != owner) emptyMap() else
+                            tv.blofy.player.data.metadata.ProviderMetadataCache.readArtworkForPage(
+                                applicationContext, results.take(48).map { it.key })
+                    }
+                }.orEmpty()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyMap() }
+            if (!isFinishing && !isDestroyed && provider.id == owner &&
+                input.text?.toString()?.trim() == q) {
+                posterAdapter.rememberArtworkUrls(artwork, notifyExisting = true)
             }
         }
     }
