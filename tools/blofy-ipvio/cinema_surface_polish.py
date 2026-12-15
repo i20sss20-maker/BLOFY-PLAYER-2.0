@@ -13511,3 +13511,24 @@ p.write_text(t.replace(anchor,'''    @Test fun physicalRamConstrainsArtworkDespi
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_V601_P01=LIVE_REFERENCE_KEYS,PHYSICAL_RAM_ARTWORK_BUDGET,NO_VIDEO_OR_CATALOG_LIMIT")
+
+
+# V60.1 P02: avoid expensive structural equality on publication of derived
+# immutable channel snapshots. The scoped producer owns the whole result.
+patch("LiveTab.kt","mutableStateOf<Map<String,List<Item>>>(emptyMap())","mutableStateOf<Map<String,List<Item>>>(emptyMap(),androidx.compose.runtime.referentialEqualityPolicy())")
+patch("LiveTab.kt","mutableStateOf<LiveBundleLogic.Result?>(null)","mutableStateOf<LiveBundleLogic.Result?>(null,androidx.compose.runtime.referentialEqualityPolicy())")
+# The old 2s heartbeat and 3s watchdog miss many reported 0.5-2s stalls.
+# Sample once per stalled heartbeat, never record stream URLs or item names.
+patch("BlofyQuality.kt","val lag=(now-lastBeat-2000L).coerceAtLeast(0L)","val lag=(now-lastBeat-500L).coerceAtLeast(0L)")
+patch("BlofyQuality.kt","main.postDelayed(this,2000)","main.postDelayed(this,500)")
+patch("BlofyQuality.kt","main.postDelayed(beat,2000)","main.postDelayed(beat,500)")
+patch("BlofyQuality.kt","lag>=3000L&&sampledPulse!=pulse","lag>=1000L&&sampledPulse!=pulse")
+patch("BlofyQuality.kt","h.postDelayed(this,1000L)","h.postDelayed(this,250L)")
+patch("BlofyQuality.kt","it.postDelayed(stallWatch,1000L)","it.postDelayed(stallWatch,250L)")
+# Break down the cache-hit report without changing authentication, file
+# format, account restoration, cache admission or any source selection.
+patch("BlofyHealth.kt","private val lastCatalogMs=AtomicLong()","private val lastCatalogMs=AtomicLong()\n    private val localReadMs=AtomicLong(-1L)\n    fun localReadFinished(ms:Long){localReadMs.set(ms.coerceAtLeast(0L))}")
+patch("BlofyHealth.kt","fun loadStarted(){count(CATALOG_LOAD)}","fun loadStarted(){localReadMs.set(-1L);count(CATALOG_LOAD)}")
+patch("BlofyHealth.kt","\"lastCatalogMs=\"+lastCatalogMs.get(),","\"lastCatalogMs=\"+lastCatalogMs.get(),\n            \"localReadMs=\"+localReadMs.get(),")
+patch("PlaylistStore.kt","val r=withContext(Dispatchers.IO){fromLocal(c,u,allowGz=skipNetworkWhenCached,ask=ask)}","val readAt=android.os.SystemClock.elapsedRealtime()\n            val r=try{withContext(Dispatchers.IO){fromLocal(c,u,allowGz=skipNetworkWhenCached,ask=ask)}}finally{\n                BlofyHealth.localReadFinished(android.os.SystemClock.elapsedRealtime()-readAt)\n            }")
+print("BLOFY_V601_P02=REFERENTIAL_CHANNEL_PUBLICATION,SHORT_STALL_SAMPLING,CACHE_READ_TIMING")
