@@ -49,6 +49,7 @@ internal class CinemaBackgroundPreview(
     private var metadataTrailer: String? = null
     private var trailer: UniversalMetadataClient.CinemaPreview? = null
     private var clipFailed = false
+    private var startupRetries = 0
     private var session: BlofyPlaybackSession? = null
     private var output: PlayerView? = null
 
@@ -75,12 +76,16 @@ internal class CinemaBackgroundPreview(
             lookup?.cancel()
             stop()
             identity = next
+            // A deliberate return to a title is a new viewing opportunity.
+            // Keep the once-per-focus guard, not a once-per-Activity ban.
+            next?.let(attempted::remove)
             trailer = null
             clipFailed = false
+            startupRetries = 0
             if (next != null && !ProfileStore.isKids(activity)) {
                 lookup = activity.lifecycleScope.launch {
                     // On Home only a settled D-pad focus needs a preview lookup.
-                    if (!lookupOfficialLink) kotlinx.coroutines.delay(800L)
+                    if (!lookupOfficialLink) kotlinx.coroutines.delay(350L)
                     val result = UniversalMetadataClient.fetchCinemaPreview(next.first, next.second,
                         wantYouTube = lookupOfficialLink && metadataTrailer == null)
                     if (identity != next) return@launch
@@ -103,7 +108,7 @@ internal class CinemaBackgroundPreview(
         handler.removeCallbacks(automatic)
         if (identity !in attempted && !suspended && hasClip && CinemaPreviewSettings.enabled(activity) &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && activity.hasWindowFocus()
-        ) handler.postDelayed(automatic, 1_200L)
+        ) handler.postDelayed(automatic, 600L)
     }
 
     /** Returns false when the caller should open the official link instead. */
@@ -186,6 +191,15 @@ internal class CinemaBackgroundPreview(
     }
 
     private fun failClip() {
+        // Retry one transient startup/stall failure for the focused title.
+        // Never loop an unavailable clip or fetch an unapproved video source.
+        if (!disposed && !suspended && identity != null && trailer?.clipUrl != null && startupRetries == 0) {
+            startupRetries++
+            identity?.let(attempted::remove)
+            stop()
+            schedule()
+            return
+        }
         clipFailed = true
         if (session != null) stop() else onChanged(this)
     }
@@ -218,6 +232,8 @@ internal class CinemaBackgroundPreview(
 
     fun restoreAfterFailedNavigation() {
         suspended = false
+        identity?.let(attempted::remove)
+        schedule()
     }
 
     override fun onResume(owner: LifecycleOwner) {
