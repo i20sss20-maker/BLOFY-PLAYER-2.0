@@ -112,12 +112,29 @@ object StreamCodeClient {
 
     // Only recheck the newly issued token; never replay a redemption POST.
     // A positive server verdict remains mandatory for entering the library.
-    suspend fun verifyFreshSession(accessToken: String): Boolean? {
-        val first = verifySession(accessToken)
-        if (first == true) return true
-        kotlinx.coroutines.delay(400L)
-        val second = verifySession(accessToken)
-        return if (second == true) true else if (first == false && second == false) false else null
+    suspend fun verifyFreshSession(accessToken: String): Boolean? =
+        confirmFreshSession(check = { verifySession(accessToken) })
+
+    // Retry only the read-only session check, never code redemption. Two
+    // consecutive authoritative denials are required; a gateway failure is
+    // not an inactive subscription. Bound the number of requests.
+    internal suspend fun confirmFreshSession(
+        check: suspend () -> Boolean?,
+        pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
+    ): Boolean? {
+        var consecutiveDenials = 0
+        repeat(3) { attempt ->
+            when (check()) {
+                true -> return true
+                false -> {
+                    consecutiveDenials++
+                    if (consecutiveDenials == 2) return false
+                }
+                null -> consecutiveDenials = 0
+            }
+            if (attempt < 2) pause(if (attempt == 0) 400L else 1200L)
+        }
+        return null
     }
 
     suspend fun redeem(rawCode: String, deviceKey: String): Activated = withContext(Dispatchers.IO) {
