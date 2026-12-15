@@ -31,6 +31,7 @@ object StreamCodeClient {
         .readTimeout(if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) 30 else 20, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
