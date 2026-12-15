@@ -13543,3 +13543,57 @@ patch("LiveTab.kt",'''    val searchState=remember(live,genreProfile,genreCatalo
     }''')
 patch("LiveTab.kt","LaunchedEffect(restoreId,bundleState,bundled,if(LiveGenre.isGenreKey(sel))genres else null)","LaunchedEffect(restoreId,bundleState,bundled?.let{BlofyReferenceKey(it)},if(LiveGenre.isGenreKey(sel))BlofyReferenceKey(genres) else null)")
 print("BLOFY_V601_P04=LIVE_SEARCH_SNAPSHOT_KEYS,REFERENTIAL_RESULTS,FOCUS_RESTORE_KEYS")
+
+
+# V60.1 P05: reuse bounded UTF-8 scratch storage when reading the existing
+# binary playlist cache. The returned strings own their data. Large fields
+# retain the original bounded allocation path; no persisted format changes.
+patch("PlaylistCacheIO.kt","    private const val MAX_COUNT = 2_000_000","""    private const val MAX_COUNT = 2_000_000
+    private class CacheInput(input:InputStream):DataInputStream(input){
+        private val scratch=ByteArray(4096)
+        fun utf8(n:Int):String{
+            val bytes=if(n<=scratch.size)scratch else ByteArray(n)
+            readFully(bytes,0,n)
+            return String(bytes,0,n,Charsets.UTF_8)
+        }
+    }""")
+patch("PlaylistCacheIO.kt","val h = DataInputStream(input).head(url)","val h = CacheInput(input).head(url)")
+patch("PlaylistCacheIO.kt","val i = DataInputStream(input)","val i = CacheInput(input)")
+patch("PlaylistCacheIO.kt","        val b = ByteArray(n)\n        readFully(b)\n        return String(b, Charsets.UTF_8)","        if(this is CacheInput)return utf8(n)\n        val b = ByteArray(n)\n        readFully(b)\n        return String(b, Charsets.UTF_8)")
+# Versions with authoritative stored counters need not rebuild the same
+# language-count map for every item. Legacy caches still count every row.
+patch("PlaylistCacheIO.kt","        val counts = HashMap<String, Int>()\n        val items = ArrayList<Item>","        val counts=if(h.counts==null)HashMap<String,Int>() else null\n        val items = ArrayList<Item>")
+patch("PlaylistCacheIO.kt","h.counts ?: counts, h.bytes","h.counts ?: checkNotNull(counts), h.bytes")
+patch("PlaylistCacheIO.kt","counts: HashMap<String, Int>, cut: CutSet?","counts: HashMap<String, Int>?, cut: CutSet?")
+patch("PlaylistCacheIO.kt","            counts[lang] = (counts[lang] ?: 0) + 1","            if(counts!=null)counts[lang] = (counts[lang] ?: 0) + 1",2)
+(Path(sys.argv[1])/"app/src/test/java/com/ipvio/stream/BlofyCacheReadEfficiencyTest.kt").write_text('''package com.ipvio.stream
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.*
+import org.junit.Test
+
+class BlofyCacheReadEfficiencyTest {
+    @Test fun scratchReusePreservesUnicodeLongFieldsAndStoredCounts(){
+        val address="https://example.invalid/catalog"
+        val longUrl="https://example.invalid/"+ "x".repeat(6000)
+        val items=listOf(
+            Item("a",Kind.LIVE,"قناة عربية",null,longUrl,null,"Group"),
+            Item("b",Kind.MOVIE,"Movie",2024,"https://example.invalid/b",null,"Movies"),
+            Item("c",Kind.LIVE,"短い",null,"https://example.invalid/c",null,"Group")
+        )
+        val counts=mapOf("ar" to 9000,"en" to 12000)
+        val out=ByteArrayOutputStream()
+        PlaylistCacheIO.write(out,address,items,emptyList(),emptyMap(),counts)
+        val bytes=out.toByteArray()
+        val decoded=checkNotNull(PlaylistCacheIO.read(ByteArrayInputStream(bytes),address,emptySet()))
+        assertEquals(counts,decoded.counts)
+        assertEquals(items.map{it.id},decoded.items.map{it.id})
+        assertEquals(items.map{it.title},decoded.items.map{it.title})
+        assertEquals(items.map{it.url},decoded.items.map{it.url})
+        assertEquals(counts,PlaylistCacheIO.readHeader(ByteArrayInputStream(bytes),address)?.counts)
+        assertNull(PlaylistCacheIO.read(ByteArrayInputStream(bytes),"https://example.invalid/other",emptySet()))
+    }
+}
+''',encoding="utf-8")
+print("BLOFY_V601_P05=BOUNDED_UTF8_REUSE,SKIP_REDUNDANT_COUNTERS,UNCHANGED_CACHE_FORMAT")
