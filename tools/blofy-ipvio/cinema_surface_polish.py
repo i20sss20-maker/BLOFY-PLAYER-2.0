@@ -3835,10 +3835,13 @@ patch("BlofyDeviceIdentity.kt","    fun isWithinLocalValidity(c:Context):Boolean
     }
     fun isWithinLocalValidity(c:Context):Boolean = try {""")
 patch("BlofyDeviceIdentity.kt","        val start=p.getLong(\"activated_at\",0L)","        check(!p.getBoolean(\"server_denied_v1\",false))\n        val start=p.getLong(\"activated_at\",0L)")
-patch("BlofyActivationTransport.kt",'''                if(!d.optBoolean("ok")||!d.optBoolean("active"))Status.Inactive
-                else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})''','''                if(d.opt("ok")!=true||d.opt("active") !is Boolean)Status.Unavailable
-                else if(!d.optBoolean("active"))Status.Inactive
-                else Status.Active(d.optInt("daysRemaining",-1).takeIf{it>=0},d.optLong("expiresAt").takeIf{it>0})''')
+# The overlay now implements strict session decoding directly. Keep this gate
+# rather than re-applying the obsolete permissive JSON patch.
+activation_transport=(src/"BlofyActivationTransport.kt").read_text(encoding="utf-8")
+assert 'internal fun decodeStatusPayload(code:Int,raw:String):Status' in activation_transport
+assert 'd.optString("error")=="stream_app_session_invalid"' in activation_transport
+assert 'if(code !in 200..299 || d.opt("ok")!=true)return Status.Unavailable' in activation_transport
+assert 'return when(d.opt("active"))' in activation_transport
 patch("BlofyAccountAdapter.kt",'''        val account=if(paid)withContext(Dispatchers.IO){BlofyPaidLibrary.forPlaylist(c,url)}?:return false else null
         if(account!=null){
             val status=BlofyActivationTransport.status(account.bearer)
