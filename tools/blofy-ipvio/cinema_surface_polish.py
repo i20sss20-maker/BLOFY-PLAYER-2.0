@@ -13763,3 +13763,20 @@ p.write_text(t.replace(anchor,'''    @Test fun automaticMinimumUsesExplicitRanki
     }
 '''+anchor),encoding="utf-8")
 print("BLOFY_V60_STABILITY_P02=SOURCE_ALIGNED_MINIMUM,EXPLICIT_FACET_REFRESH,NO_FAKE_RATINGS")
+
+
+# V60 P03: the Top-rated header and home shelves formerly opened their
+# small precomputed preview list (sometimes a single series). A browse
+# request must point to the complete visible catalogue, not that preview.
+patch("BrowseScreen.kt","val homeRatingSource:Int=0,val homeMinRating:Int=0)","val homeRatingSource:Int=0,val homeMinRating:Int=0,val forceRequestedSort:Boolean=false)")
+patch("BrowseScreen.kt","if(req0.homeRatingSource in 1..2)2 else defaultSort(req.sort)","if(req0.homeRatingSource in 1..2)2 else if(req0.forceRequestedSort)req.sort else defaultSort(req.sort)")
+patch("HomeScreen.kt",'''BrowseReq("Top bewertet · $vodNoun", vodTop, SORT_RATING)''','''BrowseReq("Top bewertet · $vodNoun", vodBase, SORT_RATING, db=vodDb,forceRequestedSort=true)''')
+patch("HomeScreen.kt",'''BrowseReq("Top bewertet · Filme", topM, SORT_RATING)''','''BrowseReq("Top bewertet · Filme", movies, SORT_RATING,
+                                            db=if(PlaylistStore.dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,forceRequestedSort=true)''')
+patch("HomeScreen.kt",'''BrowseReq("Top bewertet · Serien", topS, SORT_RATING)''','''BrowseReq("Top bewertet · Serien", series, SORT_RATING,
+                                            db=if(PlaylistStore.dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,forceRequestedSort=true)''')
+# The homepage threshold control includes every supported minimum and All.
+patch("HomeScreen.kt",'''PillButton("≥ "+(homeRatingMin+4),light=true){homeRatingMin=if(homeRatingMin>=5)2 else homeRatingMin+1}''','''PillButton(if(homeRatingMin==0){if(ar)"كل التقييمات" else "All ratings"}else "≥ "+(homeRatingMin+4),light=true){
+                                        homeRatingMin=(homeRatingMin+1)%6
+                                    }''')
+print("BLOFY_V60_STABILITY_P03=TOP_HEADER_AND_HOME_OPEN_FULL_CATALOGUE,EXPLICIT_SORT,ALL_THRESHOLDS")
