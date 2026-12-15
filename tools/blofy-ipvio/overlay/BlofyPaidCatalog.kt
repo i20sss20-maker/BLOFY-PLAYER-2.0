@@ -22,6 +22,22 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
     private fun request(action:BlofyPaidRoutes.Action,category:String?=null)=
         BlofyPaidRoutes.catalog(action,session.bearer,category=category)
 
+    // Retry a transient gateway response only before a single row has been
+    // consumed. Never retry a partial import or bypass authentication.
+    private suspend fun openCatalog(request:Request, action:BlofyPaidRoutes.Action):okhttp3.Response {
+        val first=client.newCall(request).execute()
+        val response=if(first.code in setOf(408,502,503,504)){
+            first.close()
+            kotlinx.coroutines.delay(750L)
+            client.newCall(request).execute()
+        }else first
+        if(response.code==401||response.code==403){
+            // Only fixed action and HTTP status; no URL, token or account data.
+            android.util.Log.w("BlofyCatalog", "CATALOG_AUTH action=${action.wire} http=${response.code}")
+        }
+        return response
+    }
+
     /** List rows are consumed one at a time, not stored in a huge JSON array.
      * Any truncated or non-array response fails the transaction. */
     suspend fun rows(action:BlofyPaidRoutes.Action,category:String?=null,
@@ -29,7 +45,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
         require(action in setOf(BlofyPaidRoutes.Action.LIVE_CATEGORIES,
             BlofyPaidRoutes.Action.MOVIE_CATEGORIES,BlofyPaidRoutes.Action.SERIES_CATEGORIES,
             BlofyPaidRoutes.Action.LIVE,BlofyPaidRoutes.Action.MOVIES,BlofyPaidRoutes.Action.SERIES))
-        client.newCall(request(action,category)).execute().use{r->
+        openCatalog(request(action,category),action).use{r->
             if(r.code==401||r.code==403)throw Rejected()
             if(!r.isSuccessful)throw IOException("Catalog HTTP "+r.code)
             val body=r.body?:throw IOException("Missing catalog")
@@ -155,7 +171,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
         val request=BlofyPaidRoutes.catalog(BlofyPaidRoutes.Action.SERIES_INFO,session.bearer,sid)
         val out=ArrayList<Episode>()
         val seen=HashSet<Long>()
-        client.newCall(request).execute().use{response->
+        openCatalog(request,BlofyPaidRoutes.Action.SERIES_INFO).use{response->
             if(response.code==401||response.code==403)throw Rejected()
             if(!response.isSuccessful)throw IOException("Series HTTP "+response.code)
             val body=response.body?:throw IOException("Missing series")
