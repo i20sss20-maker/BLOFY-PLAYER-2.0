@@ -20,4 +20,18 @@ class StreamCodeClientTest {
         assertEquals("AB12AB12AB12AB12AB12AB12",
             StreamCodeClient.normalizeCode("ab12-ab12-ab12-ab12-ab12-ab12"))
     }
+
+    @Test fun onlyAuthoritativeSessionResponsesCanRejectSavedSubscription() {
+        val active = StreamCodeClient.decodeSessionStatus(200,
+            """{"ok":true,"active":true,"daysRemaining":30,"expiresAt":123456789}""")
+        assertEquals(StreamCodeClient.SessionStatus(true, 30, 123456789L), active)
+        assertEquals(StreamCodeClient.SessionStatus(false),
+            StreamCodeClient.decodeSessionStatus(401,
+                """{"ok":false,"error":"stream_app_session_invalid"}"""))
+        assertEquals(null, StreamCodeClient.decodeSessionStatus(403, """{"ok":false}"""))
+        assertEquals(null, StreamCodeClient.decodeSessionStatus(401, "<html>gateway</html>"))
+        assertEquals(null, StreamCodeClient.decodeSessionStatus(200, """{"ok":true}"""))
+        assertEquals(null, StreamCodeClient.decodeSessionStatus(200, """{"ok":true,"active":"false"}"""))
+        assertEquals(null, StreamCodeClient.decodeSessionStatus(503, """{"ok":false,"error":"stream_app_session_invalid"}"""))
+    }
 }
