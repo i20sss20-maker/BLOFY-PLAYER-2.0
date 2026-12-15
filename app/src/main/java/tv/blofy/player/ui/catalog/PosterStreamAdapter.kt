@@ -152,7 +152,9 @@ class PosterStreamAdapter(
     private fun warmPageRatings(start:Int) {
         pageRatingJob?.cancel()
         val list=attachedList ?: return
-        val page=items.drop(start).take(36).filter { it.kind in setOf("movie","series") }
+        val from = start.coerceIn(0, items.size)
+        val page = items.subList(from, minOf(from + 36, items.size))
+            .filter { it.kind in setOf("movie","series") }
         if(page.isEmpty())return
         pageRatingJob=CoroutineScope(Dispatchers.Main.immediate).launch {
             kotlinx.coroutines.delay(200L)
@@ -327,21 +329,19 @@ class PosterStreamAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
-        if (payloads.isNotEmpty() && payloads.all { it == GENRE_META_PAYLOAD }) {
-            val item = items[position]
-            bindGenreLine(holder, item, ContentPresentation.of(item).badges)
-            return
-        }
-        if(payloads.isNotEmpty() && payloads.all { it==RATING_META_PAYLOAD }) {
-            val item=items[position]
-            val ratings=UniversalMetadataClient.cachedPosterRatings(item.key)
-            bindRatings(holder,item,ratings)
-            repairPoster(holder,item,ratings)
-            return
-        }
-        if (payloads.isNotEmpty() && payloads.all { it == ARTWORK_META_PAYLOAD }) {
-            val item = items[position]
-            loadPoster(holder,item)
+        val item = items[position]
+        if (holder.itemView.tag == item.key && payloads.isNotEmpty() &&
+            payloads.all { it == GENRE_META_PAYLOAD || it == RATING_META_PAYLOAD || it == ARTWORK_META_PAYLOAD }) {
+            // RecyclerView combines payloads from independent metadata readers.
+            // Apply every changed field without resetting focus or restarting jobs.
+            if (GENRE_META_PAYLOAD in payloads)
+                bindGenreLine(holder, item, ContentPresentation.of(item).badges)
+            if (ARTWORK_META_PAYLOAD in payloads) loadPoster(holder, item)
+            if (RATING_META_PAYLOAD in payloads) {
+                val ratings = UniversalMetadataClient.cachedPosterRatings(item.key)
+                bindRatings(holder, item, ratings)
+                repairPoster(holder, item, ratings)
+            }
             return
         }
         super.onBindViewHolder(holder, position, payloads)
@@ -361,6 +361,7 @@ class PosterStreamAdapter(
         holder.itemView.contentDescription = if (fresh) "${presentation.title} • NEW" else presentation.title
         bindGenreLine(holder, item, presentation.badges)
         holder.ratingJob?.cancel()
+        holder.ratingJob = null
         holder.artworkJob?.cancel()
         holder.artworkJob=null
         bindRatings(holder,item,UniversalMetadataClient.cachedPosterRatings(item.key))
