@@ -1,7 +1,7 @@
 name: BLOFY V60 native original source verification
 on:
   push:
-    branches: [dev/blofy-v60-original-engine]
+    branches: [dev/blofy-v60-original-engine, dev/blofy-v60-stability-p01]
     paths:
       - app/**
       - build.gradle.kts
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
-    if: github.ref == 'refs/heads/dev/blofy-v60-original-engine'
+    if: github.ref == 'refs/heads/dev/blofy-v60-original-engine' || github.ref == 'refs/heads/dev/blofy-v60-stability-p01'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
