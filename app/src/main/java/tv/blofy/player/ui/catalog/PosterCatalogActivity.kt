@@ -406,7 +406,15 @@ class PosterCatalogActivity : AppCompatActivity() {
         selectedCategoryId = id
         pageNeedsRetry = false
         genreRefreshJob?.cancel()
-        // Keep the last committed page interactive until the next query succeeds.
+        // Retain the last committed page for same-filter refreshes only.
+        // A different category or sort must never display or open old results.
+        val changingFilter = displayedCategoryId != id || displayedSort != sortMode
+        if (changingFilter) {
+            loadedItems.clear()
+            posterAdapter.replace(emptyList())
+            lastRowId = 0L
+            hasMore = true
+        }
         generation++
         posterGrid.removeCallbacks(genreWarmRequest)
         genreWarmJob?.cancel()
@@ -749,7 +757,8 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun openItem(stream: StreamEntity) {
-        if (stream.providerId != providerId) return
+        if (stream.providerId != providerId || displayedCategoryId != selectedCategoryId ||
+            displayedSort != sortMode) return
         startActivity(Intent(this, if (kind == KIND_SERIES) SeriesDetailsActivity::class.java else MovieDetailsActivity::class.java).apply {
             putExtra("provider_id", providerId)
             putExtra("content_key", stream.key)
