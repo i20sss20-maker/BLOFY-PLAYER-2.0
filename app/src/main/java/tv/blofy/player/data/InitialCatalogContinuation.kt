@@ -82,7 +82,11 @@ class InitialCatalogContinuationWorker(context:Context,params:WorkerParameters):
         val id=inputData.getString("provider_id") ?: return@withContext Result.failure()
         if(!InitialCatalogContinuation.pending(app,id))return@withContext Result.success()
         if(!InitialCatalogContinuation.matches(app,id))return@withContext Result.success()
-        if(CatalogPlaybackGate.isPlaying || tv.blofy.player.AppForegroundState.isForeground)
+        // The first section intentionally opens Home early. Blocking this worker
+        // whenever Home is visible leaves the remaining sections absent until
+        // the viewer exits the app. Permit one staged section at a time while
+        // browsing, but still yield to actual playback (including live preview).
+        if(CatalogPlaybackGate.isPlaying)
             return@withContext Result.retry()
         try {
             CatalogLoadPersistence.withProviderLock(id) {
