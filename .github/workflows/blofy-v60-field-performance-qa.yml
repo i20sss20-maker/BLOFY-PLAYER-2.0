@@ -1,0 +1,689 @@
+name: BLOFY V60.0.15 field performance QA
+on:
+  push:
+    branches: [dev/blofy-v60-exact-visual-baseline]
+    paths: [.github/workflows/blofy-v60-field-performance-qa.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '49885824421'
+      SOURCE_COMMIT: 'b7c9a2d8fef047af46a736416fd42a146c2c2aee'
+      SOURCE_ARTIFACT: '17041701959'
+      SOURCE_DIGEST: '00f9e05d14e8a25822c3f731547b069e55e2318fcc02bf475cd7dd829ceccf1e'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact verified V60.0.14 corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.14-DISPLAY-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+          echo EXACT_V60_CORRESPONDING_SOURCE=PASS
+      - name: Apply audited field performance patch to exact source
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/field-performance.diff" <<'BLOFY_PATCH'
+          diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+          index a2e30ac..ea7b652 100644
+          --- a/app/build.gradle.kts
+          +++ b/app/build.gradle.kts
+          @@ -36,8 +36,8 @@ android {
+                   minSdk = 26
+                   targetSdk = 37
+                   // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+          -        versionCode = 2000174
+          -        versionName = "60.0.14-DISPLAY-QA"
+          +        versionCode = 2000175
+          +        versionName = "60.0.15-PERF-QA"
+                   // Name under the icon; the debug build overrides it (see buildTypes)
+                   manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+           
+          diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          index a61670d..a351fd0 100644
+          --- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          @@ -101,7 +101,7 @@ internal object BlofyCentralServices {
+                           }
+                       })
+                   }
+          -    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L)
+          +    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L){BlofyHealth.metadataStatus(it.code)}
+               private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):JSONObject? = withContext(Dispatchers.IO) {
+                   val isMetadata=path=="/api/metadata/v1/resolve"
+                   if(isMetadata) {
+          @@ -120,6 +120,7 @@ internal object BlofyCentralServices {
+                           .post(body.toString().toRequestBody(json)).build()
+                       val fetch:suspend ()->JSONObject?={
+                           readJson(if(isMetadata)metadataClient else client,request,262_144L){r->
+          +                if(isMetadata)BlofyHealth.metadataStatus(r.code)
+                           if(r.code==429 && isMetadata) {
+                               metadataRetryUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
+                           }
+          @@ -207,12 +208,9 @@ internal object BlofyCentralServices {
+                   var changed=false
+                   while(it.hasNext()){
+                       val e=it.next();val v=e.value.value
+          -            if(e.value.until<=now||v==null||(v.imdb==null&&v.tmdb==null)){
+          +            if(e.value.until<=now||v==null||posterCache.size>512){
+                           it.remove()
+                           changed=true
+          -            }else if(v.artwork.isNotEmpty()){
+          -                e.setValue(PosterEntry(v.copy(artwork=emptyList()),e.value.until))
+          -                changed=true
+                       }
+                   }
+                   if(changed)posterChanged()
+          @@ -234,6 +232,7 @@ internal object BlofyCentralServices {
+                       tmdb,imdb,if(Lang.code()=="ar")"ar" else "en")
+               }
+               fun cachedPosterScores(item:Item,m:Meta?):PosterScores? {
+          +        if(!BlofyRatingRetention.hasEntries()&&synchronized(posterLock){posterCache.isEmpty()})return null
+                   val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null
+                   val ratingKey=identity.ratingKey
+                   val transient=synchronized(posterLock){posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value}
+          @@ -251,7 +250,8 @@ internal object BlofyCentralServices {
+                           if(v==null||!partialPosterRetry(now,posterAttempt[identity],v.imdb,v.tmdb,wantArtwork&&v.artwork.isEmpty()))return v
+                       }
+                       posterPending[identity]?:run{
+          -                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null
+          +                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical){BlofyHealth.posterPressureSkip();return null}
+          +                if(AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null
+                           kotlinx.coroutines.CompletableDeferred<PosterScores?>().also{
+                               posterPending[identity]=it
+                               posterAttempt[identity]=now
+          @@ -365,8 +365,12 @@ internal object BlofyCentralServices {
+                       known?.tmdbId?:item.tmdb.takeIf{it>0},BlofyMetadataTitle.imdbId(known?.imdbId),
+                       if(Lang.code()=="ar")"ar" else "en").joinToString("|")
+               }
+          -    fun cachedDetail(item:Item,native:Meta?):Detail?=synchronized(detailCacheGuard){
+          -        detailCache[detailKey(item,native)]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.second
+          +    fun cachedDetail(item:Item,native:Meta?):Detail? {
+          +        if(synchronized(detailCacheGuard){detailCache.isEmpty()})return null
+          +        val key=detailKey(item,native)
+          +        return synchronized(detailCacheGuard){
+          +            detailCache[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.second
+          +        }
+               }
+               suspend fun detail(item:Item,native:Meta?,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):Detail? {
+                   if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
+          diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          index 11642e0..c803335 100644
+          --- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          @@ -159,8 +159,8 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
+           /** When a source has no artwork, reuse the same batch as the ratings.
+            * Existing covers stay in place until the replacement is ready. */
+           @Composable
+          -internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier){
+          -    if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||!item.logo.isNullOrBlank()||base?.poster!=null)return
+          +internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier,failedPrimary:String?=null){
+          +    if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return
+               val entry by key(item.id,item.kind,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+                   Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
+                   produceState(BlofyCentralServices.cachedPosterScores(item,base)){
+          @@ -176,7 +176,9 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier)
+                       BlofyCentralServices.observePosterScores(item,base).collect{value=it}
+                   }
+               }
+          -    val candidates=remember(entry?.artwork){entry?.artwork.orEmpty().distinct().take(4)}
+          +    val candidates=remember(entry?.artwork,failedPrimary){
+          +        entry?.artwork.orEmpty().map(::cardPoster).filter{it!=failedPrimary}.distinct().take(4)
+          +    }
+               var index by remember(item.id,item.kind,item.title,item.year,item.tmdb,candidates,
+                   Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){mutableIntStateOf(0)}
+               val url=candidates.getOrNull(index)?:return
+          @@ -187,6 +189,19 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier)
+           }
+           
+           
+          +/** A non-empty source URL is not proof that image loading succeeded.
+          + * Exactly one image path is composed at a time; preserve all card geometry. */
+          +@Composable
+          +internal fun BlofyPosterArtwork(item:Item,base:Meta?,primary:String?,modifier:Modifier=Modifier){
+          +    if(DemoMode.active)return
+          +    val url=primary?.takeIf{it.isNotBlank()}
+          +    var failed by remember(item.id,item.kind,item.title,item.year,item.tmdb,url,PlaylistStore.studioDbStamp){mutableStateOf(false)}
+          +    if(url!=null&&!failed){
+          +        coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
+          +            modifier=modifier,contentScale=ContentScale.Crop,onError={failed=true})
+          +    }else BlofyMissingPoster(item,base,modifier,if(failed)url else null)
+          +}
+          +
+           /** A quiet studio signature on the hero. A logo is displayed only for an
+            * unambiguous existing provider category and an already bundled asset. */
+           @Composable
+          diff --git a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+          index d3faf0a..fd55855 100644
+          --- a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+          @@ -29,6 +29,14 @@ internal object BlofyHealth {
+               private val lastMediaError=AtomicLong(-1L)
+               private val calls=AtomicLong()
+               private val failedCalls=AtomicLong()
+          +    private val posterPressureSkips=AtomicLong()
+          +    private val metadataHttpErrors=AtomicLong()
+          +    private val lastMetadataHttp=AtomicLong(-1L)
+          +    fun posterPressureSkip(){posterPressureSkips.incrementAndGet()}
+          +    fun metadataStatus(code:Int){
+          +        lastMetadataHttp.set(code.toLong())
+          +        if(code !in 200..299)metadataHttpErrors.incrementAndGet()
+          +    }
+               private val lastCatalogMs=AtomicLong()
+               private val localReadMs=AtomicLong(-1L)
+               private val cacheDecodeMs=AtomicLong(-1L)
+          @@ -86,6 +94,8 @@ internal object BlofyHealth {
+                       BlofyProcessMemory.report(),
+                       "hardwareDecoderDeclared="+DeviceCaps.codecReport(),
+                       "catalogLoaded="+PlaylistStore.hasData+" busy="+PlaylistStore.catalogBusy,
+          +            "catalogDb="+(PlaylistStore.dbKey!=null)+" windowItems="+PlaylistStore.unfilteredChannels().size,
+          +            "posterPressureSkips="+posterPressureSkips.get()+" metadataHttpErrors="+metadataHttpErrors.get()+" lastMetadataHttp="+lastMetadataHttp.get(),
+                       "catalogLoads="+n[CATALOG_LOAD]+" ok="+n[CATALOG_OK]+" failedOrCancelled="+n[CATALOG_FAILED],
+                       "cacheHits="+n[CACHE_HIT]+" networkLoads="+n[NETWORK_LOAD]+" deferred="+n[REFRESH_DEFERRED],
+                       "lastCatalogMs="+lastCatalogMs.get(),
+          diff --git a/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt b/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt
+          index 49e1b39..466023c 100644
+          --- a/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt
+          @@ -30,6 +30,7 @@ internal object BlofyRatingRetention {
+               private fun live(s:Score?,wall:Long,elapsed:Long)=s?.takeIf{it.valid(wall,elapsed)}
+               internal fun preferLive(current:Score?,stored:Score?,wall:Long,elapsed:Long):Score?=
+                   live(current,wall,elapsed)?:live(stored,wall,elapsed)
+          +    fun hasEntries():Boolean=synchronized(lock){rows.isNotEmpty()}
+               fun get(key:String):Pair<Double?,Double?> = synchronized(lock){
+                   val e=rows[key]?:return@synchronized null to null
+                   val wall=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+          diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          index e054795..87579c1 100644
+          --- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          @@ -133,8 +133,7 @@ private fun blofySortLabels():List<String> = when(Lang.code()){
+               "en" -> listOf("Recently added","Most votes · TMDB","Highest rated","Lowest rated","Newest release","Oldest release","A–Z","Z–A","Playlist order","Highest IMDb","Highest TMDB")
+               else -> SORTS
+           }
+          -internal fun blofySourceScore(i:Item,sort:Int):Double? {
+          -    val m=MetaRepo.cached(i)
+          +internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i)):Double? {
+               val verified=m?.takeIf{it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}
+               val poster=BlofyCentralServices.cachedPosterScores(i,m)
+               val pi=BlofyBrowseRating.valid(poster?.imdb)
+          diff --git a/app/src/main/java/com/ipvio/stream/CastUi.kt b/app/src/main/java/com/ipvio/stream/CastUi.kt
+          index 1f9a899..39c917a 100644
+          --- a/app/src/main/java/com/ipvio/stream/CastUi.kt
+          +++ b/app/src/main/java/com/ipvio/stream/CastUi.kt
+          @@ -133,7 +133,8 @@ fun PersonScreen(ref: PersonRef, all: List<Item>, onOpen: (Item) -> Unit, onBack
+                           info=if(previous==null)central else central.copy(
+                               titles=(central.titles+previous.titles).distinctBy{it.isTv to it.tmdbId},
+                               bio=central.bio?.takeIf{it.isNotBlank()}?:previous.bio,
+          -                    dept=central.dept?:previous.dept,born=central.born?:previous.born,place=central.place?:previous.place)
+          +                    dept=central.dept?:previous.dept,born=central.born?:previous.born,place=central.place?:previous.place,
+          +                    photo=central.photo?:previous.photo)
+                       }
+                       val nativeResult=if(MetaRepo.enabled())try{CreditsRepo.person(ref.id)}
+                           catch(e:kotlinx.coroutines.CancellationException){throw e}
+          @@ -143,7 +144,7 @@ fun PersonScreen(ref: PersonRef, all: List<Item>, onOpen: (Item) -> Unit, onBack
+                           info=if(central==null)native else central.copy(
+                               titles=(central.titles+native.titles).distinctBy{it.isTv to it.tmdbId},
+                               dept=central.dept?:native.dept,bio=central.bio?.takeIf{it.isNotBlank()}?:native.bio,
+          -                    born=central.born?:native.born,place=central.place?:native.place)
+          +                    born=central.born?:native.born,place=central.place?:native.place,photo=central.photo?:native.photo)
+                       }
+                   }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                   catch(_:Exception){}
+          @@ -263,9 +264,12 @@ fun PersonScreen(ref: PersonRef, all: List<Item>, onOpen: (Item) -> Unit, onBack
+                       // Left: profile, facts and biography
+                       Column(Modifier.width(380.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                           Box(Modifier.size(170.dp).clip(CircleShape).background(Surf)) {
+          -                    val ph = info?.photo ?: ref.photo
+          -                    if (ph != null) AsyncImage(ph, ref.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+          -                    else Text(raw = true, text = ref.name.take(1), color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
+          +                    val photos=remember(ref.id,info?.photo,ref.photo){listOfNotNull(info?.photo,ref.photo).distinct()}
+          +                    var photoIndex by remember(ref.id,photos){mutableIntStateOf(0)}
+          +                    Text(raw = true, text = ref.name.take(1), color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
+          +                    photos.getOrNull(photoIndex)?.let{ph->
+          +                        key(ph){AsyncImage(ph,ref.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={photoIndex++})}
+          +                    }
+                           }
+                           Text(raw = true, text = ref.name, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                           val i = info
+          diff --git a/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt b/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
+          index 86bbf0c..03be87c 100644
+          --- a/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
+          +++ b/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
+          @@ -322,6 +322,11 @@ object CatalogModeLogic {
+               fun windowBudget(budget: Long, maxHeap: Long): Long =
+                   if (freeGuideOnReload(maxHeap)) (budget * GUIDE_ROOM_SHARE).toLong() else budget
+           
+          +    // Paid catalogues are disk-backed; leave heap headroom for images, metadata and the decoder.
+          +    // The budget applies only to unpinned movie/series windows, never live or user references.
+          +    internal fun paidWindowBudget(base:Long,maxHeap:Long,paid:Boolean):Long =
+          +        if(!paid)base else minOf(base,(if(maxHeap<=512L*1024*1024)24L else 64L)*1024*1024)
+          +
+               internal fun adaptiveWindowBudget(base:Long,maxHeap:Long,usedHeap:Long):Long{
+                   if(base<=0L||maxHeap<=0L)return base.coerceAtLeast(0L)
+                   val used=usedHeap.coerceIn(0L,maxHeap)
+          diff --git a/app/src/main/java/com/ipvio/stream/Components.kt b/app/src/main/java/com/ipvio/stream/Components.kt
+          index b6d03c9..ac8316a 100644
+          --- a/app/src/main/java/com/ipvio/stream/Components.kt
+          +++ b/app/src/main/java/com/ipvio/stream/Components.kt
+          @@ -226,12 +226,8 @@ fun PosterCard(
+                   ) {
+                       // Round 17: placeholder (gradient, initials, icon, title) below the image, stays visible if it is missing or does not load
+                       if (!live || img==null) ArtPlaceholder(item,Modifier.fillMaxSize())
+          -            BlofyMissingPoster(item,m,Modifier.fillMaxSize())
+          -            if (img != null) ArtImage(
+          -                img, item.title,
+          -                if (live) Modifier.fillMaxSize().padding(20.dp) else Modifier.fillMaxSize(),
+          -                contentScale = if (live) ContentScale.Fit else ContentScale.Crop
+          -            )
+          +            if(!live)BlofyPosterArtwork(item,m,img,Modifier.fillMaxSize())
+          +            else if(img!=null)ArtImage(img,item.title,Modifier.fillMaxSize().padding(20.dp),contentScale=ContentScale.Fit)
+                       Box(Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                           // Broken (on playback "no longer available" or failed several times): warning icon instead of artwork
+                           // kindBadge = false inside a list whose heading already names the kind (search results)
+          diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+          index f0cf223..bf1b587 100644
+          --- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+          +++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+          @@ -179,8 +179,9 @@ private fun DetailScreenFull(
+                   metaDone=false
+                   try{
+                       if(centralEligible){
+          -                for(attempt in 0..2){
+          -                    if(attempt>0)delay(if(attempt==1)2500L else 15000L)
+          +                kotlinx.coroutines.withTimeoutOrNull(18_000L){
+          +                for(attempt in 0..1){
+          +                    if(attempt>0)delay(2500L)
+                               val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true)}
+                                   catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                   catch(_:Exception){null}
+          @@ -195,6 +196,7 @@ private fun DetailScreenFull(
+                                   catch(_:Exception){}
+                               }
+                           }
+          +                }
+                       }else{
+                           MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}
+                       }
+          diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+          index 88975ad..c99647a 100644
+          --- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
+          +++ b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+          @@ -70,7 +70,7 @@ internal object HomeDb {
+                * The lists for the current state: [trend] = trending titles ([Trending.titles]), [noAdult] = no adult titles on Home,
+                * [top] = Home's Top list step (one entry per TMDB title, best rated first). Null outside the database mode.
+                */
+          -    fun lists(key: Any, trend: Set<String>, noAdult: Boolean, top: (List<Item>) -> List<Item>): Lists? {
+          +    fun lists(key: Any, trend: Set<String>, noAdult: Boolean, seed:Lists?=null, top: (List<Item>) -> List<Item>): Lists? {
+                   if (PlaylistStore.dbKey == null) return null
+                   val cat = PlaylistStore.catalogNow() ?: return null
+                   val t0 = SpeedLog.now()
+          @@ -86,10 +86,16 @@ internal object HomeDb {
+                   }
+                   check()
+                   val keys = MetaRepo.knownKeys()
+          -        val withMeta = cat.byMks(keys,::check).filter(shown)
+          -        val topM = top(rows(withMeta, Kind.MOVIE))
+          -        check()
+          -        val topS = top(rows(withMeta, Kind.SERIES))
+          +        var topM=seed?.topM.orEmpty()
+          +        var topS=seed?.topS.orEmpty()
+          +        var matchedCount=0
+          +        for(group in keys.asSequence().chunked(256)){
+          +            check()
+          +            val withMeta=cat.byMks(group,::check).filter(shown)
+          +            matchedCount+=withMeta.size
+          +            topM=top(topM+rows(withMeta,Kind.MOVIE))
+          +            topS=top(topS+rows(withMeta,Kind.SERIES))
+          +        }
+                   // Trending: the titles of the trending names (title key), then their whole groups
+                   val mks = HashSet<String>()
+                   for (n in trend) for (tv in listOf(false, true)) {
+          @@ -98,7 +104,7 @@ internal object HomeDb {
+                   }
+                   val tg = if (mks.isEmpty()) emptyList() else cat.byMks(mks,::check).filter(shown)
+                   val trendItems = HomeDbLogic.trendOf(rows(tg, Kind.MOVIE), rows(tg, Kind.SERIES), trend)
+          -        Diag.note("Home (database): Top lists from ${keys.size} titles with metadata (${withMeta.size} entries), " +
+          +        Diag.note("Home (database): Top lists from ${keys.size} titles with metadata ($matchedCount entries), " +
+                       "${trendItems.size} trending titles in ${SpeedLog.now() - t0} ms")
+                   check()
+                   return Lists(topM, topS, trendItems).also { last = java.lang.ref.WeakReference(key) to it }
+          diff --git a/app/src/main/java/com/ipvio/stream/HomeParts.kt b/app/src/main/java/com/ipvio/stream/HomeParts.kt
+          index b018194..eddcd95 100644
+          --- a/app/src/main/java/com/ipvio/stream/HomeParts.kt
+          +++ b/app/src/main/java/com/ipvio/stream/HomeParts.kt
+          @@ -565,8 +565,9 @@ fun PosterTile(item: Item, modifier: Modifier, reorder: List<Item>? = null, onCl
+               ) {
+                   if (favMenu && reorder != null) FavReorderMenu(item, reorder) { favMenu = false }
+                   ArtPlaceholder(item, Modifier.fillMaxSize())
+          -        BlofyMissingPoster(item,m,Modifier.fillMaxSize())
+          -        if (img != null) AsyncImage(img, item.title, Modifier.fillMaxSize(), contentScale = if (item.kind == Kind.LIVE) ContentScale.Fit else ContentScale.Crop)
+          +        if(item.kind==Kind.LIVE){
+          +            if(img!=null)AsyncImage(img,item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+          +        }else BlofyPosterArtwork(item,m,img,Modifier.fillMaxSize())
+                   if (item.kind != Kind.SERIES && DeadLinks.isDead(item.url)) AppIcon(AIcon.Warning, DS.Warning, Modifier.align(Alignment.TopStart).padding(dpx(8)), dpx(18))
+                   // 17c: darkening as a simple surface on top (cheaper than transparency of the whole card)
+                   Box(Modifier.fillMaxSize().drawBehind { val d = 1f - dimA; if (d > 0.01f) drawRect(Color.Black.copy(alpha = d)) })
+          @@ -780,8 +781,7 @@ fun RowPosterCard(item: Item, baseW: Dp, modifier: Modifier, overlay: Int = 0, a
+                   }
+                   // Placeholder lies under the image: if the image is missing or does not load, it stays visible
+                   ArtPlaceholder(item, Modifier.fillMaxSize())
+          -        BlofyMissingPoster(item,m,Modifier.fillMaxSize())
+          -        if (img != null) AsyncImage(img, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+          +        BlofyPosterArtwork(item,m,img,Modifier.fillMaxSize())
+                   if (wide && p > 0.01f && m?.backdrop != null) {
+                       Box(Modifier.fillMaxSize().graphicsLayer { alpha = p }) {
+                           AsyncImage(cardBackdrop(m.backdrop), item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+          diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          index 387731f..a90f06b 100644
+          --- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          +++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          @@ -189,7 +189,7 @@ private fun buildHome(all: List<Item>, ipvioWanted: Boolean, trend: Set<String>,
+               return HomeData(
+                   live, movies, series, providerGroups(live), movieP, seriesP,
+                   if (ipvio) ipvioGroups(rm) else rowMP, if (ipvio) ipvioGroups(rs) else rowSP,
+          -        topRated(rm), topRated(rs), all.associateBy { it.id }, trendItems, genresOk, rm, rs, provisional
+          +        emptyList(), emptyList(), all.associateBy { it.id }, trendItems, genresOk, rm, rs, provisional
+               )
+           }
+           
+          @@ -323,16 +323,19 @@ private val EMPTY_HOME = HomeData(
+           )
+           
+           // T-073: one entry per TMDB title (the best-rated copy), so the same film from several provider entries shows once
+          -private fun topRated(list: List<Item>): List<Item> {
+          -    val scored=list.mapNotNull { i ->
+          -        if(i.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(i))return@mapNotNull null
+          -        val score=blofySourceScore(i,2)?:return@mapNotNull null
+          -        val meta=MetaRepo.cached(i)?.takeIf{it.checked&&it.isTv==(i.kind==Kind.SERIES)}
+          -        val key=TopRatedLogic.keyOf(i.tmdb,meta?.tmdbId?:0,i.kind==Kind.SERIES)
+          +private fun topRated(list:List<Item>,checkpoint:()->Unit={}):List<Item>{
+          +    val best=TopRatedLogic.Best<Item>(30)
+          +    for((n,i) in list.withIndex()){
+          +        if(n%128==0)checkpoint()
+          +        if(i.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(i))continue
+          +        val meta=MetaRepo.cached(i)
+          +        val score=blofySourceScore(i,2,meta)?:continue
+          +        val verified=meta?.takeIf{it.checked&&it.isTv==(i.kind==Kind.SERIES)}
+          +        val key=TopRatedLogic.keyOf(i.tmdb,verified?.tmdbId?:0,i.kind==Kind.SERIES)
+                       ?:i.kind.name+"|"+i.mk
+          -        Triple(i,score,key)
+          -    }.sortedWith(compareByDescending<Triple<Item,Double,String>>{it.second}.thenBy{it.third})
+          -    return scored.distinctBy{it.third}.map{it.first}
+          +        best.offer(i,score,key)
+          +    }
+          +    return best.values()
+           }
+           
+           @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+          @@ -537,14 +540,28 @@ fun HomeScreen(
+               val dbLists by androidx.compose.runtime.key(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PrivateCats.version,noAdult,BlofyReferenceKey(data)){
+                   produceState(HomeDb.cached(data),tab,hidden) {
+                   if(hidden||tab !in 0..2)return@produceState
+          -        if (data.provisional || PlaylistStore.dbKey == null || data.byId.isEmpty()) { value = null; return@produceState }
+          -        if (HomeDb.cached(data) != null) return@produceState
+          -        if(!BlofyRefreshAdmission.awaitHeavy())return@produceState
+          +        if(data.provisional||data.byId.isEmpty())return@produceState
+          +        if(HomeDb.cached(data)!=null)return@produceState
+          +        if(!BlofyRefreshAdmission.awaitHeavy()){
+          +            value=HomeDb.Lists(emptyList(),emptyList(),data.trendItems)
+          +            return@produceState
+          +        }
+                   try{
+          -            val next=withContext(BgWork.index){HomeDb.lists(data,trend,noAdult){topRated(it)}}
+          -            if(next!=null)value=next
+          +            val window=withContext(BgWork.index){
+          +                val job=kotlinx.coroutines.currentCoroutineContext()
+          +                fun checkpoint(){job.ensureActive();if(AppNav.playing||Mem.heapTight(.78))throw IllegalStateException("Ranking deferred")}
+          +                HomeDb.Lists(topRated(data.rowMovies,::checkpoint),topRated(data.rowSeries,::checkpoint),data.trendItems)
+          +            }
+          +            value=window
+          +            if(PlaylistStore.dbKey!=null&&BlofyRefreshAdmission.canRunHeavy()){
+          +                val next=withContext(BgWork.index){
+          +                    val job=kotlinx.coroutines.currentCoroutineContext()
+          +                    HomeDb.lists(data,trend,noAdult,seed=window){rows->topRated(rows){job.ensureActive()}}
+          +                }
+          +                if(next!=null)value=next
+          +            }
+                   }catch(e:kotlinx.coroutines.CancellationException){throw e}
+          -        catch(_:Exception){Diag.note("BLOFY optional home enrichment unavailable")}
+          +        catch(_:Exception){if(value==null)value=HomeDb.Lists(emptyList(),emptyList(),data.trendItems);Diag.note("BLOFY optional home enrichment unavailable")}
+                   catch(_:OutOfMemoryError){Diag.note("BLOFY optional home enrichment stopped for memory")}
+               }
+               }
+          @@ -648,7 +665,6 @@ fun HomeScreen(
+               val vodBase = if (tab == 1) movies else series
+               // T-108e: "All" and "Newly added" are the whole kind; the test build can page them from the database
+               val vodDb = if (tab in 1..2) BrowseDbReq(if (tab == 1) Kind.MOVIE else Kind.SERIES, null) else null
+          -    val vodTop = if (tab == 1) topM else topS
+               val vodNoun = if (tab == 1) "Filme" else "Serien"
+               val openCats: () -> Unit = {
+                   scope.launch { onCategories(catReqOf(ctx, tab, data)) }
+          @@ -688,7 +704,7 @@ fun HomeScreen(
+               }
+               val navTabs = if (!isVod) emptyList() else listOf(
+                   HeaderTab("Kategorien", AIcon.Categories, "tb:cats$tab") { openCats() },
+          -        HeaderTab("Top bewertet", AIcon.Star, "tb:top$tab") { onBrowse(BrowseReq("Top bewertet · $vodNoun", vodTop, SORT_RATING)) },
+          +        HeaderTab("Top bewertet", AIcon.Star, "tb:top$tab") { onBrowse(BrowseReq("Top bewertet · $vodNoun", vodBase, SORT_RATING, db=if(PlaylistStore.dbKey!=null)vodDb else null)) },
+                   HeaderTab("Neu hinzugefügt", AIcon.Sparkle, "tb:new$tab") { onBrowse(BrowseReq("Neu hinzugefügt · $vodNoun", vodBase, SORT_NEW, db = vodDb)) },
+                   HeaderTab("Alle $vodNoun", AIcon.Grid, "tb:all$tab") { onBrowse(BrowseReq("Alle $vodNoun", vodBase, SORT_NEW, db = vodDb)) }
+               ) + importedTabs.map { (src, l, id) -> HeaderTab(src, AIcon.Download, id) { onBrowse(BrowseReq("$src · $vodNoun", l, SORT_NEW)) } }
+          @@ -1131,7 +1147,7 @@ fun HomeScreen(
+                                               onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))
+                                           }else Column{
+                                               RowTitle(titleM,null,null,onAll={onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))})
+          -                                    EmptyHint(if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet")
+          +                                    EmptyHint(if(dbLists==null&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet"))
+                                           }
+                                       }
+                                       item(key="tops"){
+          @@ -1139,7 +1155,7 @@ fun HomeScreen(
+                                               onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))
+                                           }else Column{
+                                               RowTitle(titleS,null,null,onAll={onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))})
+          -                                    EmptyHint(if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet")
+          +                                    EmptyHint(if(dbLists==null&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet"))
+                                           }
+                                       }
+                                       item(key="resume"){
+          diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+          index 210e29e..ce3e849 100644
+          --- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+          +++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+          @@ -539,12 +539,13 @@ object PlaylistStore {
+               fun budget(): Long = LoadLogic.budget(Runtime.getRuntime().maxMemory())
+           
+               /** T-132 (option B): budget of the database-mode window; small heaps keep room for the TV guide. */
+          -    private fun windowBudget():Long=adaptiveWindowBudget(budget())
+          -    private fun adaptiveWindowBudget(base:Long):Long{
+          +    private fun windowBudget(u:String):Long=adaptiveWindowBudget(budget(),u)
+          +    private fun adaptiveWindowBudget(base:Long,u:String):Long{
+                   val rt=Runtime.getRuntime()
+                   val heap=rt.maxMemory()
+                   val used=(rt.totalMemory()-rt.freeMemory()).coerceAtLeast(0L)
+          -        return CatalogModeLogic.adaptiveWindowBudget(CatalogModeLogic.windowBudget(base,heap),heap,used)
+          +        val normal=CatalogModeLogic.adaptiveWindowBudget(CatalogModeLogic.windowBudget(base,heap),heap,used)
+          +        return CatalogModeLogic.paidWindowBudget(normal,heap,BlofyPaidLibrary.reserved(u))
+               }
+           
+               /** Does this language selection fit in memory? (Estimate from the last parse; unknown = yes.) */
+          @@ -1093,7 +1094,7 @@ object PlaylistStore {
+                           val hidden = shownHidden
+                           val now = primaryItems
+                           val t0 = SpeedLog.now()
+          -                val ws=cat.window(hidden,userRefs(app),windowBudget(),now.associateBy{it.id}){
+          +                val ws=cat.window(hidden,userRefs(app),windowBudget(u),now.associateBy{it.id}){
+                               context.ensureActive()
+                               referenceScope()!=expected||!BlofyRefreshAdmission.canRunHeavy()
+                           }
+          @@ -1737,7 +1738,7 @@ object PlaylistStore {
+                   // F51: at a cold start (the database is built from the stored whole list) the sizes come from the stored list's header
+                   val knownBytes = if (primaryUrl == url) langBytes else storedBytes.orEmpty()
+                   val stillTooBig = CatalogModeLogic.stillTooBig(dbMarker(c, url), knownBytes, hidden, budget)
+          -        var useDb = dbAllowed && (dbNow || CatalogSwitch.forced || stillTooBig)
+          +        var useDb = dbAllowed && (dbNow || CatalogSwitch.forced || stillTooBig || BlofyPaidLibrary.reserved(url))
+                   lastBuildDb = useDb
+                   // F49: a language question the user asked for is asked in the database mode too
+                   if (CatalogModeLogic.askFirst(useDb, wantAsk, unchosen)) {
+          @@ -1793,7 +1794,7 @@ object PlaylistStore {
+                   val shownBytes = if (useDb) primaryItems.sumOf { CatalogModeLogic.bytesOf(it) } else 0L
+                   if (useDb && shownBytes > 0L) releaseCaches(c)
+                   // T-132 (option B): on a small heap the window leaves room for the TV guide
+          -        val wb=adaptiveWindowBudget(budget)
+          +        val wb=adaptiveWindowBudget(budget,url)
+                   val winBudget = CatalogModeLogic.refreshBudget(wb, shownBytes)
+                   // T-108 (F34): while a list is shown, the parse keeps no window (it only counts); the window is chosen from the finished
+                   // database afterwards, when the parser's memory is free again
+          @@ -2703,6 +2704,15 @@ object PlaylistStore {
+                   if (!skipStored && marker != 0L && head != null && head.hidden != null && head.hidden != hidden && CatalogSwitch.dbMode) {
+                       if (windowFromDb(c, u, head, hidden, marker)) return Local.OK
+                   }
+          +        if(!skipStored&&!noDbStart&&head!=null&&marker!=0L&&CatalogSwitch.dbMode&&
+          +            BlofyPaidLibrary.reserved(u)&&!hasData){
+          +            val compactKey="blofy_compact_window_v1_"+key(u)
+          +            if(prefs(c).getLong(compactKey,0L)!=marker&&windowFromDb(c,u,head,hidden,marker)){
+          +                prefs(c).edit().putLong(compactKey,marker).apply()
+          +                Diag.note("BLOFY compact database window ready")
+          +                return Local.OK
+          +            }
+          +        }
+                   if (head != null && !skipStored) {
+                       // Old version (whole list without language counts) with a very large file and no language selection: do not load everything into memory
+                       val legacyTooBig = head.hidden == null && hidden.none { !LangTagLogic.isPseudo(it) } && cacheFile(c, u).length() > budget()
+          @@ -2755,7 +2765,7 @@ object PlaylistStore {
+                       val counts = cat.counts.langCounts
+                       if (counts.isEmpty()) return false
+                       val t0 = SpeedLog.now()
+          -            val w = cat.window(hidden, userRefs(c), windowBudget()) ?: return false
+          +            val w = cat.window(hidden, userRefs(c), windowBudget(u)) ?: return false
+                       writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden, requireDurable = true)
+                       prefs(c).edit().putString("cnt_" + key(u), PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0], w.total[1], w.total[2]))).apply()
+                       show(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden)
+          diff --git a/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt b/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
+          index 7f31ea1..1e0541e 100644
+          --- a/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
+          +++ b/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
+          @@ -5,6 +5,27 @@ package com.ipvio.stream
+            * (German and original title, 4K/FHD/HD), and each copy matches the same TMDB id.
+            */
+           object TopRatedLogic {
+          +    private data class Candidate<T>(val value:T,val score:Double,val key:String)
+          +    internal class Best<T>(private val limit:Int){
+          +        init { require(limit>0) }
+          +        private val order=compareByDescending<Candidate<T>>{it.score}.thenBy{it.key}
+          +        private val sorted=java.util.TreeSet(order)
+          +        private val byKey=HashMap<String,Candidate<T>>()
+          +        fun offer(value:T,score:Double,key:String){
+          +            if(!score.isFinite()||score<=0.0||score>10.0)return
+          +            val old=byKey[key]
+          +            if(old!=null&&old.score>=score)return
+          +            if(old==null&&sorted.size>=limit){
+          +                val worst=sorted.last()
+          +                if(score<worst.score||(score==worst.score&&key>=worst.key))return
+          +                sorted.remove(worst);byKey.remove(worst.key)
+          +            }
+          +            if(old!=null)sorted.remove(old)
+          +            val next=Candidate(value,score,key)
+          +            sorted.add(next);byKey[key]=next
+          +        }
+          +        fun values():List<T> = sorted.map{it.value}
+          +    }
+               /**
+                * Keeps the first entry per key. [sorted] must already be sorted best first, so the best copy stays.
+                * A null key (no TMDB id known) keeps the entry, because there is nothing to compare it with.
+          diff --git a/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt b/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt
+          new file mode 100644
+          index 0000000..aac8ff5
+          --- /dev/null
+          +++ b/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt
+          @@ -0,0 +1,21 @@
+          +package com.ipvio.stream
+          +import org.junit.Assert.*
+          +import org.junit.Test
+          +class BlofyFieldPerformanceTest {
+          +    @Test fun boundedRankingMatchesFullStableSortWithDuplicates(){
+          +        data class Row(val id:Int,val score:Double,val key:String)
+          +        val rng=kotlin.random.Random(42)
+          +        val input=List(120_000){i->Row(i,rng.nextInt(1,101)/10.0,"k"+rng.nextInt(20_000))}
+          +        val expected=input.sortedWith(compareByDescending<Row>{it.score}.thenBy{it.key}).distinctBy{it.key}.take(30)
+          +        val best=TopRatedLogic.Best<Row>(30)
+          +        for(row in input)best.offer(row,row.score,row.key)
+          +        assertEquals(expected,best.values())
+          +    }
+          +    @Test fun compactWindowNeverIncreasesBudgetOrAffectsExternalLists(){
+          +        val mib=1024L*1024L
+          +        assertEquals(24*mib,CatalogModeLogic.paidWindowBudget(100*mib,384*mib,true))
+          +        assertEquals(12*mib,CatalogModeLogic.paidWindowBudget(12*mib,384*mib,true))
+          +        assertEquals(100*mib,CatalogModeLogic.paidWindowBudget(100*mib,384*mib,false))
+          +        assertEquals(64*mib,CatalogModeLogic.paidWindowBudget(100*mib,768*mib,true))
+          +    }
+          +}
+          BLOFY_PATCH
+          git apply --check --directory=ipvio "$RUNNER_TEMP/field-performance.diff"
+          git apply --directory=ipvio "$RUNNER_TEMP/field-performance.diff"
+          test -f ipvio/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt
+          echo EXACT_FIELD_PERFORMANCE_PATCH=PASS
+          echo FIELD_DEVICE_AND_SERVER_NOT_VERIFIED=YES
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Compile and run unit tests
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          grep -Fq 'gradle-9.6.0-bin.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+          for attempt in 1 2 3; do
+            if gradle --no-daemon testDebugUnitTest; then exit 0; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep 10
+          done
+      - name: Build unsigned candidate
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          test ! -f keystore.properties
+          gradle --no-daemon assembleRelease
+      - name: Verify package and preserve corresponding source
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          bt="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          mkdir delivery
+          out=delivery/BLOFY-STREAM-60.0.15-PERF-QA-UNSIGNED.apk
+          "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$out"
+          "$bt/zipalign" -c -P 16 4 "$out"
+          "$bt/aapt" dump badging "$out" > delivery/BADGING.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000175' versionName='60.0.15-PERF-QA'" delivery/BADGING.txt
+          ! grep -q '^application-debuggable' delivery/BADGING.txt
+          if "$bt/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
+          python tools/blofy-ipvio/verify_arm_apk.py "$out"
+          printf 'baseline_commit=%s\nsource_commit=%s\nsigned=false\nproduction_release=false\n' "$SOURCE_COMMIT" "$GITHUB_SHA" > delivery/BUILD-IDENTITY.txt
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          (cd delivery && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V60.0.15-PERF-UNSIGNED-QA
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
