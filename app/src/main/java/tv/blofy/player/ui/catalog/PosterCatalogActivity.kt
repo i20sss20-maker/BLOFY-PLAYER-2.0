@@ -26,6 +26,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import tv.blofy.player.data.CatalogSyncState
 import tv.blofy.player.R
 import tv.blofy.player.core.device.DeviceClass
 import tv.blofy.player.data.local.BlofyDatabase
@@ -424,11 +427,18 @@ class PosterCatalogActivity : AppCompatActivity() {
             categoryRows = listOf(allCategory())
             categoryAdapter.submit(categoryRows)
             if (loadedItems.isEmpty() && pageJob == null) loadStreams(null)
-            dao.categories(providerId, kind).collect { categories ->
-                categoryRows = listOf(allCategory()) + categories
-                categoryAdapter.submit(categoryRows)
-                posterAdapter.updateCategoryNames(categoryRows)
-                loadStreams(selectedCategoryId)
+            dao.categories(providerId, kind).distinctUntilChanged()
+                .combine(CatalogSyncState.observeCatalogEpoch(applicationContext,providerId)) { categories, epoch ->
+                    categories to epoch
+                }.collect { (categories, _) ->
+                val nextRows = listOf(allCategory()) + categories
+                if (categoryRows != nextRows) {
+                    categoryRows = nextRows
+                    categoryAdapter.submit(categoryRows)
+                    posterAdapter.updateCategoryNames(categoryRows)
+                }
+                val selected = selectedCategoryId?.takeIf { id -> categories.any { it.remoteId == id } }
+                loadStreams(selected)
                 requestVisibleGenreWarmup()
                 // Some Android TV firmwares defer the category RecyclerView's
                 // first measure until returning from MovieDetailsActivity.
@@ -624,7 +634,8 @@ class PosterCatalogActivity : AppCompatActivity() {
      */
     private fun requestVisibleGenreWarmup() {
         if (kind != KIND_MOVIE && kind != KIND_SERIES) return
-        if (!::posterGrid.isInitialized || providerId.isBlank()) return
+        if (!::posterGrid.isInitialized || providerId.isBlank() ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         posterGrid.removeCallbacks(genreWarmRequest)
         // Avoid competing with fast TV scrolling and the first poster paint.
         posterGrid.postDelayed(genreWarmRequest, 260L)
@@ -633,7 +644,9 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun warmVisibleGenres() {
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || genreWarmJob?.isActive == true ||
             posterGrid.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
-            !::posterGrid.isInitialized || isFinishing || isDestroyed) return
+            !::posterGrid.isInitialized || isFinishing || isDestroyed ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            tv.blofy.player.data.CatalogPlaybackGate.isPlaying) return
         val manager = posterGrid.layoutManager as? GridLayoutManager ?: return
         val first = manager.findFirstVisibleItemPosition().takeIf { it >= 0 } ?: run {
             // First layout can be delayed on 1-2 GB Android TV devices.
@@ -897,7 +910,9 @@ class PosterCatalogActivity : AppCompatActivity() {
         val manager = posterGrid.layoutManager as? GridLayoutManager
         val first = manager?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
         val last = manager?.findLastVisibleItemPosition()?.coerceAtLeast(first) ?: minOf(first + 12, loadedItems.lastIndex)
-        val keys = loadedItems.drop(first).take((last - first + gridColumns + 1).coerceAtMost(32)).map { it.key }
+        val start = first.coerceIn(0,loadedItems.size)
+        val end = (start + (last - first + gridColumns + 1).coerceIn(0,32)).coerceAtMost(loadedItems.size)
+        val keys = loadedItems.subList(start,end).map { it.key }
         genreRefreshJob = lifecycleScope.launch {
             val (snapshot, artwork) = try {
                 kotlinx.coroutines.withTimeoutOrNull(1_500L) { withContext(Dispatchers.IO) {
