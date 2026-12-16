@@ -222,6 +222,14 @@ internal object UniversalMetadataClient {
     fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
         posterCache[key]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.value
     }
+    /** Feed a verified, account-scoped gateway score into the existing in-memory badge cache.
+     * The caller must match both local stream and TMDB identity before using it. */
+    internal fun rememberGatewayRatings(stream: StreamEntity, entry: GatewayRatingsClient.Entry) {
+        if (stream.kind !in setOf("movie","series") ||
+            stream.remoteId != entry.gatewayId || stream.catalogTmdbId?.toString() != entry.tmdbId) return
+        if (entry.imdb == null && entry.tmdb == null) return
+        rememberPosterRatings(stream.key, PosterRatings(entry.imdb,entry.tmdb),60_000L)
+    }
     private fun rememberPosterRatings(key: String, value: PosterRatings?, ttl: Long) {
         if(ttl<=0)return
         synchronized(posterCache) {
