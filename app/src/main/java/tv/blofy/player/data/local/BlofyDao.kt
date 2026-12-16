@@ -25,6 +25,8 @@ data class InfinitySportsProgram(
     val endMs: Long
 )
 
+data class CatalogIndexCount(val kind: String, val rowCount: Int, val uniqueCount: Int)
+
 @Dao
 interface BlofyDao {
 
@@ -206,6 +208,37 @@ interface BlofyDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM streams_fts WHERE providerId = :providerId LIMIT 1)")
     suspend fun hasSearchIndex(providerId: String): Boolean
+    @Query("SELECT kind, COUNT(*) AS rowCount, COUNT(DISTINCT contentKey) AS uniqueCount FROM streams_fts WHERE providerId = :providerId GROUP BY kind")
+    suspend fun searchIndexCounts(providerId: String): List<CatalogIndexCount>
+
+    @Transaction
+    suspend fun verifyAndRepairSearchIndex(providerId: String) {
+        val indexed = searchIndexCounts(providerId).associateBy { it.kind }
+        var total = 0
+        for (kind in listOf("live","movie","series")) {
+            val expected = catalogCountAll(providerId,kind)
+            total += expected
+            val existing = indexed[kind]
+            if ((existing?.rowCount ?: 0) == expected && (existing?.uniqueCount ?: 0) == expected) continue
+            // Repair only a missing/inconsistent section, with bounded cursor pages.
+            clearSearchIndex(providerId,kind)
+            var cursor = 0L
+            var rebuilt = 0
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val rows = catalogPageAfterAll(providerId,kind,cursor,SEARCH_INSERT_BATCH_SIZE)
+                if (rows.isEmpty()) break
+                insertSearchRows(rows.map(::searchRow))
+                val next = checkNotNull(streamRowId(rows.last().key))
+                check(next > cursor)
+                cursor = next
+                rebuilt += rows.size
+            }
+            check(rebuilt == expected) { "Search index repair incomplete" }
+        }
+        check(total > 0) { "Catalog is empty" }
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertActivation(state: ActivationEntity)
     @Query("SELECT * FROM activation LIMIT 1") suspend fun activation(): ActivationEntity?
     @Query("DELETE FROM activation") suspend fun clearActivation()
