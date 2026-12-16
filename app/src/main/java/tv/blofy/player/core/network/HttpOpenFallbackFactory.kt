@@ -39,7 +39,20 @@ internal class HttpOpenFallbackFactory(
                     error.reason != PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) throw error
                 // Never mask an HTTP refusal, even if a vendor reports it with an unusual code.
                 if (error is HttpDataSource.InvalidResponseCodeException) throw error
-                try { primary.close() } catch (closeError: Exception) { error.addSuppressed(closeError) }
+                // A certificate failure is never a reason to try another engine.
+                if (generateSequence<Throwable>(error) { it.cause }.take(8).any {
+                    it is javax.net.ssl.SSLHandshakeException ||
+                        it is javax.net.ssl.SSLPeerUnverifiedException ||
+                        it is java.security.cert.CertificateException
+                }) throw error
+                try {
+                    primary.close()
+                } catch (closeError: Exception) {
+                    error.addSuppressed(closeError)
+                    // Do not open a replacement while the first connection
+                    // might still occupy the subscription's only viewer slot.
+                    throw error
+                }
                 active = fallback
                 return fallback.open(dataSpec)
             }

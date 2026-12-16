@@ -31,7 +31,7 @@ class BlofyPlaybackSession(
     private val contentKind: String = "unknown",
     private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = { ctx, cfg ->
         createPlaybackPlayerWithTransport(ctx, TransportFactory.create(ctx, cfg),
-            livePreview = contentKind == "live_preview")
+            livePreview = contentKind in setOf("live_preview", "preview"))
     },
     private val onTerminalError: ((String) -> Unit)? = null,
     private val previewOnly:Boolean=false
@@ -71,6 +71,7 @@ class BlofyPlaybackSession(
     private var lastLiveStallRecoveryAtMs = 0L
     private var liveStallRecoveries = 0
     private var noFirstFrameRecoveries = 0
+    private var readyWithoutFrameSinceMs: Long? = null
     // HTTP 200 live relays can close cleanly after ~1 minute; this reaches
     // STATE_ENDED without onPlayerError. Track bounded same-channel recovery.
     private var liveQuickEnds = 0
@@ -93,7 +94,8 @@ class BlofyPlaybackSession(
         override fun run() {
             if (closing || !contentKind.isLiveContent()) return
             checkLiveStall()
-            retryHandler.postDelayed(this, LIVE_STALL_WATCHDOG_INTERVAL_MS)
+            retryHandler.removeCallbacks(this)
+            if (!closing && !liveTerminalReported) retryHandler.postDelayed(this, LIVE_STALL_WATCHDOG_INTERVAL_MS)
         }
     }
 
@@ -136,6 +138,7 @@ class BlofyPlaybackSession(
                             scheduleVodBufferRecovery(this@apply)
                         }
                     } else vodBufferGeneration++
+                    if (contentKind.isLiveContent() && playbackState != Player.STATE_READY) readyWithoutFrameSinceMs = null
                     if (playbackState == Player.STATE_READY) {
                         metric?.let { metric = PlaybackDiagnostics.ready(it) }
                         resetLiveStallTimer(keepPosition = true)
@@ -152,6 +155,7 @@ class BlofyPlaybackSession(
                 override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int) {
                     if(closing || previewOnly)return
                     if(!playWhenReady) {
+                        readyWithoutFrameSinceMs = null
                         vodBufferGeneration++
                         seekRecoveryGeneration++
                         return
@@ -169,6 +173,7 @@ class BlofyPlaybackSession(
                 override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason:Int) {
                     if(closing || previewOnly)return
                     if(playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        readyWithoutFrameSinceMs = null
                         vodBufferGeneration++
                         seekRecoveryGeneration++
                     } else if(playWhenReady && !contentKind.isLiveContent() && firstFrameRecorded &&
@@ -209,6 +214,7 @@ class BlofyPlaybackSession(
                     if (closing) return
                     automaticRetries = 0
                     currentAttemptRenderedFrame = true
+                    readyWithoutFrameSinceMs = null
                     failedVideoRank = 0
                     vodStartupSince=0L
                     retryHandler.removeCallbacks(vodStartupWatchdog)
@@ -366,6 +372,7 @@ class BlofyPlaybackSession(
         fallbackState.begin(preferredUrl, fallbackUrl, listOf(url) + fallbackUrls)
         firstFrameRecorded = false
         currentAttemptRenderedFrame = false
+        readyWithoutFrameSinceMs = null
         liveActivePlayback.reset()
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric = PlaybackDiagnostics.begin(profile.providerKey, contentKind, preferredUrl)
@@ -412,6 +419,7 @@ class BlofyPlaybackSession(
         vodBufferGeneration++
         resetLiveStallTimer(keepPosition = false)
         currentAttemptRenderedFrame = false
+        readyWithoutFrameSinceMs = null
         liveActivePlayback.reset()
         playStartedAtMs = SystemClock.elapsedRealtime()
         metric?.let { metric = PlaybackDiagnostics.recovered(it) }
@@ -421,6 +429,10 @@ class BlofyPlaybackSession(
         if (!contentKind.isLiveContent() && position > 0L) player.seekTo(position)
         player.playWhenReady = true
         if(!contentKind.isLiveContent()) armVodStartupWatchdog()
+        else {
+            retryHandler.removeCallbacks(liveStallWatchdog)
+            retryHandler.postDelayed(liveStallWatchdog,LIVE_STALL_WATCHDOG_INTERVAL_MS)
+        }
     }
 
     private fun scheduleLiveEndRecovery(p:ExoPlayer) {
@@ -652,10 +664,12 @@ class BlofyPlaybackSession(
     private fun checkLiveStall() {
         if (closing || liveTerminalReported) return
         if (!contentKind.isLiveContent() || player.currentMediaItem == null || !player.playWhenReady) {
+            readyWithoutFrameSinceMs = null
             resetLiveStallTimer(keepPosition = false)
             return
         }
         if (player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            readyWithoutFrameSinceMs = null
             resetLiveStallTimer(keepPosition = false)
             return
         }
@@ -667,32 +681,31 @@ class BlofyPlaybackSession(
         // Some Android TV decoders accept TS bytes yet show only a black surface.
         // Never recycle an audio-only channel, a paused session or a healthy
         // stream that has rendered even one frame. Cap recovery per channel.
-        val hasVideoTrack = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
-        if (player.playbackState == Player.STATE_READY &&
-            !currentAttemptRenderedFrame && hasVideoTrack &&
-            now - playStartedAtMs >= LIVE_FIRST_FRAME_TIMEOUT_MS &&
-            noFirstFrameRecoveries < MAX_NO_FIRST_FRAME_RECOVERIES
-        ) {
+        val hasVideoTrack = player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+        val readyWithoutFrame = player.playbackState == Player.STATE_READY &&
+            player.playerError == null && !currentAttemptRenderedFrame && hasVideoTrack
+        if (!readyWithoutFrame) readyWithoutFrameSinceMs = null
+        else if (readyWithoutFrameSinceMs == null) readyWithoutFrameSinceMs = now
+        val readyElapsed = readyWithoutFrameSinceMs?.let { (now-it).coerceAtLeast(0L) } ?: 0L
+        if (readyWithoutFrame && readyElapsed >= LIVE_FIRST_FRAME_TIMEOUT_MS) {
+            if (noFirstFrameRecoveries >= MAX_NO_FIRST_FRAME_RECOVERIES) {
+                reportLiveTerminal(player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty())
+                return
+            }
             noFirstFrameRecoveries++
-            val route = fallbackState.nextConfiguredUrl()
+            readyWithoutFrameSinceMs = null
+            metric?.let {
+                val updated = PlaybackDiagnostics.error(it,"LIVE_FIRST_FRAME_TIMEOUT","phase=startup;reason=ready_without_video")
+                metric = updated
+                PlaybackDiagnosticsUploader.enqueue(appContext,updated)
+            }
+            // Reattach the existing decoder once before switching to an
+            // already authorized alternative route. No concurrent stream.
+            val route = if (noFirstFrameRecoveries > 1) fallbackState.nextConfiguredUrl() else null
             if (route != null) {
                 fallbackState.markConfiguredUrlAttempted(route)
                 playInternalFallback(route)
-            } else {
-                // Retry once: this also reattaches the decoder surface.
-                retrySameUrl()
-            }
-            return
-        }
-        if (player.playbackState == Player.STATE_READY &&
-            !currentAttemptRenderedFrame && hasVideoTrack &&
-            now - playStartedAtMs >= LIVE_FIRST_FRAME_TIMEOUT_MS &&
-            noFirstFrameRecoveries == MAX_NO_FIRST_FRAME_RECOVERIES
-        ) {
-            val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
-            reportLiveTerminal(failedUrl)
-            // Avoid showing the same error overlay every watchdog tick.
-            noFirstFrameRecoveries++
+            } else retrySameUrl()
             return
         }
 
@@ -753,6 +766,7 @@ class BlofyPlaybackSession(
         lastLiveStallRecoveryAtMs = 0L
         firstFrameRecorded = false
         currentAttemptRenderedFrame=false
+        readyWithoutFrameSinceMs = null
         playStartedAtMs = SystemClock.elapsedRealtime()
         resetLiveStallTimer(keepPosition = false)
         metric?.let { PlaybackDiagnostics.finish(it) }
@@ -819,8 +833,8 @@ class BlofyPlaybackSession(
     private companion object {
         const val MAX_AUTOMATIC_RETRIES = 1
         const val SEEK_STALL_RECOVERY_MS = 8_000L
-        const val LIVE_STALL_WATCHDOG_INTERVAL_MS = 4_000L
-        const val LIVE_FIRST_FRAME_TIMEOUT_MS = 16_000L
+        const val LIVE_STALL_WATCHDOG_INTERVAL_MS = 2_000L
+        const val LIVE_FIRST_FRAME_TIMEOUT_MS = 8_000L
         const val MAX_NO_FIRST_FRAME_RECOVERIES = 2
         const val LIVE_STALL_RECOVERY_THRESHOLD_MS = 12_000L
         const val LIVE_STALL_RECOVERY_COOLDOWN_MS = 60_000L
@@ -842,6 +856,7 @@ internal fun createPlaybackPlayerWithTransport(
     transport: androidx.media3.datasource.DataSource.Factory,
     livePreview: Boolean = false
 ): ExoPlayer {
+    val device = StreamDeviceCompatibility.current(context)
     val builder = ExoPlayer.Builder(context)
         .setRenderersFactory(
             DefaultRenderersFactory(context)
@@ -850,13 +865,12 @@ internal fun createPlaybackPlayerWithTransport(
                     // Prefer the platform's supported renderer in Infinity. Keep the
                     // licensed FFmpeg extension available for unsupported audio formats
                     // rather than forcing software decoding of every common audio track.
-                    if (BuildConfig.INFINITY_REBUILD) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    if (BuildConfig.INFINITY_REBUILD || (BuildConfig.CODE_ONLY_LOGIN && (device.lowMemory || livePreview))) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                     else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 )
         )
         .setMediaSourceFactory(DefaultMediaSourceFactory(transport))
     if (BuildConfig.CODE_ONLY_LOGIN) {
-        val device = StreamDeviceCompatibility.current(context)
         builder.setLoadControl(DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 if (livePreview) 5_000 else device.playerMinBufferMs,

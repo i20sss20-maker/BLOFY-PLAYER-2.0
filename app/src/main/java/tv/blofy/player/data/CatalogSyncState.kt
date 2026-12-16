@@ -4,6 +4,9 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import tv.blofy.player.core.identity.PortalSyncBook
 import tv.blofy.player.data.local.BlofyDao
 import tv.blofy.player.data.metadata.ProviderMetadataCache
@@ -68,6 +71,21 @@ object CatalogSyncState {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(UPDATED_PREFIX + providerId, 0L)
 
     fun lastSyncedAt(context: Context, providerId: String): Long = lastUpdatedAt(context, providerId)
+
+    /** Room invalidation can arrive before the durable catalog epoch is committed.
+     * Observe the epoch independently so open category screens see newly published
+     * sections without a screen exit, polling, or another network request. */
+    fun observeCatalogEpoch(context: Context, providerId: String): kotlinx.coroutines.flow.Flow<Long> = callbackFlow {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        val key = UPDATED_PREFIX + providerId
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            if (changed == key || changed == null) trySend(prefs.getLong(key,0L))
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(prefs.getLong(key,0L))
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
 
     fun metadataCheckpoint(context: Context, providerId: String): Long =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(METADATA_CHECKPOINT_PREFIX + providerId, 0L)

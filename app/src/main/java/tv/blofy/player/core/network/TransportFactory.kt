@@ -43,7 +43,10 @@ object TransportFactory {
             TransportPreference.HTTP_FIRST -> createHttp(profile)
         }
         val upstream = DefaultDataSource.Factory(appContext, upstreamHttp)
-        return PlaybackCache.readOnly(appContext, upstream)
+        // Account media is authenticated on every open. A shared URI-keyed disk
+        // cache cannot prove entitlement and its initialization adds startup IO.
+        // Keep the existing read-only cache for the legacy non-account edition.
+        return if (BuildConfig.CODE_ONLY_LOGIN) upstream else PlaybackCache.readOnly(appContext, upstream)
     }
 
     private fun secureStreamHttp(context: Context): HttpDataSource.Factory {
@@ -56,13 +59,15 @@ object TransportFactory {
     private fun buildSecureClient(context:Context):OkHttpClient {
         val device = StreamDeviceCompatibility.current(context)
         return OkHttpClient.Builder()
+            .dns(BlofyActivationDns)
+            .connectionPool(okhttp3.ConnectionPool(if (device.lowMemory) 3 else 5, 2, java.util.concurrent.TimeUnit.MINUTES))
             .followRedirects(true).followSslRedirects(false)
             .connectTimeout(device.connectTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(device.readTimeoutSeconds,java.util.concurrent.TimeUnit.SECONDS)
             .addNetworkInterceptor { chain ->
                 val request=chain.request()
                 val url=request.url
-                val trusted=url.scheme=="https" && url.host=="blofyplayer.com" &&
+                val trusted=url.scheme=="https" && url.host=="blofyplayer.com" && url.port==443 &&
                     url.encodedPath.startsWith("/api/v1/stream/media/")
                 val next=request.newBuilder().removeHeader("Authorization")
                 if (trusted) {

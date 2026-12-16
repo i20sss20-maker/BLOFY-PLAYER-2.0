@@ -1,8 +1,8 @@
 package tv.blofy.player.data
 
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -198,7 +198,6 @@ class PlaylistManager(
     ): Int {
         val categories = api.list(actionUrl(provider, "get_live_categories"))
         val previousCount = dao.catalogCountAll(provider.id, "live")
-        val previousFlags = PreviousStreamFlags(dao.persistedStreamFlags(provider.id, "live"))
         val coroutineContext = currentCoroutineContext()
         val categoryRows = categories.mapIndexedNotNull { index, row ->
             if (index % 256 == 0) coroutineContext.ensureActive()
@@ -213,17 +212,17 @@ class PlaylistManager(
             )
         }
         val direct = prepareDirectSectionIfEmpty(provider.id, "live", previousCount, categoryRows)
+        val stagedId = if (direct) null else "section-spool-" + UUID.randomUUID().toString()
         val parsed = try {
             parseStreamingArray(
                 actionUrl(provider, "get_live_streams"), 18, 30, onProgress,
-                retainItems = !direct,
-                onBatch = directBatchSink(direct),
+                retainItems = false,
+                onBatch = sectionBatchSink(stagedId),
                 recoverCategoryIds = if (recoverByCategory) categoryRows.map { it.remoteId } else null
             ) { row ->
                 val id = row.id("stream_id") ?: return@parseStreamingArray null
                 val archive = row.string("tv_archive").let { it == "1" || it.equals("true", true) }
-                previousFlags.applyTo(
-                    StreamEntity(
+                StreamEntity(
                         key = "${provider.id}:live:$id",
                         providerId = provider.id,
                         remoteId = id,
@@ -239,15 +238,19 @@ class PlaylistManager(
                         favorite = false,
                         locked = false
                     )
-                )
             }
         } catch (failure: Throwable) {
-            if (direct) clearDirectSection(provider.id, "live")
+            withContext(NonCancellable) { cleanupSection(provider.id, "live", stagedId) }
             throw failure
         }
-        finishSection(provider.id, "live", previousCount, categories.size, categoryRows, parsed, direct)
+        val committedCount = try {
+            finishSection(provider, "live", previousCount, categories.size, categoryRows, parsed, stagedId)
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { cleanupSection(provider.id, "live", stagedId) }
+            throw failure
+        }
         onProgress(30)
-        return parsed.itemCount
+        return committedCount
     }
 
     suspend fun syncVod(
@@ -258,7 +261,6 @@ class PlaylistManager(
     ): Int {
         val categories = api.list(actionUrl(provider, "get_vod_categories"))
         val previousCount = dao.catalogCountAll(provider.id, "movie")
-        val previousFlags = PreviousStreamFlags(dao.persistedStreamFlags(provider.id, "movie"))
         val coroutineContext = currentCoroutineContext()
         val categoryRows = categories.mapIndexedNotNull { index, row ->
             if (index % 256 == 0) coroutineContext.ensureActive()
@@ -266,21 +268,27 @@ class PlaylistManager(
             CategoryEntity("${provider.id}:movie:$id", provider.id, id, "movie", row.string("category_name") ?: "Movies", index)
         }
         val direct = prepareDirectSectionIfEmpty(provider.id, "movie", previousCount, categoryRows)
+        val stagedId = if (direct) null else "section-spool-" + UUID.randomUUID().toString()
         val parsed = try {
             parseStreamingArray(
                 actionUrl(provider, "get_vod_streams"), 60, 88, onProgress,
-                retainItems = !direct,
-                onBatch = directBatchSink(direct),
+                retainItems = false,
+                onBatch = sectionBatchSink(stagedId),
                 recoverCategoryIds = if (recoverByCategory) categoryRows.map { it.remoteId } else null,
                 onProcessed = onProcessed
-            ) { row -> vodEntity(provider, row)?.let(previousFlags::applyTo) }
+            ) { row -> vodEntity(provider, row) }
         } catch (failure: Throwable) {
-            if (direct) clearDirectSection(provider.id, "movie")
+            withContext(NonCancellable) { cleanupSection(provider.id, "movie", stagedId) }
+            throw failure
+        }
+        val committedCount = try {
+            finishSection(provider, "movie", previousCount, categories.size, categoryRows, parsed, stagedId)
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { cleanupSection(provider.id, "movie", stagedId) }
             throw failure
         }
         onProgress(88)
-        finishSection(provider.id, "movie", previousCount, categories.size, categoryRows, parsed, direct)
-        return parsed.itemCount
+        return committedCount
     }
 
     private fun vodEntity(provider: ProviderEntity, row: Map<String, Any?>): StreamEntity? {
@@ -323,7 +331,6 @@ class PlaylistManager(
     ): Int {
         val categories = api.list(actionUrl(provider, "get_series_categories"))
         val previousCount = dao.catalogCountAll(provider.id, "series")
-        val previousFlags = PreviousStreamFlags(dao.persistedStreamFlags(provider.id, "series"))
         val coroutineContext = currentCoroutineContext()
         val categoryRows = categories.mapIndexedNotNull { index, row ->
             if (index % 256 == 0) coroutineContext.ensureActive()
@@ -331,11 +338,12 @@ class PlaylistManager(
             CategoryEntity("${provider.id}:series:$id", provider.id, id, "series", row.string("category_name") ?: "Series", index)
         }
         val direct = prepareDirectSectionIfEmpty(provider.id, "series", previousCount, categoryRows)
+        val stagedId = if (direct) null else "section-spool-" + UUID.randomUUID().toString()
         val parsed = try {
             parseStreamingArray(
                 actionUrl(provider, "get_series"), 88, 95, onProgress,
-                retainItems = !direct,
-                onBatch = directBatchSink(direct),
+                retainItems = false,
+                onBatch = sectionBatchSink(stagedId),
                 onProcessed = onProcessed,
                 recoverCategoryIds = if (recoverByCategory) categoryRows.map { it.remoteId } else null
             ) { row ->
@@ -344,8 +352,7 @@ class PlaylistManager(
                     is List<*> -> raw.firstOrNull()?.toString()
                     else -> raw?.toString()
                 }
-                previousFlags.applyTo(
-                    StreamEntity(
+                StreamEntity(
                         key = "${provider.id}:series:$id",
                         providerId = provider.id,
                         remoteId = id,
@@ -367,15 +374,19 @@ class PlaylistManager(
                         favorite = false,
                         locked = false
                     )
-                )
             }
         } catch (failure: Throwable) {
-            if (direct) clearDirectSection(provider.id, "series")
+            withContext(NonCancellable) { cleanupSection(provider.id, "series", stagedId) }
             throw failure
         }
-        finishSection(provider.id, "series", previousCount, categories.size, categoryRows, parsed, direct)
+        val committedCount = try {
+            finishSection(provider, "series", previousCount, categories.size, categoryRows, parsed, stagedId)
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { cleanupSection(provider.id, "series", stagedId) }
+            throw failure
+        }
         onProgress(95)
-        return parsed.itemCount
+        return committedCount
     }
 
     private suspend fun prepareDirectSectionIfEmpty(
@@ -394,39 +405,54 @@ class PlaylistManager(
         return true
     }
 
-    private fun directBatchSink(enabled: Boolean): suspend (List<StreamEntity>) -> Unit = { batch ->
-        if (enabled && batch.isNotEmpty()) {
-            dao.insertCatalogBatch(batch, batch.map(::searchRow))
+    private fun sectionBatchSink(stagedId: String?): suspend (List<StreamEntity>) -> Unit = { batch ->
+        if (batch.isNotEmpty()) {
+            if (stagedId == null) {
+                // An upstream may repeat an identity within or across batches.
+                // Maintain one searchable row per catalog key without a whole-section set.
+                val unique = batch.distinctBy { it.key }
+                val duplicates = dao.streamsByKeys(unique.map { it.key })
+                if (duplicates.isNotEmpty()) dao.applyChangedCatalogRows(unique)
+                else dao.insertCatalogBatch(unique, unique.map(::searchRow))
+            } else {
+                dao.upsertStreams(batch.map { row ->
+                    row.copy(key="$stagedId:${row.kind}:${row.remoteId}",providerId=stagedId)
+                })
+            }
         }
     }
 
-    private suspend fun clearDirectSection(providerId: String, kind: String) {
-        dao.clearSearchIndex(providerId, kind)
-        dao.clearStreams(providerId, kind)
-        dao.clearCategories(providerId, kind)
+    private suspend fun cleanupSection(providerId: String, kind: String, stagedId: String?) {
+        if (stagedId != null) dao.clearStreams(stagedId,kind)
+        else {
+            dao.clearSearchIndex(providerId,kind)
+            dao.clearStreams(providerId,kind)
+            dao.clearCategories(providerId,kind)
+        }
     }
 
     private suspend fun finishSection(
-        providerId: String,
+        provider: ProviderEntity,
         kind: String,
         previousCount: Int,
         sourceCategoryCount: Int,
         categoryRows: List<CategoryEntity>,
         parsed: StreamingParseResult<StreamEntity>,
-        direct: Boolean
-    ) {
+        stagedId: String?
+    ): Int {
+        val unique = dao.catalogCountAll(stagedId ?: provider.id,kind)
         val accepted = CatalogReplacementPolicy.shouldReplace(
             previousStreamCount = previousCount,
             sourceCategoryCount = sourceCategoryCount,
             parsedCategoryCount = categoryRows.size,
             sourceStreamCount = parsed.sourceCount,
-            parsedStreamCount = parsed.itemCount
+            parsedStreamCount = unique
         )
-        if (!accepted) {
-            if (direct) clearDirectSection(providerId, kind)
-            throw IllegalStateException("Incomplete $kind catalog section")
+        check(accepted && unique <= parsed.itemCount) { "Incomplete $kind catalog section" }
+        if (stagedId != null) {
+            dao.publishSpooledSection(stagedId,provider,kind,categoryRows,previousCount,unique)
         }
-        if (!direct) dao.replaceCatalog(providerId, kind, categoryRows, parsed.items)
+        return unique
     }
 
     private data class StreamingParseResult<T>(
@@ -455,16 +481,17 @@ class PlaylistManager(
         val batch = ArrayList<T>(DIRECT_STREAM_BATCH)
         var sourceCount = 0
         var itemCount = 0
+        var lastPercent = -1
+        var lastReportAt = android.os.SystemClock.elapsedRealtime()
         api.streamingCall(url).readCatalog { responseBody ->
             val declaredBytes = responseBody.contentLength()
             val counting = CountingInputStream(responseBody.byteStream())
             JsonReader(InputStreamReader(counting, Charsets.UTF_8)).use { reader ->
                 reader.beginArray()
                 val gson = Gson()
-                val mapType = object : TypeToken<Map<String, Any?>>() {}.type
                 while (reader.hasNext()) {
                     if (sourceCount % 128 == 0) coroutineContext.ensureActive()
-                    val row: Map<String, Any?> = gson.fromJson(reader, mapType)
+                    val row = ThinCatalogRowReader.read(reader,gson)
                     sourceCount += 1
                     val converted = map(row)
                     if (converted != null) {
@@ -485,15 +512,22 @@ class PlaylistManager(
                         } else {
                             (sourceCount.toDouble() / (sourceCount + 2000.0)).coerceIn(0.0, 0.96)
                         }
-                        onProgress(progressStart + (fraction * span).toInt())
-                        onProcessed(sourceCount)
+                        val percent = progressStart + (fraction * span).toInt()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (percent != lastPercent || now - lastReportAt >= 400L) {
+                            onProgress(percent)
+                            onProcessed(sourceCount)
+                            lastPercent = percent
+                            lastReportAt = now
+                        }
                     }
                 }
                 reader.endArray()
+                check(reader.peek() == JsonToken.END_DOCUMENT) { "Unexpected trailing catalog data" }
             }
         }
         if (!retainItems && batch.isNotEmpty()) onBatch(batch.toList())
-        if (sourceCount % 256 != 0) onProcessed(sourceCount)
+        onProcessed(sourceCount)
         return StreamingParseResult(sourceCount, itemCount, items ?: emptyList())
     }
 
@@ -527,8 +561,7 @@ class PlaylistManager(
             val span = progressEnd - progressStart
             val start = progressStart + (span * index / categories.size)
             val end = progressStart + (span * (index + 1) / categories.size)
-            val chunk = CatalogSectionRetry.run {
-                parseStreamingArray(
+            suspend fun readChunk() = parseStreamingArray(
                     "$url&category_id=${enc(categoryId)}",
                     start, end, onProgress, retainItems, onBatch,
                     onProcessed = { categoryCount -> onProcessed(sourceCount + categoryCount) }
@@ -539,7 +572,7 @@ class PlaylistManager(
                     }
                     map(row)
                 }
-            }
+            val chunk = if (retainItems) CatalogSectionRetry.run { readChunk() } else readChunk()
             sourceCount += chunk.sourceCount
             itemCount += chunk.itemCount
             items?.addAll(chunk.items)

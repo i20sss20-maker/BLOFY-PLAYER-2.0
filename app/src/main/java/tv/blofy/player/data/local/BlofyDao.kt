@@ -25,6 +25,8 @@ data class InfinitySportsProgram(
     val endMs: Long
 )
 
+data class CatalogIndexCount(val kind: String, val rowCount: Int, val uniqueCount: Int)
+
 @Dao
 interface BlofyDao {
 
@@ -206,6 +208,37 @@ interface BlofyDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM streams_fts WHERE providerId = :providerId LIMIT 1)")
     suspend fun hasSearchIndex(providerId: String): Boolean
+    @Query("SELECT kind, COUNT(*) AS rowCount, COUNT(DISTINCT contentKey) AS uniqueCount FROM streams_fts WHERE providerId = :providerId GROUP BY kind")
+    suspend fun searchIndexCounts(providerId: String): List<CatalogIndexCount>
+
+    @Transaction
+    suspend fun verifyAndRepairSearchIndex(providerId: String) {
+        val indexed = searchIndexCounts(providerId).associateBy { it.kind }
+        var total = 0
+        for (kind in listOf("live","movie","series")) {
+            val expected = catalogCountAll(providerId,kind)
+            total += expected
+            val existing = indexed[kind]
+            if ((existing?.rowCount ?: 0) == expected && (existing?.uniqueCount ?: 0) == expected) continue
+            // Repair only a missing/inconsistent section, with bounded cursor pages.
+            clearSearchIndex(providerId,kind)
+            var cursor = 0L
+            var rebuilt = 0
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val rows = catalogPageAfterAll(providerId,kind,cursor,SEARCH_INSERT_BATCH_SIZE)
+                if (rows.isEmpty()) break
+                insertSearchRows(rows.map(::searchRow))
+                val next = checkNotNull(streamRowId(rows.last().key))
+                check(next > cursor)
+                cursor = next
+                rebuilt += rows.size
+            }
+            check(rebuilt == expected) { "Search index repair incomplete" }
+        }
+        check(total > 0) { "Catalog is empty" }
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertActivation(state: ActivationEntity)
     @Query("SELECT * FROM activation LIMIT 1") suspend fun activation(): ActivationEntity?
     @Query("DELETE FROM activation") suspend fun clearActivation()
@@ -213,6 +246,35 @@ interface BlofyDao {
 
     @Query("SELECT * FROM categories WHERE providerId = :providerId AND kind = :kind AND hidden = 0 ORDER BY orderIndex, name") fun categories(providerId: String, kind: String): Flow<List<CategoryEntity>>
     @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND (:categoryId IS NULL OR categoryId = :categoryId) ORDER BY name") fun streams(providerId: String, kind: String, categoryId: String?): Flow<List<StreamEntity>>
+
+    // Never materialize a complete large live package for channel navigation.
+    @Query("""SELECT * FROM streams INDEXED BY index_streams_providerId_kind_name
+        WHERE providerId = :providerId AND kind = 'live'
+        ORDER BY name, rowid LIMIT :limit OFFSET :offset""")
+    suspend fun liveNavigationPageAll(providerId: String, offset: Int, limit: Int): List<StreamEntity>
+
+    @Query("""SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId_name
+        WHERE providerId = :providerId AND kind = 'live' AND categoryId = :categoryId
+        ORDER BY name, rowid LIMIT :limit OFFSET :offset""")
+    suspend fun liveNavigationPageCategory(providerId: String, categoryId: String, offset: Int, limit: Int): List<StreamEntity>
+
+    suspend fun liveNavigationPage(providerId: String, categoryId: String?, offset: Int, limit: Int): List<StreamEntity> =
+        if (categoryId == null) liveNavigationPageAll(providerId,offset,limit)
+        else liveNavigationPageCategory(providerId,categoryId,offset,limit)
+
+    @Query("""SELECT COUNT(*) FROM streams AS s INDEXED BY index_streams_providerId_kind_name
+        WHERE s.providerId = :providerId AND s.kind = 'live'
+        AND (s.name < :name OR (s.name = :name AND s.rowid < :rowId))""")
+    suspend fun liveNavigationBeforeAll(providerId: String, name: String, rowId: Long): Int
+
+    @Query("""SELECT COUNT(*) FROM streams AS s INDEXED BY index_streams_providerId_kind_categoryId_name
+        WHERE s.providerId = :providerId AND s.kind = 'live' AND s.categoryId = :categoryId
+        AND (s.name < :name OR (s.name = :name AND s.rowid < :rowId))""")
+    suspend fun liveNavigationBeforeCategory(providerId: String, categoryId: String, name: String, rowId: Long): Int
+
+    suspend fun liveNavigationBefore(providerId: String, categoryId: String?, name: String, rowId: Long): Int =
+        if (categoryId == null) liveNavigationBeforeAll(providerId,name,rowId)
+        else liveNavigationBeforeCategory(providerId,categoryId,name,rowId)
 
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind") suspend fun catalogCountAll(providerId: String, kind: String): Int
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId") suspend fun catalogCountInCategory(providerId: String, kind: String, categoryId: String): Int
@@ -615,6 +677,69 @@ interface BlofyDao {
             .forEach { if (it.isNotEmpty()) upsertStreams(it) }
 
         rebuildSearchIndex(providerId, kind, streams)
+    }
+
+    // A section refresh spools incoming rows under a private, unique namespace.
+    // Deletions use the staged primary keys; unchanged live rows retain their rowids.
+    @Query("""DELETE FROM streams WHERE providerId = :targetId AND kind = :kind
+        AND NOT EXISTS (SELECT 1 FROM streams AS candidate
+        WHERE candidate.`key` = :stagedId || ':' || streams.kind || ':' || streams.remoteId)""")
+    suspend fun deleteMissingSectionStreams(targetId: String, stagedId: String, kind: String)
+
+    @Transaction
+    suspend fun publishSpooledSection(
+        stagedId: String,
+        expected: ProviderEntity,
+        kind: String,
+        categories: List<CategoryEntity>,
+        previousCount: Int,
+        expectedUniqueCount: Int
+    ) {
+        val targetId = expected.id
+        require(stagedId != targetId && kind in setOf("live", "movie", "series"))
+        val current = checkNotNull(provider(targetId)) { "Catalog owner missing" }
+        check(sameCatalogSource(current, expected) && current.subscriberToken == expected.subscriberToken) {
+            "Catalog source changed during import"
+        }
+        check(catalogCountAll(targetId, kind) == previousCount) { "Catalog changed during import" }
+        check(expectedUniqueCount > 0 || previousCount == 0)
+        check(catalogCountAll(stagedId, kind) == expectedUniqueCount &&
+            streamCountForProvider(stagedId) == expectedUniqueCount)
+        val flags = tv.blofy.player.data.PreviousStreamFlags(persistedStreamFlags(targetId,kind))
+        val oldCategories = categorySnapshot(targetId,kind).associateBy { it.key }
+        val incomingCategories = categories.map { row ->
+            require(row.providerId == targetId && row.kind == kind)
+            oldCategories[row.key]?.let { old ->
+                row.copy(hidden=old.hidden, orderIndex=if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) row.orderIndex else old.orderIndex)
+            } ?: row
+        }
+        val incomingKeys = incomingCategories.mapTo(HashSet()) { it.key }
+        oldCategories.keys.filterNot(incomingKeys::contains).chunked(SQLITE_BIND_BATCH_SIZE)
+            .forEach { if (it.isNotEmpty()) deleteCategoriesByKeys(it) }
+        incomingCategories.filter { oldCategories[it.key] != it }.chunked(CATALOG_INSERT_BATCH_SIZE)
+            .forEach { if (it.isNotEmpty()) upsertCategories(it) }
+        deleteMissingSectionStreams(targetId,stagedId,kind)
+        clearSearchIndex(targetId,kind)
+        var cursor = 0L
+        var processed = 0
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val page = catalogPageAfterAll(stagedId,kind,cursor,SEARCH_INSERT_BATCH_SIZE)
+            if (page.isEmpty()) break
+            val next = checkNotNull(streamRowId(page.last().key))
+            check(next > cursor)
+            val target = page.map { row ->
+                flags.applyTo(row.copy(key="$targetId:$kind:${row.remoteId}",providerId=targetId))
+            }
+            val existing = streamsByKeys(target.map { it.key }).associateBy { it.key }
+            val changed = target.filter { existing[it.key] != it }
+            if (changed.isNotEmpty()) upsertStreams(changed)
+            insertSearchRows(target.map(::searchRow))
+            processed += target.size
+            cursor = next
+        }
+        check(processed == expectedUniqueCount && catalogCountAll(targetId,kind) == expectedUniqueCount)
+        clearStreams(stagedId,kind)
     }
 
     /** Publish a fully downloaded M3U snapshot atomically without touching account identity. */

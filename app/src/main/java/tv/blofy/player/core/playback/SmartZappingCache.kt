@@ -39,9 +39,18 @@ object SmartZappingCache {
 
     private val entries = ConcurrentHashMap<Key, Entry>()
     private const val TTL_MS = 10 * 60 * 1000L
+    internal const val MAX_CHANNELS_PER_CATEGORY = 512
+    private const val MAX_CACHED_CATEGORIES = 6
 
+    @Synchronized
     fun put(providerId: String, categoryId: String?, items: List<StreamEntity>) {
-        if (providerId.isBlank() || items.isEmpty()) return
+        if (providerId.isBlank() || items.isEmpty() || items.size > MAX_CHANNELS_PER_CATEGORY) return
+        val now = System.currentTimeMillis()
+        entries.entries.removeAll { now - it.value.createdAtMs > TTL_MS }
+        val key = Key(providerId, categoryId)
+        if (!entries.containsKey(key) && entries.size >= MAX_CACHED_CATEGORIES) {
+            entries.entries.minByOrNull { it.value.createdAtMs }?.let { entries.remove(it.key, it.value) }
+        }
         val stable = items.toList()
         entries[Key(providerId, categoryId)] = Entry(
             items = stable,
