@@ -195,6 +195,37 @@ jobs:
                        "catalogLoads="+n[CATALOG_LOAD]+" ok="+n[CATALOG_OK]+" failedOrCancelled="+n[CATALOG_FAILED],
                        "cacheHits="+n[CACHE_HIT]+" networkLoads="+n[NETWORK_LOAD]+" deferred="+n[REFRESH_DEFERRED],
                        "lastCatalogMs="+lastCatalogMs.get(),
+          diff --git a/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt b/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+          index 1ada262..a2c59a5 100644
+          --- a/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+          +++ b/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+          @@ -112,6 +112,26 @@ internal object BlofyPaidRoutes {
+                   return url.newBuilder().query(null).build().takeIf(::isProtectedMedia)
+               }
+           
+          +    /** A short guide request is authorized only for the active scoped live URL.
+          +     * Never send the local digest or account bearer in the URL. */
+          +    fun shortEpg(url:HttpUrl,bearer:String):Request?{
+          +        val clean=cleanScopedMedia(url,bearer)?:return null
+          +        if(clean.pathSegments.getOrNull(4)!="live")return null
+          +        val identifier=clean.pathSegments.last().substringBeforeLast('.')
+          +        if(!identifierPattern.matches(identifier))return null
+          +        val request=catalog(Action.SHORT_EPG,bearer,identifier)
+          +        return request.newBuilder().url(request.url.newBuilder().addQueryParameter("limit","8").build()).build()
+          +    }
+          +    /** Pure cache scope check, does not grant network access. */
+          +    fun liveGuideScope(url:HttpUrl,playlist:HttpUrl?):Boolean{
+          +        if(playlist==null||url.queryParameterNames!=setOf(LOCAL_SCOPE)||url.queryParameterValues(LOCAL_SCOPE).size!=1)return false
+          +        val digest=url.queryParameter(LOCAL_SCOPE)?:return false
+          +        if(!digest.matches(Regex("[0-9a-f]{32}")))return false
+          +        val expected=root.newBuilder().addPathSegments("__blofy_local_v1/catalog").addPathSegment(digest).build()
+          +        val clean=url.newBuilder().query(null).build()
+          +        return playlist==expected&&isProtectedMedia(clean)&&clean.pathSegments.getOrNull(4)=="live"
+          +    }
+          +
+               /** No authorization on artwork, third-party URLs, other ports, or other API paths. */
+               fun isProtectedMedia(url:HttpUrl):Boolean =
+                   url.scheme=="https"&&url.host==root.host&&url.port==443&&url.username.isEmpty()&&url.password.isEmpty()&&
           diff --git a/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt b/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt
           index 49e1b39..466023c 100644
           --- a/app/src/main/java/com/ipvio/stream/BlofyRatingRetention.kt
@@ -319,6 +350,113 @@ jobs:
                        }else{
                            MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}
                        }
+          diff --git a/app/src/main/java/com/ipvio/stream/Epg.kt b/app/src/main/java/com/ipvio/stream/Epg.kt
+          index 52e034f..98a9319 100644
+          --- a/app/src/main/java/com/ipvio/stream/Epg.kt
+          +++ b/app/src/main/java/com/ipvio/stream/Epg.kt
+          @@ -16,6 +16,8 @@ import kotlinx.coroutines.sync.Semaphore
+           import kotlinx.coroutines.sync.withPermit
+           import kotlinx.coroutines.withContext
+           import okhttp3.Request
+          +import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+          +import kotlinx.coroutines.suspendCancellableCoroutine
+           import org.json.JSONObject
+           import org.xmlpull.v1.XmlPullParser
+           import java.io.BufferedInputStream
+          @@ -52,6 +54,35 @@ object EpgNet {
+               val client = Net.withTimeouts(8, 12)
+               val gate = Semaphore(6)
+           
+          +    private val paidGate=Semaphore(2)
+          +    private val paidClient=okhttp3.OkHttpClient.Builder()
+          +        .connectTimeout(5,java.util.concurrent.TimeUnit.SECONDS)
+          +        .readTimeout(8,java.util.concurrent.TimeUnit.SECONDS)
+          +        .callTimeout(10,java.util.concurrent.TimeUnit.SECONDS)
+          +        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+          +
+          +    internal suspend fun fetchPaid(request:Request):String?=paidGate.withPermit{
+          +        suspendCancellableCoroutine { continuation ->
+          +            val call=paidClient.newCall(request)
+          +            continuation.invokeOnCancellation{call.cancel()}
+          +            call.enqueue(object:okhttp3.Callback{
+          +                override fun onFailure(call:okhttp3.Call,e:java.io.IOException){
+          +                    if(continuation.isActive)continuation.resumeWith(Result.success(null))
+          +                }
+          +                override fun onResponse(call:okhttp3.Call,response:okhttp3.Response){
+          +                    val value=try{
+          +                        response.use{r->
+          +                            if(!continuation.isActive||!r.isSuccessful)return@use null
+          +                            val src=r.body?.source()?:return@use null
+          +                            if(src.request(262145L))return@use null
+          +                            src.readUtf8()
+          +                        }
+          +                    }catch(_:Exception){null}
+          +                    if(continuation.isActive)continuation.resumeWith(Result.success(value))
+          +                }
+          +            })
+          +        }
+          +    }
+               suspend fun fetch(url: String): String? = gate.withPermit {
+                   withContext(Dispatchers.IO) {
+                       try {
+          @@ -377,10 +408,16 @@ object Epg {
+               fun trim() = cache.clear()
+               private val LIVE_RE = Regex("""^(https?://[^/]+)/(?:live/)?([^/]+)/([^/]+)/(\d+)(?:\.\w+)?(?:\?.*)?$""")
+           
+          -    fun supported(item: Item): Boolean = LIVE_RE.matches(item.url) || Xmltv.hasItem(item)
+          +    private fun paid(item:Item)=BlofyPaidLibrary.reserved(item.url)
+          +    private fun paidScope(item:Item):Boolean=item.kind==Kind.LIVE&&item.url.toHttpUrlOrNull()?.let{
+          +        BlofyPaidRoutes.liveGuideScope(it,PlaylistStore.shownUrl?.toHttpUrlOrNull())
+          +    }==true
+          +    private fun guideKey(item:Item):String=if(paid(item))item.url else item.id
+          +    fun supported(item: Item): Boolean = if(paid(item))paidScope(item) else LIVE_RE.matches(item.url) || Xmltv.hasItem(item)
+           
+               /** Address of the Xtream program query [action] for a channel or null if the channel has no Xtream address. */
+               internal fun xtreamApi(item: Item, action: String): String? {
+          +        if(paid(item))return null
+                   val p = LIVE_RE.find(item.url)?.groupValues ?: return null
+                   return "${p[1]}/player_api.php?username=${p[2]}&password=${p[3]}&action=$action&stream_id=${p[4]}"
+               }
+          @@ -418,14 +455,27 @@ object Epg {
+               suspend fun now(item: Item): List<EpgEntry> {
+                   val nowMs = System.currentTimeMillis()
+                   val nowSec = nowMs / 1000
+          -        cache[item.id]?.let { if (nowMs - it.first < 120_000) return it.second }
+          +        if(paid(item)&&!paidScope(item))return emptyList()
+          +        cache[guideKey(item)]?.let { if (nowMs - it.first < 120_000) return it.second }
+                   // Everything below (XMLTV filter, JSON parsing, Base64) runs off the main thread, whoever calls this
+                   return withContext(Dispatchers.Default) { nowFresh(item, nowMs, nowSec) }
+               }
+           
+               private suspend fun nowFresh(item: Item, nowMs: Long, nowSec: Long): List<EpgEntry> {
+                   val local = Xmltv.forItem(item).filter { it.end > nowSec }
+          -        if (local.isNotEmpty() && current(local) != null) return local.take(8).also { cache[item.id] = nowMs to it }
+          +        if (local.isNotEmpty() && current(local) != null) return local.take(8).also { cache[guideKey(item)] = nowMs to it }
+          +        if(paid(item)){
+          +            if(!paidScope(item))return emptyList()
+          +            val c=PlaylistStore.epgContext()?:return local.take(8)
+          +            val saved=withContext(Dispatchers.IO){BlofyPaidLibrary.session(c)}?:return local.take(8)
+          +            val scoped=item.url.toHttpUrlOrNull()?:return local.take(8)
+          +            val request=BlofyPaidRoutes.shortEpg(scoped,saved.bearer)?:return local.take(8)
+          +            val body=EpgNet.fetchPaid(request)
+          +            if(!paidScope(item)||withContext(Dispatchers.IO){BlofyPaidLibrary.session(c)?.bearer}!=saved.bearer)return emptyList()
+          +            val rows=body?.let{parseListings(it){_,end->end>nowSec}}.orEmpty().take(8)
+          +            if(rows.isNotEmpty()){cache[guideKey(item)]=nowMs to rows;return rows}
+          +            return local.take(8)
+          +        }
+                   val url = xtreamApi(item, "get_short_epg")
+                   if (url != null) {
+                       val body = EpgNet.fetch("$url&limit=8")
+          @@ -439,7 +489,8 @@ object Epg {
+           
+               /** Cached result of [now] if it is still fresh, without any lookup or network (cheap enough for composition). */
+               fun peek(item: Item): List<EpgEntry>? {
+          -        val c = cache[item.id] ?: return null
+          +        if(paid(item)&&!paidScope(item))return null
+          +        val c = cache[guideKey(item)] ?: return null
+                   return if (System.currentTimeMillis() - c.first < 120_000) c.second else null
+               }
+           
           diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
           index 88975ad..c99647a 100644
           --- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
@@ -501,10 +639,26 @@ jobs:
                                        }
                                        item(key="resume"){
           diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
-          index 210e29e..ce3e849 100644
+          index 210e29e..4478460 100644
           --- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
           +++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
-          @@ -539,12 +539,13 @@ object PlaylistStore {
+          @@ -251,6 +251,7 @@ object PlaylistStore {
+           
+               /** T-108e: [catalog] where no Context is at hand (detail sources). Background thread only. */
+               fun catalogNow(): Catalog? = appCtx?.let { catalog(it) }
+          +    internal fun epgContext():Context?=appCtx
+           
+               /**
+                * T-108e: the filters [channels] applies to the in-memory list (parental control, broken titles, ignored categories), for
+          @@ -301,6 +302,7 @@ object PlaylistStore {
+                   else{
+                       check(dbValid(c,u,b.stamp)){"Catalog commit not verified"}
+                       e.putLong(dbMarkerKey(u),b.stamp)
+          +            if(BlofyPaidLibrary.reserved(u))e.putLong("blofy_compact_window_v1_"+key(u),b.stamp)
+                       e.putString("cnt_"+key(u),PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0],w.total[1],w.total[2])))
+                   }
+                   if(!e.commit())throw IOException("Could not commit library state")
+          @@ -539,12 +541,13 @@ object PlaylistStore {
                fun budget(): Long = LoadLogic.budget(Runtime.getRuntime().maxMemory())
            
                /** T-132 (option B): budget of the database-mode window; small heaps keep room for the TV guide. */
@@ -521,7 +675,7 @@ jobs:
                }
            
                /** Does this language selection fit in memory? (Estimate from the last parse; unknown = yes.) */
-          @@ -1093,7 +1094,7 @@ object PlaylistStore {
+          @@ -1093,7 +1096,7 @@ object PlaylistStore {
                            val hidden = shownHidden
                            val now = primaryItems
                            val t0 = SpeedLog.now()
@@ -530,7 +684,7 @@ jobs:
                                context.ensureActive()
                                referenceScope()!=expected||!BlofyRefreshAdmission.canRunHeavy()
                            }
-          @@ -1737,7 +1738,7 @@ object PlaylistStore {
+          @@ -1737,7 +1740,7 @@ object PlaylistStore {
                    // F51: at a cold start (the database is built from the stored whole list) the sizes come from the stored list's header
                    val knownBytes = if (primaryUrl == url) langBytes else storedBytes.orEmpty()
                    val stillTooBig = CatalogModeLogic.stillTooBig(dbMarker(c, url), knownBytes, hidden, budget)
@@ -539,7 +693,7 @@ jobs:
                    lastBuildDb = useDb
                    // F49: a language question the user asked for is asked in the database mode too
                    if (CatalogModeLogic.askFirst(useDb, wantAsk, unchosen)) {
-          @@ -1793,7 +1794,7 @@ object PlaylistStore {
+          @@ -1793,7 +1796,7 @@ object PlaylistStore {
                    val shownBytes = if (useDb) primaryItems.sumOf { CatalogModeLogic.bytesOf(it) } else 0L
                    if (useDb && shownBytes > 0L) releaseCaches(c)
                    // T-132 (option B): on a small heap the window leaves room for the TV guide
@@ -548,7 +702,16 @@ jobs:
                    val winBudget = CatalogModeLogic.refreshBudget(wb, shownBytes)
                    // T-108 (F34): while a list is shown, the parse keeps no window (it only counts); the window is chosen from the finished
                    // database afterwards, when the parser's memory is free again
-          @@ -2703,6 +2704,15 @@ object PlaylistStore {
+          @@ -1886,7 +1889,7 @@ object PlaylistStore {
+                           // shown, F37), then the whole window again; only then a quarter of it (before: a quarter at once)
+                           val ws = readWindow(wb)
+                               ?: run { releaseCaches(c); releaseGuide(); readWindow(wb) }
+          -                    ?: run { quarter = true; readWindow(budget / 4) }
+          +                    ?: run { quarter = true; readWindow(minOf(wb,budget / 4)) }
+                               // the database is written but no window fits beside the shown list: keep the shown list (an update error,
+                               // not the old path: reading the whole list into memory again could only fail)
+                               ?: throw PlaylistError(MSG_TOO_BIG)
+          @@ -2703,6 +2706,15 @@ object PlaylistStore {
                    if (!skipStored && marker != 0L && head != null && head.hidden != null && head.hidden != hidden && CatalogSwitch.dbMode) {
                        if (windowFromDb(c, u, head, hidden, marker)) return Local.OK
                    }
@@ -564,7 +727,7 @@ jobs:
                    if (head != null && !skipStored) {
                        // Old version (whole list without language counts) with a very large file and no language selection: do not load everything into memory
                        val legacyTooBig = head.hidden == null && hidden.none { !LangTagLogic.isPseudo(it) } && cacheFile(c, u).length() > budget()
-          @@ -2755,7 +2765,7 @@ object PlaylistStore {
+          @@ -2755,7 +2767,7 @@ object PlaylistStore {
                        val counts = cat.counts.langCounts
                        if (counts.isEmpty()) return false
                        val t0 = SpeedLog.now()
@@ -632,6 +795,33 @@ jobs:
           +        assertEquals(64*mib,CatalogModeLogic.paidWindowBudget(100*mib,768*mib,true))
           +    }
           +}
+          diff --git a/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt b/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt
+          index 63ad80c..bfaac8c 100644
+          --- a/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt
+          +++ b/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt
+          @@ -20,6 +20,22 @@ class BlofyPaidRoutesTest {
+                   assertFalse(BlofyPaidRoutes.isProtectedMedia(valid.newBuilder().port(8443).build()))
+                   assertFalse(BlofyPaidRoutes.isProtectedMedia(valid.newBuilder().addQueryParameter("token","test").build()))
+               }
+          +    @Test fun shortGuideIsBoundToTheLiveItemAndAccount(){
+          +        val other="v1.00000000-0000-0000-0000-000000000001."+"b".repeat(43)
+          +        val live=BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.LIVE,"321","ts",token)
+          +        val request=BlofyPaidRoutes.shortEpg(live,token)!!
+          +        assertEquals("get_short_epg",request.url.queryParameter("action"))
+          +        assertEquals("321",request.url.queryParameter("stream_id"))
+          +        assertEquals("8",request.url.queryParameter("limit"))
+          +        assertEquals("Bearer "+token,request.header("Authorization"))
+          +        assertNull(request.url.queryParameter("blofy_local_scope"))
+          +        assertFalse(request.url.toString().contains(token))
+          +        assertNull(BlofyPaidRoutes.shortEpg(live,other))
+          +        assertNull(BlofyPaidRoutes.shortEpg(live.newBuilder().host("example.com").build(),token))
+          +        assertNull(BlofyPaidRoutes.shortEpg(BlofyPaidRoutes.scopedMedia(BlofyPaidRoutes.Media.MOVIE,"321","mp4",token),token))
+          +        assertTrue(BlofyPaidRoutes.liveGuideScope(live,BlofyPaidRoutes.playlist(token)))
+          +        assertFalse(BlofyPaidRoutes.liveGuideScope(live,BlofyPaidRoutes.playlist(other)))
+          +    }
+               @Test fun unsafeExtensionsFailClosed() {
+                   assertTrue(runCatching { BlofyPaidRoutes.media(BlofyPaidRoutes.Media.LIVE,"1","m3u8") }.isFailure)
+                   assertTrue(runCatching { BlofyPaidRoutes.media(BlofyPaidRoutes.Media.MOVIE,"../1","mp4") }.isFailure)
           BLOFY_PATCH
           git apply --check --directory=ipvio "$RUNNER_TEMP/field-performance.diff"
           git apply --directory=ipvio "$RUNNER_TEMP/field-performance.diff"
