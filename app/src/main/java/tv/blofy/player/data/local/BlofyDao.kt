@@ -215,15 +215,33 @@ interface BlofyDao {
     @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND (:categoryId IS NULL OR categoryId = :categoryId) ORDER BY name") fun streams(providerId: String, kind: String, categoryId: String?): Flow<List<StreamEntity>>
 
     // Never materialize a complete large live package for channel navigation.
-    @Query("""SELECT * FROM streams WHERE providerId = :providerId AND kind = 'live'
-        AND (:categoryId IS NULL OR categoryId = :categoryId)
+    @Query("""SELECT * FROM streams INDEXED BY index_streams_providerId_kind_name
+        WHERE providerId = :providerId AND kind = 'live'
         ORDER BY name, rowid LIMIT :limit OFFSET :offset""")
-    suspend fun liveNavigationPage(providerId: String, categoryId: String?, offset: Int, limit: Int): List<StreamEntity>
+    suspend fun liveNavigationPageAll(providerId: String, offset: Int, limit: Int): List<StreamEntity>
 
-    @Query("""SELECT COUNT(*) FROM streams AS s WHERE s.providerId = :providerId AND s.kind = 'live'
-        AND (:categoryId IS NULL OR s.categoryId = :categoryId)
+    @Query("""SELECT * FROM streams INDEXED BY index_streams_providerId_kind_categoryId_name
+        WHERE providerId = :providerId AND kind = 'live' AND categoryId = :categoryId
+        ORDER BY name, rowid LIMIT :limit OFFSET :offset""")
+    suspend fun liveNavigationPageCategory(providerId: String, categoryId: String, offset: Int, limit: Int): List<StreamEntity>
+
+    suspend fun liveNavigationPage(providerId: String, categoryId: String?, offset: Int, limit: Int): List<StreamEntity> =
+        if (categoryId == null) liveNavigationPageAll(providerId,offset,limit)
+        else liveNavigationPageCategory(providerId,categoryId,offset,limit)
+
+    @Query("""SELECT COUNT(*) FROM streams AS s INDEXED BY index_streams_providerId_kind_name
+        WHERE s.providerId = :providerId AND s.kind = 'live'
         AND (s.name < :name OR (s.name = :name AND s.rowid < :rowId))""")
-    suspend fun liveNavigationBefore(providerId: String, categoryId: String?, name: String, rowId: Long): Int
+    suspend fun liveNavigationBeforeAll(providerId: String, name: String, rowId: Long): Int
+
+    @Query("""SELECT COUNT(*) FROM streams AS s INDEXED BY index_streams_providerId_kind_categoryId_name
+        WHERE s.providerId = :providerId AND s.kind = 'live' AND s.categoryId = :categoryId
+        AND (s.name < :name OR (s.name = :name AND s.rowid < :rowId))""")
+    suspend fun liveNavigationBeforeCategory(providerId: String, categoryId: String, name: String, rowId: Long): Int
+
+    suspend fun liveNavigationBefore(providerId: String, categoryId: String?, name: String, rowId: Long): Int =
+        if (categoryId == null) liveNavigationBeforeAll(providerId,name,rowId)
+        else liveNavigationBeforeCategory(providerId,categoryId,name,rowId)
 
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind") suspend fun catalogCountAll(providerId: String, kind: String): Int
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId") suspend fun catalogCountInCategory(providerId: String, kind: String, categoryId: String): Int
