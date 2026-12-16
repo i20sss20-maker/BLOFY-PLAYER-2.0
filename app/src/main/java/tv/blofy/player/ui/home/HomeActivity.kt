@@ -384,21 +384,30 @@ class HomeActivity : AppCompatActivity() {
     private fun updateInfinityHome(data: HomeData) {
         fun visible(item: StreamEntity) = item.providerId == data.providerId &&
             "${item.kind}:${item.categoryId}" !in data.hiddenCategoryKeys
-        val managed = listOf(
-            InfinityHomeShelf("continue_watching", getString(R.string.home_continue_watching), data.continueWatching),
-            InfinityHomeShelf("top_rated", getString(R.string.home_collections), data.topRated),
-            InfinityHomeShelf("recent_channels", getString(R.string.home_recently_watched), data.recentlyWatched),
-            InfinityHomeShelf("latest", if (uiDirection == View.LAYOUT_DIRECTION_RTL) "أضيف حديثًا" else "Recently added", data.recentlyAdded),
-            InfinityHomeShelf("uhd", "4K / HDR", data.ultraHd)
-        ).associateBy { it.key }
-        val ordered = ProfileLibraryStore.homeRows(this).mapNotNull(managed::get)
-        val shelves = (ordered + listOf(
-            InfinityHomeShelf("movies", getString(R.string.home_movies), data.sourceMovies),
-            InfinityHomeShelf("series", getString(R.string.home_series), data.sourceSeries)
-        )).map { it.copy(items = it.items.filter(::visible).distinctBy { item -> item.key }.take(22)) }
+        val shelves = if (BuildConfig.CODE_ONLY_LOGIN) {
+            listOf(
+                InfinityHomeShelf("top_movies", getString(R.string.stream_top_movies), data.topMovies),
+                InfinityHomeShelf("top_series", getString(R.string.stream_top_series), data.topSeries),
+                InfinityHomeShelf("continue_watching", getString(R.string.home_continue_watching), data.continueWatching)
+            )
+        } else {
+            val managed = listOf(
+                InfinityHomeShelf("continue_watching", getString(R.string.home_continue_watching), data.continueWatching),
+                InfinityHomeShelf("top_rated", getString(R.string.home_collections), data.topRated),
+                InfinityHomeShelf("recent_channels", getString(R.string.home_recently_watched), data.recentlyWatched),
+                InfinityHomeShelf("latest", if (uiDirection == View.LAYOUT_DIRECTION_RTL) "أضيف حديثًا" else "Recently added", data.recentlyAdded),
+                InfinityHomeShelf("uhd", "4K / HDR", data.ultraHd)
+            ).associateBy { it.key }
+            val ordered = ProfileLibraryStore.homeRows(this).mapNotNull(managed::get)
+            ordered + listOf(
+                InfinityHomeShelf("movies", getString(R.string.home_movies), data.sourceMovies),
+                InfinityHomeShelf("series", getString(R.string.home_series), data.sourceSeries)
+            )
+        }
+        val visibleShelves = shelves.map { it.copy(items = it.items.filter(::visible).distinctBy { item -> item.key }.take(22)) }
             .filter { it.items.isNotEmpty() }
         infinitySnapshot.value = InfinityHomeSnapshot(data.providerId,
-            data.heroItems.firstOrNull { !it.locked && it.kind != "live" && visible(it) }, shelves, data.artwork)
+            data.heroItems.firstOrNull { !it.locked && it.kind != "live" && visible(it) }, visibleShelves, data.artwork)
         infinityLoading.value = false
     }
 
@@ -1019,41 +1028,14 @@ class HomeActivity : AppCompatActivity() {
                 feed.addView(emptyState(if(uiDirection==View.LAYOUT_DIRECTION_RTL) "مزامنة المكتبة في الخلفية" else "Library syncing in background",
                     if(uiDirection==View.LAYOUT_DIRECTION_RTL) "المحتوى المتوفر جاهز للمشاهدة؛ بقية الأقسام تظهر عند اكتمالها." else "Available content is ready; remaining sections appear when completed."))
             }
-            // Keep the original movie/series shelves unchanged in source order.
-            // Personal sections use local playback history and source genre only.
-            if (data.continueWatching.isNotEmpty()) {
-                addShelf(feed, getString(R.string.stream_home_continue),
-                    getString(R.string.stream_home_continue_hint), "continue", data.providerId,
-                    data.continueWatching, data.watchStates)
-            }
-            if (data.recommended.isNotEmpty()) {
-                addShelf(feed, getString(R.string.stream_home_for_you),
-                    getString(R.string.stream_home_for_you_hint), "recommended", data.providerId, data.recommended)
-            }
-            if (data.sourceMovies.isNotEmpty()) {
-                addShelf(feed, getString(R.string.home_movies), getString(R.string.home_movies_subtitle),
-                    "movie", data.providerId, data.sourceMovies)
-            }
-            if (data.sourceSeries.isNotEmpty()) {
-                addShelf(feed, getString(R.string.home_series), getString(R.string.home_series_subtitle),
-                    "series", data.providerId, data.sourceSeries)
-            }
-            if (data.recentlyAdded.isNotEmpty()) addShelf(feed, getString(R.string.home_recently_added),
-                getString(R.string.home_recently_added_subtitle), "latest", data.providerId, data.recentlyAdded)
-            if (data.genreAction.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_action),
-                getString(R.string.stream_home_genre_hint), "action", data.providerId, data.genreAction)
-            if (data.genreComedy.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_comedy),
-                getString(R.string.stream_home_genre_hint), "comedy", data.providerId, data.genreComedy)
-            if (data.genreDrama.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_drama),
-                getString(R.string.stream_home_genre_hint), "drama", data.providerId, data.genreDrama)
-            if (data.recentlyWatched.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_recent),
-                getString(R.string.stream_home_recent_hint), "recent", data.providerId, data.recentlyWatched)
+            // Keep only the three requested content rows; the navigation shortcuts below remain.
             if (data.topMovies.isNotEmpty()) addShelf(feed, getString(R.string.stream_top_movies),
                 getString(R.string.home_top_rated_subtitle), "top_movies", data.providerId, data.topMovies)
             if (data.topSeries.isNotEmpty()) addShelf(feed, getString(R.string.stream_top_series),
                 getString(R.string.home_top_rated_subtitle), "top_series", data.providerId, data.topSeries)
-            if (data.ultraHd.isNotEmpty()) addShelf(feed, "4K • UHD",
-                getString(R.string.home_4k_subtitle), "4k", data.providerId, data.ultraHd)
+            if (data.continueWatching.isNotEmpty()) addShelf(feed, getString(R.string.stream_home_continue),
+                getString(R.string.stream_home_continue_hint), "continue", data.providerId,
+                data.continueWatching, data.watchStates)
         } else {
         if (data.continueWatching.isNotEmpty()) {
             addShelf(feed, getString(R.string.home_continue_watching), getString(R.string.home_continue_subtitle), "continue", data.providerId, data.continueWatching, data.watchStates)
