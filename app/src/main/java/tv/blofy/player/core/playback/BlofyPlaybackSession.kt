@@ -31,7 +31,7 @@ class BlofyPlaybackSession(
     private val contentKind: String = "unknown",
     private val playerFactory: (Context, ProviderProfile) -> ExoPlayer = { ctx, cfg ->
         createPlaybackPlayerWithTransport(ctx, TransportFactory.create(ctx, cfg),
-            livePreview = contentKind == "live_preview")
+            livePreview = contentKind in setOf("live_preview", "preview"))
     },
     private val onTerminalError: ((String) -> Unit)? = null,
     private val previewOnly:Boolean=false
@@ -856,6 +856,7 @@ internal fun createPlaybackPlayerWithTransport(
     transport: androidx.media3.datasource.DataSource.Factory,
     livePreview: Boolean = false
 ): ExoPlayer {
+    val device = StreamDeviceCompatibility.current(context)
     val builder = ExoPlayer.Builder(context)
         .setRenderersFactory(
             DefaultRenderersFactory(context)
@@ -864,13 +865,12 @@ internal fun createPlaybackPlayerWithTransport(
                     // Prefer the platform's supported renderer in Infinity. Keep the
                     // licensed FFmpeg extension available for unsupported audio formats
                     // rather than forcing software decoding of every common audio track.
-                    if (BuildConfig.INFINITY_REBUILD) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    if (BuildConfig.INFINITY_REBUILD || (BuildConfig.CODE_ONLY_LOGIN && (device.lowMemory || livePreview))) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                     else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 )
         )
         .setMediaSourceFactory(DefaultMediaSourceFactory(transport))
     if (BuildConfig.CODE_ONLY_LOGIN) {
-        val device = StreamDeviceCompatibility.current(context)
         builder.setLoadControl(DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 if (livePreview) 5_000 else device.playerMinBufferMs,
