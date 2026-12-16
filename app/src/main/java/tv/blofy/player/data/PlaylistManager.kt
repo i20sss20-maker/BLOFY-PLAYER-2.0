@@ -1,8 +1,8 @@
 package tv.blofy.player.data
 
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -486,10 +486,9 @@ class PlaylistManager(
             JsonReader(InputStreamReader(counting, Charsets.UTF_8)).use { reader ->
                 reader.beginArray()
                 val gson = Gson()
-                val mapType = object : TypeToken<Map<String, Any?>>() {}.type
                 while (reader.hasNext()) {
                     if (sourceCount % 128 == 0) coroutineContext.ensureActive()
-                    val row: Map<String, Any?> = gson.fromJson(reader, mapType)
+                    val row = ThinCatalogRowReader.read(reader,gson)
                     sourceCount += 1
                     val converted = map(row)
                     if (converted != null) {
@@ -515,6 +514,7 @@ class PlaylistManager(
                     }
                 }
                 reader.endArray()
+                check(reader.peek() == JsonToken.END_DOCUMENT) { "Unexpected trailing catalog data" }
             }
         }
         if (!retainItems && batch.isNotEmpty()) onBatch(batch.toList())
