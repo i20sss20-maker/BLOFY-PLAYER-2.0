@@ -72,6 +72,17 @@ $rows.Add('PREVIEW_RECORDS=' + $previewCount)
 if ($previewCount -eq 0) { $rows.Add('PREVIEW_EVIDENCE=NOT_AVAILABLE_OR_NOT_REPRODUCED') }
 
 
+$rows.Add('=== CINEMATIC PREVIEW RESOLUTION (FIXED LABELS ONLY) ===')
+$missingKey = 0
+$officialFallback = 0
+foreach ($line in ($qa | Select-Object -Last 5000)) {
+    if ($line -match 'cinemaPreviewKeyMissing=1\s*$') { $missingKey++ }
+    elseif ($line -match 'cinemaPreviewOfficialFallback=1\s*$') { $officialFallback++ }
+}
+$rows.Add('CINEMA_MISSING_KEY_EVENTS=' + $missingKey)
+$rows.Add('CINEMA_OFFICIAL_FALLBACK_EVENTS=' + $officialFallback)
+$rows.Add('NOTE=These are resolution events, not proof of trailer playback. Missing events may also mean the path was not exercised.')
+
 $rows.Add('=== SAVED ACCOUNT RESTORE (FIXED LABELS ONLY) ===')
 $allowed = 'RESTORED|LOAD_FAILED|BUSY|SAVED_ACCOUNT|SAVED_UNAVAILABLE|SESSION_EPOCH|SESSION_INACTIVE|SESSION_UNAVAILABLE|CATALOG_LOAD|CATALOG_AUTH|CATALOG_DOWNLOAD|CATALOG_PARSE|CATALOG_STORAGE|CATALOG_MEMORY|CATALOG_PROFILE|CATALOG_SELECTION|CATALOG_SCOPE|CATALOG_EMPTY|CONNECTION'
 $restoreCount = 0
@@ -148,7 +159,8 @@ $abis = ((Invoke-Adb @('shell','getprop','ro.product.cpu.abilist') | Out-String)
 if ($abis -match '^[A-Za-z0-9_,.-]{1,100}$') { $rows.Add('ABIS=' + $abis) }
 
 $rows.Add('=== SANITIZED PLAYBACK ERRORS (CURRENT APP PROCESS ONLY) ===')
-$processId = ((Invoke-Adb @('shell','pidof',$Package) | Out-String).Trim() -split '\s+')[0]
+$processId = ''
+try { $processId = ((Invoke-Adb @('shell','pidof',$Package) | Out-String).Trim() -split '\s+')[0] } catch { $rows.Add('PLAYBACK_PROCESS=NOT_RUNNING_OR_UNAVAILABLE') }
 $errorCount = 0
 if ($processId -match '^\d+$') {
     $playbackLog = Invoke-Adb @('logcat','-d','--pid',$processId,'-s','BLOFYPlayback:W','*:S')
