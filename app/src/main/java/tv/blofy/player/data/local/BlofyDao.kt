@@ -214,6 +214,17 @@ interface BlofyDao {
     @Query("SELECT * FROM categories WHERE providerId = :providerId AND kind = :kind AND hidden = 0 ORDER BY orderIndex, name") fun categories(providerId: String, kind: String): Flow<List<CategoryEntity>>
     @Query("SELECT * FROM streams WHERE providerId = :providerId AND kind = :kind AND (:categoryId IS NULL OR categoryId = :categoryId) ORDER BY name") fun streams(providerId: String, kind: String, categoryId: String?): Flow<List<StreamEntity>>
 
+    // Never materialize a complete large live package for channel navigation.
+    @Query("""SELECT * FROM streams WHERE providerId = :providerId AND kind = 'live'
+        AND (:categoryId IS NULL OR categoryId = :categoryId)
+        ORDER BY name, rowid LIMIT :limit OFFSET :offset""")
+    suspend fun liveNavigationPage(providerId: String, categoryId: String?, offset: Int, limit: Int): List<StreamEntity>
+
+    @Query("""SELECT COUNT(*) FROM streams AS s WHERE s.providerId = :providerId AND s.kind = 'live'
+        AND (:categoryId IS NULL OR s.categoryId = :categoryId)
+        AND (s.name < :name OR (s.name = :name AND s.rowid < :rowId))""")
+    suspend fun liveNavigationBefore(providerId: String, categoryId: String?, name: String, rowId: Long): Int
+
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind") suspend fun catalogCountAll(providerId: String, kind: String): Int
     @Query("SELECT COUNT(*) FROM streams WHERE providerId = :providerId AND kind = :kind AND categoryId = :categoryId") suspend fun catalogCountInCategory(providerId: String, kind: String, categoryId: String): Int
 
