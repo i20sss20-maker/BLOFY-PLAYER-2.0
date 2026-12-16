@@ -56,6 +56,8 @@ internal class InlineEpisodeShelf(
     private var artworkRead:Job?=null
     private var request:Job?=null
     private var requestedSeason:Int?=null
+    private var requestGeneration=0L
+    private val retryEnrichment=Runnable { enrich() }
     private var loadJob:Job?=null
     private val metadata=linkedMapOf<Int,UniversalMetadataClient.SeasonInfo>()
     private data class Card(val episode:EpisodeEntity,val image:ImageView,val title:TextView,val description:TextView,val rating:TextView,val progress:ProgressBar)
@@ -113,7 +115,7 @@ internal class InlineEpisodeShelf(
     }
     fun updateIdentity(id:Int?) {
         if(id==tmdbId || (id==null && tmdbId!=null))return
-        tmdbId=id; request?.cancel(); metadata.clear();retrySeasonAt=0L
+        tmdbId=id; cancelEnrichment(); metadata.clear();retrySeasonAt=0L
         applyMetadata(null); enrich()
     }
     private fun setEpisodes(items:List<EpisodeEntity>) {
@@ -155,7 +157,7 @@ internal class InlineEpisodeShelf(
         tabs.removeAllViews()
         episodes.map { it.season }.distinct().forEach { n ->
             tabs.addView(button(activity.getString(R.string.episodes_season,n)) {
-                if(season!=n){season=n;page=0;updateTabColors();render();enrich()}
+                if(season!=n){cancelEnrichment();season=n;page=0;updateTabColors();render();enrich()}
             }.apply { tag=n },LinearLayout.LayoutParams(-2,dp(48)).apply { marginEnd=dp(6) })
         }
         updateTabColors()
@@ -169,7 +171,7 @@ internal class InlineEpisodeShelf(
     private fun selected()=episodes.filter { it.season==season }
     private fun changePage(delta:Int) {
         val max=((selected().size-1).coerceAtLeast(0))/12
-        page=(page+delta).coerceIn(0,max);render()
+        page=(page+delta).coerceIn(0,max);render();enrich()
     }
     private fun text(size:Float,lines:Int)=TextView(activity).apply {
         textSize=size;setTextColor(Color.WHITE);maxLines=lines
@@ -261,7 +263,7 @@ internal class InlineEpisodeShelf(
     }
     private fun applyMetadata(info:UniversalMetadataClient.SeasonInfo?) {
         cards.forEach { c ->
-            val e=info?.episodes?.get(c.episode.episode)
+            val e=info?.takeIf { it.number==c.episode.season }?.episodes?.get(c.episode.episode)
             c.title.text="${c.episode.episode}. ${e?.title?.takeIf { it.isNotBlank() } ?: c.episode.title}"
             c.description.text=e?.overview.orEmpty()
             val rating=e?.rating?.takeIf { it>0 && it<=10 }
@@ -286,26 +288,46 @@ internal class InlineEpisodeShelf(
             }
         }
     }
+    override fun onPause(owner:LifecycleOwner) {
+        cancelEnrichment()
+    }
     override fun onDestroy(owner:LifecycleOwner) {
-        request?.cancel();loadJob?.cancel();artworkRead?.cancel()
+        cancelEnrichment();loadJob?.cancel();artworkRead?.cancel()
         cards.forEach { ArtworkLoader.cancel(it.image) }
         owner.lifecycle.removeObserver(this)
+    }
+    private fun cancelEnrichment() {
+        requestGeneration++
+        request?.cancel()
+        request=null
+        requestedSeason=null
+        host.removeCallbacks(retryEnrichment)
     }
     private fun enrich() {
         val id=tmdbId ?: return
         val selectedSeason=season ?: return
-        if(metadata.containsKey(selectedSeason))return
+        if(!activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return
+        metadata[selectedSeason]?.let { if(it.episodes.isNotEmpty()) { applyMetadata(it);return } }
         if(request?.isActive==true && requestedSeason==selectedSeason)return
         if(requestedSeason==selectedSeason && android.os.SystemClock.elapsedRealtime()<retrySeasonAt)return
-        request?.cancel()
+        cancelEnrichment()
         requestedSeason=selectedSeason
+        val generation=requestGeneration
         request=activity.lifecycleScope.launch {
-            delay(300L)
-            val info=UniversalMetadataClient.fetchSeason(id,selectedSeason)
-            if(info==null || info.episodes.isEmpty()) { retrySeasonAt=android.os.SystemClock.elapsedRealtime()+30_000L;return@launch }
-            if(tmdbId!=id || season!=selectedSeason)return@launch
+            val info=UniversalMetadataClient.cachedSeason(id,selectedSeason)
+                ?: withTimeoutOrNull(12_000L) { UniversalMetadataClient.fetchSeason(id,selectedSeason) }
+            if(generation!=requestGeneration || tmdbId!=id || season!=selectedSeason ||
+                !activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@launch
+            if(info==null || info.episodes.isEmpty()) {
+                retrySeasonAt=android.os.SystemClock.elapsedRealtime()+30_000L
+                host.removeCallbacks(retryEnrichment)
+                host.postDelayed(retryEnrichment,30_500L)
+                return@launch
+            }
+            retrySeasonAt=0L
             if(metadata.size>=8) metadata.remove(metadata.keys.first())
-            metadata[selectedSeason]=info;applyMetadata(info)
+            metadata[selectedSeason]=info
+            applyMetadata(info)
         }
     }
 }
