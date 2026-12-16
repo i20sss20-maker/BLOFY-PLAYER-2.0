@@ -17,8 +17,8 @@ jobs:
     environment: Production
     timeout-minutes: 45
     env:
-      VERIFIED_RUN: '49884427429'
-      VERIFIED_COMMIT: '8625641ffcb2afa9186268cfae5f4e7d2334aa37'
+      VERIFIED_RUN: '49885824421'
+      VERIFIED_COMMIT: 'b7c9a2d8fef047af46a736416fd42a146c2c2aee'
       EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
     steps:
       - name: Verify delivery protection before handling signing keys
