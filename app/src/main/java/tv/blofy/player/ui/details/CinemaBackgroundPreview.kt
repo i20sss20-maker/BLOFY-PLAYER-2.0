@@ -42,6 +42,8 @@ internal class CinemaBackgroundPreview(
     private val startupTimeout = Runnable { failClip() }
     private val durationLimit = Runnable { stop() }
     private var lookup: Job? = null
+    private var officialLookup: Job? = null
+    private var lookupGeneration = 0L
     private var identity: Pair<String, Int>? = null
     private val attempted = LinkedHashSet<Pair<String, Int>>()
     private var suspended = false
@@ -74,6 +76,8 @@ internal class CinemaBackgroundPreview(
         val next = tmdbId?.takeIf { it > 0 && kind in setOf("movie", "series") }?.let { kind to it }
         if (BuildConfig.CODE_ONLY_LOGIN && next != identity) {
             lookup?.cancel()
+            officialLookup?.cancel()
+            lookupGeneration++
             stop()
             identity = next
             // A deliberate return to a title is a new viewing opportunity.
@@ -83,15 +87,30 @@ internal class CinemaBackgroundPreview(
             clipFailed = false
             startupRetries = 0
             if (next != null && !ProfileStore.isKids(activity)) {
+                val generation = lookupGeneration
                 lookup = activity.lifecycleScope.launch {
-                    // On Home only a settled D-pad focus needs a preview lookup.
-                    if (!lookupOfficialLink) kotlinx.coroutines.delay(350L)
-                    val result = UniversalMetadataClient.fetchCinemaPreview(next.first, next.second,
-                        wantYouTube = lookupOfficialLink && metadataTrailer == null)
-                    if (identity != next) return@launch
+                    // Resolve the approved playable clip first. A slower official
+                    // trailer lookup must never delay automatic clip playback.
+                    if (!lookupOfficialLink) kotlinx.coroutines.delay(250L)
+                    val result = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                        UniversalMetadataClient.fetchCinemaPreview(next.first, next.second, wantYouTube = false)
+                    }
+                    if (disposed || identity != next || generation != lookupGeneration) return@launch
                     trailer = result
                     onChanged(this@CinemaBackgroundPreview)
                     schedule()
+                    if (lookupOfficialLink && metadataTrailer == null && result?.youtubeId == null) {
+                        officialLookup = activity.lifecycleScope.launch {
+                            val official = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                UniversalMetadataClient.fetchCinemaPreview(next.first,next.second,wantYouTube=true)
+                            }
+                            if (disposed || identity != next || generation != lookupGeneration || official == null) return@launch
+                            trailer = UniversalMetadataClient.CinemaPreview(
+                                trailer?.clipUrl ?: official.clipUrl, official.youtubeId ?: trailer?.youtubeId)
+                            onChanged(this@CinemaBackgroundPreview)
+                            schedule()
+                        }
+                    }
                 }
             }
         }
@@ -106,9 +125,9 @@ internal class CinemaBackgroundPreview(
     private fun schedule() {
         if (disposed) return
         handler.removeCallbacks(automatic)
-        if (identity !in attempted && !suspended && hasClip && CinemaPreviewSettings.enabled(activity) &&
+        if (session == null && identity !in attempted && !suspended && hasClip && CinemaPreviewSettings.enabled(activity) &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && activity.hasWindowFocus()
-        ) handler.postDelayed(automatic, 600L)
+        ) handler.postDelayed(automatic, 350L)
     }
 
     /** Returns false when the caller should open the official link instead. */
@@ -121,7 +140,7 @@ internal class CinemaBackgroundPreview(
     }
 
     private fun play(): Boolean {
-        if (disposed) return false
+        if (disposed || session != null) return false
         handler.removeCallbacks(automatic)
         val container = target ?: return false
         val url = trailer?.clipUrl?.takeUnless { clipFailed } ?: return false
@@ -251,8 +270,11 @@ internal class CinemaBackgroundPreview(
     fun dispose() {
         if (disposed) return
         disposed = true
+        lookupGeneration++
         lookup?.cancel()
+        officialLookup?.cancel()
         lookup = null
+        officialLookup = null
         stop()
         handler.removeCallbacksAndMessages(null)
         if (focusObserver.isAlive) focusObserver.removeOnWindowFocusChangeListener(focusListener)
