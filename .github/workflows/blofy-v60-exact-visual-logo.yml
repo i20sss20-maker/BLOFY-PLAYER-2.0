@@ -1,0 +1,134 @@
+name: BLOFY V60.0.5 logo-only visual QA
+on:
+  push:
+    branches: [dev/blofy-v60-exact-visual-baseline]
+    paths: [.github/workflows/blofy-v60-exact-visual-logo.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '49860231603'
+      SOURCE_COMMIT: '07cef82449d06a97de76bb39a01a221ffffaff8e'
+      SOURCE_ARTIFACT: '17028862892'
+      SOURCE_DIGEST: '622fb176c5d9bfc73e0cc7540594214420ed7b11dc0e300a98a932f7899513b5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact verified V60.0.4 corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60-EXACT-VISUAL-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+          echo EXACT_V60_CORRESPONDING_SOURCE=PASS
+      - name: Replace only brand vector resources with purple triangular BLOFY mark
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import copy, hashlib, xml.etree.ElementTree as ET
+          root=Path('ipvio')
+          res=root/'app/src/main/res/drawable'
+          ns='http://schemas.android.com/apk/res/android'
+          ET.register_namespace('android',ns)
+          def attr(**kw): return {'{'+ns+'}'+k:str(v) for k,v in kw.items()}
+          def snapshot():
+              return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+          before=snapshot()
+          markfile=res/'blofy_brand_mark.xml'
+          old=ET.parse(markfile).getroot()
+          assert old.get('{'+ns+'}viewportWidth')=='128'
+          assert old.get('{'+ns+'}viewportHeight')=='128'
+          oldchildren=[ET.tostring(x) for x in old]
+          new=ET.Element(old.tag,old.attrib)
+          def path(color,d):
+              ET.SubElement(new,'path',attr(fillColor=color,pathData=d))
+          # Reproduce the triangular play silhouette from the saved BLOFY official
+          # channel artwork as a clean small-screen vector; no old circular motif.
+          path('#10091B','M20,4 H108 Q124,4 124,20 V108 Q124,124 108,124 H20 Q4,124 4,108 V20 Q4,4 20,4 Z')
+          path('#A500EF','M19,33 Q19,21 30,21 Q34,21 39,24 L43,27 Q46,30 46,35 V90 Q46,97 40,101 L32,107 Q19,113 19,98 Z')
+          path('#CB3AF5','M34,17 Q31,12 37,9 L44,6 Q48,4 48,10 V25 Z')
+          path('#8C18E9','M34,108 L48,100 V118 Q48,123 43,120 L36,116 Q30,112 34,108 Z')
+          path('#C824F5','M51,17 Q51,5 63,5 Q69,5 76,10 L114,35 Q125,42 125,57 Q125,71 114,78 L76,103 Q67,109 60,108 Q51,107 51,96 V90 Q51,84 57,79 L82,62 Q89,57 82,51 L57,34 Q51,30 51,24 Z')
+          def write(p,el):
+              ET.ElementTree(el).write(p,encoding='utf-8',xml_declaration=True)
+          write(markfile,new)
+          for name in ('blofy_brand_lockup','blofy_tv_banner'):
+              p=res/(name+'.xml')
+              el=ET.parse(p).getroot()
+              matches=[g for g in el.iter() if [ET.tostring(x) for x in g]==oldchildren]
+              assert len(matches)==1,(name,len(matches))
+              g=matches[0]
+              for child in list(g): g.remove(child)
+              for child in new: g.append(copy.deepcopy(child))
+              write(p,el)
+          gradle=root/'app/build.gradle.kts'
+          content=gradle.read_text()
+          for a,b in [('versionCode = 2000164','versionCode = 2000165'),('versionName = "60.0.4-VISUAL-QA"','versionName = "60.0.5-VISUAL-QA"')]:
+              assert content.count(a)==1,a
+              content=content.replace(a,b)
+          gradle.write_text(content)
+          after=snapshot()
+          changed={k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
+          assert changed=={'app/build.gradle.kts','app/src/main/res/drawable/blofy_brand_mark.xml','app/src/main/res/drawable/blofy_brand_lockup.xml','app/src/main/res/drawable/blofy_tv_banner.xml'},changed
+          print('LOGO_ONLY_RESOURCE_CHANGE=PASS')
+          print('ALL_KOTLIN_LAYOUTS_AND_RUNTIME_SOURCE_UNCHANGED=YES')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Compile and run unit tests
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          grep -Fq 'gradle-9.6.0-bin.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+          gradle --no-daemon testDebugUnitTest
+      - name: Build unsigned candidate
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          test ! -f keystore.properties
+          gradle --no-daemon assembleRelease
+      - name: Verify package and preserve corresponding source
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          bt="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          mkdir delivery
+          out=delivery/BLOFY-STREAM-60.0.5-VISUAL-QA-UNSIGNED.apk
+          "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$out"
+          "$bt/zipalign" -c -P 16 4 "$out"
+          "$bt/aapt" dump badging "$out" > delivery/BADGING.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000165' versionName='60.0.5-VISUAL-QA'" delivery/BADGING.txt
+          ! grep -q '^application-debuggable' delivery/BADGING.txt
+          if "$bt/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
+          python tools/blofy-ipvio/verify_arm_apk.py "$out"
+          printf 'baseline_commit=%s\nsource_commit=%s\nsigned=false\nproduction_release=false\n' "$SOURCE_COMMIT" "$GITHUB_SHA" > delivery/BUILD-IDENTITY.txt
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          (cd delivery && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V60.0.5-LOGO-ONLY-UNSIGNED-QA
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
