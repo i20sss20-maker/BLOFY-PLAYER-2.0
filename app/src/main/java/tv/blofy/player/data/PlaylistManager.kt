@@ -243,14 +243,14 @@ class PlaylistManager(
             withContext(NonCancellable) { cleanupSection(provider.id, "live", stagedId) }
             throw failure
         }
-        try {
+        val committedCount = try {
             finishSection(provider, "live", previousCount, categories.size, categoryRows, parsed, stagedId)
         } catch (failure: Throwable) {
             withContext(NonCancellable) { cleanupSection(provider.id, "live", stagedId) }
             throw failure
         }
         onProgress(30)
-        return parsed.itemCount
+        return committedCount
     }
 
     suspend fun syncVod(
@@ -281,14 +281,14 @@ class PlaylistManager(
             withContext(NonCancellable) { cleanupSection(provider.id, "movie", stagedId) }
             throw failure
         }
-        try {
+        val committedCount = try {
             finishSection(provider, "movie", previousCount, categories.size, categoryRows, parsed, stagedId)
         } catch (failure: Throwable) {
             withContext(NonCancellable) { cleanupSection(provider.id, "movie", stagedId) }
             throw failure
         }
         onProgress(88)
-        return parsed.itemCount
+        return committedCount
     }
 
     private fun vodEntity(provider: ProviderEntity, row: Map<String, Any?>): StreamEntity? {
@@ -379,14 +379,14 @@ class PlaylistManager(
             withContext(NonCancellable) { cleanupSection(provider.id, "series", stagedId) }
             throw failure
         }
-        try {
+        val committedCount = try {
             finishSection(provider, "series", previousCount, categories.size, categoryRows, parsed, stagedId)
         } catch (failure: Throwable) {
             withContext(NonCancellable) { cleanupSection(provider.id, "series", stagedId) }
             throw failure
         }
         onProgress(95)
-        return parsed.itemCount
+        return committedCount
     }
 
     private suspend fun prepareDirectSectionIfEmpty(
@@ -439,7 +439,7 @@ class PlaylistManager(
         categoryRows: List<CategoryEntity>,
         parsed: StreamingParseResult<StreamEntity>,
         stagedId: String?
-    ) {
+    ): Int {
         val unique = dao.catalogCountAll(stagedId ?: provider.id,kind)
         val accepted = CatalogReplacementPolicy.shouldReplace(
             previousStreamCount = previousCount,
@@ -452,6 +452,7 @@ class PlaylistManager(
         if (stagedId != null) {
             dao.publishSpooledSection(stagedId,provider,kind,categoryRows,previousCount,unique)
         }
+        return unique
     }
 
     private data class StreamingParseResult<T>(
@@ -480,6 +481,8 @@ class PlaylistManager(
         val batch = ArrayList<T>(DIRECT_STREAM_BATCH)
         var sourceCount = 0
         var itemCount = 0
+        var lastPercent = -1
+        var lastReportAt = android.os.SystemClock.elapsedRealtime()
         api.streamingCall(url).readCatalog { responseBody ->
             val declaredBytes = responseBody.contentLength()
             val counting = CountingInputStream(responseBody.byteStream())
@@ -509,8 +512,14 @@ class PlaylistManager(
                         } else {
                             (sourceCount.toDouble() / (sourceCount + 2000.0)).coerceIn(0.0, 0.96)
                         }
-                        onProgress(progressStart + (fraction * span).toInt())
-                        onProcessed(sourceCount)
+                        val percent = progressStart + (fraction * span).toInt()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (percent != lastPercent || now - lastReportAt >= 400L) {
+                            onProgress(percent)
+                            onProcessed(sourceCount)
+                            lastPercent = percent
+                            lastReportAt = now
+                        }
                     }
                 }
                 reader.endArray()
@@ -518,7 +527,7 @@ class PlaylistManager(
             }
         }
         if (!retainItems && batch.isNotEmpty()) onBatch(batch.toList())
-        if (sourceCount % 256 != 0) onProcessed(sourceCount)
+        onProcessed(sourceCount)
         return StreamingParseResult(sourceCount, itemCount, items ?: emptyList())
     }
 
