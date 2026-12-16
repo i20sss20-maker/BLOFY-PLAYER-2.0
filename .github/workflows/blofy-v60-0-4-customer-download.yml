@@ -1,0 +1,81 @@
+name: BLOFY V60.0.4 customer manual download
+on:
+  push:
+    branches: [dev/blofy-v60-exact-visual-baseline]
+    paths: [.github/workflows/blofy-v60-0-4-customer-download.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: blofy-v60-0-4-customer-download
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/blofy-v60-exact-visual-baseline'
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 20
+    env:
+      SIGN_RUN: '49863087478'
+      SIGN_COMMIT: '9ce94e825ad19a4c028f15bc93e789c824a63cab'
+      SOURCE_COMMIT: '07cef82449d06a97de76bb39a01a221ffffaff8e'
+      ARTIFACT_ID: '17028279018'
+      ARTIFACT_DIGEST: '78e9e106f3bf5e2f3838ea47f2143bea392d09fcb8426be353451d2d94b16a17'
+      EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+      TAG: blofy-stream-60.0.4
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify and extract exact previously signed owner APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGN_RUN" | jq -e --arg sha "$SIGN_COMMIT" '.head_sha==$sha and .head_branch=="dev/blofy-v60-exact-visual-baseline" and .conclusion=="success" and (.path|split("@")[0])==".github/workflows/blofy-v60-exact-visual-owner-sign.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$SIGN_COMMIT" --arg digest "sha256:$ARTIFACT_DIGEST" --argjson run "$SIGN_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.4-EXACT-VISUAL-SIGNED-ENCRYPTED-OWNER-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/signed.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/signed.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/archive" "$RUNNER_TEMP/extracted" delivery
+          unzip -q "$RUNNER_TEMP/signed.zip" -d "$RUNNER_TEMP/archive"
+          archive="$RUNNER_TEMP/archive/BLOFY-V60.0.4-EXACT-VISUAL-OWNER-QA.7z"
+          7z x -y "-p$OWNER_ARCHIVE_PASSWORD" "-o$RUNNER_TEMP/extracted" "$archive" >/dev/null
+          unset OWNER_ARCHIVE_PASSWORD
+          cd "$RUNNER_TEMP/extracted"
+          sha256sum -c SHA256SUMS
+          grep -Fxq "source_commit=$SOURCE_COMMIT" BUILD-IDENTITY.txt
+          grep -Fxq 'package=tv.blofy.player.v2.stream' BUILD-IDENTITY.txt
+          grep -Fxq 'version_code=2000164' BUILD-IDENTITY.txt
+          grep -Fxq 'signed=true' BUILD-IDENTITY.txt
+          apk=BLOFY-STREAM-60.0.4-EXACT-VISUAL-OWNER-QA.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signature"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/signature" | head -n1 | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]:-')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000164' versionName='60.0.4-VISUAL-QA'" "$RUNNER_TEMP/badging"
+          ! grep -q '^application-debuggable' "$RUNNER_TEMP/badging"
+          cp "$apk" "$GITHUB_WORKSPACE/delivery/BLOFY-STREAM-60.0.4.apk"
+          cd "$GITHUB_WORKSPACE/delivery"
+          sha256sum BLOFY-STREAM-60.0.4.apk > SHA256SUMS
+          echo ORIGINAL_SIGNED_APK_VERIFIED=YES
+      - name: Publish standalone customer download without changing update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing overwrite."
+            exit 1
+          fi
+          gh release create "$TAG" delivery/BLOFY-STREAM-60.0.4.apk delivery/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --title "BLOFY STREAM 60.0.4" --latest=false --notes "Manual Android download of the exact owner-tested V60.0.4 candidate, original certificate verified. Internal version name: 60.0.4-VISUAL-QA. Retains previous logo. Existing-installation migration and device-wide runtime certification were not completed. No automatic update feed or server changes."
+          echo "Customer manual download: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/BLOFY-STREAM-60.0.4.apk" >> "$GITHUB_STEP_SUMMARY"
