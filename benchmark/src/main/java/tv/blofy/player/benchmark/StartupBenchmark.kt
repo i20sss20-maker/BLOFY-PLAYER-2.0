@@ -6,6 +6,7 @@ import androidx.benchmark.macro.StartupTimingMetric
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,12 +18,17 @@ class StartupBenchmark {
     val benchmarkRule = MacrobenchmarkRule()
 
     @Test
-    fun coldStartup() = benchmarkRule.measureRepeated(
-        packageName = PACKAGE_NAME,
+    fun coldStartupWithoutProfile() = measureColdStartup(CompilationMode.None())
+
+    @Test
+    fun coldStartupWithProfile() = measureColdStartup(CompilationMode.Partial(
+        baselineProfileMode = CompilationMode.Partial.BaselineProfileMode.Require
+    ))
+
+    private fun measureColdStartup(mode: CompilationMode) = benchmarkRule.measureRepeated(
+        packageName = packageName(),
         metrics = listOf(StartupTimingMetric()),
-        compilationMode = CompilationMode.Partial(
-            baselineProfileMode = CompilationMode.Partial.BaselineProfileMode.Require
-        ),
+        compilationMode = mode,
         startupMode = StartupMode.COLD,
         iterations = 8,
         setupBlock = { pressHome() }
@@ -32,6 +38,11 @@ class StartupBenchmark {
     }
 
     private companion object {
-        const val PACKAGE_NAME = "tv.blofy.player.v2"
+        fun packageName(): String {
+            val value = InstrumentationRegistry.getArguments().getString("blofyTargetPackage")
+                ?: "tv.blofy.player.v2.stream"
+            require(value in setOf("tv.blofy.player.v2", "tv.blofy.player.v2.stream", "tv.blofy.player.v2.stream.qa"))
+            return value
+        }
     }
 }
