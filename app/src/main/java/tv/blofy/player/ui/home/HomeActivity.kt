@@ -698,22 +698,6 @@ class HomeActivity : AppCompatActivity() {
                     ?: previousSnapshot?.takeIf { it.providerId == provider.id }?.let {
                         HomeWatchHistory.Snapshot(it.continueWatching,it.recentlyWatched,it.watchStates)
                     } ?: HomeWatchHistory.Snapshot(emptyList(),emptyList(),emptyMap())
-                val smartCandidates = if (BuildConfig.CODE_ONLY_LOGIN)
-                    kotlinx.coroutines.withTimeoutOrNull(1_800L) { dao.latestHomeStreams(provider.id, 240) } ?: (sourceMovies+sourceSeries) else emptyList()
-                val recentlyAdded = if (BuildConfig.CODE_ONLY_LOGIN)
-                    HomeEditorialPolicy.recentlyAdded(provider.id, smartCandidates) else emptyList()
-                val smartGenres = if (BuildConfig.CODE_ONLY_LOGIN) {
-                    kotlinx.coroutines.withTimeoutOrNull(1_000L) { dao.categories(provider.id, "movie").first().associate { it.remoteId to it.name } }.orEmpty()
-                } else emptyMap()
-                val recommended = if (BuildConfig.CODE_ONLY_LOGIN)
-                    SmartHomeEngine.recommend(history.recentItems, smartCandidates, history.continueItems)
-                else emptyList()
-                val actionMovies = if (BuildConfig.CODE_ONLY_LOGIN)
-                    SmartHomeEngine.byGenre(smartCandidates, smartGenres, "action") else emptyList()
-                val comedyMovies = if (BuildConfig.CODE_ONLY_LOGIN)
-                    SmartHomeEngine.byGenre(smartCandidates, smartGenres, "comedy") else emptyList()
-                val dramaMovies = if (BuildConfig.CODE_ONLY_LOGIN)
-                    SmartHomeEngine.byGenre(smartCandidates, smartGenres, "drama") else emptyList()
                 val topMovies = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "movie", 12) }
                     ?: sameEpochSnapshot?.topMovies.orEmpty() else emptyList()
                 val topSeries = if (BuildConfig.CODE_ONLY_LOGIN) kotlinx.coroutines.withTimeoutOrNull(1_500L) { dao.highestRated(provider.id, "series", 12) }
@@ -722,8 +706,7 @@ class HomeActivity : AppCompatActivity() {
                     .asSequence().filter { ratingValue(it.rating) > 0.0 }
                     .sortedByDescending { ratingValue(it.rating) }.take(24).toList()
                 val arabic = if (BuildConfig.CODE_ONLY_LOGIN) emptyList() else all.filter { hasArabic(it.name) || hasArabic(it.genre.orEmpty()) || it.genre.orEmpty().contains("arab", true) }.take(20)
-                val ultra = (if (BuildConfig.CODE_ONLY_LOGIN) smartCandidates else all)
-                    .asSequence().filter { qualityBadges(it).any { badge -> badge in setOf("4K", "HDR") } }
+                val ultra = if (BuildConfig.CODE_ONLY_LOGIN) emptyList() else all.asSequence().filter { qualityBadges(it).any { badge -> badge in setOf("4K", "HDR") } }
                     .take(20).toList()
                 val heroes = if (BuildConfig.CODE_ONLY_LOGIN) {
                     val candidates = (rated + sourceMovies + sourceSeries).distinctBy { it.key }
@@ -736,10 +719,8 @@ class HomeActivity : AppCompatActivity() {
                 // Home must not leave every shelf blue just because the source
                 // list omitted stream_icon but the detail cache has a poster.
                 val homeArtwork = if (BuildConfig.CODE_ONLY_LOGIN) {
-                    val visible = (heroes + latest.take(22) + rated + recommended +
-                        actionMovies + comedyMovies + dramaMovies + recentlyAdded +
-                        sourceMovies + sourceSeries + history.continueItems +
-                        history.recentItems).map { it.key }.distinct().take(240)
+                    val visible = (heroes + topMovies + topSeries + history.continueItems)
+                        .map { it.key }.distinct().take(80)
                     // Optional disk metadata must not prevent the local catalog from rendering.
                     try { kotlinx.coroutines.withTimeoutOrNull(1_000L) { ProviderMetadataCache.readArtworkForPage(applicationContext, visible) }
                         ?: sameEpochSnapshot?.artwork.orEmpty().filterKeys { it in visible } }
@@ -762,14 +743,9 @@ class HomeActivity : AppCompatActivity() {
                     ultraHd = ultra,
                     featured = if (BuildConfig.CODE_ONLY_LOGIN) null else rated.firstOrNull { !it.backdrop.isNullOrBlank() }
                         ?: if (BuildConfig.CODE_ONLY_LOGIN) null else latest.firstOrNull { !it.backdrop.isNullOrBlank() },
-                    recommended = recommended,
-                    genreAction = actionMovies,
-                    genreComedy = comedyMovies,
-                    genreDrama = dramaMovies,
                     sourceMovies = sourceMovies,
                     sourceSeries = sourceSeries,
                     artwork = homeArtwork,
-                    recentlyAdded = recentlyAdded,
                     hiddenCategoryKeys = hiddenCategoryKeys
                 )
                 } }
