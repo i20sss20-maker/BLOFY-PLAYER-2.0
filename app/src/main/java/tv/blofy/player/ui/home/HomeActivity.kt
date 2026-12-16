@@ -155,6 +155,8 @@ class HomeActivity : AppCompatActivity() {
     // Locale change and Settings return previously queued overlapping DB renders.
     // Keep one in-flight home snapshot so old views cannot flash over new ones.
     private var homeLoadJob: Job? = null
+    private var gatewayRankingJob: Job? = null
+    private var gatewayRankingAttemptAt = -300_000L
     private var scheduledProviderId: String? = null
     private var lastHomeInputAtMs = SystemClock.elapsedRealtime()
     private var displayedCatalogEpoch = 0L
@@ -479,6 +481,7 @@ class HomeActivity : AppCompatActivity() {
             // catalog epoch change is still handled by refreshQuietHomeIfChanged().
             if (BuildConfig.CODE_ONLY_LOGIN && displayedHomeData != null) {
                 lifecycleScope.launch { refreshHomeHistory() }
+                refreshGatewayRanking()
             }
             refreshScheduler.start()
             if (!BuildConfig.CODE_ONLY_LOGIN) historyObserver.start()
@@ -520,6 +523,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onPause() {
         visiblePosterJob?.cancel();visiblePosterJob=null
         homeResumed = false
+        gatewayRankingJob?.cancel(); gatewayRankingJob = null
         refreshScheduler.stop()
         historyObserver.stop()
         homeFocusController?.resetPress()
@@ -602,6 +606,8 @@ class HomeActivity : AppCompatActivity() {
     )
 
     private fun resetHomeForConfirmedAccountChange() {
+        gatewayRankingJob?.cancel(); gatewayRankingJob = null
+        gatewayRankingAttemptAt = -300_000L
         homeLoadJob?.cancel()
         homeLoadJob = null
         displayedHomeData = null
@@ -811,7 +817,7 @@ class HomeActivity : AppCompatActivity() {
             // content must NOT remove/recreate 100+ focused poster views.
             if (isFinishing || isDestroyed ||
                 (displayedHomeData != null && !homeResumed)) return@launch
-            if (displayedHomeData == data) return@launch
+            if (displayedHomeData == data) { refreshGatewayRanking(); return@launch }
             val old = displayedHomeData
             // A history-only change should not destroy the entire home feed.
             if (old != null && old.copy(continueWatching=data.continueWatching,
@@ -819,6 +825,7 @@ class HomeActivity : AppCompatActivity() {
                     continueStates=data.continueStates)==data) {
                 displayedHomeData=data
                 renderHistoryShelves(data)
+                refreshGatewayRanking()
                 return@launch
             }
             displayedHomeData = data
@@ -832,6 +839,66 @@ class HomeActivity : AppCompatActivity() {
             renderHomeFeed(data)
             refreshScheduler.restartHero()
             restoreDynamicFocus()
+            refreshGatewayRanking()
+        }
+    }
+
+    /** The local catalog renders first. A missing or slow V2 route must not block startup. */
+    private fun refreshGatewayRanking() {
+        val previous = displayedHomeData ?: return
+        if (!BuildConfig.CODE_ONLY_LOGIN || !homeResumed || isFinishing || isDestroyed ||
+            previous.providerId != StreamCodeSession.providerId ||
+            tv.blofy.player.data.CatalogPlaybackGate.isPlaying || gatewayRankingJob?.isActive == true) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - gatewayRankingAttemptAt < 300_000L) return
+        gatewayRankingAttemptAt = now
+        val epoch = displayedCatalogEpoch
+        gatewayRankingJob = lifecycleScope.launch {
+            val rows = try {
+                withContext(Dispatchers.IO) {
+                    val context = applicationContext
+                    val bearer = StreamCodeSession.token(context) ?: return@withContext null
+                    val dao = BlofyDatabase.get(context).dao()
+                    if (dao.activeProviderId() != previous.providerId) return@withContext null
+                    suspend fun resolve(kind: String): List<Pair<StreamEntity, tv.blofy.player.data.metadata.GatewayRatingsClient.Entry>>? {
+                        val page = tv.blofy.player.data.metadata.GatewayRatingsClient.top(context,bearer,kind)
+                            ?: return null
+                        val result = ArrayList<Pair<StreamEntity, tv.blofy.player.data.metadata.GatewayRatingsClient.Entry>>()
+                        for (entry in page.items) {
+                            val item = dao.streamByIdentity(previous.providerId,kind,entry.gatewayId) ?: continue
+                            if (item.locked || "${item.kind}:${item.categoryId}" in previous.hiddenCategoryKeys ||
+                                item.catalogTmdbId?.toString() != entry.tmdbId) continue
+                            result.add(item to entry)
+                            if (result.size == 12) break
+                        }
+                        return result
+                    }
+                    val movies = resolve("movie")
+                    if (movies == null || StreamCodeSession.token(context) != bearer ||
+                        tv.blofy.player.data.CatalogPlaybackGate.isPlaying) return@withContext null
+                    val series = resolve("series")
+                    if (dao.activeProviderId() != previous.providerId || StreamCodeSession.token(context) != bearer ||
+                        CatalogSyncState.lastSyncedAt(context,previous.providerId) != epoch) return@withContext null
+                    movies to series
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (_: Exception) { null } ?: return@launch
+            val current = displayedHomeData ?: return@launch
+            if (!homeResumed || isFinishing || isDestroyed || current.providerId != previous.providerId ||
+                displayedCatalogEpoch != epoch || current.hiddenCategoryKeys != previous.hiddenCategoryKeys ||
+                tv.blofy.player.data.CatalogPlaybackGate.isPlaying) return@launch
+            fun ranked(source: List<Pair<StreamEntity, tv.blofy.player.data.metadata.GatewayRatingsClient.Entry>>?,
+                       fallback: List<StreamEntity>): List<StreamEntity> =
+                source?.takeIf { it.isNotEmpty() }?.map { (item, entry) ->
+                    tv.blofy.player.data.metadata.UniversalMetadataClient.rememberGatewayRatings(item,entry)
+                    item.copy(rating=entry.imdb?.toString() ?: item.rating, ratingOrigin=if (entry.imdb != null) "imdb" else item.ratingOrigin)
+                } ?: fallback
+            val updated = current.copy(topMovies=ranked(rows.first,current.topMovies),topSeries=ranked(rows.second,current.topSeries))
+            if (updated != current) {
+                displayedHomeData = updated
+                renderHomeFeed(updated)
+                restoreDynamicFocus()
+            }
         }
     }
 
@@ -871,10 +938,12 @@ class HomeActivity : AppCompatActivity() {
             addShelf(holder, getString(R.string.home_continue_watching), getString(R.string.home_continue_subtitle), "continue", data.providerId,
                 data.continueWatching, data.watchStates)
         }
-        if (data.recentlyWatched.isNotEmpty()) {
+        if (!BuildConfig.CODE_ONLY_LOGIN && data.recentlyWatched.isNotEmpty()) {
             addShelf(holder, getString(R.string.home_recently_watched), getString(R.string.home_recently_watched_subtitle), "recent", data.providerId, data.recentlyWatched)
         }
-        var index = minOf(1, feed.childCount)
+        var index = if (BuildConfig.CODE_ONLY_LOGIN) {
+            (0 until feed.childCount).firstOrNull { HomeRowOrder.key(feed.getChildAt(it)) == HomeRowOrder.QUICK_SHORTCUTS } ?: feed.childCount
+        } else minOf(1, feed.childCount)
         while (holder.childCount > 0) {
             val row = holder.getChildAt(0)
             holder.removeViewAt(0)
