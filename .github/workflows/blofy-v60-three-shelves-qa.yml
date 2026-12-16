@@ -260,30 +260,19 @@ jobs:
                                       val titleS=if(ar)"أعلى تقييم مسلسلات" else "Top rated series"
                                       val titleR=if(ar)"متابعة المشاهدة" else "Continue watching"
                                       val dbKey=PlaylistStore.dbKey
-                                      // Only these controls configure the full-library rating browse.
-                                      // Do not imply that the cached preview shelves have been re-ranked.
-                                      if(!data.provisional&&(movies.isNotEmpty()||series.isNotEmpty()||(PlaylistStore.dbVodTotal?:0)>0))item(key="blofy_home_rating_filters"){
-                                          Row(Modifier.fillMaxWidth().padding(horizontal=RowPadX,vertical=6.dp),
-                                              horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                                              Text(if(ar)"فلترة عرض الكل" else "View-all filters",color=Muted,fontSize=DS.TextHint)
-                                              PillButton((if(homeRatingSource==1)"✓ " else "")+"IMDb",light=homeRatingSource==1){homeRatingSource=1}
-                                              PillButton((if(homeRatingSource==2)"✓ " else "")+"TMDB",light=homeRatingSource==2){homeRatingSource=2}
-                                              PillButton("≥ "+(homeRatingMin+4),light=true){homeRatingMin=if(homeRatingMin>=5)0 else homeRatingMin+1}
-                                          }
-                                      }
                                       item(key="topm"){
                                           if(topM.isNotEmpty())ItemsRow(titleM,topM,cardW,onOpen){
-                                              onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
+                                              onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))
                                           }else Column{
-                                              RowTitle(titleM,null,null,onAll={onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))})
+                                              RowTitle(titleM,null,null,onAll={onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))})
                                               EmptyHint(if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet")
                                           }
                                       }
                                       item(key="tops"){
                                           if(topS.isNotEmpty())ItemsRow(titleS,topS,cardW,onOpen){
-                                              onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))
+                                              onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))
                                           }else Column{
-                                              RowTitle(titleS,null,null,onAll={onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeRatingSource,homeMinRating=homeRatingMin))})
+                                              RowTitle(titleS,null,null,onAll={onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))})
                                               EmptyHint(if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet")
                                           }
                                       }
@@ -316,9 +305,10 @@ jobs:
           assert fixed.count('item(key="topm")')==1 and fixed.count('item(key="tops")')==1 and fixed.count('item(key="resume")')==1
           assert fixed.index('item(key="topm")')<fixed.index('item(key="tops")')<fixed.index('item(key="resume")')
           assert 'homeOrder(' not in fixed and 'HomeLayout.shown(' not in fixed and 'QuickTiles(' not in fixed
+          assert 'blofy_home_rating_filters' not in fixed and 'View-all filters' not in fixed
           print('FIXED_HOME_THREE_SHELVES=PASS')
           print('LEGACY_CUSTOM_LAYOUT_CANNOT_RESTORE_EXTRA_ROWS=PASS')
-          print('HOME_RATING_VIEW_ALL_FILTERS_AND_CINEMATIC_HEADER_RETAINED=YES')
+          print('HOME_FILTER_CONTROLS_REMOVED_CINEMATIC_HEADER_RETAINED=YES')
           PY
       - uses: actions/setup-java@v4
         with:
