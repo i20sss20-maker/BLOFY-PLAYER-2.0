@@ -1,0 +1,114 @@
+name: BLOFY V60.0.4 exact visual original signer owner QA
+on:
+  push:
+    branches: [dev/blofy-v60-exact-visual-baseline]
+    paths: [.github/workflows/blofy-v60-exact-visual-owner-sign.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v60-exact-visual-owner-sign
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/blofy-v60-exact-visual-baseline'
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 20
+    env:
+      VERIFIED_RUN: '49860231603'
+      VERIFIED_COMMIT: '07cef82449d06a97de76bb39a01a221ffffaff8e'
+      ARTIFACT_ID: '17028862892'
+      ARTIFACT_DIGEST: '622fb176c5d9bfc73e0cc7540594214420ed7b11dc0e300a98a932f7899513b5'
+      EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+    steps:
+      - name: Verify delivery protection before handling signing keys
+        env:
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This repository is public. Never upload a plaintext signed owner APK.
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24 || { echo "::error::Configure BLOFY_OWNER_QA_ARCHIVE_PASSWORD (24+ characters) in GitHub Actions secrets before signing."; exit 1; }
+          command -v 7z >/dev/null
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify immutable build run and download exact unsigned artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$VERIFIED_COMMIT" '.head_sha==$sha and .head_branch=="dev/blofy-v60-exact-visual-baseline" and .conclusion=="success" and (.path|split("@")[0])==".github/workflows/blofy-v60-exact-visual-performance.yml"' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json"
+          python3 - <<'PY'
+          import json,os
+          data=json.load(open(os.environ["RUNNER_TEMP"]+"/jobs.json"))
+          required={"Recover exact previous V60 corresponding source","Apply bounded catalog and transport optimizations only","Compile and run unit tests","Build unsigned candidate","Verify package and preserve corresponding source"}
+          assert any(j["name"]=="candidate" and j["conclusion"]=="success" and required<={s["name"] for s in j["steps"] if s["conclusion"]=="success"} for j in data["jobs"])
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/compare/$VERIFIED_COMMIT...$GITHUB_SHA" | jq -e --arg sha "$VERIFIED_COMMIT" '.status=="ahead" and .behind_by==0 and .merge_base_commit.sha==$sha and (.files|length)==1 and .files[0].filename==".github/workflows/blofy-v60-exact-visual-owner-sign.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$VERIFIED_COMMIT" --arg digest "sha256:$ARTIFACT_DIGEST" --argjson run "$VERIFIED_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60-EXACT-VISUAL-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/candidate.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          mkdir -p unsigned
+          unzip -q "$RUNNER_TEMP/candidate.zip" -d unsigned
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          for line in "source_commit=$VERIFIED_COMMIT" 'baseline_commit=4f54d217292661beb9ed9b95c722b262901c519b' 'signed=false' 'production_release=false'; do
+            grep -Fxq "$line" unsigned/BUILD-IDENTITY.txt
+          done
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          apk=unsigned/BLOFY-STREAM-60.0.4-VISUAL-QA-UNSIGNED.apk
+          test -s "$apk"
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000164'" "$RUNNER_TEMP/badging"
+          grep -Fq "versionName='60.0.4-VISUAL-QA'" "$RUNNER_TEMP/badging"
+          ! grep -Fq application-debuggable "$RUNNER_TEMP/badging"
+      - name: Sign exact candidate with verified original certificate and encrypt owner delivery
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          for required in KEYSTORE_BASE64 STORE_PASS KEY_ALIAS KEY_PASS OWNER_ARCHIVE_PASSWORD; do
+            test -n "${!required:-}" || { echo "::error::Missing required signing or delivery configuration: $required"; exit 1; }
+          done
+          work="$(mktemp -d "$RUNNER_TEMP/blofy-native-sign.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$work/original.jks"
+          actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env STORE_PASS -alias "$KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$actual" = "$EXPECTED_CERT" || { echo "::error::Original certificate mismatch"; exit 1; }
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          name=BLOFY-STREAM-60.0.4-EXACT-VISUAL-OWNER-QA.apk
+          "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$work/$name" unsigned/BLOFY-STREAM-60.0.4-VISUAL-QA-UNSIGNED.apk
+          "$tools/apksigner" verify --verbose --print-certs "$work/$name" > "$work/SIGNATURE.txt"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$work/SIGNATURE.txt" | head -n1 | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]:-')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 4 "$work/$name"
+          printf '%s\n' 'OWNER QA ONLY - NO CUSTOMER RELEASE' 'Use a fresh emulator or spare test device. Do not install over a customer or existing installation; migration is not certified.' > "$work/READ-ME-FIRST.txt"
+          printf 'source_commit=%s\npackage=tv.blofy.player.v2.stream\nversion_code=2000164\nsigned=true\nproduction_release=false\nruntime_certified=false\n' "$VERIFIED_COMMIT" > "$work/BUILD-IDENTITY.txt"
+          (cd "$work" && sha256sum "$name" > SHA256SUMS)
+          mkdir -p "$GITHUB_WORKSPACE/encrypted-delivery"
+          (cd "$work" && 7z a -t7z -mhe=on -mx=0 "-p$OWNER_ARCHIVE_PASSWORD" "$GITHUB_WORKSPACE/encrypted-delivery/BLOFY-V60.0.4-EXACT-VISUAL-OWNER-QA.7z" "$name" SIGNATURE.txt SHA256SUMS BUILD-IDENTITY.txt READ-ME-FIRST.txt >/dev/null)
+          7z t "-p$OWNER_ARCHIVE_PASSWORD" encrypted-delivery/BLOFY-V60.0.4-EXACT-VISUAL-OWNER-QA.7z >/dev/null
+          echo ORIGINAL_CERTIFICATE_VERIFIED=YES
+          echo OWNER_DELIVERY_ENCRYPTED=YES
+          echo PRODUCTION_RELEASE=NO
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V60.0.4-EXACT-VISUAL-SIGNED-ENCRYPTED-OWNER-QA
+          path: encrypted-delivery/BLOFY-V60.0.4-EXACT-VISUAL-OWNER-QA.7z
+          if-no-files-found: error
+          retention-days: 3
