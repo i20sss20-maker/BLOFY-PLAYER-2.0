@@ -64,14 +64,25 @@ jobs:
               ('versionCode = 2000160','versionCode = 2000164'),
               ('versionName = "60.0.0-ORIGINAL-QA"','versionName = "60.0.4-VISUAL-QA"')
           ])
+          # The database is immutable after publication. Avoid forcing a cursor
+          # count (and its full scan) before consuming results; allocate gradually.
+          edit(src/'Catalog.kt',[
+              ('val out=ArrayList<T>(c.count.coerceAtLeast(0))','val out=ArrayList<T>(128)'),
+              ('fun categories(kind: Kind): List<Category> = groups.filterNotNull().filter { it.kind == kind }','private val categoriesByKind by lazy { groups.filterNotNull().groupBy { it.kind } }\n    fun categories(kind: Kind): List<Category> = categoriesByKind[kind].orEmpty()')
+          ])
+          # Keep the existing preview UI, security wrapper, buffering and
+          # pressure gate; reuse the selected pooled transport for external media.
+          edit(src/'LivePreview.kt',[
+              ('HostFailover.DataSourceWrapper.Factory(DefaultDataSource.Factory(ctx,http))','HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http))')
+          ])
           after=snapshot()
           changed={k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
-          expected={'app/build.gradle.kts','app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt','app/src/main/java/com/ipvio/stream/BlofyEngine.kt'}
+          expected={'app/build.gradle.kts','app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt','app/src/main/java/com/ipvio/stream/BlofyEngine.kt','app/src/main/java/com/ipvio/stream/Catalog.kt','app/src/main/java/com/ipvio/stream/LivePreview.kt'}
           assert changed==expected,changed
           # BlofyEngine also contains composables; prove its entire UI tail is unchanged
           # by using only the exact transport anchors above.
           print('EXACT_SOURCE_CHANGED_FILES=',sorted(changed))
-          print('SCREEN_AND_RESOURCE_FILES_UNCHANGED=YES')
+          print('SCREEN_LAYOUTS_AND_RESOURCE_FILES_UNCHANGED=YES')
           PY
       - uses: actions/setup-java@v4
         with:
