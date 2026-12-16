@@ -133,6 +133,36 @@ $rows.Add('MPV_EVIDENCE=NOT_INSTRUMENTED')
 $rows.Add('NOTE=VLC playing event is not a first video frame; these metrics cannot rank engine speed against each other.')
 $rows.Add('NOTE=Use a controlled single-engine trial and common visible-first-frame measurement for comparison. Existing log history may mix trials.')
 
+$rows.Add('=== DISPLAY AND DEVICE (FIXED FIELDS ONLY) ===')
+foreach ($line in (Invoke-Adb @('shell','wm','size'))) {
+    if ($line -match '^(Physical|Override) size: (\d{1,5}x\d{1,5})$') {
+        $rows.Add('DISPLAY_' + $Matches[1].ToUpperInvariant() + '=' + $Matches[2])
+    }
+}
+foreach ($line in (Invoke-Adb @('shell','wm','density'))) {
+    if ($line -match '^(Physical|Override) density: (\d{1,5})$') {
+        $rows.Add('DENSITY_' + $Matches[1].ToUpperInvariant() + '=' + $Matches[2])
+    }
+}
+$abis = ((Invoke-Adb @('shell','getprop','ro.product.cpu.abilist') | Out-String).Trim())
+if ($abis -match '^[A-Za-z0-9_,.-]{1,100}$') { $rows.Add('ABIS=' + $abis) }
+
+$rows.Add('=== SANITIZED PLAYBACK ERRORS (CURRENT APP PROCESS ONLY) ===')
+$processId = ((Invoke-Adb @('shell','pidof',$Package) | Out-String).Trim() -split '\s+')[0]
+$errorCount = 0
+if ($processId -match '^\d+$') {
+    $playbackLog = Invoke-Adb @('logcat','-d','--pid',$processId,'-s','BLOFYPlayback:W','*:S')
+    foreach ($line in ($playbackLog | Select-Object -Last 1000)) {
+        if ($line -match '(error=ERROR_CODE_[A-Z0-9_]+ http=-?\d{1,5} cause=[A-Za-z0-9_.$]{1,100})\s*$') {
+            $rows.Add($Matches[1]); $errorCount++
+        } elseif ($line -match '(previewError=ERROR_CODE_[A-Z0-9_]+)\s*$') {
+            $rows.Add($Matches[1]); $errorCount++
+        }
+    }
+}
+$rows.Add('PLAYBACK_ERROR_RECORDS=' + $errorCount)
+$rows.Add('NOTE=Zero errors does not establish successful playback. A real visible first frame is required.')
+
 $rows.Add('FIELD_ACCEPTANCE=NOT_EVALUATED')
 $rows.Add('NO_APP_DATA_CHANGED=YES')
 $rows.Add('NO_APK_BUILT=YES')
