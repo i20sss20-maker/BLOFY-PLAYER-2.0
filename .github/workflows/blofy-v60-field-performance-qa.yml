@@ -122,9 +122,21 @@ jobs:
                suspend fun detail(item:Item,native:Meta?,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):Detail? {
                    if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
           diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
-          index 11642e0..c803335 100644
+          index 11642e0..2edf277 100644
           --- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
           +++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          @@ -105,9 +105,9 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
+           @Composable
+           internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+               val ctx=LocalContext.current
+          -    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl) {
+          +    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.loading) {
+                   produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base) {
+          -            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active){
+          +            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.loading){
+                           val initial=BlofyCentralServices.cachedDetail(item,base)
+                           if(initial!=null){value=initial.meta;return@produceState}
+                           delay(120)
           @@ -159,8 +159,8 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
            /** When a source has no artwork, reuse the same batch as the ratings.
             * Existing covers stay in place until the replacement is ready. */
@@ -167,6 +179,42 @@ jobs:
            /** A quiet studio signature on the hero. A logo is displayed only for an
             * unambiguous existing provider category and an already bundled asset. */
            @Composable
+          @@ -459,9 +474,10 @@ internal fun BlofyQuickCast(people:List<Person>,itemId:String,onPerson:(PersonRe
+           
+           @Composable
+           internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean):String?{
+          +    val ctx=LocalContext.current
+               val direct=meta?.takeIf{it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+               val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+          -        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
+          +        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.loading,DevicePerf.cinematicPreviewAllowed){
+                   produceState<String?>(direct){
+                       if(!active||direct!=null||item.kind==Kind.LIVE||DemoMode.active)return@produceState
+                       fun valid(candidate:Meta?):Boolean=candidate!=null&&candidate.checked&&
+          @@ -477,11 +493,22 @@ internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean
+                               val verified=if(valid(meta))meta else cached?.takeIf{valid(it)}
+                               if(verified!=null){
+                                   value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
+          -                        return@produceState
+          +                        if(value!=null)return@produceState
+          +                        break
+                               }
+                           }
+                           if(attempt<3)delay(1000L)
+                       }
+          +            // Older Xtream integrations provided videos in their exact-item
+          +            // detail response, independently of the central metadata service.
+          +            if(!AppNav.playing&&!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed&&
+          +                ProviderLogic.supports(item)&&(item.kind==Kind.MOVIE||XtreamLogic.isLazy(item))){
+          +                val provider=try{MetaRepo.providerMeta(ctx,item)}
+          +                    catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+          +                value=provider?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+          +                if(value!=null)Diag.note("BLOFY home trailer resolver: provider video")
+          +            }
+          +            if(value==null)Diag.note("BLOFY home trailer resolver: no video key")
+                   }
+               }
+               return direct?:resolved
           diff --git a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
           index d3faf0a..fd55855 100644
           --- a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
@@ -292,17 +340,23 @@ jobs:
                            Text(raw = true, text = ref.name, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                            val i = info
           diff --git a/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt b/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
-          index 86bbf0c..03be87c 100644
+          index 86bbf0c..be7eb85 100644
           --- a/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
           +++ b/app/src/main/java/com/ipvio/stream/CatalogModeLogic.kt
-          @@ -322,6 +322,11 @@ object CatalogModeLogic {
+          @@ -322,6 +322,17 @@ object CatalogModeLogic {
                fun windowBudget(budget: Long, maxHeap: Long): Long =
                    if (freeGuideOnReload(maxHeap)) (budget * GUIDE_ROOM_SHARE).toLong() else budget
            
-          +    // Paid catalogues are disk-backed; leave heap headroom for images, metadata and the decoder.
-          +    // The budget applies only to unpinned movie/series windows, never live or user references.
-          +    internal fun paidWindowBudget(base:Long,maxHeap:Long,paid:Boolean):Long =
-          +        if(!paid)base else minOf(base,(if(maxHeap<=512L*1024*1024)24L else 64L)*1024*1024)
+          +    // Large single-provider catalogues (including ordinary Xtream/M3U) need
+          +    // the same decoder/metadata headroom as a paid catalogue. Small lists keep
+          +    // their existing path; multi-source and active sublists are not migrated.
+          +    internal fun largeCatalog(items:Long,rawBytes:Long,maxHeap:Long):Boolean =
+          +        items >= (if(maxHeap<=512L*1024*1024)100_000L else 200_000L) ||
+          +            rawBytes >= (if(maxHeap<=512L*1024*1024)32L else 96L)*1024*1024
+          +
+          +    // Only unpinned movie/series windows are capped; live and references stay.
+          +    internal fun compactWindowBudget(base:Long,maxHeap:Long,compact:Boolean):Long =
+          +        if(!compact)base else minOf(base,(if(maxHeap<=512L*1024*1024)24L else 64L)*1024*1024)
           +
                internal fun adaptiveWindowBudget(base:Long,maxHeap:Long,usedHeap:Long):Long{
                    if(base<=0L||maxHeap<=0L)return base.coerceAtLeast(0L)
@@ -327,10 +381,16 @@ jobs:
                            // Broken (on playback "no longer available" or failed several times): warning icon instead of artwork
                            // kindBadge = false inside a list whose heading already names the kind (search results)
           diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
-          index f0cf223..bf1b587 100644
+          index f0cf223..9553983 100644
           --- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
           +++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
-          @@ -179,8 +179,9 @@ private fun DetailScreenFull(
+          @@ -175,12 +175,14 @@ private fun DetailScreenFull(
+               var metaDone by remember(item.id,item.kind,item.year,item.tmdb,Lang.code(),metaRetry){mutableStateOf(!centralEligible&&(!MetaRepo.usable(item)||item.kind==Kind.LIVE))}
+               // The age rating is fetched for older stored details only on the real detail page, not in the list preview (1.4.5)
+               val needAge = false
+          -    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible){
+          +    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,PlaylistStore.loading){
+          +        if(PlaylistStore.loading)return@LaunchedEffect
                    metaDone=false
                    try{
                        if(centralEligible){
@@ -342,7 +402,7 @@ jobs:
                                val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true)}
                                    catch(e:kotlinx.coroutines.CancellationException){throw e}
                                    catch(_:Exception){null}
-          @@ -195,6 +196,7 @@ private fun DetailScreenFull(
+          @@ -195,6 +197,7 @@ private fun DetailScreenFull(
                                    catch(_:Exception){}
                                }
                            }
@@ -350,6 +410,70 @@ jobs:
                        }else{
                            MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}
                        }
+          @@ -578,24 +581,31 @@ private fun DetailScreenFull(
+               val trailerOk = !embedded && showActions && item.kind != Kind.LIVE && !DemoMode.active && General.trailerPreview && TrailerLogic.validKey(meta?.trailerKey)
+               val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing
+               LaunchedEffect(item.id,item.kind,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,
+          -        metaDone,metaRetry,meta?.tmdbId,TrailerLogic.validKey(meta?.trailerKey),General.trailerPreview){
+          +        metaDone,metaRetry,meta?.tmdbId,TrailerLogic.validKey(meta?.trailerKey),PlaylistStore.loading){
+                   val current=meta
+          -        if(!centralEligible||!metaDone||!General.trailerPreview||current==null||
+          -            TrailerLogic.validKey(current.trailerKey))return@LaunchedEffect
+          +        if(!centralEligible||!metaDone||PlaylistStore.loading||AppNav.playing||
+          +            TrailerLogic.validKey(current?.trailerKey))return@LaunchedEffect
+                   val central=blofyCentralDetail?.meta
+          -        val verified=central?.takeIf{it.checked&&it.tmdbId==current.tmdbId&&it.isTv==current.isTv}
+          -            ?:current.takeIf{it.checked}
+          -        if(verified==null||!BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,verified.isTv,verified.tmdbId)){
+          +        val verified=(central?:current)?.takeIf{it.checked&&
+          +            BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,it.isTv,it.tmdbId)}
+          +        // Prefer the verified central video; if unavailable, the original
+          +        // provider's per-title info is still a legitimate trailer source.
+          +        val official=verified?.let{BlofyCentralServices.officialPreviewKey(it)}
+          +        val provider=if(official==null&&ProviderLogic.supports(item)&&
+          +            (item.kind==Kind.MOVIE||XtreamLogic.isLazy(item))&&!AppNav.playing&&!PlaylistStore.loading){
+          +            try{MetaRepo.providerMeta(ctx,item)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+          +        }else null
+          +        val fallback=provider?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+          +        val selected=official?:fallback
+          +        val latest=meta
+          +        if(selected!=null&&!TrailerLogic.validKey(latest?.trailerKey)){
+          +            if(latest!=null)meta=latest.copy(trailerKey=selected,trailerLang=if(official==null)provider?.trailerLang else latest.trailerLang)
+          +            else if(provider!=null)meta=provider
+          +            Diag.note(if(official!=null)"BLOFY trailer resolver: central video" else "BLOFY trailer resolver: provider video")
+          +        }else if(selected==null){
+          +            Diag.note("BLOFY trailer resolver: no video key")
+                       android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+          -            return@LaunchedEffect
+                   }
+          -        val official=BlofyCentralServices.officialPreviewKey(verified)
+          -        val latest=meta
+          -        if(official!=null&&latest!=null&&latest.tmdbId==verified.tmdbId&&latest.isTv==verified.isTv&&
+          -            !TrailerLogic.validKey(latest.trailerKey)){
+          -            meta=latest.copy(trailerKey=official)
+          -            android.util.Log.i("BLOFY-QA","cinemaPreviewOfficialFallback=1")
+          -        }else if(official==null)android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+               }
+               // T-080: the trailer is really on the screen (the WebView has reported playback)
+               val trailerVisible = previewActive && TrailerHole.rect != null
+          @@ -749,8 +759,15 @@ private fun DetailScreenFull(
+                                           // Round 14: movies and series as favorites (appear under "Favorites")
+                                           val fav = Library.isFav(item.id)
+                                           BlofyDetailAction(if(Lang.code()=="ar")"المفضلة" else "Favorite",if(fav)AIcon.HeartFilled else AIcon.Heart,fav){Library.toggleFav(ctx,item.id)}
+          -                                if(TrailerLogic.validKey(meta?.trailerKey)) BlofyDetailAction(
+          -                                    if(Lang.code()=="ar")"الإعلان" else "Trailer",AIcon.Play){trailerInApp=true}
+          +                                if(item.kind!=Kind.LIVE&&!DemoMode.active){
+          +                                    val hasTrailer=TrailerLogic.validKey(meta?.trailerKey)
+          +                                    BlofyDetailAction(
+          +                                        if(hasTrailer){if(Lang.code()=="ar")"الإعلان" else "Trailer"}
+          +                                        else {if(Lang.code()=="ar")"بحث عن الإعلان" else "Find trailer"},AIcon.Play){
+          +                                        if(hasTrailer){TrailerHole.stopNow();trailerInApp=true}
+          +                                        else openTrailer(ctx,null,item.title)
+          +                                    }
+          +                                }
+                                           if (trailerMenu) OptionPopup(listOf("In der App abspielen", "Mit YouTube öffnen"), -1, { trailerMenu = false }) { i ->
+                                               trailerMenu = false
+                                               if (i == 0) trailerInApp = true else openTrailer(ctx, meta?.trailerKey, item.title)
           diff --git a/app/src/main/java/com/ipvio/stream/Epg.kt b/app/src/main/java/com/ipvio/stream/Epg.kt
           index 52e034f..98a9319 100644
           --- a/app/src/main/java/com/ipvio/stream/Epg.kt
@@ -638,8 +762,28 @@ jobs:
                                            }
                                        }
                                        item(key="resume"){
+          diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+          index a48736e..2bc5657 100644
+          --- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
+          +++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+          @@ -99,6 +99,15 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+               }
+               val run=active&&resumed&&!AppNav.playing&&!PlaylistStore.loading&&
+                   DevicePerf.focusedLivePreviewAllowed && !DemoMode.active && item.kind == Kind.LIVE
+          +    LaunchedEffect(active,resumed,PlaylistStore.loading,AppNav.playing,run){
+          +        if(active)Diag.note("BLOFY live preview admission="+when{
+          +            !resumed->"LIFECYCLE"
+          +            PlaylistStore.loading->"CATALOG_LOADING"
+          +            AppNav.playing->"FULL_PLAYBACK"
+          +            !run->"RESOURCE_GUARD"
+          +            else->"READY"
+          +        })
+          +    }
+               var started by remember(item.id,item.url,run,channelPanel){mutableStateOf(false)}
+               LaunchedEffect(item.id,item.url,run,channelPanel){
+                   if(!run)return@LaunchedEffect
           diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
-          index 210e29e..4478460 100644
+          index 210e29e..586839a 100644
           --- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
           +++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
           @@ -251,6 +251,7 @@ object PlaylistStore {
@@ -654,16 +798,18 @@ jobs:
                    else{
                        check(dbValid(c,u,b.stamp)){"Catalog commit not verified"}
                        e.putLong(dbMarkerKey(u),b.stamp)
-          +            if(BlofyPaidLibrary.reserved(u))e.putLong("blofy_compact_window_v1_"+key(u),b.stamp)
+          +            if(compactEligible(u))e.putLong("blofy_compact_window_v2_"+key(u),b.stamp)
                        e.putString("cnt_"+key(u),PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0],w.total[1],w.total[2])))
                    }
                    if(!e.commit())throw IOException("Could not commit library state")
-          @@ -539,12 +541,13 @@ object PlaylistStore {
+          @@ -539,12 +541,15 @@ object PlaylistStore {
                fun budget(): Long = LoadLogic.budget(Runtime.getRuntime().maxMemory())
            
                /** T-132 (option B): budget of the database-mode window; small heaps keep room for the TV guide. */
           -    private fun windowBudget():Long=adaptiveWindowBudget(budget())
           -    private fun adaptiveWindowBudget(base:Long):Long{
+          +    private fun compactEligible(u:String):Boolean=
+          +        BlofyPaidLibrary.reserved(u)||(multi.isEmpty()&&sublistFilter?.enabled!=true)
           +    private fun windowBudget(u:String):Long=adaptiveWindowBudget(budget(),u)
           +    private fun adaptiveWindowBudget(base:Long,u:String):Long{
                    val rt=Runtime.getRuntime()
@@ -671,11 +817,11 @@ jobs:
                    val used=(rt.totalMemory()-rt.freeMemory()).coerceAtLeast(0L)
           -        return CatalogModeLogic.adaptiveWindowBudget(CatalogModeLogic.windowBudget(base,heap),heap,used)
           +        val normal=CatalogModeLogic.adaptiveWindowBudget(CatalogModeLogic.windowBudget(base,heap),heap,used)
-          +        return CatalogModeLogic.paidWindowBudget(normal,heap,BlofyPaidLibrary.reserved(u))
+          +        return CatalogModeLogic.compactWindowBudget(normal,heap,compactEligible(u))
                }
            
                /** Does this language selection fit in memory? (Estimate from the last parse; unknown = yes.) */
-          @@ -1093,7 +1096,7 @@ object PlaylistStore {
+          @@ -1093,7 +1098,7 @@ object PlaylistStore {
                            val hidden = shownHidden
                            val now = primaryItems
                            val t0 = SpeedLog.now()
@@ -684,16 +830,35 @@ jobs:
                                context.ensureActive()
                                referenceScope()!=expected||!BlofyRefreshAdmission.canRunHeavy()
                            }
-          @@ -1737,7 +1740,7 @@ object PlaylistStore {
+          @@ -1674,14 +1679,14 @@ object PlaylistStore {
+                */
+               private suspend fun build(
+                   c: Context, url: String, src: File, gz: Boolean, cs: Charset, ask: Boolean, teeTo: File?, forceAsk: Boolean = false,
+          -        db: Boolean = true, storedBytes: Map<String, Long>? = null
+          +        db: Boolean = true, storedBytes: Map<String, Long>? = null, forceCompact:Boolean=false
+               ): Built {
+                   var force = forceAsk
+                   // T-108f: the database mode is allowed ([db] = false for further shown playlists and previews: old path only)
+                   var dbAllowed = db && CatalogSwitch.dbMode
+                   while (true) {
+                       try {
+          -                return buildOnce(c, url, src, gz, cs, ask, teeTo, force, dbAllowed, storedBytes = storedBytes)
+          +                return buildOnce(c, url, src, gz, cs, ask, teeTo, force, dbAllowed, dbNow=forceCompact&&dbAllowed,storedBytes = storedBytes)
+                       } catch (e: AllLangsFull) {
+                           // F10: every language did not fit while parsing: the database keeps the shown languages (as before F10)
+                           Diag.note("Database mode: memory tight with every language, database written with the shown languages")
+          @@ -1737,7 +1742,9 @@ object PlaylistStore {
                    // F51: at a cold start (the database is built from the stored whole list) the sizes come from the stored list's header
                    val knownBytes = if (primaryUrl == url) langBytes else storedBytes.orEmpty()
                    val stillTooBig = CatalogModeLogic.stillTooBig(dbMarker(c, url), knownBytes, hidden, budget)
           -        var useDb = dbAllowed && (dbNow || CatalogSwitch.forced || stillTooBig)
-          +        var useDb = dbAllowed && (dbNow || CatalogSwitch.forced || stillTooBig || BlofyPaidLibrary.reserved(url))
+          +        val sizeEstimate=if(gz)src.length()*12L else src.length()
+          +        val largeSingle=compactEligible(url)&&CatalogModeLogic.largeCatalog(0L,sizeEstimate,Runtime.getRuntime().maxMemory())
+          +        var useDb = dbAllowed && (dbNow || CatalogSwitch.forced || stillTooBig || BlofyPaidLibrary.reserved(url)||largeSingle)
                    lastBuildDb = useDb
                    // F49: a language question the user asked for is asked in the database mode too
                    if (CatalogModeLogic.askFirst(useDb, wantAsk, unchosen)) {
-          @@ -1793,7 +1796,7 @@ object PlaylistStore {
+          @@ -1793,7 +1800,7 @@ object PlaylistStore {
                    val shownBytes = if (useDb) primaryItems.sumOf { CatalogModeLogic.bytesOf(it) } else 0L
                    if (useDb && shownBytes > 0L) releaseCaches(c)
                    // T-132 (option B): on a small heap the window leaves room for the TV guide
@@ -702,7 +867,7 @@ jobs:
                    val winBudget = CatalogModeLogic.refreshBudget(wb, shownBytes)
                    // T-108 (F34): while a list is shown, the parse keeps no window (it only counts); the window is chosen from the finished
                    // database afterwards, when the parser's memory is free again
-          @@ -1886,7 +1889,7 @@ object PlaylistStore {
+          @@ -1886,7 +1893,7 @@ object PlaylistStore {
                            // shown, F37), then the whole window again; only then a quarter of it (before: a quarter at once)
                            val ws = readWindow(wb)
                                ?: run { releaseCaches(c); releaseGuide(); readWindow(wb) }
@@ -711,13 +876,28 @@ jobs:
                                // the database is written but no window fits beside the shown list: keep the shown list (an update error,
                                // not the old path: reading the whole list into memory again could only fail)
                                ?: throw PlaylistError(MSG_TOO_BIG)
-          @@ -2703,6 +2706,15 @@ object PlaylistStore {
+          @@ -2684,9 +2691,12 @@ object PlaylistStore {
+                   // T-108g (G1): a database-mode window needs its database; the test build builds one for every stored playlist.
+                   // Missing or not valid: build it from the stored whole list without a download; nothing stored: download.
+                   val marker = dbMarker(c, u)
+          -        if (!noDbStart && CatalogSwitch.dbMode && (marker != 0L || CatalogSwitch.forced)) {
+          +        val migrateLarge=!noDbStart&&!hasData&&marker==0L&&head!=null&&compactEligible(u)&&
+          +            CatalogSwitch.dbMode&&gzFile(c,u).isFile&&
+          +            CatalogModeLogic.largeCatalog(head.counts.values.sumOf{it.toLong()},cacheFile(c,u).length(),Runtime.getRuntime().maxMemory())
+          +        if (!noDbStart && CatalogSwitch.dbMode && (marker != 0L || CatalogSwitch.forced||migrateLarge)) {
+                       val gzOk = gzFile(c, u).exists()
+          -            when (CatalogModeLogic.start(head != null, marker != 0L, dbValid(c, u, marker), gzOk, CatalogSwitch.forced)) {
+          +            when (CatalogModeLogic.start(head != null, marker != 0L, dbValid(c, u, marker), gzOk, CatalogSwitch.forced||migrateLarge)) {
+                           CatalogModeLogic.Start.STORED -> {}
+                           CatalogModeLogic.Start.BUILD_FROM_STORED -> {
+                               Diag.note("Database mode: database built from the stored list (no download)")
+          @@ -2703,6 +2713,15 @@ object PlaylistStore {
                    if (!skipStored && marker != 0L && head != null && head.hidden != null && head.hidden != hidden && CatalogSwitch.dbMode) {
                        if (windowFromDb(c, u, head, hidden, marker)) return Local.OK
                    }
           +        if(!skipStored&&!noDbStart&&head!=null&&marker!=0L&&CatalogSwitch.dbMode&&
-          +            BlofyPaidLibrary.reserved(u)&&!hasData){
-          +            val compactKey="blofy_compact_window_v1_"+key(u)
+          +            compactEligible(u)&&!hasData){
+          +            val compactKey="blofy_compact_window_v2_"+key(u)
           +            if(prefs(c).getLong(compactKey,0L)!=marker&&windowFromDb(c,u,head,hidden,marker)){
           +                prefs(c).edit().putLong(compactKey,marker).apply()
           +                Diag.note("BLOFY compact database window ready")
@@ -727,7 +907,19 @@ jobs:
                    if (head != null && !skipStored) {
                        // Old version (whole list without language counts) with a very large file and no language selection: do not load everything into memory
                        val legacyTooBig = head.hidden == null && hidden.none { !LangTagLogic.isPseudo(it) } && cacheFile(c, u).length() > budget()
-          @@ -2755,7 +2767,7 @@ object PlaylistStore {
+          @@ -2731,9 +2750,9 @@ object PlaylistStore {
+                   if (!useGz || !gz.exists()) return Local.NONE
+                   heavy = true
+                   if (loadStarted == 0L) loadStarted = System.currentTimeMillis()
+          -        val r = fromGz(c, u, gz, head, ask)
+          +        val r = fromGz(c, u, gz, head, ask,forceCompact=migrateLarge)
+                   // T-108g (G2): the database could not be built from the stored whole list: today's stored list as before
+          -        if (r == Local.FAILED && skipStored && marker == 0L && head != null) {
+          +        if (r != Local.OK && skipStored && marker == 0L && head != null) {
+                       Diag.note("Database mode: not built from the stored list, stored list used")
+                       error = null
+                       return fromLocal(c, u, allowGz, ask, noDbStart = true)
+          @@ -2755,7 +2774,7 @@ object PlaylistStore {
                        val counts = cat.counts.langCounts
                        if (counts.isEmpty()) return false
                        val t0 = SpeedLog.now()
@@ -736,6 +928,47 @@ jobs:
                        writeCache(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden, requireDurable = true)
                        prefs(c).edit().putString("cnt_" + key(u), PlaylistCountLogic.encode(PlaylistCountLogic.TypeCounts(w.total[0], w.total[1], w.total[2]))).apply()
                        show(c, u, w.items, head.epg, head.order, counts, cat.counts.langBytes, hidden)
+          @@ -2770,10 +2789,10 @@ object PlaylistStore {
+               }
+           
+               /** The stored whole list read in again ([fromLocal]); [head] = header of the stored list (EPG addresses, category order). */
+          -    private suspend fun fromGz(c: Context, u: String, gz: File, head: PlaylistCacheIO.Cached?, ask: Boolean): Local {
+          +    private suspend fun fromGz(c: Context, u: String, gz: File, head: PlaylistCacheIO.Cached?, ask: Boolean,forceCompact:Boolean=false): Local {
+                   return try {
+                       // F51: the stored list's language sizes, so a playlist that stays in the database mode is not read into memory first
+          -            val b = build(c, u, gz, true, Charsets.UTF_8, ask, null, storedBytes = head?.bytes?.takeIf { dbMarker(c, u) != 0L })
+          +            val b = build(c, u, gz, true, Charsets.UTF_8, ask, null, storedBytes = head?.bytes?.takeIf { dbMarker(c, u) != 0L },forceCompact=forceCompact)
+                       val p = b.parsed
+                       if (p.counts.isEmpty()) return Local.NONE
+                       PlaylistDiag.log("stored list", PlaylistDiag.summary(p.items) + " hidden=${b.hidden.sorted()}")
+          diff --git a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+          index 641cd0f..b2cb844 100644
+          --- a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+          +++ b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+          @@ -45,7 +45,9 @@ object ProviderInfo {
+               private fun movie(i: Item): Meta? {
+                   val (acct, id) = ProviderLogic.movieRef(i.url) ?: return null
+                   val body = get(ProviderLogic.apiUrl(acct, "get_vod_info", "&vod_id=$id"))?.use { r ->
+          -            if (r.isSuccessful) r.body?.string() else null
+          +            if(!r.isSuccessful)return@use null
+          +            val source=r.body?.source()?:return@use null
+          +            if(source.request(524_289L))null else source.readUtf8()
+                   } ?: return null
+                   val info = JSONObject(body).optJSONObject("info") ?: return null
+                   val f = HashMap<String, String>()
+          diff --git a/app/src/main/java/com/ipvio/stream/SettingsHub.kt b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+          index 7b61f80..ea75251 100644
+          --- a/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+          +++ b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+          @@ -1267,7 +1267,7 @@ private fun DiagPage(ctx: Context) {
+                           Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                               Text(k, color = Muted, fontSize = 16.sp, modifier = Modifier.width(170.dp))
+                               Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          -                        v.split("\n").forEach { line -> Text(line, color = Color.White, fontSize = 16.sp, modifier = Modifier.widthIn(max = 640.dp)) }
+          +                        v.split("\n").forEach { line -> Text(line, color = Color.White, fontSize = 16.sp, modifier = Modifier.widthIn(max = 640.dp),raw=true) }
+                               }
+                           }
+                       }
           diff --git a/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt b/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
           index 7f31ea1..1e0541e 100644
           --- a/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
@@ -768,12 +1001,60 @@ jobs:
                /**
                 * Keeps the first entry per key. [sorted] must already be sorted best first, so the best copy stays.
                 * A null key (no TMDB id known) keeps the entry, because there is nothing to compare it with.
+          diff --git a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+          index b6aa079..59c459b 100644
+          --- a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+          +++ b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+          @@ -110,12 +110,14 @@ object TrailerLogic {
+                       "f.addEventListener('load',function(){console.log('IPVIO_TRAILER_LOAD');s({event:'listening',id:1,channel:'widget'});" +
+                       "s({event:'command',func:'addEventListener',args:['onError'],id:1,channel:'widget'});" +
+                       "s({event:'command',func:'addEventListener',args:['onStateChange'],id:1,channel:'widget'})});" +
+          -            "window.addEventListener('message',function(e){if(String(e.origin).indexOf('youtube')<0)return;var d;" +
+          +            "window.addEventListener('message',function(e){if(e.source!==f.contentWindow||(e.origin!=='https://www.youtube.com'&&e.origin!=='https://www.youtube-nocookie.com'))return;var d;" +
+                       "try{d=JSON.parse(e.data)}catch(x){return}" +
+          -            "if(d.event==='infoDelivery'&&d.info){var k;for(k in d.info)last[k]=d.info[k]}" +
+          +            "var state=null;if(d.event==='infoDelivery'&&d.info){var k;for(k in d.info)last[k]=d.info[k];" +
+          +            "if(typeof d.info.playerState==='number')state=d.info.playerState}" +
+                       "else if(d.event==='onError')console.log('IPVIO_TRAILER_ERR '+parseInt(d.info,10));" +
+          -            "else if(d.event==='onStateChange'){console.log('IPVIO_TRAILER_STATE '+parseInt(d.info,10));" +
+          -            "if(d.info===1&&!started){started=true;rep();" +
+          +            "else if(d.event==='onStateChange')state=Number(d.info);" +
+          +            "if(state!==null&&state!==last.reportedState){last.reportedState=state;console.log('IPVIO_TRAILER_STATE '+state);" +
+          +            "if(state===1&&!started){started=true;rep();" +
+                       "s({event:'command',func:'unMute',args:'',id:1,channel:'widget'});" +
+                       "s({event:'command',func:'setVolume',args:[100],id:1,channel:'widget'});" +
+                       "setTimeout(rep,4000);setTimeout(rep,9000)}}});"
+          diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+          index 5c3ba2c..ee30c6b 100644
+          --- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+          +++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+          @@ -88,7 +88,10 @@ fun Modifier.holeBackground(color: Color): Modifier = composed {
+           @Composable
+           fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier, trailerLang: String? = null, onFinished:()->Unit={}) {
+               LaunchedEffect(active,TrailerLogic.validKey(key)){
+          -        if(active&&!TrailerLogic.validKey(key))android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+          +        if(active&&!TrailerLogic.validKey(key)){
+          +            Diag.note("BLOFY cinematic preview: no video key")
+          +            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+          +        }
+               }
+               if (!TrailerLogic.validKey(key)) return
+               val ctx = LocalContext.current
+          @@ -241,7 +244,7 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+                                       TrailerLogic.diagLine(msg)?.let { Diag.report("$it (preview way ${n + 1})") }
+                                       if (TrailerLogic.isPlaying(msg)) playing = true
+                                       // Over, or YouTube forbids embedding: back to the still picture
+          -                            if (TrailerLogic.isEnded(msg) || TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) done = true
+          +                            if ((playing&&TrailerLogic.isEnded(msg)) || TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) done = true
+                                       return true
+                                   }
+                               }
           diff --git a/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt b/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt
           new file mode 100644
-          index 0000000..aac8ff5
+          index 0000000..4248208
           --- /dev/null
           +++ b/app/src/test/java/com/ipvio/stream/BlofyFieldPerformanceTest.kt
-          @@ -0,0 +1,21 @@
+          @@ -0,0 +1,34 @@
           +package com.ipvio.stream
           +import org.junit.Assert.*
           +import org.junit.Test
@@ -787,12 +1068,25 @@ jobs:
           +        for(row in input)best.offer(row,row.score,row.key)
           +        assertEquals(expected,best.values())
           +    }
-          +    @Test fun compactWindowNeverIncreasesBudgetOrAffectsExternalLists(){
+          +    @Test fun compactWindowNeverIncreasesBudget(){
           +        val mib=1024L*1024L
-          +        assertEquals(24*mib,CatalogModeLogic.paidWindowBudget(100*mib,384*mib,true))
-          +        assertEquals(12*mib,CatalogModeLogic.paidWindowBudget(12*mib,384*mib,true))
-          +        assertEquals(100*mib,CatalogModeLogic.paidWindowBudget(100*mib,384*mib,false))
-          +        assertEquals(64*mib,CatalogModeLogic.paidWindowBudget(100*mib,768*mib,true))
+          +        assertEquals(24*mib,CatalogModeLogic.compactWindowBudget(100*mib,384*mib,true))
+          +        assertEquals(12*mib,CatalogModeLogic.compactWindowBudget(12*mib,384*mib,true))
+          +        assertEquals(100*mib,CatalogModeLogic.compactWindowBudget(100*mib,384*mib,false))
+          +        assertEquals(64*mib,CatalogModeLogic.compactWindowBudget(100*mib,768*mib,true))
+          +    }
+          +    @Test fun externalLargeCatalogSelectedWithoutChangingSmallLists(){
+          +        val mib=1024L*1024L
+          +        assertTrue(CatalogModeLogic.largeCatalog(294_973,0,384*mib))
+          +        assertTrue(CatalogModeLogic.largeCatalog(0,77_290_758,384*mib))
+          +        assertFalse(CatalogModeLogic.largeCatalog(8_000,8*mib,384*mib))
+          +        assertFalse(CatalogModeLogic.largeCatalog(80_000,40*mib,768*mib))
+          +    }
+          +    @Test fun trailerStateCanBeReceivedFromInfoDelivery(){
+          +        val html=checkNotNull(TrailerLogic.embedHtml("aBc12345678",preview=true))
+          +        assertTrue(html.contains("d.info.playerState"))
+          +        assertTrue(html.contains("e.source!==f.contentWindow"))
+          +        assertTrue(html.contains("state===1"))
           +    }
           +}
           diff --git a/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt b/app/src/test/java/com/ipvio/stream/BlofyPaidRoutesTest.kt
