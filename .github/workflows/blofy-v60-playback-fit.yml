@@ -1,0 +1,202 @@
+name: BLOFY V60.0.7 playback and display QA
+on:
+  push:
+    branches: [dev/blofy-v60-exact-visual-baseline]
+    paths: [.github/workflows/blofy-v60-playback-fit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '49860231603'
+      SOURCE_COMMIT: '07cef82449d06a97de76bb39a01a221ffffaff8e'
+      SOURCE_ARTIFACT: '17028862892'
+      SOURCE_DIGEST: '622fb176c5d9bfc73e0cc7540594214420ed7b11dc0e300a98a932f7899513b5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact verified V60.0.4 corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60-EXACT-VISUAL-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+          echo EXACT_V60_CORRESPONDING_SOURCE=PASS
+      - name: Correct display scaling and safe areas without redesign
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          root=Path('ipvio')
+          src=root/'app/src/main/java/com/ipvio/stream'
+          def snapshot():
+              return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+          before=snapshot()
+          def edit(p,pairs):
+              s=p.read_text()
+              for a,b in pairs:
+                  assert s.count(a)==1,(str(p),a,s.count(a))
+                  s=s.replace(a,b)
+              p.write_text(s)
+          # Use actual available content bounds rather than screen configuration,
+          # which can include areas occupied by system bars or display cutouts.
+          edit(src/'MainActivity.kt',[
+              ('import androidx.compose.foundation.layout.BoxWithConstraints','import androidx.compose.foundation.layout.BoxWithConstraints\nimport androidx.compose.foundation.layout.WindowInsets\nimport androidx.compose.foundation.layout.safeDrawing\nimport androidx.compose.foundation.layout.windowInsetsPadding'),
+              ('    val cfg = LocalConfiguration.current\n    val base = LocalDensity.current\n    val factor = ThemeMath.uiFactor(Look.uiScale, cfg.screenWidthDp, cfg.screenHeightDp)','    val mobile = MobilePrefs.isMobile(LocalContext.current)\n    val safe = if (mobile) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier\n    BoxWithConstraints(Modifier.fillMaxSize().then(safe)) {\n    val base = LocalDensity.current\n    val factor = BlofyDisplayFit.densityFactor(Look.uiScale, maxWidth.value, maxHeight.value)'),
+              ('        // The update check itself (automatic check, update dialog, Settings) is unchanged.\n    }\n}','        // The update check itself (automatic check, update dialog, Settings) is unchanged.\n    }\n    }\n}'),
+              ('val dk = maxWidth.value / Design.WIDTH','val dk = BlofyDisplayFit.designFactor(maxWidth.value, maxHeight.value)')
+          ])
+          # Honor explicitly saved calibration, default to a modest TV-safe margin,
+          # and avoid adding TV overscan margins to touch devices.
+          edit(src/'General.kt',[
+              ('fitX = p.getInt("fit_x", 0).coerceIn(0, 10)\n        fitY = p.getInt("fit_y", 0).coerceIn(0, 10)','val displayMargin = BlofyDisplayFit.defaultMargin(MobilePrefs.isMobile(c))\n        fitX = p.getInt("fit_x", displayMargin).coerceIn(0, 10)\n        fitY = p.getInt("fit_y", displayMargin).coerceIn(0, 10)')
+          ])
+          (src/'BlofyDisplayFit.kt').write_text('''package com.ipvio.stream
+
+          /** Pure geometry: preserve 16:9 proportions, never scale from width alone. */
+          internal object BlofyDisplayFit {
+              fun densityFactor(mode: Int, width: Float, height: Float): Float {
+                  if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return 1f
+                  val fit = minOf(width / 960f, height / 540f).coerceIn(0.1f, 2f)
+                  val preferred = when(mode) { 1 -> 0.85f; 2 -> 1f; 3 -> 1.15f; 4 -> 1.3f; else -> fit }
+                  return minOf(preferred, fit)
+              }
+              fun designFactor(width: Float, height: Float): Float {
+                  if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return 0.68f
+                  return minOf(width / Design.WIDTH, height / (Design.WIDTH * 9f / 16f))
+              }
+              fun defaultMargin(mobile: Boolean): Int = if (mobile) 0 else 3
+          }
+          ''')
+          test=root/'app/src/test/java/com/ipvio/stream/BlofyDisplayFitTest.kt'
+          test.write_text('''package com.ipvio.stream
+
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class BlofyDisplayFitTest {
+              @Test fun widescreenTvAndShortAndroidWindowsFitBothAxes() {
+                  for ((w,h) in listOf(960f to 540f,1280f to 720f,1920f to 1080f,780f to 360f,640f to 360f,360f to 780f,1024f to 600f,1280f to 400f)) {
+                      for (mode in 0..4) {
+                          val scale=BlofyDisplayFit.densityFactor(mode,w,h)
+                          assertTrue(scale*960f <= w+0.1f)
+                          assertTrue(scale*540f <= h+0.1f)
+                      }
+                      val k=BlofyDisplayFit.designFactor(w,h)
+                      assertTrue(k*Design.WIDTH <= w+0.1f)
+                      assertTrue(k*Design.WIDTH*9f/16f <= h+0.1f)
+                  }
+              }
+              @Test fun conventionalTvKeepsDesignProportions() {
+                  assertEquals(960f/Design.WIDTH,BlofyDisplayFit.designFactor(960f,540f),0.0001f)
+                  assertEquals(1f,BlofyDisplayFit.densityFactor(0,960f,540f),0.0001f)
+                  assertEquals(3,BlofyDisplayFit.defaultMargin(false))
+                  assertEquals(0,BlofyDisplayFit.defaultMargin(true))
+              }
+          }
+          ''')
+          edit(root/'app/build.gradle.kts',[
+              ('versionCode = 2000164','versionCode = 2000167'),
+              ('versionName = "60.0.4-VISUAL-QA"','versionName = "60.0.7-PLAYBACK-QA"')
+          ])
+          after=snapshot()
+          changed={k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
+          assert changed=={'app/build.gradle.kts','app/src/main/java/com/ipvio/stream/MainActivity.kt','app/src/main/java/com/ipvio/stream/General.kt','app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt','app/src/test/java/com/ipvio/stream/BlofyDisplayFitTest.kt'},changed
+          print('DISPLAY_GEOMETRY_ONLY=PASS')
+          print('PLAYBACK_CATALOG_ACTIVATION_BRANDING_UNCHANGED=YES')
+          PY
+      - name: Restore external Xtream live compatibility and improve decoder diagnostics
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          root=Path('ipvio')
+          src=root/'app/src/main/java/com/ipvio/stream'
+          def edit(p,pairs):
+              s=p.read_text()
+              for a,b in pairs:
+                  assert s.count(a)==1,(str(p),a,s.count(a))
+                  s=s.replace(a,b)
+              p.write_text(s)
+          edit(src/'BlofyEngine.kt',[
+              ('if(req.live||req.archive!=null||BlofyScopedPlayback.reserved(req.url))return false','if(req.archive!=null||BlofyScopedPlayback.reserved(req.url))return false'),
+              ('return u.username.isEmpty()&&u.password.isEmpty()&&u.host!="blofyplayer.com"&&!u.host.endsWith(".blofyplayer.com")','return u.scheme in setOf("http","https")&&u.username.isEmpty()&&u.password.isEmpty()&&u.host!="blofyplayer.com"&&!u.host.endsWith(".blofyplayer.com")'),
+              ('VLC للمحتوى الخارجي المسجل فقط. المحتوى المحمي يبقى في مسار BLOFY الآمن.','VLC للبث والمحتوى الخارجي. المحتوى المحمي يبقى في مسار BLOFY الآمن.'),
+              ('VLC is for external VOD only. Protected content stays on BLOFY secure playback.','VLC supports external live and VOD. Protected content stays on BLOFY secure playback.'),
+              ('if(observed&&position>0L){','if(!req.live&&observed&&position>0L){'),
+              ('var resumePending=req.startMs>0L','var resumePending=!req.live&&req.startMs>0L')
+          ])
+          edit(src/'PlayerScreen.kt',[
+              ('BlofyVlcScreen(vlc,mode==3,','BlofyVlcScreen(vlc,mode==3||mode==0,'),
+              ('Diag.report("Playback: " + e.errorCodeName + (if (status > 0) " (HTTP $status)" else ""))','Diag.report("Playback: " + e.errorCodeName + (if (status > 0) " (HTTP $status)" else "") + " / " + (e.cause?.javaClass?.simpleName ?: "unknown"))\n                android.util.Log.w("BLOFYPlayback", "error=" + e.errorCodeName + " http=" + status + " cause=" + (e.cause?.javaClass?.simpleName ?: "unknown"))')
+          ])
+          # Audio extension first, only if the existing native availability probe succeeds.
+          edit(src/'SoftAudio.kt',[
+              ('if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF','if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF')
+          ])
+          # Keep protected transport and authorization exactly as in the signed baseline.
+          assert 'if(req.archive!=null||BlofyScopedPlayback.reserved(req.url))return false' in (src/'BlofyEngine.kt').read_text()
+          assert 'u.host!="blofyplayer.com"&&!u.host.endsWith(".blofyplayer.com")' in (src/'BlofyEngine.kt').read_text()
+          print('EXTERNAL_LIVE_VLC_ALLOWED=YES')
+          print('PROTECTED_VLC_ALLOWED=NO')
+          print('AUTO_VLC_SOFTWARE_FALLBACK=YES')
+          print('SANITIZED_DECODER_ERROR_LOGGING=YES')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Compile and run unit tests
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          grep -Fq 'gradle-9.6.0-bin.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+          gradle --no-daemon testDebugUnitTest
+      - name: Build unsigned candidate
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          test ! -f keystore.properties
+          gradle --no-daemon assembleRelease
+      - name: Verify package and preserve corresponding source
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          bt="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          mkdir delivery
+          out=delivery/BLOFY-STREAM-60.0.7-PLAYBACK-QA-UNSIGNED.apk
+          "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$out"
+          "$bt/zipalign" -c -P 16 4 "$out"
+          "$bt/aapt" dump badging "$out" > delivery/BADGING.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000167' versionName='60.0.7-PLAYBACK-QA'" delivery/BADGING.txt
+          ! grep -q '^application-debuggable' delivery/BADGING.txt
+          if "$bt/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
+          python tools/blofy-ipvio/verify_arm_apk.py "$out"
+          printf 'baseline_commit=%s\nsource_commit=%s\nsigned=false\nproduction_release=false\n' "$SOURCE_COMMIT" "$GITHUB_SHA" > delivery/BUILD-IDENTITY.txt
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          (cd delivery && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V60.0.7-PLAYBACK-UNSIGNED-QA
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
