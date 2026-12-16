@@ -378,6 +378,14 @@ jobs:
           # Shorter focus dwell before an official trailer; unchanged memory,
           # lifecycle, official-key and playback exclusion rules.
           edit('TrailerLogic.kt','const val PREVIEW_DELAY_MS = 2_000L','const val PREVIEW_DELAY_MS = 1_200L')
+          # The legacy test pins the old product dwell (2 s). Update only
+          # that expected value; retain all ended-state assertions and tests.
+          p=Path('ipvio/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt')
+          t=p.read_text()
+          old='assertTrue(TrailerLogic.PREVIEW_DELAY_MS == 2_000L)'
+          assert t.count(old)==1
+          p.write_text(t.replace(old,'assertTrue(TrailerLogic.PREVIEW_DELAY_MS == 1_200L)'))
+
           print('RANKING_SHARED_VERIFIED_CACHE=YES')
           print('HOME_UNUSED_WIDGET_ENRICHMENT_DISABLED=YES')
           print('EPISODE_UNMATCHED_ART_NOT_MISREPRESENTED=YES')
