@@ -53,9 +53,7 @@ jobs:
               p.write_text(s)
           edit(src/'BlofyPaidCatalog.kt',[
               ('import kotlinx.coroutines.Dispatchers','import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.currentCoroutineContext\nimport kotlinx.coroutines.ensureActive'),
-              ('val row=LinkedHashMap<String,String>()','if (count % 128L == 0L) currentCoroutineContext().ensureActive()\n                    val row=LinkedHashMap<String,String>()'),
-              ('var written=0L','val numericId=Regex("[0-9]{1,20}")\n            var written=0L'),
-              ('?.takeIf{it.matches(Regex("[0-9]{1,20}"))}?:return@rows','?.takeIf{it.matches(numericId)}?:return@rows')
+              ('val row=LinkedHashMap<String,String>()','if (count % 128L == 0L) currentCoroutineContext().ensureActive()\n                    val row=LinkedHashMap<String,String>()')
           ])
           edit(src/'BlofyEngine.kt',[
               ('return try{d.open(s)}catch(e:Exception){runCatching{d.close()};current=null;throw e}','return try{d.open(s)}catch(e:Exception){\n                    try { d.close() } catch (close:Exception) { current=null; throw IOException("Media cleanup failed",close).apply { addSuppressed(e) } }\n                    current=null;throw e\n                }'),
