@@ -51,6 +51,8 @@ class PosterCatalogActivity : AppCompatActivity() {
     private lateinit var countView: TextView
     private lateinit var sortControl: TextView
     private var sortMode = CatalogSortPolicy.Mode.SOURCE
+    private var period = CatalogSortPolicy.Period.ALL
+    private var displayedPeriod = CatalogSortPolicy.Period.ALL
     private lateinit var searchBar: TextView
     private var genreRefreshJob: Job? = null
     private var genreWarmJob: Job? = null
@@ -291,6 +293,31 @@ class PosterCatalogActivity : AppCompatActivity() {
         header.addView(sortControl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
             marginEnd = dp(8)
         })
+        val periodControl = TextView(this).apply {
+            text = periodLabel()
+            textSize = if (deviceKind == DeviceClass.Kind.PHONE) 10f else 12f
+            typeface = BlofyTvDesign.preferredTypeface(this, bold = true)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+            setTextColor(BlofyTvDesign.TextSecondary)
+            background = CinemaStyle.surface(this@PosterCatalogActivity)
+            isFocusable = true
+            isClickable = true
+            contentDescription = text
+            setOnClickListener {
+                period = period.next()
+                text = periodLabel()
+                contentDescription = text
+                loadStreams(selectedCategoryId, force = true)
+            }
+            setOnFocusChangeListener { _, focused ->
+                background = CinemaStyle.surface(this@PosterCatalogActivity, focused)
+                setTextColor(if (focused) CinemaStyle.White else BlofyTvDesign.TextSecondary)
+            }
+        }
+        header.addView(periodControl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+            marginEnd = dp(8)
+        })
         header.addView(countView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)))
         content.addView(header)
 
@@ -399,7 +426,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         if (providerId.isBlank()) return
         val epoch = tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext, providerId)
         if (!force && selectedCategoryId == id &&
-            (loadingPage || (!pageNeedsRetry && displayedCategoryId == id && displayedSort == sortMode && displayedEpoch == epoch))
+            (loadingPage || (!pageNeedsRetry && displayedCategoryId == id && displayedSort == sortMode && displayedPeriod == period && displayedEpoch == epoch))
         ) return
 
         if (selectedCategoryId != id || !force) pageReadRetries = 0
@@ -408,7 +435,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         genreRefreshJob?.cancel()
         // Retain the last committed page for same-filter refreshes only.
         // A different category or sort must never display or open old results.
-        val changingFilter = displayedCategoryId != id || displayedSort != sortMode
+        val changingFilter = displayedCategoryId != id || displayedSort != sortMode || displayedPeriod != period
         if (changingFilter) {
             loadedItems.clear()
             posterAdapter.replace(emptyList())
@@ -433,6 +460,7 @@ class PosterCatalogActivity : AppCompatActivity() {
             loadedItems.addAll(cached.items)
             displayedCategoryId=id
             displayedSort=sortMode
+            displayedPeriod=period
             displayedEpoch=epoch
             lastRowId=cached.lastRowId
             hasMore=cached.total==Int.MAX_VALUE
@@ -451,14 +479,15 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun loadNextPage(reset: Boolean = false) {
-        if (providerId.isBlank() || loadingPage || (!reset && (pageNeedsRetry || !hasMore || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode))) return
+        if (providerId.isBlank() || loadingPage || (!reset && (pageNeedsRetry || !hasMore || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode || displayedPeriod!=period))) return
         val requestGeneration = generation
         val requestCategoryId = selectedCategoryId
         val cursor = if (reset) 0L else lastRowId
         val offset = if (reset) 0 else loadedItems.size
         val requestedSort = sortMode
+        val requestedPeriod = period
         val hadSamePage = reset && displayedCategoryId == requestCategoryId &&
-            displayedSort == requestedSort && loadedItems.isNotEmpty()
+            displayedSort == requestedSort && displayedPeriod == requestedPeriod && loadedItems.isNotEmpty()
         val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
         val priorEpoch=displayedEpoch
         loadingPage = true
@@ -467,9 +496,9 @@ class PosterCatalogActivity : AppCompatActivity() {
             val result = kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
                 suspend fun readPage() = when {
-                    requestedSort != CatalogSortPolicy.Mode.SOURCE ->
+                    requestedSort != CatalogSortPolicy.Mode.SOURCE || requestedPeriod != CatalogSortPolicy.Period.ALL ->
                         dao.catalogSortedPage(CatalogSortPolicy.query(
-                            providerId, kind, requestCategoryId, requestedSort, offset, PAGE_SIZE))
+                            providerId, kind, requestCategoryId, requestedSort, offset, PAGE_SIZE, requestedPeriod))
                     requestCategoryId == null ->
                         dao.catalogPageAfterAll(providerId, kind, cursor, PAGE_SIZE)
                     else ->
@@ -502,6 +531,7 @@ class PosterCatalogActivity : AppCompatActivity() {
                 loadedItems.addAll(result.first)
                 displayedCategoryId = requestCategoryId
                 displayedSort = requestedSort
+                 displayedPeriod = requestedPeriod
                 displayedEpoch = requestedEpoch
                 posterAdapter.replace(result.first)
             } else {
@@ -690,12 +720,14 @@ class PosterCatalogActivity : AppCompatActivity() {
         if (providerId.isBlank()) return
         val owner = providerId
         val categoryId = selectedCategoryId
+        val requestedPeriod = period
         val requestGeneration = generation
         countJob = lifecycleScope.launch {
             try {
                 val total = withContext(Dispatchers.IO) {
                     val dao = BlofyDatabase.get(applicationContext).dao()
-                    if (categoryId == null) dao.catalogCountAll(owner, kind)
+                    if (requestedPeriod != CatalogSortPolicy.Period.ALL) dao.catalogCountForMovieGenre(CatalogSortPolicy.count(owner,kind,categoryId,requestedPeriod))
+                    else if (categoryId == null) dao.catalogCountAll(owner, kind)
                     else dao.catalogCountInCategory(owner, kind, categoryId)
                 }
                 if (providerId == owner && selectedCategoryId == categoryId && generation == requestGeneration) {
@@ -728,12 +760,12 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun saveMemorySnapshot() {
         if (providerId.isBlank() || displayedEpoch < 0L || pageNeedsRetry || loadingPage) return
         if (loadedItems.isEmpty() && displayedEpoch == 0L) return
-        if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
+        if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode || displayedPeriod != period) return
         CatalogPageMemory.put(memoryKey(displayedCategoryId)+"@"+displayedEpoch, loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
 
     private fun memoryKey(categoryId: String? = selectedCategoryId) =
-        "$providerId:$kind:${categoryId ?: ALL_CATEGORY_ID}:${sortMode.name}"
+        "$providerId:$kind:${categoryId ?: ALL_CATEGORY_ID}:${sortMode.name}:${period.name}"
 
     private fun requestPosterFocus(): Boolean {
         if (loadedItems.isEmpty()) return false
@@ -758,11 +790,19 @@ class PosterCatalogActivity : AppCompatActivity() {
 
     private fun openItem(stream: StreamEntity) {
         if (stream.providerId != providerId || displayedCategoryId != selectedCategoryId ||
-            displayedSort != sortMode) return
+            displayedSort != sortMode || displayedPeriod != period) return
         startActivity(Intent(this, if (kind == KIND_SERIES) SeriesDetailsActivity::class.java else MovieDetailsActivity::class.java).apply {
             putExtra("provider_id", providerId)
             putExtra("content_key", stream.key)
         })
+    }
+
+    private fun periodLabel(): String = when (period) {
+        CatalogSortPolicy.Period.ALL -> if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "كل السنوات" else "All years"
+        CatalogSortPolicy.Period.FROM_2020 -> "2020+"
+        CatalogSortPolicy.Period.YEARS_2010 -> "2010–2019"
+        CatalogSortPolicy.Period.YEARS_2000 -> "2000–2009"
+        CatalogSortPolicy.Period.BEFORE_2000 -> if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "قبل 2000" else "Before 2000"
     }
 
     private fun sortModeLabel(): String = getString(when (sortMode) {
@@ -800,7 +840,7 @@ class PosterCatalogActivity : AppCompatActivity() {
         }
         if (providerId.isNotBlank()) {
             val epoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
-            if(!loadingPage && (pageNeedsRetry || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode)) loadStreams(selectedCategoryId,force=true)
+            if(!loadingPage && (pageNeedsRetry || displayedEpoch!=epoch || displayedCategoryId!=selectedCategoryId || displayedSort!=sortMode || displayedPeriod!=period)) loadStreams(selectedCategoryId,force=true)
             else if(!loadingPage && exactCount==null) refreshExactCount()
         }
         if ((kind != KIND_MOVIE && kind != KIND_SERIES) || loadedItems.isEmpty() || !::posterAdapter.isInitialized) return
