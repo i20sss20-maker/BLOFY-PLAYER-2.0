@@ -75,9 +75,31 @@ jobs:
           edit(src/'LivePreview.kt',[
               ('HostFailover.DataSourceWrapper.Factory(DefaultDataSource.Factory(ctx,http))','HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http))')
           ])
+          # Retain only the best 40 typo hits instead of allocating and
+          # sorting a potentially enormous list. Exact hits are untouched.
+          edit(src/'SearchKeysLogic.kt',[
+              ('val hits = ArrayList<Fuzzy>()','val fuzzyOrder = compareBy<Fuzzy>({ it.d }, { it.len }, { it.rowid })\n            val hits = java.util.PriorityQueue<Fuzzy>(SearchIndex.FUZZY_MAX, fuzzyOrder.reversed())'),
+              ('if (d <= k) hits.add(Fuzzy(d, len, s.rowid(i).toLong(), s.kind))','if (d <= k) {\n                    val candidate = Fuzzy(d, len, s.rowid(i).toLong(), s.kind)\n                    if (hits.size < SearchIndex.FUZZY_MAX) hits.add(candidate)\n                    else if (fuzzyOrder.compare(candidate, hits.peek()) < 0) { hits.poll(); hits.add(candidate) }\n                }'),
+              ('hits.sortWith(compareBy<Fuzzy>({ it.d }, { it.len }, { it.rowid }))\n            for (h in hits.take(SearchIndex.FUZZY_MAX))','for (h in hits.sortedWith(fuzzyOrder))')
+          ])
+          # Reset trailer player state if the owner changes preview audio;
+          # the existing WebView key already creates a new instance.
+          edit(src/'TrailerPreview.kt',[
+              ('var attempt by remember(key, run) { mutableStateOf(0) }','val sound = BlofyUiAudio.trailerSound\n    var attempt by remember(key, run, sound) { mutableStateOf(0) }'),
+              ('var playing by remember(key, run) { mutableStateOf(false) }','var playing by remember(key, run, sound) { mutableStateOf(false) }'),
+              ('var shown by remember(key, run) { mutableStateOf(false) }','var shown by remember(key, run, sound) { mutableStateOf(false) }'),
+              ('LaunchedEffect(key,run,started,attempt,done){','LaunchedEffect(key,run,started,attempt,done,sound){'),
+              ('LaunchedEffect(playing,run) {\n        if (!playing||!run) return@LaunchedEffect','LaunchedEffect(playing,run,sound,attempt,done) {\n        if (!playing||!run||done) return@LaunchedEffect'),
+              ('androidx.compose.runtime.key(attempt,BlofyUiAudio.trailerSound)','androidx.compose.runtime.key(attempt,sound)'),
+              ('sound=BlofyUiAudio.trailerSound)','sound=sound)')
+          ])
+          test=root/'app/src/test/java/com/ipvio/stream/SearchKeysLogicTest.kt'
+          edit(test,[
+              ('    @Test\n    fun typoPassOnASmallList() {','    @Test\n    fun manyTypoHitsKeepTheSameBestFortyAcrossKinds() {\n        val dir = Files.createTempDirectory("bounded-fuzzy").toFile()\n        try {\n            val items = List(10000) { i -> Item("$i", if(i%3==0) Kind.SERIES else Kind.MOVIE, if(i%2==0) "Batman" else "Batman Returns", null, "u$i", null, "g") }\n            val file = write(items, dir, 83L)\n            val expected = expect(items, "batmn")\n            assertEquals(40, expected.first.size + expected.second.size)\n            for(mapped in listOf(false,true)) {\n                val found = SearchKeysLogic.open(file,83L,mapped)!!.find("batmn")\n                assertEquals(expected.first, found.movies.toList())\n                assertEquals(expected.second, found.series.toList())\n            }\n        } finally { dir.deleteRecursively() }\n    }\n\n    @Test\n    fun typoPassOnASmallList() {')
+          ])
           after=snapshot()
           changed={k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
-          expected={'app/build.gradle.kts','app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt','app/src/main/java/com/ipvio/stream/BlofyEngine.kt','app/src/main/java/com/ipvio/stream/Catalog.kt','app/src/main/java/com/ipvio/stream/LivePreview.kt'}
+          expected={'app/build.gradle.kts','app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt','app/src/main/java/com/ipvio/stream/BlofyEngine.kt','app/src/main/java/com/ipvio/stream/Catalog.kt','app/src/main/java/com/ipvio/stream/LivePreview.kt','app/src/main/java/com/ipvio/stream/SearchKeysLogic.kt','app/src/main/java/com/ipvio/stream/TrailerPreview.kt','app/src/test/java/com/ipvio/stream/SearchKeysLogicTest.kt'}
           assert changed==expected,changed
           # BlofyEngine also contains composables; prove its entire UI tail is unchanged
           # by using only the exact transport anchors above.
