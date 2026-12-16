@@ -1371,7 +1371,6 @@ open class PlayerActivity : ContentAccessActivity() {
                 return@launch
             }
             liveProvider = resolvedProvider
-            zappingCoordinator.warm(providerId, categoryId)
 
             val requestedDelta = pendingZapDelta
             pendingZapDelta = 0
@@ -1434,12 +1433,26 @@ open class PlayerActivity : ContentAccessActivity() {
     }
 
     private fun showCachedChannelPosition(remoteId: String) {
-        val position = SmartZappingCache.position(
-            providerId = providerId,
-            categoryId = categoryId,
-            currentRemoteId = remoteId
-        ) ?: return
+        val position = SmartZappingCache.position(providerId, categoryId, remoteId)
+        if (position != null) {
+            renderChannelPosition(position)
+            return
+        }
+        val owner = providerId
+        val category = categoryId
+        val requestGeneration = ++channelOverlayGeneration
+        val digitRequestGeneration = digitGeneration
+        lifecycleScope.launch {
+            val resolved = zappingCoordinator.position(owner,category,remoteId) ?: return@launch
+            if (sessionReleased || isFinishing || isDestroyed || owner != providerId ||
+                category != categoryId || remoteId != currentStreamId ||
+                requestGeneration != channelOverlayGeneration || digitRequestGeneration != digitGeneration ||
+                digitBuffer.isNotEmpty()) return@launch
+            renderChannelPosition(resolved)
+        }
+    }
 
+    private fun renderChannelPosition(position: SmartZappingCache.Position) {
         val generation = ++channelOverlayGeneration
         digitGeneration++
         digitBuffer = ""
