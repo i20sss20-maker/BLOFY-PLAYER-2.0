@@ -617,6 +617,69 @@ interface BlofyDao {
         rebuildSearchIndex(providerId, kind, streams)
     }
 
+    // A section refresh spools incoming rows under a private, unique namespace.
+    // Deletions use the staged primary keys; unchanged live rows retain their rowids.
+    @Query("""DELETE FROM streams WHERE providerId = :targetId AND kind = :kind
+        AND NOT EXISTS (SELECT 1 FROM streams AS candidate
+        WHERE candidate.`key` = :stagedId || ':' || streams.kind || ':' || streams.remoteId)""")
+    suspend fun deleteMissingSectionStreams(targetId: String, stagedId: String, kind: String)
+
+    @Transaction
+    suspend fun publishSpooledSection(
+        stagedId: String,
+        expected: ProviderEntity,
+        kind: String,
+        categories: List<CategoryEntity>,
+        previousCount: Int,
+        expectedUniqueCount: Int
+    ) {
+        val targetId = expected.id
+        require(stagedId != targetId && kind in setOf("live", "movie", "series"))
+        val current = checkNotNull(provider(targetId)) { "Catalog owner missing" }
+        check(sameCatalogSource(current, expected) && current.subscriberToken == expected.subscriberToken) {
+            "Catalog source changed during import"
+        }
+        check(catalogCountAll(targetId, kind) == previousCount) { "Catalog changed during import" }
+        check(expectedUniqueCount > 0 || previousCount == 0)
+        check(catalogCountAll(stagedId, kind) == expectedUniqueCount &&
+            streamCountForProvider(stagedId) == expectedUniqueCount)
+        val flags = tv.blofy.player.data.PreviousStreamFlags(persistedStreamFlags(targetId,kind))
+        val oldCategories = categorySnapshot(targetId,kind).associateBy { it.key }
+        val incomingCategories = categories.map { row ->
+            require(row.providerId == targetId && row.kind == kind)
+            oldCategories[row.key]?.let { old ->
+                row.copy(hidden=old.hidden, orderIndex=if (tv.blofy.player.BuildConfig.CODE_ONLY_LOGIN) row.orderIndex else old.orderIndex)
+            } ?: row
+        }
+        val incomingKeys = incomingCategories.mapTo(HashSet()) { it.key }
+        oldCategories.keys.filterNot(incomingKeys::contains).chunked(SQLITE_BIND_BATCH_SIZE)
+            .forEach { if (it.isNotEmpty()) deleteCategoriesByKeys(it) }
+        incomingCategories.filter { oldCategories[it.key] != it }.chunked(CATALOG_INSERT_BATCH_SIZE)
+            .forEach { if (it.isNotEmpty()) upsertCategories(it) }
+        deleteMissingSectionStreams(targetId,stagedId,kind)
+        clearSearchIndex(targetId,kind)
+        var cursor = 0L
+        var processed = 0
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val page = catalogPageAfterAll(stagedId,kind,cursor,SEARCH_INSERT_BATCH_SIZE)
+            if (page.isEmpty()) break
+            val next = checkNotNull(streamRowId(page.last().key))
+            check(next > cursor)
+            val target = page.map { row ->
+                flags.applyTo(row.copy(key="$targetId:$kind:${row.remoteId}",providerId=targetId))
+            }
+            val existing = streamsByKeys(target.map { it.key }).associateBy { it.key }
+            val changed = target.filter { existing[it.key] != it }
+            if (changed.isNotEmpty()) upsertStreams(changed)
+            insertSearchRows(target.map(::searchRow))
+            processed += target.size
+            cursor = next
+        }
+        check(processed == expectedUniqueCount && catalogCountAll(targetId,kind) == expectedUniqueCount)
+        clearStreams(stagedId,kind)
+    }
+
     /** Publish a fully downloaded M3U snapshot atomically without touching account identity. */
     @Transaction
     suspend fun promoteM3uImport(stagingId: String, targetId: String) {
