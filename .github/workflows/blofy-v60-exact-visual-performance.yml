@@ -78,14 +78,21 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
       - name: Compile and run unit tests
         working-directory: ipvio
-        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+        run: |
+          set -euo pipefail
+          grep -Fq 'gradle-9.6.0-bin.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+          gradle --no-daemon testDebugUnitTest
       - name: Build unsigned candidate
         working-directory: ipvio
         run: |
+          set -euo pipefail
           test ! -f keystore.properties
-          ./gradlew --no-daemon assembleRelease
+          gradle --no-daemon assembleRelease
       - name: Verify package and preserve corresponding source
         run: |
           set -euo pipefail
