@@ -71,7 +71,7 @@ internal object UniversalMetadataClient {
     private val resolveLocks=Array(32) { kotlinx.coroutines.sync.Mutex() }
     private val batchMutex = kotlinx.coroutines.sync.Mutex()
     private data class PendingPoster(val key: String,val kind: String,val identity: UniversalMetadataIdentity.Lookup,
-        val reply: kotlinx.coroutines.CompletableDeferred<PosterRatings?>)
+        val reply: kotlinx.coroutines.CompletableDeferred<PosterRatings?>, val stream: StreamEntity)
     private val pendingPosters = ArrayList<PendingPoster>()
     private val inFlightPosters = HashMap<String, kotlinx.coroutines.CompletableDeferred<PosterRatings?>>()
     private val batchMissAt = object : LinkedHashMap<String,Long>(128,.75f,true) {
@@ -106,7 +106,7 @@ internal object UniversalMetadataClient {
                 pendingPosters.size>=64) return null
             val next=kotlinx.coroutines.CompletableDeferred<PosterRatings?>()
             inFlightPosters[stream.key]=next
-            pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,next))
+            pendingPosters.add(PendingPoster(stream.key,stream.kind,identity,next,stream))
             if(!batchScheduled) {
                 batchScheduled=true
                 batchScope.launch { drainPosterBatch() }
@@ -150,7 +150,7 @@ internal object UniversalMetadataClient {
                         batch.forEach {
                             if(cachedPosterRatings(it.key)==null) batchMissAt[it.key]=android.os.SystemClock.elapsedRealtime()+30_000L
                             inFlightPosters.remove(it.key)
-                            it.reply.complete(null)
+                            it.reply.complete(cachedPosterRatings(it.key))
                         }
                     }
                 }
@@ -172,8 +172,47 @@ internal object UniversalMetadataClient {
                 .put("year",p.identity.year).put("tmdbId",p.identity.tmdbId).put("imdbId",p.identity.imdbId).put("locale","ar")) }
         }).toString()
 
-    private suspend fun requestPosterBatch(batch: List<PendingPoster>) {
-        if(tv.blofy.player.data.CatalogPlaybackGate.isPlaying || !enabled()) return
+    // A gateway lookup reads a real account category. Limit admission so fast
+    // scrolling cannot trigger repeated full category reads on the private API.
+    private var gatewayPosterNextAt = 0L
+    private suspend fun tryGatewayPosterBatch(batch: List<PendingPoster>) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < gatewayPosterNextAt || tv.blofy.player.data.CatalogPlaybackGate.isPlaying) return
+        val context = tv.blofy.player.BlofyApp.contextOrNull() ?: return
+        val session = tv.blofy.player.core.identity.StreamCodeSession
+        if (!session.isClaimed(context)) return
+        val groups = batch.filter {
+            !it.reply.isCancelled && it.stream.providerId == session.providerId &&
+                it.stream.catalogTmdbId != null && !it.stream.categoryId.isNullOrBlank()
+        }.groupBy { it.kind to it.stream.categoryId.orEmpty() }
+        val group = groups.values.maxByOrNull { it.size }?.takeIf { it.size >= 3 } ?: return
+        val bearer = session.token(context) ?: return
+        gatewayPosterNextAt = now + 30_000L
+        val page = GatewayRatingsClient.lookup(context,bearer,group.first().kind,
+            group.first().stream.categoryId.orEmpty(),group.map { it.stream.remoteId })
+        if (page == null) {
+            gatewayPosterNextAt = android.os.SystemClock.elapsedRealtime() + 300_000L
+            return
+        }
+        if (session.token(context) != bearer) return
+        val entries = page.items.associateBy { it.gatewayId }
+        for (p in group) {
+            val entry = entries[p.stream.remoteId] ?: continue
+            if (entry.tmdbId != p.stream.catalogTmdbId?.toString()) continue
+            rememberGatewayRatings(p.stream,entry)
+            val known = cachedPosterRatings(p.key)
+            if (known?.imdb != null && known.tmdb != null) p.reply.complete(known)
+        }
+    }
+
+    private suspend fun requestPosterBatch(original: List<PendingPoster>) {
+        if(tv.blofy.player.data.CatalogPlaybackGate.isPlaying) return
+        tryGatewayPosterBatch(original)
+        val batch = original.filterNot { it.reply.isCompleted }
+        if(batch.isEmpty() || tv.blofy.player.data.CatalogPlaybackGate.isPlaying || !enabled()) {
+            original.forEach { p -> cachedPosterRatings(p.key)?.let { p.reply.complete(it) } }
+            return
+        }
         try {
             val request=Request.Builder().url(ENDPOINT).post(batchBody(batch).toRequestBody(mediaType))
                 .header("Accept","application/json").build()
