@@ -53,14 +53,17 @@ jobs:
         run: |
           set -euo pipefail
           test ! -f keystore.properties
-          gradle --no-daemon assembleRelease :app:testReleaseUnitTest --tests 'com.ipvio.stream.BlofyV20RegressionTest' --tests 'com.ipvio.stream.BlofyV60LiveBufferTest' --tests 'com.ipvio.stream.BlofyOriginalPlayerTest' --tests 'com.ipvio.stream.BlofyPlaybackRecoveryTest' --tests 'com.ipvio.stream.BlofyFiveRatingsTest' --tests 'com.ipvio.stream.BlofyBrowseRatingTest' --tests 'com.ipvio.stream.BlofyGenreAliasesTest' --tests 'com.ipvio.stream.BrowseDbLogicTest' --tests 'com.ipvio.stream.BlofyPrimitiveFilterSortTest' --tests 'com.ipvio.stream.BlofyFilterCancellationTest' --tests 'com.ipvio.stream.BlofyPlaybackHandoffTest' --tests 'com.ipvio.stream.BlofyPlayerDirectionsTest' --tests 'com.ipvio.stream.BlofyCategoryDirectionsTest' --tests 'com.ipvio.stream.XtreamLogicTest' --tests 'com.ipvio.stream.LiveRecoverLogicTest' --tests 'com.ipvio.stream.BlofyXtreamRecoveryTest' --tests 'com.ipvio.stream.BlofyRatingRetentionTest' --tests 'com.ipvio.stream.BlofyRatingRestoreMergeTest'
+          gradle --no-daemon :app:testDebugUnitTest --tests 'com.ipvio.stream.BlofyV20RegressionTest' --tests 'com.ipvio.stream.BlofyV60LiveBufferTest' --tests 'com.ipvio.stream.BlofyOriginalPlayerTest' --tests 'com.ipvio.stream.BlofyPlaybackRecoveryTest' --tests 'com.ipvio.stream.BlofyFiveRatingsTest' --tests 'com.ipvio.stream.BlofyBrowseRatingTest' --tests 'com.ipvio.stream.BlofyGenreAliasesTest' --tests 'com.ipvio.stream.BrowseDbLogicTest' --tests 'com.ipvio.stream.BlofyPrimitiveFilterSortTest' --tests 'com.ipvio.stream.BlofyFilterCancellationTest' --tests 'com.ipvio.stream.BlofyPlaybackHandoffTest' --tests 'com.ipvio.stream.BlofyPlayerDirectionsTest' --tests 'com.ipvio.stream.BlofyCategoryDirectionsTest' --tests 'com.ipvio.stream.XtreamLogicTest' --tests 'com.ipvio.stream.LiveRecoverLogicTest' --tests 'com.ipvio.stream.BlofyXtreamRecoveryTest' --tests 'com.ipvio.stream.BlofyRatingRetentionTest' --tests 'com.ipvio.stream.BlofyRatingRestoreMergeTest'
           python3 - <<'PY'
           import pathlib,xml.etree.ElementTree as E
-          suites=[E.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testReleaseUnitTest').glob('TEST-*.xml')]
+          suites=[E.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           totals={key:sum(int(s.get(key,0)) for s in suites) for key in ['tests','failures','errors','skipped']}
           print('R20_TESTS',len(suites),totals)
           assert len(suites)>=18 and totals['tests']>=18 and not totals['failures'] and not totals['errors']
           PY
+      - name: Assemble optimized owner release
+        working-directory: ipvio
+        run: gradle --no-daemon assembleRelease
       - name: Verify package and preserve source
         run: |
           set -euo pipefail
