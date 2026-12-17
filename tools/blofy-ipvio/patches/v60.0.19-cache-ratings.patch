@@ -386,12 +386,62 @@ index 466023c..30cbb58 100644
                  fun encode(s:Score)=JSONObject().put("v",s.number).put("i",s.issued).put("e",s.expiry)
                  val json=JSONObject()
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
-index 532a177..5bf94fa 100644
+index 532a177..d5f9eb3 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
-@@ -65,7 +65,9 @@ internal object BlofyScopedPlayback {
+@@ -21,6 +21,32 @@ internal object BlofyScopedPlayback {
+         .readTimeout(30,TimeUnit.SECONDS).followRedirects(false)
+         .followSslRedirects(false).retryOnConnectionFailure(false).build()
+ 
++    // Each player owns its counters. Do not retain addresses or authentication data.
++    class Flow:okhttp3.Dns {
++        val bytes=java.util.concurrent.atomic.AtomicLong()
++        @Volatile private var failedFamily=0
++        @Volatile private var until=0L
++        override fun lookup(hostname:String):List<java.net.InetAddress>{
++            val result=okhttp3.Dns.SYSTEM.lookup(hostname)
++            if(android.os.SystemClock.elapsedRealtime()>=until||result.size<2)return result
++            val family=failedFamily
++            return result.sortedBy{if(it.address.size==family)1 else 0}
++        }
++        // Only affect the next authorized open on the same protected host.
++        // Never retry a rejected HTTP status, certificate or login here.
++        val connections=object:okhttp3.EventListener(){
++            override fun connectFailed(call:okhttp3.Call,inetSocketAddress:java.net.InetSocketAddress,
++                proxy:java.net.Proxy,protocol:okhttp3.Protocol?,ioe:IOException){
++                if(proxy.type()!=java.net.Proxy.Type.DIRECT||call.isCanceled()||
++                    (ioe !is java.net.SocketTimeoutException&&ioe !is java.net.ConnectException&&
++                    ioe !is java.net.NoRouteToHostException))return
++                val addr=inetSocketAddress.address?:return
++                failedFamily=addr.address.size
++                until=android.os.SystemClock.elapsedRealtime()+60_000L
++            }
++        }
++    }
++
+     fun reserved(raw:String):Boolean=raw.toHttpUrlOrNull()?.let(BlofyPaidRoutes::isReserved)==true
+ 
+     private fun checked(context:Context,uri:Uri):Pair<HttpUrl,String> {
+@@ -35,11 +61,11 @@ internal object BlofyScopedPlayback {
+     fun guard(context:Context,inner:DataSource.Factory):DataSource.Factory =
+         DataSource.Factory { Routed(context.applicationContext,inner,false) }
+     /** Strict protected network route, normal factory for everything else. */
+-    fun network(context:Context,inner:DataSource.Factory):DataSource.Factory =
+-        DataSource.Factory { Routed(context.applicationContext,inner,true) }
++    fun network(context:Context,inner:DataSource.Factory,flow:Flow?=null):DataSource.Factory =
++        DataSource.Factory { Routed(context.applicationContext,inner,true,flow) }
+ 
+     private class Routed(
+-        val context:Context,val normal:DataSource.Factory,val network:Boolean
++        val context:Context,val normal:DataSource.Factory,val network:Boolean,val flow:Flow?=null
+     ):DataSource {
+         private var active:DataSource?=null
+         private val listeners=ArrayList<TransferListener>()
+@@ -64,8 +90,11 @@ internal object BlofyScopedPlayback {
+                 // Never let a fallback, redirect, or caller-provided authorization
                  // header move the bearer to another URL.
                  val builder=strict.newBuilder()
++                if(flow!=null)builder.dns(flow).eventListener(flow.connections)
                  if(clean.pathSegments.getOrNull(4)=="live"){
 -                    builder.connectTimeout(8,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
 +                    builder.connectTimeout(6,TimeUnit.SECONDS).readTimeout(10,TimeUnit.SECONDS)
@@ -400,6 +450,15 @@ index 532a177..5bf94fa 100644
                  }
                  val client=builder.addInterceptor{chain->
                      val request=chain.request()
+@@ -91,7 +120,7 @@ internal object BlofyScopedPlayback {
+             }
+         }
+         override fun read(buffer:ByteArray,offset:Int,length:Int):Int =
+-            checkNotNull(active).read(buffer,offset,length)
++            checkNotNull(active).read(buffer,offset,length).also{n->if(n>0)flow?.bytes?.addAndGet(n.toLong())}
+         private var protectedUri:Uri?=null
+         override fun getUri():Uri?=protectedUri?:active?.uri
+         override fun getResponseHeaders():Map<String,List<String>> = active?.responseHeaders?:emptyMap()
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
 index 1ea01d2..7dca7bb 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
@@ -890,6 +949,153 @@ index 4ec0553..dcb9571 100644
              )
          } catch (e: Exception) {
              null
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index d5b7dcd..9a70000 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -184,6 +184,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     CatFavs.init(ctx)
+     // Own HTTP settings: follows redirects even from http to https (many IPTV servers do that)
+     // and gives up after 10 s connect time or 15 s read time instead of waiting forever.
++    val transportFlow=remember{BlofyScopedPlayback.Flow()}
+     val player = remember {
+         TrailerHole.stopNow()
+         LivePreviewHub.stopNow()
+@@ -192,7 +193,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             .setAllowCrossProtocolRedirects(true)
+             .setConnectTimeoutMs(if(req.live)6_000 else 10_000)
+             .setReadTimeoutMs(if(req.live)10_000 else 15_000)
+-        val network=BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,req.live)))
++        val network=BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,req.live)),transportFlow)
+         // No download index, directory creation or cache lock on a live open.
+         val media=if(req.live)network else try{DownloadStore.playbackFactory(ctx,network)}
+             catch(_:Exception){Diag.note("Download cache unavailable, using streaming");network}
+@@ -788,6 +789,9 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         // If the player hangs in buffering for a long time (dead connection without an error): reconnect up to twice
+         var bufSince=0L
+         var lastBufferPosition=-1L
++        var lastBytes=0L
++        var bytesAtStart=0L
++        var bufferWindowStart=0L
+         var lastSave=android.os.SystemClock.elapsedRealtime()
+         var wdTries=0
+         var watchedRequest=cur
+@@ -855,16 +859,38 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 val bufferNow=android.os.SystemClock.elapsedRealtime()
+                 if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError) {
+                     val loaded=player.bufferedPosition
+-                    // Do not tear down a slow connection while the buffer is growing.
+-                    if (bufSince==0L||loaded<lastBufferPosition||loaded-lastBufferPosition>=500L){
++                    val received=transportFlow.bytes.get()
++                    val liveNow=cur.live&&cur.archive==null
++                    val limit=if(liveNow)16_000L else LiveRecoverLogic.stallMs(false)
++                    // A segment can be arriving before the extractor reports any playable time.
++                    // Cap this grace period so malformed or trickling data cannot hold the UI.
++                    if(bufSince==0L||loaded<lastBufferPosition||loaded-lastBufferPosition>=500L){
++                        bufferWindowStart=bufferNow
++                        bytesAtStart=received
++                        lastBytes=received
+                         bufSince=bufferNow
+                         lastBufferPosition=loaded
+-                    }
+-                    else if(!blofyRecovery.pending&&bufferNow-bufSince>LiveRecoverLogic.stallMs(cur.live)){
++                    }else if(received-lastBytes>=32_768L&&bufferNow-bufferWindowStart<limit*2){
+                         bufSince=bufferNow
+-                        val liveNow=cur.live&&cur.archive==null
+-                        if((liveNow||wdTries<2)&&recoverLater(300L,liveNow){
+-                            if(player.playbackState!=Player.STATE_BUFFERING)return@recoverLater
++                        lastBytes=received
++                    }
++                    if(!blofyRecovery.pending&&(bufferNow-bufSince>=limit||bufferNow-bufferWindowStart>=limit*2)){
++                        val input=received>bytesAtStart
++                        Diag.note("BLOFY buffering live="+liveNow+" data="+input+" ready="+readyOnce+" retry="+wdTries)
++                        if(input&&!readyOnce&&cur.archive==null&&onCompatibility(cur.copy(startMs=if(cur.live)0L else
++                            PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0]))){
++                            runCatching{player.stop()}
++                            return
++                        }
++                        bufSince=0L
++                        if(wdTries>=1&&cur.archive==null&&switchSource("Playback stalled",sameFirst=true)){
++                            runCatching{player.stop()}
++                            h.postDelayed(this,1000L)
++                            return
++                        }
++                        if(wdTries<2&&recoverLater(300L,liveNow){
++                            if(player.playbackState!=Player.STATE_BUFFERING||player.bufferedPosition>loaded||
++                                transportFlow.bytes.get()-received>=32_768L&&bufferNow-bufferWindowStart<limit*2)return@recoverLater
+                             if(liveNow){
+                                 originalLiveClock.reset()
+                                 LiveTimeshift.reconnect(player)
+@@ -877,14 +903,19 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                             }
+                         }){
+                             wdTries++
+-                            msg=if(Lang.code()=="ar")"جاري استعادة التشغيل…" else "Recovering playback…"
++                            if(wdTries>1)msg=if(Lang.code()=="ar")"إعادة الاتصال بالمصدر…" else "Reconnecting to source…"
+                         }else if(!blofyRecovery.pending){
+                             pError=true
+                             buffering=false
+                             // Stop the stalled request; don't leave a decoder and
+                             // transport running indefinitely behind an error.
+                             runCatching{player.stop()}
+-                            msg=if(Lang.code()=="ar")"تعذر استعادة البث. أعد المحاولة." else "Playback recovery exhausted. Please retry."
++                            msg=when{
++                                input && Lang.code()=="ar" -> "وصلت بيانات لكن التشغيل لم يتقدم. جرّب جودة أخرى."
++                                input -> "Data arrived but playback stalled. Try another quality."
++                                Lang.code()=="ar" -> "لم تصل بيانات تشغيل خلال المهلة. تحقّق من اتصال الجهاز والمصدر."
++                                else -> "No media data during the timeout. Check the connection and source."
++                            }
+                             Diag.note("BLOFY playback stall recovery exhausted; live="+liveNow)
+                         }
+                     }
+@@ -933,7 +964,9 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
+             }
+             override fun onPlayerError(e: PlaybackException) {
+-                if(blofyRecovery.pending)return
++                // A real player error supersedes a pending watchdog action. Otherwise
++                // STATE_IDLE makes the scheduled BUFFERING callback a silent no-op.
++                if(blofyRecovery.pending)blofyRecovery.cancelPending()
+                 pError = true
+                 readySince = 0L
+                 val status = httpStatusOf(e)
+@@ -974,7 +1007,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 val (window,failures)=PlaybackRecoveryPolicy.failureWindowCount(now,originalErrorWindow[0],originalErrorWindow[1].toInt())
+                 originalErrorWindow[0]=window;originalErrorWindow[1]=failures.toLong()
+                 val retryDelay=PlaybackRecoveryPolicy.delayForSameUrlRetry(e.errorCode,status.takeIf{it>0},retries,failures)
+-                if(retryDelay!=null&&!decoder&&foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)){
++                if(retryDelay!=null&&!decoder&&!generateSequence<Throwable>(e){it.cause}.take(10).any{it is javax.net.ssl.SSLException||it is java.security.cert.CertificateException}&&foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)){
+                     retries++
+                     // T-093: live hiccups are first retried quietly and at once (only the loading circle shows); the message
+                     // appears only when the break lasts. Falling behind the live window jumps back to the live picture at once.
+@@ -998,9 +1031,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     else if((decoder||unrecognized)&&status<=0&&foreground&&onCompatibility(cur.copy(startMs=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))) { saveProgress(); player.stop(); return }
+                     else if (cur.archive != null) msg = "Diese Sendung ist im Archiv des Anbieters nicht abrufbar.  Zurück = Live-Sender."
+                     else {
+-                        msg=if(decoder&&Lang.code()=="ar")
+-                            "تعذر فك ترميز هذا الفيديو أو الصوت على الجهاز. جرّب مصدرًا متوافقًا من خيارات التشغيل."
+-                        else Lang.tr(playbackErrorText(e.errorCode,status,cur.live,TlsFallback.isHostMismatch(e)))+"  "+Lang.tr("Zurück mit der Zurück-Taste.")
++                        val causes=generateSequence<Throwable>(e){it.cause}.take(10).toList()
++                        val reason=if(Lang.code()!="ar")null else when{
++                            status==401||status==403 -> "رفض المصدر صلاحية التشغيل (HTTP $status). راجع حالة الاشتراك."
++                            status==429 -> "طلب المصدر تقليل عدد الطلبات (HTTP 429). انتظر قليلًا."
++                            status in 500..599 -> "خطأ من خادم التشغيل (HTTP $status)."
++                            status>=400 -> "رفض المصدر طلب التشغيل (HTTP $status)."
++                            decoder -> "تعذر فك ترميز الفيديو أو الصوت على الجهاز. جرّب جودة أخرى."
++                            causes.any{it is java.net.UnknownHostException} -> "لم يتمكن الجهاز من العثور على عنوان الخادم (DNS)."
++                            causes.any{it is javax.net.ssl.SSLException||it is java.security.cert.CertificateException} ->
++                                "تعذر إنشاء اتصال آمن (TLS). تحقّق من تاريخ الجهاز ووقته."
++                            causes.any{it is java.net.SocketTimeoutException}||
++                                e.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "انتهت مهلة اتصال المشغّل بالمصدر."
++                            causes.any{it is java.net.NoRouteToHostException||it is java.net.ConnectException} ->
++                                "لم يتمكن الجهاز من الاتصال بخادم التشغيل."
++                            else -> null
++                        }
++                        msg=reason?:(Lang.tr(playbackErrorText(e.errorCode,status,cur.live,TlsFallback.isHostMismatch(e)))+
++                            " ("+e.errorCode+")  "+Lang.tr("Zurück mit der Zurück-Taste."))
+                         if(Boomer.enabled)boomerFail=true
+                     }
+                 }
 diff --git a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
 index 58620b2..0afb6fe 100644
 --- a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
