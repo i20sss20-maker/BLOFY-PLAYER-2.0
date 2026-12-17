@@ -1,0 +1,1244 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 58a4963..f779386 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000177
+-        versionName = "60.0.17"
++        versionCode = 2000178
++        versionName = "60.0.18"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/Billboard.kt b/app/src/main/java/com/ipvio/stream/Billboard.kt
+index 5ef54f2..e5bd195 100644
+--- a/app/src/main/java/com/ipvio/stream/Billboard.kt
++++ b/app/src/main/java/com/ipvio/stream/Billboard.kt
+@@ -111,6 +111,8 @@ class PivotSpec(private val pivot: Float, private val list: () -> androidx.compo
+ fun BillboardBackdrop(item: Item?, modifier: Modifier = Modifier, dim: Float = 0f, trailerOn: Boolean = false, liveOn: Boolean = false, calmFade: () -> Float = { 0f }, cinema: Boolean = false) {
+     // While a trailer plays under the page (TrailerPreview), the background leaves a hole and the picture steps aside
+     val hole = trailerOn && TrailerHole.rect != null
++    val focusedMeta=if(item!=null&&item.kind!=Kind.LIVE)
++        rememberBlofyHeroMeta(item,rememberFullMeta(item,rememberMeta(item)),trailerOn) else null
+     Box(modifier.holeBackground(Bg)) {
+         // 17c: calm picture (no constant zoom), medium image size (w780) instead of full resolution – saves memory and computing time
+         Crossfade(item, animationSpec = tween(if (Look.motion == 0) 0 else 600), label = "bb") { it0 ->
+@@ -123,11 +125,14 @@ fun BillboardBackdrop(item: Item?, modifier: Modifier = Modifier, dim: Float = 0
+                         val still = remember(it0.id, LiveStills.version) { LiveStills.model(ctx, it0) }
+                         if (still != null) AsyncImage(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                         else it0.logo?.let { l -> AsyncImage(l, null, Modifier.align(Alignment.Center).fillMaxWidth(0.34f).aspectRatio(16f / 9f), contentScale = ContentScale.Fit) }
+-                        LivePreview(it0, liveOn, Modifier.fillMaxSize())
++                        if(liveOn&&item!=null&&it0.id==item.id&&it0.url==item.url)
++                            androidx.compose.runtime.key(Profiles.active,PlaylistStore.shownUrl,it0.url){
++                                LivePreview(it0,true,Modifier.fillMaxSize())
++                            }
+                     }
+                 }
+             } else if (it0 != null) {
+-                val m = rememberBlofyHeroMeta(it0,rememberMeta(it0),true)
++                val m = if(it0.id==item?.id)focusedMeta else rememberMeta(it0)
+                 // Full-screen picture: the poster fallback keeps the card size w342 also with "Weak device" (T-070)
+                 // T-103: without TMDB pictures the provider's cover (before: a dark placeholder, e.g. titles TMDB does not know)
+                 // T-107 cinema view: the full picture size, the whole screen
+@@ -139,7 +144,7 @@ fun BillboardBackdrop(item: Item?, modifier: Modifier = Modifier, dim: Float = 0
+         }
+         // Home screen option: the selected title's trailer after 2 s behind the picture (not for live channels)
+         if (trailerOn && item != null && item.kind != Kind.LIVE) {
+-            val m = rememberBlofyHeroMeta(item,rememberFullMeta(item, rememberMeta(item)),true)
++            val m = focusedMeta
+             val officialKey=rememberBlofyOfficialPreviewKey(item,m,true)
+             TrailerPreview(officialKey, active = true, trailerLang = m?.trailerLang,
+                 // T-107: the trailer uses the whole screen, centred and not cut (largest 16:9 picture that fits)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+index 595e81a..f1b373e 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -185,10 +185,41 @@ internal object BlofyAccountRatings {
+         try{top(w,kind,"imdb").ifEmpty{top(w,kind,"tmdb")}}
+         catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+     }
++    // One small batch from the open external category. Never send provider ids
++    // to the account endpoint, or request a full external catalogue refresh.
++    private suspend fun externalPage(req:BrowseReq,source:Int,notify:suspend ()->Unit)=coroutineScope{
++        val route=PlaylistStore.shownUrl?:return@coroutineScope
++        val profile=Profiles.active
++        val stamp=PlaylistStore.studioDbStamp
++        fun current()=route==PlaylistStore.shownUrl&&profile==Profiles.active&&stamp==PlaylistStore.studioDbStamp&&
++            !PlaylistStore.loading&&!AppNav.playing&&!DemoMode.active
++        if(!current()||BlofyPaidLibrary.reserved(route)||!BlofyCentralServices.ENABLED||req.studioShelf)return@coroutineScope
++        val visible=PlaylistStore.shownFilter()
++        fun allowed(i:Item)=i.kind!=Kind.LIVE&&i.src==0&&!CatPlaceholder.isPlaceholder(i)&&
++            !PrivateCats.isPrivateId(i.id)&&!PrivateCats.isPrivate(i.kind,i.group)&&visible(i)
++        val db=req.db
++        val page=req.items.asSequence().take(64).filter(::allowed).take(12).toList().ifEmpty{
++            val name=db?.category?:return@coroutineScope
++            if(db.kind==Kind.LIVE||PrivateCats.isPrivate(db.kind,name))return@coroutineScope
++            val catalog=PlaylistStore.catalogNow()?:return@coroutineScope
++            val category=catalog.category(db.kind,name)?:return@coroutineScope
++            val rows=catalog.browseIds(db.kind,category.id)
++            catalog.cards(rows.rowid.copyOf(minOf(12,rows.size))).filter(::allowed)
++        }
++        if(page.isEmpty()||!current())return@coroutineScope
++        val sort=BlofyBrowseRating.sortForSource(source)
++        val changed=page.map{i->async{
++            if(!current()||!allowed(i)||blofySourceScore(i,sort)!=null)return@async false
++            BlofyCentralServices.posterScores(i,MetaRepo.cached(i))
++            current()&&blofySourceScore(i,sort)!=null
++        }}.awaitAll()
++        if(current()&&changed.any{it})notify()
++    }
++
+     /** Read category pages independently of the current (possibly empty) local
+      * filter. R6 supports server thresholds only for IMDb and TMDB. */
+     suspend fun fill(req:BrowseReq,source:Int,refresh:Boolean,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
+-        val w=window()?:return@withContext
++        val w=window()?:return@withContext externalPage(req,source,notify)
+         val kind=req.db?.kind?:req.items.firstOrNull()?.kind?:return@withContext
+         if(kind==Kind.LIVE||account(w)==null)return@withContext
+         val category=req.db?.category?:req.category
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index 4d0d26d..47e26e4 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -488,10 +488,34 @@ internal fun BlofyQuickCast(people:List<Person>,itemId:String,onPerson:(PersonRe
+     }
+ }
+ 
++// Provider videos are tied to one exact VOD id. They need no central
++// title lookup, and should not wait on an unrelated rating request.
+ @Composable
+-internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean):String?{
++internal fun rememberBlofyProviderVideo(item:Item,enabled:Boolean):String?{
+     val ctx=LocalContext.current
++    val saved=PlaylistStore.shownUrl
++    val profile=Profiles.active
++    val video by key(profile,saved,PlaylistStore.dbKey,item.id,item.kind,item.tmdb,item.year,item.url,
++        enabled,PlaylistStore.loading,AppNav.playing,DemoMode.active){
++        produceState<String?>(null){
++            if(!enabled||saved==null||BlofyPaidLibrary.reserved(saved)||AppNav.playing||
++                PlaylistStore.loading||DemoMode.active||item.kind==Kind.LIVE)return@produceState
++            delay(450L)
++            if(!ProviderLogic.supports(item)||item.kind==Kind.SERIES&&!XtreamLogic.isLazy(item))return@produceState
++            val data=try{MetaRepo.providerMeta(ctx,item,videoOnly=true)}
++                catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
++            if(PlaylistStore.shownUrl==saved&&Profiles.active==profile&&!AppNav.playing&&
++                data!=null&&data.isTv==(item.kind==Kind.SERIES))
++                value=data.trailerKey?.takeIf{TrailerLogic.validKey(it)}
++        }
++    }
++    return video
++}
++
++@Composable
++internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean):String?{
+     val direct=meta?.takeIf{it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
++    val providerVideo=rememberBlofyProviderVideo(item,active&&direct==null&&DevicePerf.cinematicPreviewAllowed)
+     val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.loading,DevicePerf.cinematicPreviewAllowed){
+         produceState<String?>(direct){
+@@ -515,17 +539,7 @@ internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean
+                 }
+                 if(attempt<3)delay(1000L)
+             }
+-            // Older Xtream integrations provided videos in their exact-item
+-            // detail response, independently of the central metadata service.
+-            if(!AppNav.playing&&!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed&&
+-                ProviderLogic.supports(item)&&(item.kind==Kind.MOVIE||XtreamLogic.isLazy(item))){
+-                val provider=try{MetaRepo.providerMeta(ctx,item)}
+-                    catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+-                value=provider?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+-                if(value!=null)Diag.note("BLOFY home trailer resolver: provider video")
+-            }
+-            if(value==null)Diag.note("BLOFY home trailer resolver: no video key")
+         }
+     }
+-    return direct?:resolved
++    return direct?:resolved?:providerVideo
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+index ce5970a..3b83f69 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+@@ -61,6 +61,10 @@ internal object BlofyNetwork {
+     private val executor by lazy{Executors.newFixedThreadPool(2)}
+     private val ok by lazy{OkHttpClient.Builder().eventListenerFactory{BlofyQuality.networkListener()}.connectTimeout(15,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS)
+         .followRedirects(true).followSslRedirects(false).retryOnConnectionFailure(false).build()}
++    private val liveHttp by lazy{ok.newBuilder().connectTimeout(6,TimeUnit.SECONDS)
++        .readTimeout(10,TimeUnit.SECONDS).build()}
++    private val vodHttp by lazy{ok.newBuilder().connectTimeout(8,TimeUnit.SECONDS)
++        .readTimeout(16,TimeUnit.SECONDS).build()}
+     private var engine:CronetEngine?=null
+     private var lastProbe=0L
+     private fun cronet(ctx:Context):CronetEngine?=synchronized(this){
+@@ -70,7 +74,13 @@ internal object BlofyNetwork {
+         lastProbe=now
+         runCatching{CronetUtil.buildCronetEngine(ctx.applicationContext)}.getOrNull().also{engine=it}
+     }
+-    fun factory(ctx:Context,http:DefaultHttpDataSource.Factory):DataSource.Factory=DataSource.Factory{
++    fun factory(ctx:Context,http:DefaultHttpDataSource.Factory,live:Boolean=false):DataSource.Factory {
++        val standard=DefaultDataSource.Factory(ctx,http)
++        val selected=BlofyEnginePrefs.network(ctx)
++        // Scope the circuit breaker to one player. A failed connection must not
++        // penalize the next channel or carry credentials across accounts.
++        val alternateUntil=java.util.concurrent.atomic.AtomicLong(0)
++        return DataSource.Factory{
+         object:DataSource{
+             private var current:DataSource?=null
+             private val listeners=ArrayList<TransferListener>()
+@@ -85,18 +95,17 @@ internal object BlofyNetwork {
+             }
+             override fun open(s:DataSpec):Long{
+                 check(current==null)
+-                val fallback=DefaultDataSource.Factory(ctx,http)
++                val fallback=standard
+                 val raw=s.uri.toString()
+                 val u=raw.toHttpUrlOrNull()
+                 if(u==null||BlofyScopedPlayback.reserved(raw)||u.host=="blofyplayer.com"||u.host.endsWith(".blofyplayer.com"))return openWith(fallback,s)
+-                val mode=BlofyEnginePrefs.network(ctx)
+-                if(mode==0&&Mem.tier(ctx)<=1)return openWith(fallback,s)
++                val mode=selected
++                // Retain the standard upgrade path for plain HTTP IPTV playlists.
++                if(mode==0&&(!u.isHttps||android.os.SystemClock.elapsedRealtime()<alternateUntil.get()))return openWith(fallback,s)
+                 val preferred:HttpDataSource.Factory?=when(mode){
+                     1->null
+                     2->cronet(ctx)?.let{CronetDataSource.Factory(it,executor).setConnectionTimeoutMs(10_000).setReadTimeoutMs(15_000)}
+-                    3->OkHttpDataSource.Factory(ok)
+-                    // Auto never initializes a second networking engine on the first media open.
+-                    // Reuse the pooled HTTP client; explicit Cronet remains available in settings.
++                    0,3->OkHttpDataSource.Factory(if(live)liveHttp else vodHttp)
+                     else->null
+                 }
+                 if(preferred==null)return openWith(fallback,s)
+@@ -104,6 +113,7 @@ internal object BlofyNetwork {
+                     if(e.message=="Media cleanup failed")throw e
+                     val causes=generateSequence<Throwable>(e){it.cause}.take(8)
+                     if(causes.any{it is HttpDataSource.InvalidResponseCodeException||it is java.security.cert.CertificateException||it is javax.net.ssl.SSLException||it is java.io.InterruptedIOException&&it !is java.net.SocketTimeoutException}||Thread.currentThread().isInterrupted)throw e
++                    if(mode==0)alternateUntil.set(android.os.SystemClock.elapsedRealtime()+60_000L)
+                     openWith(fallback,s)
+                 }
+             }
+@@ -113,6 +123,7 @@ internal object BlofyNetwork {
+             override fun close(){val d=current;current=null;d?.close()}
+         }
+     }
++    }
+ }
+ private fun bt(ar:String,en:String)=if(Lang.code()=="ar")ar else en
+ 
+@@ -146,6 +157,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+     val ctx=LocalContext.current
+     var view by remember{mutableStateOf<VLCVideoLayout?>(null)}
+     var active by remember{mutableStateOf<MediaPlayer?>(null)}
++    var cleaning by remember{mutableStateOf(false)}
+     var ready by remember{mutableStateOf(false)}
+     var failed by remember{mutableStateOf(false)}
+     var playing by remember{mutableStateOf(false)}
+@@ -166,7 +178,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+         var resume=false
+         val observer=LifecycleEventObserver{_,event->
+             val p=active
+-            if(p!=null)when(event){
++            if(p!=null&&!cleaning)when(event){
+                 Lifecycle.Event.ON_PAUSE->{resume=p.isPlaying;runCatching{p.pause()}}
+                 Lifecycle.Event.ON_RESUME->{if(resume&&!failed)runCatching{p.play()};resume=false}
+                 else->Unit
+@@ -192,7 +204,12 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             }
+         }
+         try{
+-            val l=LibVLC(ctx.applicationContext,arrayListOf("--no-video-title-show","--network-caching=1500"));lib=l
++            val cacheMs=if(req.live)950 else 1500
++            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
++                lib=LibVLC(ctx.applicationContext,arrayListOf("--no-video-title-show","--network-caching="+cacheMs))
++            }
++            if(!sameOwner()||handoff.taken)return@LaunchedEffect
++            val l=checkNotNull(lib)
+             val p=MediaPlayer(l);player=p
+             p.attachViews(layout,null,true,false)
+             p.setEventListener{event->
+@@ -212,7 +229,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+                 }}
+             }
+             val m=Media(l,Uri.parse(req.url))
+-            try{m.setHWDecoderEnabled(!software,!software);m.addOption(":network-caching=1500");p.media=m}finally{m.release()}
++            try{m.setHWDecoderEnabled(!software,!software);m.addOption(":network-caching="+cacheMs);p.media=m}finally{m.release()}
+             active=p;p.play()
+             val start=android.os.SystemClock.elapsedRealtime()
+             var lastSave=start
+@@ -224,22 +241,27 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+                 duration=p.length.coerceAtLeast(0L)
+                 val now=android.os.SystemClock.elapsedRealtime()
+                 if(now-lastSave>=5000L){save();lastSave=now}
+-                if(!ready&&now-start>=20_000L){Diag.note("BLOFY VLC start timeout");failed=true}
++                if(!ready&&now-start>=(if(req.live)12_000L else 18_000L)){Diag.note("BLOFY VLC start timeout");failed=true}
+             }
+         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(e:Exception){Diag.note("BLOFY VLC failure: "+e.javaClass.simpleName);failed=true}
+         catch(e:LinkageError){Diag.note("BLOFY VLC native library failure: "+e.javaClass.simpleName);failed=true}
+         finally{
+-            alive=false;handler.removeCallbacksAndMessages(null)
++            cleaning=true;alive=false;handler.removeCallbacksAndMessages(null)
+             runCatching{save()}
+-            player?.let{p->runCatching{p.setEventListener(null)};runCatching{p.stop()};runCatching{p.detachViews()};runCatching{p.release()}}
+-            lib?.let{runCatching{it.release()}}
++            player?.let{p->runCatching{p.setEventListener(null)};runCatching{p.detachViews()}}
++            // stop() can block until the external server lets go of its socket.
++            // View attachment remains on the UI thread.
++            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable+kotlinx.coroutines.Dispatchers.IO){
++                player?.let{p->runCatching{p.stop()};runCatching{p.release()}}
++                lib?.let{runCatching{it.release()}}
++            }
+             // Do not signal that another decoder may start until cleanup completes.
+-            active=null
++            active=null;cleaning=false
+         }
+     }
+-    LaunchedEffect(failed,active,autoReturnToNative){
+-        if(failed&&active==null&&!handoff.taken&&sameOwner()){
++    LaunchedEffect(failed,active,autoReturnToNative,cleaning){
++        if(failed&&!cleaning&&active==null&&!handoff.taken&&sameOwner()){
+             if(!software&&onHardwareFailure!=null){
+                 Diag.note("BLOFY compatibility hardware failed; bounded software retry")
+                 if(handoff.take())onHardwareFailure(req.copy(startMs=position))
+@@ -254,7 +276,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+         if(!ready||failed)Text(if(failed)bt("تعذر التشغيل بمحرك VLC","VLC could not play this source")else bt("جاري تشغيل محرك التوافق…","Starting compatibility player…"),modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=20.sp,raw=true)
+         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.84f)).padding(16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+             Text(if(software)"VLC · SW" else "VLC · Auto",color=Accent2,fontSize=15.sp,raw=true)
+-            FocusButton(if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){active?.let{p->if(p.isPlaying)p.pause()else p.play()}}
++            FocusButton(if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){if(!cleaning&&!failed)active?.let{p->if(p.isPlaying)p.pause()else p.play()}}
+             FocusButton("−10s"){active?.let{p->if(p.isSeekable)p.time=(p.time-10_000L).coerceAtLeast(0L)}}
+             FocusButton("+10s"){active?.let{p->if(p.isSeekable)p.time=(p.time+10_000L).coerceAtMost(p.length.coerceAtLeast(0L))}}
+             Text((position/1000).toString()+" / "+(duration/1000)+" s",color=Muted,fontSize=14.sp,raw=true)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyMediaHints.kt b/app/src/main/java/com/ipvio/stream/BlofyMediaHints.kt
+new file mode 100644
+index 0000000..d828810
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyMediaHints.kt
+@@ -0,0 +1,18 @@
++package com.ipvio.stream
++
++import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
++
++internal object BlofyMediaHints {
++    fun external(raw:String):Boolean{
++        val url=raw.toHttpUrlOrNull()?:return false
++        return !BlofyPaidRoutes.isReserved(url)&&url.host!="blofyplayer.com"&&!url.host.endsWith(".blofyplayer.com")
++    }
++    fun hls(raw:String):Boolean{
++        val url=raw.toHttpUrlOrNull()?:return false
++        if(url.encodedPath.endsWith(".m3u8",true))return true
++        return url.queryParameterNames.any{name->
++            (name.equals("output",true)||name.equals("format",true)||name.equals("type",true))&&
++                url.queryParameter(name)?.lowercase() in setOf("hls","m3u8","application/vnd.apple.mpegurl")
++        }
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+index bbc5b64..123be03 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+@@ -944,7 +944,9 @@ internal class BlofyFirstFrameGuard {
+         seen=true
+         since=null
+     }
+-    fun observe(key:String,now:Long,eligible:Boolean):Boolean {
++    fun newRequest(){total=0;resetObservation()}
++    fun hasFrame(key:String)=source==key&&seen
++    fun observe(key:String,now:Long,eligible:Boolean,live:Boolean=false):Boolean {
+         select(key)
+         if(seen||attempted||total>=2||!eligible) {
+             since=null
+@@ -953,7 +955,7 @@ internal class BlofyFirstFrameGuard {
+         val start=since
+         if(start==null) { since=now; return false }
+         if(now<start){since=now;return false}
+-        if(now-start<15000L) return false
++        if(now-start<(if(live)7500L else 11000L))return false
+         attempted=true
+         total++
+         since=null
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+index df402d2..1ea01d2 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+@@ -8,7 +8,7 @@ internal object BlofyV60LiveBuffer {
+         val out = scaled.copyOf()
+         // Automatic live only: keep the learned recovery threshold and
+         // byte budget. Bound initial pre-roll separately from recovery.
+-        out[2] = minOf(out[2], if (level == 0) 1_000 else 2_000)
++        out[2] = minOf(out[2], if (level == 0) 750 else 1_500)
+         // Keep default live connections from sitting idle for a long
+         // duration at the high-water mark. Learned stability mode keeps
+         // its deeper window. This does not guarantee network liveness.
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index b96bdc7..374431c 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -149,7 +149,10 @@ internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i)):Double
+     val imdb=BlofyBrowseRating.firstValid(pi,detail?.imdbRating?.replace(',','.')?.toDoubleOrNull(),
+         verified?.imdbRating?.replace(',','.')?.toDoubleOrNull())
+     val tmdb=BlofyBrowseRating.firstValid(pt,detail?.rating,verified?.rating)
+-    return BlofyBrowseRating.score(imdb,tmdb,sort)
++    val score=BlofyBrowseRating.score(imdb,tmdb,sort)
++    // Provider scores are never attributed to a named rating service.
++    return score?:if(sort==2&&m!=null&&m.checked&&m.tmdbId==0&&m.isTv==(i.kind==Kind.SERIES))
++        BlofyBrowseRating.valid(m.rating) else null
+ }
+ 
+ /** Sort a list starts with: the fixed default from the settings, otherwise the one the tab brought along. */
+diff --git a/app/src/main/java/com/ipvio/stream/Components.kt b/app/src/main/java/com/ipvio/stream/Components.kt
+index ac8316a..c84b038 100644
+--- a/app/src/main/java/com/ipvio/stream/Components.kt
++++ b/app/src/main/java/com/ipvio/stream/Components.kt
+@@ -59,11 +59,11 @@ fun Modifier.drawnBorder(width: Dp, radius: Dp, color: () -> Color): Modifier =
+ @Composable
+ fun rememberMetaState(item: Item): MetaState {
+     val ctx = LocalContext.current
+-    var m by remember(item.id) { mutableStateOf(MetaRepo.cached(item)) }
+-    var done by remember(item.id) {
++    var m by remember(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) { mutableStateOf(MetaRepo.cached(item)) }
++    var done by remember(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+         mutableStateOf(m != null || !MetaRepo.enabled() || item.kind == Kind.LIVE || MetaRepo.missed(item))
+     }
+-    LaunchedEffect(item.id) {
++    LaunchedEffect(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+         if (m == null && !done) {
+             // Short pause: cards that only fly past while scrolling start no TMDB search (the effect is cancelled)
+             kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)600L else 250L)
+diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+index 9553983..4ead3bc 100644
+--- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+@@ -578,34 +578,20 @@ private fun DetailScreenFull(
+     var trailerPaused by remember(item.id) { mutableStateOf(false) }
+     var trailerMenu by remember { mutableStateOf(false) }
+     var trailerInApp by remember { mutableStateOf(false) }
+-    val trailerOk = !embedded && showActions && item.kind != Kind.LIVE && !DemoMode.active && General.trailerPreview && TrailerLogic.validKey(meta?.trailerKey)
++    val directVideo=meta?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
++    val providerVideo=rememberBlofyProviderVideo(item,showActions&&!embedded&&directVideo==null)
++    val trailerKey=directVideo?:providerVideo
++    val trailerOk = !embedded && showActions && item.kind != Kind.LIVE && !DemoMode.active && General.trailerPreview && TrailerLogic.validKey(trailerKey)
+     val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing
+     LaunchedEffect(item.id,item.kind,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,
+-        metaDone,metaRetry,meta?.tmdbId,TrailerLogic.validKey(meta?.trailerKey),PlaylistStore.loading){
+-        val current=meta
+-        if(!centralEligible||!metaDone||PlaylistStore.loading||AppNav.playing||
+-            TrailerLogic.validKey(current?.trailerKey))return@LaunchedEffect
+-        val central=blofyCentralDetail?.meta
+-        val verified=(central?:current)?.takeIf{it.checked&&
+-            BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,it.isTv,it.tmdbId)}
+-        // Prefer the verified central video; if unavailable, the original
+-        // provider's per-title info is still a legitimate trailer source.
+-        val official=verified?.let{BlofyCentralServices.officialPreviewKey(it)}
+-        val provider=if(official==null&&ProviderLogic.supports(item)&&
+-            (item.kind==Kind.MOVIE||XtreamLogic.isLazy(item))&&!AppNav.playing&&!PlaylistStore.loading){
+-            try{MetaRepo.providerMeta(ctx,item)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+-        }else null
+-        val fallback=provider?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+-        val selected=official?:fallback
+-        val latest=meta
+-        if(selected!=null&&!TrailerLogic.validKey(latest?.trailerKey)){
+-            if(latest!=null)meta=latest.copy(trailerKey=selected,trailerLang=if(official==null)provider?.trailerLang else latest.trailerLang)
+-            else if(provider!=null)meta=provider
+-            Diag.note(if(official!=null)"BLOFY trailer resolver: central video" else "BLOFY trailer resolver: provider video")
+-        }else if(selected==null){
+-            Diag.note("BLOFY trailer resolver: no video key")
+-            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+-        }
++        metaDone,metaRetry,meta?.tmdbId,trailerKey,PlaylistStore.loading,AppNav.playing){
++        if(!centralEligible||!metaDone||PlaylistStore.loading||AppNav.playing||trailerKey!=null)return@LaunchedEffect
++        val verified=(blofyCentralDetail?.meta?:meta)?.takeIf{it.checked&&
++            BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,it.isTv,it.tmdbId)}?:return@LaunchedEffect
++        val official=BlofyCentralServices.officialPreviewKey(verified)?:return@LaunchedEffect
++        val latest=meta?:verified
++        if(latest.tmdbId==verified.tmdbId&&!TrailerLogic.validKey(latest.trailerKey))
++            meta=latest.copy(trailerKey=official)
+     }
+     // T-080: the trailer is really on the screen (the WebView has reported playback)
+     val trailerVisible = previewActive && TrailerHole.rect != null
+@@ -617,7 +603,7 @@ private fun DetailScreenFull(
+         // Trailer behind the header after 2 s, like Prime Video (only on the real detail page, while the header has focus)
+         if (trailerOk) {
+             // Remote (TV): while the header buttons have focus. Touch: while the header is on screen (previewActive)
+-            TrailerPreview(meta?.trailerKey, active = previewActive, modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f), trailerLang = meta?.trailerLang)
++            TrailerPreview(trailerKey, active = previewActive, modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f), trailerLang = meta?.trailerLang)
+         }
+         // Maintain readable title-side contrast over still art and moving video.
+         if(trailerVisible){
+@@ -760,7 +746,7 @@ private fun DetailScreenFull(
+                                 val fav = Library.isFav(item.id)
+                                 BlofyDetailAction(if(Lang.code()=="ar")"المفضلة" else "Favorite",if(fav)AIcon.HeartFilled else AIcon.Heart,fav){Library.toggleFav(ctx,item.id)}
+                                 if(item.kind!=Kind.LIVE&&!DemoMode.active){
+-                                    val hasTrailer=TrailerLogic.validKey(meta?.trailerKey)
++                                    val hasTrailer=TrailerLogic.validKey(trailerKey)
+                                     BlofyDetailAction(
+                                         if(hasTrailer){if(Lang.code()=="ar")"الإعلان" else "Trailer"}
+                                         else {if(Lang.code()=="ar")"بحث عن الإعلان" else "Find trailer"},AIcon.Play){
+@@ -770,9 +756,9 @@ private fun DetailScreenFull(
+                                 }
+                                 if (trailerMenu) OptionPopup(listOf("In der App abspielen", "Mit YouTube öffnen"), -1, { trailerMenu = false }) { i ->
+                                     trailerMenu = false
+-                                    if (i == 0) trailerInApp = true else openTrailer(ctx, meta?.trailerKey, item.title)
++                                    if (i == 0) trailerInApp = true else openTrailer(ctx, trailerKey, item.title)
+                                 }
+-                                if (trailerInApp) TrailerDialog(meta?.trailerKey, onClose = { trailerInApp = false }, onOpenExternal = { openTrailer(ctx, meta?.trailerKey, item.title) })
++                                if (trailerInApp) TrailerDialog(trailerKey, onClose = { trailerInApp = false }, onOpenExternal = { openTrailer(ctx, trailerKey, item.title) })
+                             }
+                             // Watched by hand: movie, season, whole series (also reachable per episode: long OK / menu key on the row)
+                             Row(horizontalArrangement = Arrangement.spacedBy(dpx(12))) {
+diff --git a/app/src/main/java/com/ipvio/stream/HomeParts.kt b/app/src/main/java/com/ipvio/stream/HomeParts.kt
+index eddcd95..ae67b54 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeParts.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeParts.kt
+@@ -178,9 +178,10 @@ fun ScoreRow(m: Meta, sp: Int) {
+ @Composable
+ fun rememberFullMeta(item: Item, base: Meta?, enabled: Boolean = true): Meta? {
+     val ctx = LocalContext.current
+-    val v by produceState(base, item.id, base?.tmdbId, enabled) {
++    val v by produceState(base, item.id,base?.tmdbId,base?.trailerKey,enabled,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+         value = base
+-        if (enabled && item.kind != Kind.LIVE && (base != null || !MetaRepo.enabled() || MetaRepo.missed(item)) && MetaRepo.usable(item)) MetaRepo.extended(ctx, item)?.let { value = it }
++        if(enabled)kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)440L else 220L)
++        if (enabled && !AppNav.playing && !PlaylistStore.loading && item.kind != Kind.LIVE && (base != null || !MetaRepo.enabled() || MetaRepo.missed(item)) && MetaRepo.usable(item)) MetaRepo.extended(ctx, item)?.let { value = it }
+     }
+     return v
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+index ecf9f3c..7252d49 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+@@ -1484,7 +1484,7 @@ private fun Hero(
+ 
+     val item = featured[idx.coerceIn(0, featured.lastIndex)]
+     val previewAllowed=allowTrailer&&!Billboard.active&&General.trailerHome&&!DemoMode.active&&!AppNav.playing&&!PlaylistStore.loading&&scrollY()<48
+-    val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),true)
++    val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),allowTrailer&&!Billboard.active)
+     var stopped by remember(item.id,heroActionsFocused){mutableStateOf(false)}
+     val previewKey=rememberBlofyOfficialPreviewKey(item,previewMeta,previewAllowed&&!stopped)
+     val mainPreview=previewAllowed&&!stopped&&TrailerLogic.validKey(previewKey)
+@@ -1611,7 +1611,8 @@ private fun BillboardLayer(fade: () -> Float, calm: () -> Float, item: State<Ite
+     // Trailer only while the picture is fully there (not while it fades in or out)
+     val full by remember { derivedStateOf { fade() > 0.95f } }
+     // T-104: the muted live preview only while the picture is fully there and the home screen is not hidden under a page
+-    BillboardBackdrop(bi, Modifier.fillMaxSize().graphicsLayer { alpha = fade() }, trailerOn = General.trailerHome && full && !hidden && !HomeEdit.active && !AppNav.playing && !Billboard.trailerStopped, liveOn = false, calmFade = calm, cinema = !General.homeClassic)
++    BillboardBackdrop(bi, Modifier.fillMaxSize().graphicsLayer { alpha = fade() }, trailerOn = General.trailerHome && full && !hidden && !HomeEdit.active && !AppNav.playing && !Billboard.trailerStopped, liveOn = full&&!hidden&&!HomeEdit.active&&!AppNav.playing&&!DemoMode.active&&
++        bi?.kind==Kind.LIVE&&bi.id==Billboard.focused?.id&&PlaylistStore.shownFilter()(bi)&&!PrivateCats.isPrivateId(bi.id), calmFade = calm, cinema = !General.homeClassic)
+     bi?.let { BillboardInfo(it, infoMod.graphicsLayer { alpha = fade() * (1f - calm()); translationY = (1f - fade()) * 20.dp.toPx() }) }
+ }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+index 2bc5657..f8fe0e2 100644
+--- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
++++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+@@ -98,6 +98,7 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+         onDispose { lifecycle?.removeObserver(obs) }
+     }
+     val run=active&&resumed&&!AppNav.playing&&!PlaylistStore.loading&&
++        BlofyOriginalContentLock.routeAllowed(ctx,item.url)&&
+         DevicePerf.focusedLivePreviewAllowed && !DemoMode.active && item.kind == Kind.LIVE
+     LaunchedEffect(active,resumed,PlaylistStore.loading,AppNav.playing,run){
+         if(active)Diag.note("BLOFY live preview admission="+when{
+@@ -111,7 +112,7 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+     var started by remember(item.id,item.url,run,channelPanel){mutableStateOf(false)}
+     LaunchedEffect(item.id,item.url,run,channelPanel){
+         if(!run)return@LaunchedEffect
+-        delay(if(channelPanel)650L else 900L)
++        delay(if(channelPanel)480L else 720L)
+         started=true
+     }
+     if(!started){
+@@ -125,6 +126,9 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+     var failed by remember(item.id,item.url){mutableStateOf(false)}
+     val openedAt=remember(item.id,item.url){longArrayOf(0L)}
+     val resolvingAt=remember(item.id,item.url){longArrayOf(0L)}
++    var retry by remember(item.id,item.url){mutableStateOf(0)}
++    var pendingRetry by remember(item.id,item.url){mutableStateOf(false)}
++    var formatHint by remember(item.id,item.url){mutableStateOf<String?>(null)}
+     val player=remember(item.id,item.url){
+         runCatching {
+             val http = DefaultHttpDataSource.Factory()
+@@ -137,7 +141,7 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+                 .build()
+             ExoPlayer.Builder(ctx, if(BlofyUiAudio.previewAudio) SoftAudio.factory(ctx) else androidx.media3.exoplayer.DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+                 .setLoadControl(lc)
+-                .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http)))))
++                .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setLoadErrorHandlingPolicy(IptvLoadErrorPolicy(true)).setDataSourceFactory(BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,true)))))
+                 .build()
+                 .also { p ->
+                     p.volume = 0f
+@@ -159,8 +163,18 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+                         }
+                         override fun onPlayerError(error:PlaybackException){
+                             android.util.Log.w("BLOFYPlayback","previewError="+error.errorCodeName)
+-                            if(LivePreviewHub.player!==p)return
+-                            failed=true
++                            if(LivePreviewHub.player!==p||failed||AppNav.playing)return
++                            val status=httpStatusOf(error)
++                            val code=error.errorCode
++                            val format=code==PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED||
++                                code==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
++                            val transient=code==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT||
++                                code==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED||
++                                code==PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
++                            if(retry==0&&status<=0&&(transient||format&&BlofyMediaHints.external(item.url))){
++                                if(format)formatHint=if(BlofyMediaHints.hls(item.url))androidx.media3.common.MimeTypes.VIDEO_MP2T else androidx.media3.common.MimeTypes.APPLICATION_M3U8
++                                pendingRetry=true
++                            }else failed=true
+                             shown=false
+                             Diag.note("BLOFY live preview error code="+error.errorCode)
+                         }
+@@ -178,27 +192,40 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+             if(LivePreviewHub.player===player)LivePreviewHub.stopNow()
+         }
+     }
+-    LaunchedEffect(player) {
++    LaunchedEffect(player,pendingRetry){
++        if(pendingRetry&&!failed&&retry==0&&LivePreviewHub.player===player){
++            player.stop()
++            delay(350L)
++            if(LivePreviewHub.player===player&&!AppNav.playing){
++                pendingRetry=false
++                retry=1
++            }
++        }
++    }
++    LaunchedEffect(player,retry) {
++        androidx.compose.runtime.withFrameNanos{}
++        if(LivePreviewHub.player!==player||AppNav.playing||failed)return@LaunchedEffect
+         // Stalker portal: the real address comes from the portal only now (as in the player)
+         resolvingAt[0]=android.os.SystemClock.elapsedRealtime()
+         val url=try{
+             if(StalkerLogic.isItem(item.url))StalkerApi.resolve(ctx,item.url) else item.url
+         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(_:Exception){null}
+-        if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
++        if(LivePreviewHub.player!==player||AppNav.playing||failed||pendingRetry)return@LaunchedEffect
+         openedAt[0]=android.os.SystemClock.elapsedRealtime()
+-        if(url==null||!openStream(player,url,C.TIME_UNSET))failed=true
++        val media=if(url==null)null else formatHint?.let{androidx.media3.common.MediaItem.Builder().setUri(url).setMimeType(it).build()}
++        if(url==null||!openStream(player,url,C.TIME_UNSET,media))failed=true
+     }
+     LaunchedEffect(player, shown, failed, BlofyUiAudio.previewAudio) {
+         if(LivePreviewHub.player!==player||AppNav.playing)return@LaunchedEffect
+         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !BlofyUiAudio.previewAudio).build()
+         player.volume = if (shown && !failed && BlofyUiAudio.previewAudio) .35f else 0f
+     }
+-    LaunchedEffect(player,shown,failed){
+-        if(!shown&&!failed){
+-            delay(15_000L)
++    LaunchedEffect(player,shown,failed,retry,pendingRetry){
++        if(!shown&&!failed&&!pendingRetry){
++            delay(if(retry==0)10_000L else 12_000L)
+             if(LivePreviewHub.player===player&&!shown&&!AppNav.playing){
+-                failed=true
++                if(retry==0&&openedAt[0]>0L)pendingRetry=true else failed=true
+                 Diag.note("BLOFY live preview first-frame timeout")
+             }
+         }
+@@ -210,9 +237,9 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+             LivePreviewHub.stopNow()
+         }
+     }
+-    val a by animateFloatAsState(if (shown && !failed) 1f else 0f, tween(if (Look.motion == 0) 0 else 500), label = "livePreview")
++    val a by animateFloatAsState(if (shown && !failed) 1f else 0f, tween(if (Look.motion == 0||DevicePerf.lightNavigation) 0 else 220), label = "livePreview")
+     // T-105: a still picture of the channel for its card, a moment after the preview shows a picture
+-    val texture = remember(item.id) { arrayOfNulls<TextureView>(1) }
++    val texture = remember(player) { arrayOfNulls<TextureView>(1) }
+     LaunchedEffect(player) {
+         androidx.compose.runtime.withFrameNanos { }
+         if(LivePreviewHub.player===player&&!AppNav.playing)texture[0]?.let{player.setVideoTextureView(it)}
+diff --git a/app/src/main/java/com/ipvio/stream/LiveTab.kt b/app/src/main/java/com/ipvio/stream/LiveTab.kt
+index 744d4b9..d250331 100644
+--- a/app/src/main/java/com/ipvio/stream/LiveTab.kt
++++ b/app/src/main/java/com/ipvio/stream/LiveTab.kt
+@@ -387,14 +387,16 @@ fun LiveTab(liveAll: List<Item>, groupsAll: Map<String, List<Item>>, favsAll: Li
+ 
+     // Round 17b: the selected channel determines the background and the big display on the right ("What is on now")
+     // Kept as State and read only in FocusedBackdrop / FocusedNowPanel (see there)
+-    val focusedState = remember { mutableStateOf<Item?>(null) }
++    val focusedState = remember(sel,Profiles.active,PlaylistStore.shownUrl) { mutableStateOf<Item?>(null) }
+     // 17c: switch only after a short dwell (no loading of logo and program while paging quickly)
+-    var focusTarget by remember { mutableStateOf<Item?>(null) }
++    var focusTarget by remember(sel,Profiles.active,PlaylistStore.shownUrl) { mutableStateOf<Item?>(null) }
+     // snapshotFlow instead of LaunchedEffect(focusTarget): reading the state in composition would recompose the whole tab on every focus move
+     // (held Down key = dozens of recompositions per second on a Fire TV stick)
+-    LaunchedEffect(Unit) {
+-        // T-069d: the info follows after 200 ms of rest (before 300 ms)
+-        snapshotFlow { focusTarget }.collectLatest { t -> if (focusedState.value != null) kotlinx.coroutines.delay(320); focusedState.value = t }
++    LaunchedEffect(focusedState) {
++        snapshotFlow { focusTarget }.collectLatest { t ->
++            if(focusedState.value!=null)kotlinx.coroutines.delay(140)
++            focusedState.value=t
++        }
+     }
+     Box(Modifier.fillMaxSize()) {
+         FocusedBackdrop(focusedState, Modifier.fillMaxSize())
+diff --git a/app/src/main/java/com/ipvio/stream/LiveTimeshift.kt b/app/src/main/java/com/ipvio/stream/LiveTimeshift.kt
+index ca5d57e..5d34cbf 100644
+--- a/app/src/main/java/com/ipvio/stream/LiveTimeshift.kt
++++ b/app/src/main/java/com/ipvio/stream/LiveTimeshift.kt
+@@ -246,7 +246,11 @@ object LiveTimeshift {
+             t != null && !t.closed && t.failure == null -> { t.kick(); goLive(player) }
+             // Buffer failed (e.g. login rejected): continue directly from the server, without buffer
+             t != null -> { val u = t.url; stop(); openStream(player, u, 0L) }
+-            else -> { player.seekToDefaultPosition(); player.prepare() }
++            else -> {
++                if(player.playbackState==androidx.media3.common.Player.STATE_BUFFERING)player.stop()
++                player.seekToDefaultPosition()
++                player.prepare()
++            }
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/Meta.kt b/app/src/main/java/com/ipvio/stream/Meta.kt
+index 7790f8b..4ec0553 100644
+--- a/app/src/main/java/com/ipvio/stream/Meta.kt
++++ b/app/src/main/java/com/ipvio/stream/Meta.kt
+@@ -188,20 +188,41 @@ object MetaRepo {
+     fun usable(i: Item): Boolean = enabled() || ProviderLogic.supports(i)
+ 
+     private val provMem = ConcurrentHashMap<String, Meta>()
++    private val providerLocks=Array(16){Mutex()}
++    private class ProviderScope(val profile:Int,val route:String?,val prefix:String)
++    @Volatile private var providerScope:ProviderScope?=null
++    private fun providerPrefix():String{
++        val profile=Profiles.active
++        val route=PlaylistStore.shownUrl
++        providerScope?.takeIf{it.profile==profile&&it.route==route}?.let{return it.prefix}
++        val hash=java.security.MessageDigest.getInstance("SHA-256")
++            .digest(("provider-v2|"+profile+"|"+route.orEmpty()).toByteArray(Charsets.UTF_8))
++        val prefix="P2|"+hash.take(16).joinToString(""){"%02x".format(it.toInt() and 255)}+"|"
++        providerScope=ProviderScope(profile,route,prefix)
++        return prefix
++    }
++    private fun providerKey(i:Item)=providerPrefix()+i.src+"|"+i.id+"|"+i.tmdb+"|"+key(i)
+     private val provFail = ConcurrentHashMap<String, Long>()
+ 
+     /** Info from the provider (without a TMDB key). Remembered on the device, separate from the TMDB cache. */
+-    suspend fun providerMeta(ctx: Context, i: Item, needAge: Boolean = false): Meta? {
++    suspend fun providerMeta(ctx: Context, i: Item, needAge: Boolean = false, videoOnly:Boolean=false): Meta? {
+         if (i.kind == Kind.LIVE || !ProviderLogic.supports(i)) return null
+-        val k = "P|" + key(i)
+-        provMem[k]?.let { return withOmdbTitle(ctx, k, i, it, needAge) }
++        val k=providerKey(i)
++        return providerLocks[(k.hashCode() and Int.MAX_VALUE)%providerLocks.size].withLock{
++            if(k!=providerKey(i))return@withLock null
++            providerEntry(ctx,i,needAge,k,videoOnly)
++        }
++    }
++    private suspend fun providerEntry(ctx:Context,i:Item,needAge:Boolean,k:String,videoOnly:Boolean):Meta?{
++        provMem[k]?.let { return if(videoOnly)it else withOmdbTitle(ctx, k, i, it, needAge) }
+         provFail[k]?.let { if (System.currentTimeMillis() - it < 120_000L) return null }
+-        load(ctx, k)?.let { provMem[k] = it; return withOmdbTitle(ctx, k, i, it, needAge) }
++        load(ctx, k)?.let { provMem[k] = it; return if(videoOnly)it else withOmdbTitle(ctx, k, i, it, needAge) }
+         val m = ProviderInfo.fetch(ctx, i)
++        if(k!=providerKey(i))return null
+         if (m == null) { provFail[k] = System.currentTimeMillis(); return null }
+         provMem[k] = m
+         save(ctx, k, m)
+-        return withOmdbTitle(ctx, k, i, m, needAge)
++        return if(videoOnly)m else withOmdbTitle(ctx, k, i, m, needAge)
+     }
+ 
+     private val omdbTried: MutableSet<String> = ConcurrentHashMap.newKeySet()
+@@ -248,7 +269,7 @@ object MetaRepo {
+     fun trim() { synchronized(mem) { mem.clear() }; seasons.clear() }
+ 
+     fun cached(i: Item): Meta? = key(i).let { k ->
+-        memGet(k) ?: slim[k] ?: (if (!enabled() || k in misses) provMem["P|$k"] else null)   // provider info only without a TMDB hit
++        memGet(k) ?: slim[k] ?: (if (!enabled() || k in misses) provMem[providerKey(i)] else null)   // provider info only without a TMDB hit
+     }
+     fun missed(i: Item): Boolean = key(i) in misses
+ 
+@@ -259,7 +280,8 @@ object MetaRepo {
+     fun knownKeys(): Set<String> {
+         val s = HashSet<String>(slim.keys)
+         synchronized(mem) { s.addAll(mem.keys) }
+-        for (k in provMem.keys) if (k.startsWith("P|")) s.add(k.substring(2))
++        val prefix=providerPrefix()
++        for(k in provMem.keys)if(k.startsWith(prefix))s.add(k.removePrefix(prefix).substringAfter("|"))
+         return s
+     }
+ 
+@@ -283,6 +305,7 @@ object MetaRepo {
+         try {
+             val j = JSONObject()
+             j.put("ts", System.currentTimeMillis())
++            if(k.startsWith("P2|"))j.put("providerKey",k)
+             j.put("tmdbId", m.tmdbId); j.put("isTv", m.isTv)
+             j.put("poster", m.poster); j.put("backdrop", m.backdrop); j.put("overview", m.overview)
+             j.put("rating", m.rating); j.put("year", m.year)
+@@ -303,6 +326,7 @@ object MetaRepo {
+             val f = File(dir(c), k.hashCode().toString())
+             if (!f.exists()) return@withContext null
+             val j = JSONObject(f.readText())
++            if((j.has("providerKey")||k.startsWith("P2|"))&&j.optString("providerKey")!=k)return@withContext null
+             if (System.currentTimeMillis() - j.optLong("ts") > TTL) return@withContext null
+             // Not found earlier (often because of "DE - " before the title): try again with the improved search
+             if (j.getInt("tmdbId") == -1 && j.optInt("v") < MATCH_V) return@withContext null
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerNet.kt b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+index db25253..c001be7 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerNet.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+@@ -13,7 +13,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+  * No retries where they cannot help (login, subscription or address wrong, certificate does not match): the app's own
+  * error handling then switches to another source or shows the message at once.
+  */
+-class IptvLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(RETRIES) {
++class IptvLoadErrorPolicy(private val live:Boolean=false) : DefaultLoadErrorHandlingPolicy(if(live)2 else RETRIES) {
+     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+         val e = loadErrorInfo.exception
+         var cause:Throwable?=e
+@@ -23,6 +23,7 @@ class IptvLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(RETRIES) {
+             cause=current.cause.takeUnless{it===current}
+         }
+         if (TlsFallback.isHostMismatch(e)) return C.TIME_UNSET
++        if(live&&loadErrorInfo.errorCount>2)return C.TIME_UNSET
+         return super.getRetryDelayMsFor(loadErrorInfo)
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index c61eccf..75034d2 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -154,7 +154,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
+     val ctx=LocalContext.current
+     val mode=remember(req){BlofyEnginePrefs.engine(ctx)}
+     var native by remember(req){mutableStateOf(req)}
+-    var fallback by remember(req){mutableStateOf(req.takeIf{mode>=2&&BlofyEnginePrefs.vlcAllowed(it)})}
++    var fallback by remember(req){mutableStateOf(req.takeIf{mode>=2&&BlofyEnginePrefs.vlcAllowed(it)&&BlofyOriginalContentLock.routeAllowed(ctx,it.url)})}
+     var usedVlc by remember(req){mutableStateOf(fallback!=null)}
+     var software by remember(req){mutableStateOf(mode==3)}
+     var softwareTried by remember(req){mutableStateOf(mode==3)}
+@@ -169,7 +169,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
+     }else{
+         androidx.compose.runtime.key(native){
+             BlofyMedia3Screen(native,zapList,liveAll,seriesItem,onXrayPerson,{candidate->
+-                if(mode==0&&!usedVlc&&BlofyEnginePrefs.vlcAllowed(candidate)){
++                if(mode==0&&!usedVlc&&BlofyEnginePrefs.vlcAllowed(candidate)&&BlofyOriginalContentLock.routeAllowed(ctx,candidate.url)){
+                     usedVlc=true;fallback=candidate;true
+                 }else false
+             },onBack)
+@@ -190,8 +190,12 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         Diag.note("BLOFY playback device ABI="+android.os.Build.SUPPORTED_ABIS.joinToString(",")+" API="+android.os.Build.VERSION.SDK_INT+" tier="+Mem.tier(ctx))
+         val http = DefaultHttpDataSource.Factory()
+             .setAllowCrossProtocolRedirects(true)
+-            .setConnectTimeoutMs(10_000)
+-            .setReadTimeoutMs(15_000)
++            .setConnectTimeoutMs(if(req.live)6_000 else 10_000)
++            .setReadTimeoutMs(if(req.live)10_000 else 15_000)
++        val network=BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,req.live)))
++        // No download index, directory creation or cache lock on a live open.
++        val media=if(req.live)network else try{DownloadStore.playbackFactory(ctx,network)}
++            catch(_:Exception){Diag.note("Download cache unavailable, using streaming");network}
+         // W-005/W-007: renderers wrapped for the subtitle and audio delay (no change while both are 0)
+         ExoPlayer.Builder(ctx, PlayerSync.wrap(SoftAudio.factory(ctx)))
+             .setLoadControl(Mem.loadControl(ctx, live=req.live))
+@@ -200,9 +204,9 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             .setMediaSourceFactory(
+                 // MKV files without a Cues index stay seekable (#10, see CuelessMkvExtractor)
+                 DefaultMediaSourceFactory(ctx, CuelessMkvExtractor.Factory())
+-                    .setDataSourceFactory(BlofyScopedPlayback.guard(ctx,DownloadStore.playbackFactory(ctx,BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http))))))
++                    .setDataSourceFactory(if(req.live)media else BlofyScopedPlayback.guard(ctx,media))
+                     // Short network hiccups are retried inside the player (several times) instead of ending in an error
+-                    .setLoadErrorHandlingPolicy(IptvLoadErrorPolicy())
++                    .setLoadErrorHandlingPolicy(IptvLoadErrorPolicy(req.live))
+             )
+             .build()
+             .also {
+@@ -277,6 +281,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     var retries by remember { mutableIntStateOf(0) }
+     val blofyRecovery=remember { BlofyPlaybackRecovery() }
+     val firstFrameGuard=remember { BlofyFirstFrameGuard() }
++    val liveFrameRetry=remember{booleanArrayOf(false)}
++    val triedFormat=remember{booleanArrayOf(false)}
+     val originalLiveClock=remember{LiveActivePlaybackClock()}
+     var originalErrorWindow=remember{LongArray(2)}
+     var originalCheckpoint=remember{longArrayOf(req.startMs.coerceAtLeast(0L))}
+@@ -799,13 +805,31 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 }
+                 val nowT = System.currentTimeMillis()
+                 val videoExpected=player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+-                val eligible=!cur.live && cur.archive==null && foreground && !pError &&
++                val eligible=cur.archive==null && foreground && !pError &&
+                     player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
+                     !blofyRecovery.pending && nowT-lastSeekT>4000
+-                if(firstFrameGuard.observe(cur.url,android.os.SystemClock.elapsedRealtime(),eligible)) {
++                if(firstFrameGuard.observe(cur.url,android.os.SystemClock.elapsedRealtime(),eligible,cur.live)) {
+                     // Keep the native fallback and resume position. Never mark the URL dead
+                     // solely because the decoder has not rendered a first frame.
+-                    if(!switchSource("Video frame not rendered")){
++                    if(cur.live){
++                        if(!liveFrameRetry[0]){
++                            liveFrameRetry[0]=true
++                            if(recoverLater(150L,true){
++                                if(!firstFrameGuard.hasFrame(cur.url)){
++                                    firstFrameGuard.resetObservation()
++                                    player.stop()
++                                    LiveTimeshift.reconnect(player)
++                                }
++                            })Diag.note("Live waiting for first decoded picture")
++                            else liveFrameRetry[0]=false
++                        }else if(onCompatibility(cur.copy(startMs=0L))){
++                            runCatching{player.stop()};return
++                        }else{
++                            pError=true;buffering=false
++                            runCatching{player.stop()}
++                            msg=if(Lang.code()=="ar")"تعذر عرض صورة القناة. أعد المحاولة أو اختر جودة أخرى." else "No video frame. Retry or select another quality."
++                        }
++                    }else if(!switchSource("Video frame not rendered")){
+                         val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+                         // Retain the original gated VLC compatibility route.
+                         if(onCompatibility(cur.copy(startMs=at))){
+@@ -928,6 +952,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     Diag.report("BLOFY decoder: "+e.errorCodeName+" mime="+mime+" width="+(format?.width?:-1)+" height="+(format?.height?:-1)+" fps="+(format?.frameRate?:-1f))
+                 }
+                 if (decoder && audioFallback()) return
++                val unrecognized=e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED||
++                    e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
++                // Some external playlists use an extensionless HLS address or a
++                // nominal m3u8 that resolves to MPEG-TS. Reclassify once only.
++                if(unrecognized&&cur.live&&cur.archive==null&&status<=0&&!triedFormat[0]&&
++                    foreground&&BlofyMediaHints.external(resolvedUrl)){
++                    val current=player.currentMediaItem
++                    if(current!=null){
++                        triedFormat[0]=true
++                        val hls=BlofyMediaHints.hls(resolvedUrl)
++                        val mime=if(hls)androidx.media3.common.MimeTypes.VIDEO_MP2T else androidx.media3.common.MimeTypes.APPLICATION_M3U8
++                        if(recoverLater(120L,true){
++                            player.stop()
++                            player.setMediaItem(current.buildUpon().setMimeType(mime).build())
++                            player.prepare()
++                        })return
++                    }
++                }
+                 val liveNow = cur.live && cur.archive == null
+                 val now=android.os.SystemClock.elapsedRealtime()
+                 val (window,failures)=PlaybackRecoveryPolicy.failureWindowCount(now,originalErrorWindow[0],originalErrorWindow[1].toInt())
+@@ -954,7 +996,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     // Finally failed: remember the link (only if the link is the cause) and try another source
+                     if (cur.archive == null && DeadLinkLogic.counts(status, decoder, DeviceCaps.online(ctx))) DeadLinks.fail(ctx, cur.url, DeadLinkLogic.permanent(status))
+                     if (switchSource(if (decoder) "Format nicht abspielbar" else "Quelle gestört", sameFirst = !decoder)) { pError = false; msg = null }
+-                    else if(decoder && foreground && onCompatibility(cur.copy(startMs=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))) { saveProgress(); player.stop(); return }
++                    else if((decoder||unrecognized)&&status<=0&&foreground&&onCompatibility(cur.copy(startMs=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))) { saveProgress(); player.stop(); return }
+                     else if (cur.archive != null) msg = "Diese Sendung ist im Archiv des Anbieters nicht abrufbar.  Zurück = Live-Sender."
+                     else {
+                         msg=if(decoder&&Lang.code()=="ar")
+@@ -1163,7 +1205,10 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+ 
+     LaunchedEffect(cur.url,cur.itemId,cur.season,cur.episode) {
+         val openingRequest=cur
+-        firstFrameGuard.resetObservation()
++        triedFormat[0]=false
++        liveFrameRetry[0]=false
++        firstFrameGuard.newRequest()
++        pError=false
+         blofyRecovery.reset()
+         originalLiveClock.reset()
+         originalQuickEnds[0]=0
+@@ -2318,7 +2363,10 @@ private fun NextPill(remain: () -> Long, auto: Boolean, showOk: Boolean, onClick
+  * (formerly with .mpd without the DASH module: crash on this line). false = not playable.
+  */
+ internal fun openStream(player: androidx.media3.exoplayer.ExoPlayer, url: String, startMs: Long, item: MediaItem? = null): Boolean = try {
+-    player.setMediaItem(item ?: MediaItem.fromUri(url), startMs)
++    val media=item?:MediaItem.fromUri(url)
++    val hinted=if(BlofyMediaHints.external(url)&&BlofyMediaHints.hls(url)&&media.localConfiguration?.mimeType==null)
++        media.buildUpon().setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build() else media
++    player.setMediaItem(hinted,startMs)
+     player.prepare()
+     player.playWhenReady = true
+     true
+diff --git a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+index b2cb844..58620b2 100644
+--- a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
++++ b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+@@ -49,12 +49,18 @@ object ProviderInfo {
+             val source=r.body?.source()?:return@use null
+             if(source.request(524_289L))null else source.readUtf8()
+         } ?: return null
+-        val info = JSONObject(body).optJSONObject("info") ?: return null
++        val root=JSONObject(body)
++        val info=root.optJSONObject("info")?:root.optJSONObject("movie_data")?:root
+         val f = HashMap<String, String>()
+         for (k in info.keys()) {
+             val v = info.opt(k)
+             if (v is String || v is Number) f[k] = v.toString()
+         }
++        for(source in listOfNotNull(root.optJSONObject("movie_data"),root)){
++            for(field in listOf("youtube_trailer","youtubeTrailer","trailer","trailer_url","youtube_id","trailer_key")){
++                if(ProviderLogic.youtubeId(f[field])==null)ProviderLogic.youtubeId(source.optString(field))?.let{f[field]=it}
++            }
++        }
+         val back = info.optJSONArray("backdrop_path")?.let { a -> (0 until a.length()).map { a.optString(it) }.firstOrNull { it.startsWith("http") } }
+         val r = ProviderLogic.infoOf(f, back, listOf("movie_image", "cover_big", "cover"))
+         return if (r.isEmpty()) null else toMeta(r, false, i.year)
+diff --git a/app/src/main/java/com/ipvio/stream/ProviderLogic.kt b/app/src/main/java/com/ipvio/stream/ProviderLogic.kt
+index 4adc4f3..c965368 100644
+--- a/app/src/main/java/com/ipvio/stream/ProviderLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/ProviderLogic.kt
+@@ -10,7 +10,7 @@ object ProviderLogic {
+     private val MOVIE = Regex("""^(https?://[^/]+)/movie/([^/]+)/([^/]+)/(\d+)(?:\.\w+)?(?:\?.*)?$""")
+     private val SERIES = Regex("""^(https?://[^/]+)/series/([^/]+)/([^/]+)/(\d+)(?:\.\w+)?(?:\?.*)?$""")
+     private val YT_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
+-    private val YT_URL = Regex("""(?:v=|youtu\.be/|embed/)([A-Za-z0-9_-]{11})""")
++    private val YT_URL = Regex("""(?i)^(?:https?://)?(?:(?:www|m|music)[.])?(?:youtu[.]be/|youtube(?:-nocookie)?[.]com/(?:embed/|shorts/|live/|watch[?](?:[^#]*&)?v=))([A-Za-z0-9_-]{11})(?:[?&#/].*)?$""")
+     private val YEAR = Regex("""(?:19|20)\d{2}""")
+ 
+     /** Account and film id from a film address, or null if the address is not an Xtream film address. */
+@@ -99,7 +99,8 @@ object ProviderLogic {
+             genres = genres(f["genre"]),
+             year = year(f["releasedate"]) ?: year(f["releaseDate"]) ?: year(f["release_date"]) ?: year(f["year"]),
+             runtime = minutes(f["duration_secs"], f["duration"], f["episode_run_time"]),
+-            trailer = youtubeId(f["youtube_trailer"])
++            trailer = listOf("youtube_trailer","youtubeTrailer","trailer","trailer_url","youtube_id","trailer_key")
++                .firstNotNullOfOrNull{youtubeId(f[it])}
+         )
+     }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerDialog.kt b/app/src/main/java/com/ipvio/stream/TrailerDialog.kt
+index 21523b9..14a13d8 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerDialog.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerDialog.kt
+@@ -49,7 +49,7 @@ private suspend fun reportDeviceForTrailer() = withContext(Dispatchers.Default)
+ }
+ 
+ /** Seconds a way gets to report "playing" before the next way is tried (T-032). */
+-private const val ATTEMPT_MS = 10_000L
++private const val ATTEMPT_MS = 8_000L
+ 
+ /**
+  * Trailer inside the app (#15). Full screen; Back or the dialog close ends it and destroys the WebView, so no sound
+@@ -84,7 +84,7 @@ fun TrailerDialog(key: String?, onClose: () -> Unit, onOpenExternal: () -> Unit
+             if(failed)return@LaunchedEffect
+             delay(ATTEMPT_MS)
+             if (!playing.value) {
+-                Diag.report("Trailer: way ${attempt + 1} no playback after 10 s")
++                Diag.report("Trailer: way ${attempt + 1} no playback before timeout")
+                 if(attempt+1<TrailerLogic.ATTEMPTS)attempt++ else {
+                     Diag.report("Trailer: no embed available")
+                     failed=true
+@@ -93,23 +93,38 @@ fun TrailerDialog(key: String?, onClose: () -> Unit, onOpenExternal: () -> Unit
+         }
+         Box(Modifier.fillMaxSize().background(Color.Black)) {
+             // key(attempt): every way gets a new WebView; the old one is destroyed
+-            androidx.compose.runtime.key(attempt,failed) {
++            androidx.compose.runtime.key(key,attempt,failed) {
+                 val n = attempt
+                 val holder = remember { arrayOfNulls<WebView>(1) }
+                 DisposableEffect(Unit) {
+                     onDispose {
+-                        holder[0]?.let { w -> w.stopLoading(); w.loadUrl("about:blank"); w.destroy() }
+-                        holder[0] = null
++                        val old=holder[0]
++                        holder[0]=null
++                        old?.let{w->
++                            runCatching{w.stopLoading()}
++                            runCatching{(w.parent as? android.view.ViewGroup)?.removeView(w)}
++                            runCatching{w.destroy()}
++                        }
+                     }
+                 }
+-                val way = TrailerLogic.attempt(attempt, key)
++                fun failAttempt(blocked:Boolean=false){
++                    if(failed||attempt!=n)return
++                    if(!blocked&&!playing.value&&n+1<TrailerLogic.ATTEMPTS)attempt=n+1 else failed=true
++                }
++                val way = TrailerLogic.attempt(attempt, key,lang=TrailerLogic.langParams(Lang.code(),false))
+                 if (way != null && !failed) AndroidView(
+                     modifier = Modifier.fillMaxSize(),
+                     factory = { ctx ->
+-                        WebView(ctx).apply {
++                        val web=try{WebView(ctx)}catch(_:Exception){null}catch(_:LinkageError){null}
++                        if(web==null){
++                            android.os.Handler(android.os.Looper.getMainLooper()).post{failAttempt(true)}
++                            android.widget.FrameLayout(ctx)
++                        }else web.apply {
+                             isFocusable = false
+                             isFocusableInTouchMode = false
+                             setBackgroundColor(android.graphics.Color.BLACK)
++                            settings.allowFileAccess=false
++                            settings.allowContentAccess=false
+                             settings.javaScriptEnabled = true
+                             settings.domStorageEnabled = true
+                             settings.mediaPlaybackRequiresUserGesture = false
+@@ -128,6 +143,7 @@ fun TrailerDialog(key: String?, onClose: () -> Unit, onOpenExternal: () -> Unit
+                                     request?.isForMainFrame != false
+                                 // Diagnostics for the black-picture trailers (T-032): codes only, no addresses
+                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
++                                    if(request?.isForMainFrame==true&&holder[0]===view)failAttempt()
+                                     Diag.report("Trailer: WebView error ${error?.errorCode} (main page=${request?.isForMainFrame != false})")
+                                 }
+                                 // Same behaviour as the default (connection is refused); only reports the reason
+@@ -146,7 +162,7 @@ fun TrailerDialog(key: String?, onClose: () -> Unit, onOpenExternal: () -> Unit
+                                     val msg = m?.message()
+                                     TrailerLogic.diagLine(msg)?.let { Diag.report("$it (way ${n + 1})") }
+                                     if (TrailerLogic.isPlaying(msg)) playing.value = true
+-                                    if (TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) failed=true
++                                    TrailerLogic.playerError(msg)?.let{failAttempt(TrailerLogic.isVideoBlocked(it))}
+                                     return true
+                                 }
+                             }
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+index 59c459b..ec6a154 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+@@ -12,7 +12,7 @@ object TrailerLogic {
+ 
+     private const val NOCOOKIE = "https://www.youtube-nocookie.com"
+     private const val YOUTUBE = "https://www.youtube.com"
+-    private const val APP_ORIGIN = "https://com.ipvio.stream"
++    private const val APP_ORIGIN = "https://tv.blofy.player.v2.stream"
+ 
+     /** One way to load the trailer page: the base address the WebView reports as the page origin, and the page. */
+     class Attempt(val baseUrl: String, val html: String)
+@@ -23,23 +23,17 @@ object TrailerLogic {
+         else "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode("$title Trailer", "UTF-8")
+ 
+     /** Number of ways [attempt] knows. */
+-    const val ATTEMPTS = 3
++    const val ATTEMPTS = 2
+ 
+-    /**
+-     * Way [n] (0..2) to show the trailer, or null for an invalid id or number (T-032, 20 Nov: the cause of the black
+-     * picture is unknown, so the dialog tries these in turn and writes which one played to Diagnose).
+-     * 0: as before (origin and embed host youtube-nocookie.com); 1: origin of the app, embed host nocookie;
+-     * 2: origin of the app, embed host youtube.com.
+-     */
+-    fun attempt(n: Int, key: String?, preview: Boolean = false, lang: String = "", sound:Boolean=true): Attempt? = when (n) {
+-        0 -> embedHtml(key, NOCOOKIE, NOCOOKIE, preview, lang, sound)?.let { Attempt(NOCOOKIE, it) }
+-        1 -> embedHtml(key, NOCOOKIE, APP_ORIGIN, preview, lang, sound)?.let { Attempt(APP_ORIGIN, it) }
+-        2 -> embedHtml(key, YOUTUBE, APP_ORIGIN, preview, lang, sound)?.let { Attempt(APP_ORIGIN, it) }
+-        else -> null
++    /** Always identify the actual Android package. Both embedded hosts
++     * receive the same app origin. Never retry a blocked video. */
++    fun attempt(n: Int, key: String?, preview: Boolean = false, lang: String = "", sound:Boolean=true): Attempt? {
++        val host=when(n){0->NOCOOKIE;1->YOUTUBE;else->return null}
++        return embedHtml(key,host,APP_ORIGIN,preview,lang,sound)?.let{Attempt(APP_ORIGIN+"/",it)}
+     }
+ 
+     /** Delay before the trailer starts behind the detail page header, like Prime Video. */
+-    const val PREVIEW_DELAY_MS = 1_200L
++    const val PREVIEW_DELAY_MS = 850L
+ 
+     /**
+      * Page for the WebView, or null if the id is not valid. Default: the privacy-enhanced embed host (way 0).
+@@ -72,13 +66,13 @@ object TrailerLogic {
+     /** Subtitles are wanted when the trailer is not in the app language (unknown language counts as foreign). */
+     fun wantCaptions(trailerLang: String?, ui: String): Boolean = !trailerLang.equals(ui, ignoreCase = true)
+ 
+-    fun embedHtml(key: String?, host: String = NOCOOKIE, origin: String = host, preview: Boolean = false, lang: String = "", sound:Boolean=true): String? {
++    fun embedHtml(key: String?, host: String = NOCOOKIE, origin: String = APP_ORIGIN, preview: Boolean = false, lang: String = "", sound:Boolean=true): String? {
+         if (!validKey(key)) return null
+         val extra = (if (preview) "&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1&mute=1" else "") + lang
+         val script=if(preview) DIAG_SCRIPT.replace("func:'unMute'","func:'"+(if(sound)"unMute" else "mute")+"'").replace("args:[100]","args:[45]") else DIAG_SCRIPT
+         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+             "<style>html,body{margin:0;height:100%;background:#000}iframe{border:0;width:100%;height:100%}</style></head>" +
+-            "<body><iframe id=\"yt\" src=\"$host/embed/$key?autoplay=1&playsinline=1&rel=0$extra" +
++            "<body><iframe referrerpolicy=\"strict-origin-when-cross-origin\" id=\"yt\" src=\"$host/embed/$key?autoplay=1&playsinline=1&rel=0$extra" +
+             "&enablejsapi=1&origin=$origin\" " +
+             "allow=\"autoplay; encrypted-media; picture-in-picture\" allowfullscreen></iframe>" +
+             "<script>$script</script></body></html>"
+@@ -107,11 +101,13 @@ object TrailerLogic {
+             "function rep(){var t=Math.round((Number(last.currentTime)||0)*10)/10,v=Math.round(Number(last.volume)||0)," +
+             "q=String(last.playbackQuality||'na').replace(/[^a-z0-9]/g,'').slice(0,10)||'na';" +
+             "console.log('IPVIO_TRAILER_INFO t='+t+' v='+v+' m='+(last.muted?1:0)+' q='+q)}" +
+-            "f.addEventListener('load',function(){console.log('IPVIO_TRAILER_LOAD');s({event:'listening',id:1,channel:'widget'});" +
++            "function register(){s({event:'listening',id:1,channel:'widget'});" +
+             "s({event:'command',func:'addEventListener',args:['onError'],id:1,channel:'widget'});" +
+-            "s({event:'command',func:'addEventListener',args:['onStateChange'],id:1,channel:'widget'})});" +
++            "s({event:'command',func:'addEventListener',args:['onStateChange'],id:1,channel:'widget'})}" +
++            "f.addEventListener('load',function(){console.log('IPVIO_TRAILER_LOAD');register();" +
++            "[450,1350,3000].forEach(function(ms){setTimeout(function(){if(!started)register()},ms)})});" +
+             "window.addEventListener('message',function(e){if(e.source!==f.contentWindow||(e.origin!=='https://www.youtube.com'&&e.origin!=='https://www.youtube-nocookie.com'))return;var d;" +
+-            "try{d=JSON.parse(e.data)}catch(x){return}" +
++            "try{d=typeof e.data==='string'?JSON.parse(e.data):e.data}catch(x){return}if(!d)return;" +
+             "var state=null;if(d.event==='infoDelivery'&&d.info){var k;for(k in d.info)last[k]=d.info[k];" +
+             "if(typeof d.info.playerState==='number')state=d.info.playerState}" +
+             "else if(d.event==='onError')console.log('IPVIO_TRAILER_ERR '+parseInt(d.info,10));" +
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+index 3ddfe86..4747238 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+@@ -37,7 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
+ import kotlinx.coroutines.delay
+ 
+ /** Time a way gets to report "playing" before the next way is tried (same rule as the trailer dialog, T-032). */
+-private const val PREVIEW_ATTEMPT_MS = 10_000L
++private const val PREVIEW_ATTEMPT_MS = 7_000L
+ 
+ /** After "playing", wait a moment before the hole opens: YouTube may still show a spinner or pause symbol. */
+ private const val REVEAL_DELAY_MS = 250L
+@@ -46,7 +46,7 @@ private const val REVEAL_DELAY_MS = 250L
+  * The WebView is taller than the visible place: the 16:9 video fills the place and YouTube's own overlays (title bar at
+  * the top, logo and "More videos" at the bottom) lie in the extra space above and below, which the page covers.
+  */
+-private const val EXTRA_HEIGHT = 0.6f
++private const val EXTRA_HEIGHT = 0f
+ 
+ private fun activityOf(c: Context): ComponentActivity? =
+     generateSequence(c) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<ComponentActivity>().firstOrNull()
+@@ -144,7 +144,7 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+     }
+     LaunchedEffect(key,run,started,attempt,done,sound){
+         if(!run||!started||done)return@LaunchedEffect
+-        delay(if(DevicePerf.cinematicPreviewConstrained)12_000L else PREVIEW_ATTEMPT_MS)
++        delay(if(DevicePerf.cinematicPreviewConstrained)9_000L else PREVIEW_ATTEMPT_MS)
+         if (!playing) {
+             Diag.report("Trailer preview: way ${attempt + 1} timed out")
+             if (attempt + 1 < TrailerLogic.ATTEMPTS) attempt++ else done = true
+@@ -202,7 +202,7 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+         val way = TrailerLogic.attempt(n, key, preview = true, lang = TrailerLogic.langParams(ui, TrailerLogic.wantCaptions(trailerLang, ui)),sound=sound)
+         if (way != null) {
+             Spacer(modifier.onGloballyPositioned { lc ->
+-                if(done||!run||AppNav.playing)return@onGloballyPositioned
++                if(done||!run||AppNav.playing||n!=attempt)return@onGloballyPositioned
+                 box = lc.boundsInRoot()
+                 val b = lc.boundsInWindow()
+                 val loc = IntArray(2).also { content.getLocationInWindow(it) }
+@@ -210,17 +210,33 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+                 val lp = FrameLayout.LayoutParams(b.width.toInt(), b.height.toInt() + extra).apply {
+                     leftMargin = b.left.toInt() - loc[0]; topMargin = b.top.toInt() - loc[1] - extra / 2
+                 }
+-                val w = holder[0] ?: WebView(content.context).apply {
++                if(b.width<1f||b.height<1f)return@onGloballyPositioned
++                val w = holder[0] ?: kotlin.run{
++                    val web=try{WebView(content.context)}catch(_:Exception){null}catch(_:LinkageError){null}
++                    if(web==null){
++                        done=true
++                        Diag.note("Preview WebView unavailable")
++                        return@onGloballyPositioned
++                    }
++                    web
++                }.apply {
+                     isFocusable = false
+                     isFocusableInTouchMode = false
+                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                     isClickable = false
+                     isLongClickable = false
+                     setBackgroundColor(android.graphics.Color.BLACK)
++                    settings.allowFileAccess=false
++                    settings.allowContentAccess=false
+                     settings.javaScriptEnabled = true
+                     settings.domStorageEnabled = true
+                     settings.mediaPlaybackRequiresUserGesture = false
+                     webViewClient = object : WebViewClient() {
++                        override fun onReceivedError(view:WebView?,request:WebResourceRequest?,error:android.webkit.WebResourceError?){
++                            if(holder[0]===view&&request?.isForMainFrame==true&&n==attempt){
++                                if(!playing&&n+1<TrailerLogic.ATTEMPTS)attempt=n+1 else done=true
++                            }
++                        }
+                         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                             if(holder[0]===view){
+                                 holder[0]=null
+@@ -262,7 +278,7 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+             })
+             // Read in composition (not only inside SideEffect), so a change of "shown" or of the place recomposes and the hole follows
+             val hole = if (shown) box else null
+-            SideEffect { TrailerHole.rect = hole }
++            SideEffect { if(holder[0]!=null||hole==null)TrailerHole.rect = hole }
+             LaunchedEffect(hole != null) { if (hole != null) Diag.report("Trailer preview: picture shown (way ${n + 1})") }
+         }
+     }
