@@ -1243,8 +1243,8 @@ class HomeActivity : AppCompatActivity() {
         }
 
         val ratingRow=LinearLayout(this@HomeActivity).apply {
-            orientation=LinearLayout.HORIZONTAL;layoutDirection=View.LAYOUT_DIRECTION_LTR
-            gravity=Gravity.CENTER_VERTICAL
+            orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_LTR
+            gravity=Gravity.CENTER_HORIZONTAL
         }
         posterFrame.addView(ratingRow,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin=dp(10)
@@ -1276,13 +1276,19 @@ class HomeActivity : AppCompatActivity() {
             val raw = tv.blofy.player.data.metadata.RatingDisplay.score(item.rating)
             val imdb = scores?.imdb ?: raw?.takeIf { item.ratingOrigin=="imdb" }
             val tmdb = scores?.tmdb ?: raw?.takeIf { item.ratingOrigin=="tmdb" }
-            val values = if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
+            val primary = if(imdb!=null||tmdb!=null) listOfNotNull(imdb?.let { "imdb" to it },tmdb?.let { "tmdb" to it })
                 else listOfNotNull(raw?.let { (item.ratingOrigin ?: "") to it })
+            val extras = listOfNotNull(scores?.trakt?.let { "Trakt" to it },scores?.rtCritics?.let { "RT-C" to it },scores?.rtAudience?.let { "RT-A" to it }).filter { it.second.isFinite() && it.second in 0.0..100.0 }
+            val values = primary + extras
             if(ratingRow.tag==values)return
             ratingRow.tag=values
             ratingRow.removeAllViews()
-            values.forEach { (source,value) ->
-                ratingRow.addView(TextView(this@HomeActivity).apply {
+            val mainRow = LinearLayout(this@HomeActivity).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER }
+            val extraRow = LinearLayout(this@HomeActivity).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER }
+            ratingRow.addView(mainRow)
+            ratingRow.addView(extraRow)
+            primary.forEach { (source,value) ->
+                mainRow.addView(TextView(this@HomeActivity).apply {
                     textSize=10f
                     typeface=android.graphics.Typeface.DEFAULT_BOLD
                     setTextColor(Color.WHITE)
@@ -1293,6 +1299,16 @@ class HomeActivity : AppCompatActivity() {
                     this.text=if(logo) number else tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number
                     contentDescription=tv.blofy.player.data.metadata.RatingDisplay.sourceLabel(source)+" "+number+"/10"
                 },LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(4)})
+            }
+            extras.forEach { (source,value) ->
+                extraRow.addView(TextView(this@HomeActivity).apply {
+                    textSize=8f
+                    setTextColor(Color.WHITE)
+                    background=roundedColor(0xE60B1019.toInt(),5)
+                    setPadding(dp(2),dp(1),dp(2),dp(1))
+                    text=String.format(java.util.Locale.US,"%s %.0f%%",source,value)
+                    contentDescription=text
+                },LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(2)})
             }
         }
         bindHomeRatings(tv.blofy.player.data.metadata.UniversalMetadataClient.cachedPosterRatings(item.key))
