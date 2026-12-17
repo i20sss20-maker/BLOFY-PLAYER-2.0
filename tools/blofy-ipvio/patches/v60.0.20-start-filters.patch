@@ -1,0 +1,1244 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 43a0880..d2b9d6d 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000179
+-        versionName = "60.0.19"
++        versionCode = 2000180
++        versionName = "60.0.20"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+index 8aca4b1..38dea13 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -72,6 +72,14 @@ internal object BlofyAccountRatings {
+         if(h==null)return null
+         return h.scores.takeIf{h.until>clock&&(i.tmdb<=0||i.tmdb==h.tmdb)}
+     }
++    internal fun needsSeriesId(i:Item):Boolean{
++        val w=active?.takeIf{it.current()}?:return false
++        return i.src==0&&w.hits.size()>0&&w.seriesByItem.get(i.id)==null&&w.id(i)==null
++    }
++    internal fun rememberSeriesId(i:Item){
++        val w=active?.takeIf{it.current()}?:return
++        if(i.kind==Kind.SERIES&&i.src==0)w.id(i)?.let{w.seriesByItem.put(i.id,it)}
++    }
+     fun selected()=PlaylistStore.shownUrl?.startsWith(prefix)==true
+     private fun due(w:Window,k:String):Boolean{
+         if(clock<w.pause||(w.misses.get(k)?:0L)>clock)return false
+@@ -216,27 +224,45 @@ internal object BlofyAccountRatings {
+         val stamp=PlaylistStore.studioDbStamp
+         fun current()=route==PlaylistStore.shownUrl&&profile==Profiles.active&&stamp==PlaylistStore.studioDbStamp&&
+             !PlaylistStore.loading&&!AppNav.playing&&!DemoMode.active
+-        if(!current()||BlofyPaidLibrary.reserved(route)||!BlofyCentralServices.ENABLED||req.studioShelf)return@coroutineScope
++        if(!current()||BlofyPaidLibrary.reserved(route)||!BlofyCentralServices.ENABLED)return@coroutineScope
+         val visible=PlaylistStore.shownFilter()
+         fun allowed(i:Item)=i.kind!=Kind.LIVE&&i.src==0&&!CatPlaceholder.isPlaceholder(i)&&
+             !PrivateCats.isPrivateId(i.id)&&!PrivateCats.isPrivate(i.kind,i.group)&&visible(i)
+         val db=req.db
+-        val page=req.items.asSequence().take(64).filter(::allowed).take(12).toList().ifEmpty{
+-            val name=db?.category?:return@coroutineScope
+-            if(db.kind==Kind.LIVE||PrivateCats.isPrivate(db.kind,name))return@coroutineScope
+-            val catalog=PlaylistStore.catalogNow()?:return@coroutineScope
+-            val category=catalog.category(db.kind,name)?:return@coroutineScope
+-            catalog.page(db.kind,category.id,CatalogLogic.Sort.PROVIDER,false,null)
+-                .rows.asSequence().filter(::allowed).take(12).toList()
++        val page=LinkedHashMap<String,Item>()
++        val limit=if(DevicePerf.lightNavigation)24 else 48
++        fun add(items:List<Item>){
++            for(i in items){
++                if(page.size>=limit)break
++                if(allowed(i))page.putIfAbsent(i.id,i)
++            }
++        }
++        add(req.items.take(limit*3))
++        if(db!=null&&page.size<limit&&db.kind!=Kind.LIVE&&current()){
++            val name=db.category
++            if(name!=null&&PrivateCats.isPrivate(db.kind,name))return@coroutineScope
++            val catalog=PlaylistStore.catalogNow()
++            val group=if(name==null)null else catalog?.category(db.kind,name)
++            if(catalog!=null&&(name==null||group!=null)){
++                add(catalog.page(db.kind,group?.id,CatalogLogic.Sort.NEW,false,null).rows)
++            }
+         }
+-        if(page.isEmpty()||!current())return@coroutineScope
+         val sort=BlofyBrowseRating.sortForSource(source)
+-        val changed=page.map{i->async{
+-            if(!current()||!allowed(i)||blofySourceScore(i,sort)!=null)return@async false
+-            BlofyCentralServices.posterScores(i,MetaRepo.cached(i))
+-            current()&&blofySourceScore(i,sort)!=null
+-        }}.awaitAll()
+-        if(current()&&changed.any{it})notify()
++        var dirty=false
++        var sent=false
++        for(batch in page.values.chunked(12)){
++            ensureActive()
++            if(!current())return@coroutineScope
++            val changed=batch.map{i->async{
++                if(!current()||!allowed(i)||blofySourceScore(i,sort)!=null)return@async false
++                app?.let{MetaRepo.restoreProvider(it,i)}
++                if(current()&&blofySourceScore(i,sort)==null)BlofyCentralServices.posterScores(i,MetaRepo.cached(i))
++                current()&&blofySourceScore(i,sort)!=null
++            }}.awaitAll()
++            if(changed.any{it})dirty=true
++            if(current()&&dirty&&!sent){notify();sent=true;dirty=false}
++        }
++        if(current()&&dirty)notify()
+     }
+ 
+     /** Read category pages independently of the current (possibly empty) local
+@@ -247,7 +273,10 @@ internal object BlofyAccountRatings {
+         if(kind==Kind.LIVE||account(w)==null)return@withContext
+         val category=req.db?.category?:req.category
+         if(category==null){
+-            if(source<=2&&top(w,kind,if(source==2)"tmdb" else "imdb",refresh).isNotEmpty())notify()
++            // The protected global endpoint accepts only IMDb and TMDB as
++            // ranking keys. Its rows may carry all five independent scores.
++            if(top(w,kind,if(source==2)"tmdb" else "imdb",refresh).isNotEmpty())notify()
++            if(source>=3&&w.current()&&!AppNav.playing&&top(w,kind,"tmdb",refresh).isNotEmpty())notify()
+             if(!w.current())return@withContext
+         }
+         val cat=category?.let{name->lock.withLock{categories(w,kind)}[name]}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index e4b8042..4dade06 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -396,6 +396,20 @@ internal object BlofyCentralServices {
+     }
+ 
+     data class Detail(val meta:Meta,val imdbVotes:Long?,val tmdbVotes:Long?,val facts:BlofyProductionFacts.Facts,val series:SeriesFacts? = null,val credits:Credits? = null,val recommendedIds:List<Int> = emptyList())
++    private data class FilterEntry(val until:Long,val meta:Meta,val mk:String)
++    private val filterIndex=object:LinkedHashMap<String,FilterEntry>(128,.75f,true){
++        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,FilterEntry>?)=size>1024
++    }
++    private fun indexKey(i:Item)=i.kind.name+"|"+i.tmdb+"|"+i.mk+"|"+Lang.code()
++    private val facetVersion=java.util.concurrent.atomic.AtomicLong()
++    internal fun facetsVersion()=facetVersion.get()
++    internal fun facetKeys():List<String> = synchronized(filterIndex){
++        val now=SystemClock.elapsedRealtime()
++        filterIndex.values.filter{it.until>now}.map{it.mk}
++    }
++    internal fun facetMeta(i:Item):Meta?=synchronized(filterIndex){
++        if(filterIndex.isEmpty())null else filterIndex[indexKey(i)]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.meta
++    }
+     private val detailLocks=Array(8){Mutex()}
+     private val detailCacheGuard=Any()
+     private val detailCache=object:LinkedHashMap<String,Pair<Long,Detail>>(16,.75f,true){
+@@ -519,6 +533,7 @@ internal object BlofyCentralServices {
+                 votes=votes(t)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:base.votes,
+                 runtime=t.optInt("runtimeMinutes").takeIf{it in 2..2000}?:base.runtime?.takeIf{it>1},
+                 genres=names(t,"genres").ifEmpty{base.genres},
++                countries=names(t,"countries").map{BlofyFilterRules.country(it)}.ifEmpty{base.countries},
+                 age=null,
+                 trailerKey=trailer(t)?:trailer(imdb)?:base.trailerKey,
+                 imdbId=knownImdb?:text(t,"imdbId",16)?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
+@@ -530,6 +545,14 @@ internal object BlofyCentralServices {
+                     text(t,"releaseDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))},
+                     text(t,"lastAirDate",10)?.takeIf{it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) && text(t,"status",80) in setOf("Ended","Canceled","Cancelled")},
+                     t.optInt("runtimeMinutes").takeIf{it in 1..600}) else null,credits,recommendations)
++            if(result.meta.checked&&result.meta.tmdbId>0&&result.meta.isTv==tv){
++                val compact=result.meta.copy(poster=null,backdrop=null,overview=null,blofyTitleLogo=null,trailerKey=null)
++                synchronized(filterIndex){
++                    val k=indexKey(item)
++                    if(filterIndex[k]?.meta!=compact)facetVersion.incrementAndGet()
++                    filterIndex[k]=FilterEntry(SystemClock.elapsedRealtime()+3_600_000L,compact,item.mk)
++                }
++            }
+             synchronized(detailCacheGuard){
+                 val hit=(SystemClock.elapsedRealtime()+45_000L) to result
+                 detailCache[key]=hit
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+index ec9d5b9..ac1f635 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+@@ -80,9 +80,11 @@ internal object BlofyNetwork {
+         // Scope the circuit breaker to one player. A failed connection must not
+         // penalize the next channel or carry credentials across accounts.
+         val alternateUntil=java.util.concurrent.atomic.AtomicLong(0)
++        val switchAfterRead=java.util.concurrent.atomic.AtomicReference<android.net.Uri?>(null)
+         return DataSource.Factory{
+         object:DataSource{
+             private var current:DataSource?=null
++            private var autoUri:android.net.Uri?=null
+             private val listeners=ArrayList<TransferListener>()
+             override fun addTransferListener(l:TransferListener){listeners.add(l);current?.addTransferListener(l)}
+             private fun openWith(factory:DataSource.Factory,s:DataSpec):Long{
+@@ -100,6 +102,9 @@ internal object BlofyNetwork {
+                 val u=raw.toHttpUrlOrNull()
+                 if(u==null||BlofyScopedPlayback.reserved(raw)||u.host=="blofyplayer.com"||u.host.endsWith(".blofyplayer.com"))return openWith(fallback,s)
+                 val mode=selected
++                val failed=switchAfterRead.get()
++                val retryRead=mode==0&&failed==s.uri&&switchAfterRead.compareAndSet(failed,null)
++                autoUri=if(mode==0&&!retryRead)s.uri else null
+                 // Retain the standard upgrade path for plain HTTP IPTV playlists.
+                 val plainAuto=mode==0&&!u.isHttps
+                 val coolingDown=mode==0&&android.os.SystemClock.elapsedRealtime()<alternateUntil.get()
+@@ -113,20 +118,34 @@ internal object BlofyNetwork {
+                 val alternate=DefaultDataSource.Factory(ctx,preferred)
+                 val first=if(plainAuto)fallback else alternate
+                 val second=if(plainAuto)alternate else fallback
+-                if(coolingDown&&!plainAuto)return openWith(fallback,s)
++                if(retryRead)return openWith(second,s)
++                if(coolingDown&&!plainAuto){autoUri=null;return openWith(fallback,s)}
+                 return try{openWith(first,s)}catch(e:IOException){
+                     if(e.message=="Media cleanup failed")throw e
+                     val causes=generateSequence<Throwable>(e){it.cause}.take(8)
+                     if(causes.any{it is HttpDataSource.InvalidResponseCodeException||it is java.security.cert.CertificateException||it is javax.net.ssl.SSLException||it is java.io.InterruptedIOException&&it !is java.net.SocketTimeoutException}||Thread.currentThread().isInterrupted)throw e
++                    autoUri=null
+                     val size=openWith(second,s)
+                     if(mode==0&&!plainAuto)alternateUntil.set(android.os.SystemClock.elapsedRealtime()+60_000L)
+                     size
+                 }
+             }
+-            override fun read(b:ByteArray,o:Int,n:Int)=checkNotNull(current).read(b,o,n)
++            override fun read(b:ByteArray,o:Int,n:Int):Int=try{
++                checkNotNull(current).read(b,o,n)
++            }catch(e:IOException){
++                val u=autoUri
++                if(u!=null&&!Thread.currentThread().isInterrupted){
++                    val chain=generateSequence<Throwable>(e){it.cause}.take(8).toList()
++                    if(chain.none{it is javax.net.ssl.SSLException||it is java.security.cert.CertificateException||
++                        it is HttpDataSource.InvalidResponseCodeException}&&
++                        chain.any{it is java.net.SocketTimeoutException||it is java.net.SocketException||it is java.io.EOFException})
++                        switchAfterRead.set(u)
++                }
++                throw e
++            }
+             override fun getUri():Uri?=current?.uri
+             override fun getResponseHeaders():Map<String,List<String>> =current?.responseHeaders?:emptyMap()
+-            override fun close(){val d=current;current=null;d?.close()}
++            override fun close(){val d=current;current=null;autoUri=null;d?.close()}
+         }
+     }
+     }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyFilterRules.kt b/app/src/main/java/com/ipvio/stream/BlofyFilterRules.kt
+new file mode 100644
+index 0000000..d0fc6d8
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyFilterRules.kt
+@@ -0,0 +1,35 @@
++package com.ipvio.stream
++
++internal object BlofyFilterRules{
++    private val dates=listOf("year","releaseDate","releasedate","release_date","first_air_date")
++    fun year(fields:Map<String,String>):Int?=dates.firstNotNullOfOrNull{k->
++        fields[k]?.trim()?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}
++    }
++    fun tmdb(fields:Map<String,String>):Int?=fields["tmdb"]?.trim()?.toIntOrNull()?.takeIf{it>0}
++        ?:fields["tmdb_id"]?.trim()?.toIntOrNull()?.takeIf{it>0}
++    fun added(fields:Map<String,String>):Long?{
++        val t=fields["added"]?.trim()?.toLongOrNull()?.takeIf{it>0}
++            ?:fields["last_modified"]?.trim()?.toLongOrNull()?.takeIf{it>0}?:return null
++        return when{
++            t>=100_000_000_000_000L->t/1_000_000L
++            t>=100_000_000_000L->t/1_000L
++            else -> t
++        }.takeIf{it in 1L..4_133_980_799L}
++    }
++    fun within(y:Int,from:Int,to:Int):Boolean{
++        if(from==0&&to==0)return true
++        if(y !in 1888..2100)return false
++        return if(from>0&&to>0)y in minOf(from,to)..maxOf(from,to)
++            else (from==0||y>=from)&&(to==0||y<=to)
++    }
++    fun country(raw:String):String{
++        val v=raw.trim()
++        return when(val key=v.uppercase(java.util.Locale.ROOT)){
++            "USA","UNITED STATES","UNITED STATES OF AMERICA","الولايات المتحدة","US"->"US"
++            "UK","UNITED KINGDOM","GBR","بريطانيا","GB"->"GB"
++            "KSA","SAUDI ARABIA","السعودية","SA"->"SA"
++            "UAE","UNITED ARAB EMIRATES","الإمارات","AE"->"AE"
++            else->if(key.length==2)key else v
++        }
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt b/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt
+index 1f2810b..854abb1 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt
+@@ -30,11 +30,18 @@ internal object BlofyGenreAliases{
+     fun canonical(raw:String):List<String>{
+         val k=key(raw)
+         return when(k){
+-            "action & adventure","أكشن ومغامرات","حركة ومغامرة"->listOf("Action","Abenteuer")
+-            "sci-fi & fantasy","خيال علمي وفانتازيا"->listOf("Sci-Fi","Fantasy")
++            "action & adventure","أكشن ومغامرات","حركة ومغامرة","حركة ومغامرات","أكشن ومغامرة","اكشن ومغامرات","action and adventure"->listOf("Action","Abenteuer")
++            "sci-fi & fantasy","خيال علمي وفانتازيا","science fiction & fantasy","خيال علمي وفنتازيا"->listOf("Sci-Fi","Fantasy")
+             "war & politics","حرب وسياسة"->listOf("Krieg")
+             else->listOfNotNull(names[k])
+         }
+     }
+-    fun categories(m:Meta):List<String> = (Genres.categoriesOf(m)+m.genres.flatMap(::canonical)).distinct()
++    private val separators=Regex("[,،/;|]+")
++    internal fun tags(value:String)=value.split(separators).flatMap(::canonical).distinct()
++    fun categories(m:Meta):List<String> = buildList<String>{
++        addAll(Genres.categoriesOf(m))
++        if(10759 in m.genreIds)add("Abenteuer")
++        if(10765 in m.genreIds)add("Fantasy")
++        m.genres.forEach{addAll(tags(it))}
++    }.distinct()
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt b/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+index 3073b55..c9c7ed1 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+@@ -23,7 +23,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+     private val identifierPattern=Regex("[0-9]{1,20}")
+     // Skip large descriptions, cast and raw provider JSON while streaming the catalogue.
+     private val imported=setOf("category_id","category_ids","category_name","stream_id","series_id",
+-        "name","year","releaseDate","release_date","container_extension","cover","stream_icon",
++        "name","year","releaseDate","release_date","releasedate","first_air_date","container_extension","cover","stream_icon",
+         "epg_channel_id","added","last_modified","tmdb","tmdb_id")
+     private val existingYear=Regex("[\\[(](?:19|20)\\d{2}[\\])]")
+     private companion object { private val client=OkHttpClient.Builder()
+@@ -144,8 +144,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+                     ?.takeIf{identifierPattern.matches(it)}?:return@rows
+                 var title=XtreamLogic.name(row["name"])
+                 if(title.isBlank())return@rows
+-                val year=(row["year"]?:row["releaseDate"]?:row["release_date"])?.take(4)
+-                    ?.toIntOrNull()?.takeIf{it in 1888..2100}
++                val year=if(kind==Kind.LIVE)null else BlofyFilterRules.year(row)
+                 if(kind!=Kind.LIVE&&year!=null&&!existingYear.containsMatchIn(title))
+                     title+=" ($year)"
+                 val url=when(kind){
+@@ -167,8 +166,9 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+                 if(cover?.startsWith("https://")==true||cover?.startsWith("http://")==true)attr("tvg-logo",cover)
+                 if(kind==Kind.LIVE)attr("tvg-id",row["epg_channel_id"])
+                 if(kind!=Kind.LIVE){
+-                    attr("added",(row["added"]?:row["last_modified"])?.takeIf{it.length<=15&&it.all(Char::isDigit)})
+-                    attr("tmdb",(row["tmdb"]?:row["tmdb_id"])?.takeIf{it.toIntOrNull()?.let{v->v>0}==true})
++                    attr("blofy-year",year?.toString())
++                    attr("added",BlofyFilterRules.added(row)?.toString())
++                    attr("tmdb",BlofyFilterRules.tmdb(row)?.toString())
+                 }
+                 sb.append(',').append(title)
+                 if(kind==Kind.SERIES)sb.append(" S01E01")
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+index 123be03..33be389 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+@@ -253,7 +253,7 @@ internal object BlofyStudioHubs {
+                 }
+                 for(category in if(order.isEmpty())matched else matched.sortedBy{order[it.name]?:1000000}){
+                     job.ensureActive()
+-                    val count=counts?.get(category.id)?:catalog.count(category,hidden)
++                    val count=if(counts==null)catalog.count(category,hidden) else counts[category.id]?:0
+                     if(count>0)categories.add(Category(kind,category.name,count,emptyList(),true))
+                 }
+             }
+@@ -269,7 +269,9 @@ internal object BlofyStudioHubs {
+             for((group,items) in groups){
+                 job.ensureActive()
+                 if(PrivateCats.isPrivate(group.first,group.second))continue
+-                val visible=PrivateCats.filter(items).distinctBy{it.id}
++                val shownItems=PrivateCats.filter(items).distinctBy{it.id}
++                val visible=LangVersions.merge(if(group.first==Kind.MOVIE)
++                    PlaylistLogic.firstPerKey(shownItems){it.mk+"|"+it.lang} else shownItems)
+                 if(visible.isNotEmpty())categories.add(Category(group.first,group.second,visible.size,visible,false))
+             }
+         }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+index d5f9eb3..2308842 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+@@ -91,10 +91,10 @@ internal object BlofyScopedPlayback {
+                 // header move the bearer to another URL.
+                 val builder=strict.newBuilder()
+                 if(flow!=null)builder.dns(flow).eventListener(flow.connections)
+-                if(clean.pathSegments.getOrNull(4)=="live"){
+-                    builder.connectTimeout(6,TimeUnit.SECONDS).readTimeout(10,TimeUnit.SECONDS)
++                if(flow==null){ /* Background downloads keep their long socket timeout. */ }else if(clean.pathSegments.getOrNull(4)=="live"){
++                    builder.connectTimeout(4,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS)
+                 }else{
+-                    builder.connectTimeout(9,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS)
++                    builder.connectTimeout(5,TimeUnit.SECONDS).readTimeout(11,TimeUnit.SECONDS)
+                 }
+                 val client=builder.addInterceptor{chain->
+                     val request=chain.request()
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+index 7dca7bb..4fccc88 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+@@ -6,12 +6,12 @@ internal object BlofyV60LiveBuffer {
+         val scaled = BufferLogic.scale(base, level)
+         if(mode!=0)return scaled
+         if(!live)return scaled.copyOf().apply{
+-            if(level==0)this[2]=minOf(this[2],1000)
++            this[2]=minOf(this[2],if(level==0)650 else 1_350)
+         }
+         val out = scaled.copyOf()
+         // Automatic live only: keep the learned recovery threshold and
+         // byte budget. Bound initial pre-roll separately from recovery.
+-        out[2] = minOf(out[2], if (level == 0) 750 else 1_500)
++        out[2] = minOf(out[2], if (level == 0) 500 else 1_000)
+         // Keep default live connections from sitting idle for a long
+         // duration at the high-water mark. Learned stability mode keeps
+         // its deeper window. This does not guarantee network liveness.
+@@ -19,3 +19,14 @@ internal object BlofyV60LiveBuffer {
+         return out
+     }
+ }
++
++internal object BlofyPlaybackTiming {
++    // Before the first picture the player gets one bounded reopen.
++    // Midstream recovery keeps the larger window for a slow segment.
++    fun stall(live:Boolean,started:Boolean):Long=when{
++        started&&live -> 16_000L
++        started -> 30_000L
++        live -> 12_000L
++        else -> 16_000L
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDb.kt b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+index d0839a2..4c013be 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDb.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+@@ -124,7 +124,7 @@ class BrowsePaged internal constructor(
+  */
+ internal object BrowseDb {
+     /** E14: the per-title part of a view the index cannot give (filters and TMDB sorts), for the database mode. */
+-    class Pass(val keep: (Item) -> Boolean, val key: ((Item) -> Double)?, val desc: Boolean)
++    class Pass(val keep: (Item) -> Boolean, val key: ((Item) -> Double)?, val desc: Boolean,val seriesIds:Boolean=false)
+ 
+     /**
+      * The list of [db] in Browse sort [sort], with the pages around [focus] already read (the first screen never shows a
+@@ -214,6 +214,18 @@ internal object BrowseDb {
+             val to = minOf(from + 500, ids.size)
+             val part = LongArray(to - from) { ids[from + it].toLong() }
+             val got = cat.cardsByRow(part)
++            if(pass.seriesIds&&BlofyAccountRatings.selected()){
++                val missing=part.filter{rid->
++                    val item=got[rid]
++                    item!=null&&item.kind==Kind.SERIES&&item.tmdb<=0&&item.episodes.isEmpty()&&
++                        BlofyAccountRatings.needsSeriesId(item)
++                }
++                val job=kotlinx.coroutines.currentCoroutineContext()
++                if(missing.isNotEmpty())for(batch in missing.chunked(64)){
++                    val cards=cat.cards(batch.map{it.toInt()}.toIntArray()){job.ensureActive()}
++                    cards.forEach{BlofyAccountRatings.rememberSeriesId(it)}
++                }
++            }
+             for (r in part) {
+                 val x = got[r] ?: continue
+                 if (!pass.keep(x)) continue
+@@ -299,7 +311,7 @@ internal object BrowseFacetsDb {
+     fun read(c: Context, db: BrowseDbReq): Result? {
+         if (PlaylistStore.dbKey == null) return null
+         val key=listOf(db,PlaylistStore.hiddenNow,PlaylistStore.dbKey,PlaylistStore.shownUrl,
+-            Profiles.active,PrivateCats.version,Parental.hideAdult)
++            Profiles.active,PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,DeadLinks.version,PlaylistStore.studioDbStamp,BlofyCentralServices.facetsVersion())
+         last?.let { (k, at, r) -> if (k == key && SpeedLog.now() - at < 10_000L) return r }
+         return readNow(c, db)?.also { last = Triple(key, SpeedLog.now(), it) }
+     }
+@@ -350,6 +362,17 @@ internal object CatCounts {
+         return done.firstOrNull { it.cat === cat && it.kind == kind && it.hidden == hidden && it.pref == pref }?.counts
+     }
+ 
++    /** Only call off the UI thread. Avoid showing raw stream counts as title counts. */
++    @Synchronized fun exact(cat:Catalog,kind:Kind):Map<Int,Int>?{
++        get(cat,kind)?.let{return it}
++        val hidden=PlaylistStore.hiddenLangs()
++        val pref=LangVersions.pref()
++        val m=cat.cardCounts(kind,cat.hiddenLangs(PlaylistStore.hiddenNow),pref)?:return null
++        if(hidden==PlaylistStore.hiddenLangs()&&pref==LangVersions.pref())
++            done=done.filter{it.cat===cat&&it.kind!=kind}+Done(cat,kind,hidden,pref,m)
++        return m
++    }
++
+     /** Counts movies and series in the background (database mode only); no-op while counting or when already counted. */
+     fun prefetch(c: Context, delayMs: Long = 8_000L) {
+         if (PlaylistStore.dbKey == null || running) return
+@@ -362,11 +385,8 @@ internal object CatCounts {
+                 val cat = PlaylistStore.catalog(app) ?: return@launch
+                 for (kind in listOf(Kind.MOVIE, Kind.SERIES)) {
+                     if (get(cat, kind) != null) continue
+-                    val hidden = PlaylistStore.hiddenLangs()
+-                    val pref = LangVersions.pref()
+                     val t0 = SpeedLog.now()
+-                    val m = cat.cardCounts(kind, cat.hiddenLangs(PlaylistStore.hiddenNow), pref) ?: continue
+-                    done = (done.filter { it.cat === cat && it.kind != kind } + Done(cat, kind, hidden, pref, m))
++                    val m = exact(cat,kind)?:continue
+                     Diag.note("Category counts (database): ${m.size} categories of ${kind.name.lowercase()} counted in ${SpeedLog.now() - t0} ms")
+                 }
+             } catch (e: Exception) {
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+index 7fd743a..55338e0 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+@@ -87,6 +87,23 @@ object BrowseDbLogic {
+      *   title has a date (a row is dated when its newest rank is below [datedBelow]), otherwise reverse playlist order
+      *   (`RecentSortLogic.newestFirst`).
+      */
++    // dup was recorded across the entire library, so it cannot be used
++    // for a category: the original edition may belong to a different group.
++    internal fun categoryMovies(rows:Rows){
++        val first=HashMap<Long,Int>()
++        for(i in 0 until rows.size){
++            val mk=rows.mkid[i]
++            if(mk<=0){rows.dup[i]=false;continue}
++            val key=(mk.toLong() shl 32) or (rows.lid[i].toLong() and 0xffffffffL)
++            val previous=first[key]
++            if(previous==null||rows.rowid[i]<rows.rowid[previous]){
++                if(previous!=null)rows.dup[previous]=true
++                first[key]=i
++                rows.dup[i]=false
++            }else rows.dup[i]=true
++        }
++    }
++
+     fun select(r: Rows, movies: Boolean, prefLids: IntArray, order: Order, datedBelow: Int): IntArray {
+         val n = r.size
+         val keep = BooleanArray(n) { !(movies && r.dup[it]) }
+@@ -147,7 +164,7 @@ object BrowseDbLogic {
+      * [grp] = category of each row of [r]. Rows of hidden languages must already be left out ([withoutLids]). Null when the
+      * numbers do not fit the packed sort key (more than 524,287 categories or 4,194,303 rows or merge groups).
+      */
+-    fun cardCounts(r: Rows, grp: IntArray, movies: Boolean, prefLids: IntArray): Map<Int, Int>? {
++    fun cardCounts(r: Rows, grp: IntArray, movies: Boolean, prefLids: IntArray, categoryLocal:Boolean=false): Map<Int, Int>? {
+         val n = r.size
+         if (n == 0) return emptyMap()
+         val keys = LongArray(n)
+@@ -166,6 +183,12 @@ object BrowseDbLogic {
+             // one merge group of one category: rows a until b (row order inside: index order = row order of the read)
+             var kept = 0; var firstLid = 0; var minRow = Int.MAX_VALUE; var multi = false; var pref = Int.MAX_VALUE
+             val mk = ((gm and ((1L shl 22) - 1))).toInt()
++            if(categoryLocal&&movies){
++                val g=(gm ushr 22).toInt()
++                out[g]=(out[g]?:0)+(if(mk>0)1 else b-a)
++                a=b
++                continue
++            }
+             for (k in a until b) {
+                 val i = (keys[k] and ((1L shl 22) - 1)).toInt()
+                 if (movies && r.dup[i]) continue
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index 5c339fb..8f73f72 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -104,7 +104,7 @@ class BrowseState(req0: BrowseReq) {
+     internal var lastLangs: Pair<List<Item>, List<String>>? = null
+ }
+ 
+-internal data class BrowseKey(val sort: Int, val minRi: Int, val year: String, val genre: String?, val country: String?, val ver: Int, val source: Int = -1, val lang: String? = null, val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false,val account:String?=null,val generation:Long=0L)
++internal data class BrowseKey(val sort: Int, val minRi: Int, val year: String, val genre: String?, val country: String?, val ver: Int, val source: Int = -1, val lang: String? = null, val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false,val account:String?=null,val generation:Long=0L,val guards:List<Any?> = emptyList())
+ 
+ /** Choices for the filters (genres, countries, years) – from the titles of the list. */
+ internal class Facets(val genres: List<String>, val countries: List<Pair<String, String>>, val years: List<String>)
+@@ -127,10 +127,10 @@ object BrowsePrefs {
+     }
+ }
+ 
+-internal val SORTS = listOf("Neu hinzugefügt", "Beliebtheit", "Rating: beste zuerst", "Rating: schwächste zuerst", "Jahr: neueste zuerst", "Jahr: älteste zuerst", "A–Z", "Z–A", "Playlist", "IMDb", "TMDB")
++internal val SORTS = listOf("Neu hinzugefügt", "Beliebtheit", "Rating: beste zuerst", "Rating: schwächste zuerst", "Jahr: neueste zuerst", "Jahr: älteste zuerst", "A–Z", "Z–A", "Playlist", "IMDb", "TMDB", "Trakt", "RT Critics", "RT Audience")
+ private fun blofySortLabels():List<String> = when(Lang.code()){
+-    "ar" -> listOf("المضاف حديثًا","الأكثر تصويتًا · TMDB","الأعلى تقييمًا","الأقل تقييمًا","الأحدث إصدارًا","الأقدم إصدارًا","A–Z","Z–A","ترتيب الاشتراك","الأعلى IMDb","الأعلى TMDB")
+-    "en" -> listOf("Recently added","Most votes · TMDB","Highest rated","Lowest rated","Newest release","Oldest release","A–Z","Z–A","Playlist order","Highest IMDb","Highest TMDB")
++    "ar" -> listOf("المضاف حديثًا","الأكثر تصويتًا · TMDB","الأعلى تقييمًا","الأقل تقييمًا","الأحدث إصدارًا","الأقدم إصدارًا","A–Z","Z–A","ترتيب الاشتراك","الأعلى IMDb","الأعلى TMDB","الأعلى Trakt","الأعلى RT النقّاد","الأعلى RT الجمهور")
++    "en" -> listOf("Recently added","Most votes · TMDB","Highest rated","Lowest rated","Newest release","Oldest release","A–Z","Z–A","Playlist order","Highest IMDb","Highest TMDB","Highest Trakt","Highest RT Critics","Highest RT Audience")
+     else -> SORTS
+ }
+ internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i)):Double? {
+@@ -172,7 +172,10 @@ private fun yearOf(i:Item):Int {
+     val verified=MetaRepo.cached(i)?.takeIf{it.checked&&
+         BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}
+     return verified?.year?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}
++        ?:BlofyCentralServices.facetMeta(i)?.takeIf{verified==null||verified.tmdbId==it.tmdbId}
++            ?.year?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}
+         ?:i.year?.takeIf{it in 1888..2100}
++        ?:MetaRepo.providerFacts(i)?.year?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}
+         ?:BlofyMetadataTitle.parse(i.title,null).year?:0
+ }
+ 
+@@ -183,17 +186,14 @@ private fun blofyFacetMeta(i:Item):Meta?{
+     val native=MetaRepo.cached(i)
+     val verified=native?.takeIf{it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}
+     if(verified!=null&&verified.genres.isNotEmpty()&&verified.countries.isNotEmpty())return verified
+-    val central=BlofyCentralServices.cachedDetail(i,verified)?.meta?.takeIf{
++    val central=BlofyCentralServices.facetMeta(i)?.takeIf{
+         it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)&&
+             (verified==null||verified.tmdbId==it.tmdbId)
+     }
+-    if(verified==null)return central
+-    if(central==null)return verified
+-    // Fill missing fields independently without losing known genres or countries.
+-    return verified.copy(
+-        genres=if(verified.genres.isNotEmpty())verified.genres else central.genres,
+-        countries=if(verified.countries.isNotEmpty())verified.countries else central.countries
+-    )
++    val first=verified?:central?:return MetaRepo.providerFacts(i)
++    val genres=first.genres.ifEmpty{central?.genres.orEmpty()}.ifEmpty{MetaRepo.providerFacts(i)?.genres.orEmpty()}
++    val countries=first.countries.ifEmpty{central?.countries.orEmpty()}
++    return if(genres==first.genres&&countries==first.countries)first else first.copy(genres=genres,countries=countries)
+ }
+ private suspend fun facetsOf(items: List<Item>): Facets {
+     val g = HashSet<String>(); val c = HashSet<String>(); val y = HashSet<Int>()
+@@ -202,7 +202,7 @@ private suspend fun facetsOf(items: List<Item>): Facets {
+         if(index%128==0)kotlinx.coroutines.yield()
+         if(CatPlaceholder.isPlaceholder(i)||PrivateCats.isPrivateId(i.id)||!visible(i))continue
+         val m=blofyFacetMeta(i)
+-        if(m!=null){g.addAll(BlofyGenreAliases.categories(m));c.addAll(m.countries)}
++        if(m!=null){g.addAll(BlofyGenreAliases.categories(m));m.countries.map{BlofyFilterRules.country(it)}.filter{it.isNotBlank()}.forEach{c.add(it)}}
+         val yr = yearOf(i)
+         if (yr > 0) y.add(yr)
+     }
+@@ -433,18 +433,22 @@ private fun keepOf(k: BrowseKey): (Item) -> Boolean {
+         val m=if(k.genre!=null||k.country!=null)blofyFacetMeta(i)else null
+         val r=if(minR>0)blofySourceScore(i,BlofyBrowseRating.sortForSource(if(k.sort in 9..13)k.sort-8 else k.ratingSource))else null
+         BlofyBrowseRating.matchesMinimum(r,minR) &&
+-            (from==0&&to==0||yearOf(i).let{it>0&&it>=from&&(to==0||it<=to)}) &&
++            (from==0&&to==0||BlofyFilterRules.within(yearOf(i),from,to)) &&
+             (k.genre==null||m?.let{BlofyGenreAliases.categories(it).contains(k.genre)}==true) &&
+-            (k.country == null || (m != null && m.countries.contains(k.country))) &&
++            (k.country == null || (m != null && m.countries.any{BlofyFilterRules.country(it)==k.country})) &&
+             (k.lang == null || i.lang == k.lang)
+     }
+ }
+ 
+-private fun filterAndSort(items: List<Item>, k: BrowseKey): List<Item> {
++private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?=null): List<Item> {
+     // T-099: lists show one language version per title; a language filter takes the version in that language
+     val keep = keepOf(k)
+     // T-108e (E16): a category placeholder of the database mode is never a card
+-    val f = inLanguage(ofSource(items, k.source), k.lang).filter { !CatPlaceholder.isPlaceholder(it) && keep(it) }
++    val shown=PlaylistStore.shownFilter()
++    val f = inLanguage(ofSource(items,k.source),k.lang).filter {
++        !CatPlaceholder.isPlaceholder(it)&&shown(it)&&(k.source<0||PlaylistStore.inSource(it,k.source))&&
++            (category==null||it.group==category)&&keep(it)
++    }
+     return when (k.sort) {
+         0 -> RecentSortLogic.newestFirst(f) { it.added }   // #22: provider's added date, playlist order without dates
+         1 -> f.sortedByCached(true) { MetaRepo.cached(it)?.votes ?: -1 }
+@@ -467,8 +471,8 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+     val keep = keepOf(k)
+     val shown = PlaylistStore.shownFilter()
+     val priv = whole && PrivateCats.active
+-    val all: (Item) -> Boolean = { i -> keep(i) && shown(i) && !(priv && PrivateCats.filter(listOf(i)).isEmpty()) }
+-    return when (k.sort) {
++    val all: (Item) -> Boolean = { i -> shown(i) && !(priv && PrivateCats.filter(listOf(i)).isEmpty()) && keep(i) }
++    val pass=when (k.sort) {
+         1 -> BrowseDb.Pass(all, { (MetaRepo.cached(it)?.votes ?: -1).toDouble() }, true)
+         2,9,10,11,12,13 -> BrowseDb.Pass(all, { blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0 }, true)
+         3 -> BrowseDb.Pass(all, { blofySourceScore(it,BlofyBrowseRating.sortForSource(k.ratingSource)) ?: 99.0 }, false)
+@@ -476,6 +480,8 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+         5 -> BrowseDb.Pass(all, { (if (yearOf(it) == 0) 9999 else yearOf(it)).toDouble() }, false)
+         else -> BrowseDb.Pass(all, null, false)
+     }
++    return if(k.minRi>0||k.sort in 2..3||k.sort in 9..13)
++        BrowseDb.Pass(pass.keep,pass.key,pass.desc,seriesIds=true) else pass
+ }
+ 
+ @Composable
+@@ -522,7 +528,8 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+ 
+     // Filter choices and result list are computed in the background ("All movies" can have 60,000 titles)
+     val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,
+-        PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,Lang.code())
++        PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,Lang.code(),
++        DeadLinks.version,PlaylistStore.hiddenNow,BlofyCentralServices.facetsVersion())
+     val facetHit=state.lastFacets?.takeIf{it.first==ver&&state.facetReq===req&&state.facetScope==facetScope}?.second
+     val facets by androidx.compose.runtime.key(BlofyReferenceKey(req),ver,facetScope){produceState(facetHit,BlofyReferenceKey(req),ver,facetScope){
+         if(facetHit!=null)return@produceState
+@@ -553,23 +560,27 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     }
+     val countries = facets?.countries.orEmpty()
+     val years = facets?.years.orEmpty()
+-    val browseKind = remember(BlofyReferenceKey(req)) { req.items.firstOrNull()?.kind }
++    val browseKind = remember(BlofyReferenceKey(req)) { req.db?.kind?:req.items.firstOrNull()?.kind }
+     // Restore the saved language once, before the first list is computed
+     remember(state) { if (!state.langInit) { state.langInit = true; state.lang = BrowseLangPrefs.get(ctx, browseKind) }; 0 }
+     // T-069: counted in the background ("All movies" can have 60,000 titles), like the other filter choices; the pill appears with the result
+-    val langOptions by produceState(state.lastLangs?.takeIf { it.first === req.items }?.second ?: emptyList(), BlofyReferenceKey(req)) {
++    val langOptions by androidx.compose.runtime.key(BlofyReferenceKey(req),facetScope) {
++        produceState<List<String>>(emptyList()){
+         val items = req.items
+-        state.lastLangs?.takeIf { it.first === items }?.let { value = it.second; return@produceState }
+         // T-099: also the languages of the versions the list does not show
+         value = withContext(Dispatchers.Default) {
+             // T-108 (R6): database mode: every language of the whole list
+             req.db?.let { d -> runCatching { BrowseFacetsDb.languages(ctx,d) }.getOrNull()?.takeIf{it.isNotEmpty()} }
+                 ?: BrowseLangPrefs.availableOf(items.flatMap { LangVersions.langsOf(it) })
+-        }.also { state.lastLangs = items to it }
++        }
++        // A saved language can be absent in a different provider category.
++        // Keep the global preference, clear only this view.
++        if(state.lang?.let{it !in value}==true)state.lang=null
++        }
+     }
+-    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp)
++    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,facetScope)
+     // T-108e: a database page could not be read (playlist reloaded meanwhile): compute the list on the old path again
+-    var dbRetry by remember { mutableIntStateOf(0) }
++    var dbRetry by remember(BlofyReferenceKey(req),key.catalog,key.generation) { mutableIntStateOf(0) }
+     var ratingRefresh by remember(BlofyReferenceKey(req)) { mutableIntStateOf(0) }
+     var reloadRatings by remember(BlofyReferenceKey(req)) {mutableIntStateOf(0)}
+     var ratingBusy by remember { mutableStateOf(false) }
+@@ -598,11 +609,11 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+         value = withContext(Dispatchers.Default) {
+             // T-108 (F46): the database mode opens the list from the (new) database again after a page failed
+             val paged = if (BrowseDbLogic.openFromDb(dbRetry, PlaylistStore.dbKey != null)) BrowseDb.open(ctx, req.db, key.sort, browseWant(ctx, req, key), state.focused, {
+-                filterAndSort(req.items, key).map { it.id }
++                filterAndSort(req.items,key,req.db?.category?.takeIf{g->req.items.firstOrNull()?.group==g}).map { it.id }
+             }, pass = { passOf(key, req.db?.category == null||req.studioShelf) }, lang = key.lang) else null
+             paged ?: run {
+                 val t0 = SpeedLog.now()
+-                filterAndSort(req.items, key).also { SpeedLog.since("S2", "category list filtered and sorted", t0, it.size) }   // T-108b
++                filterAndSort(req.items,key,req.db?.category?.takeIf{g->req.items.firstOrNull()?.group==g}).also { SpeedLog.since("S2", "category list filtered and sorted", t0, it.size) }   // T-108b
+             }
+         }.also { state.lastKey = key; state.lastList = it; state.lastReq = req }
+     } }
+@@ -613,8 +624,11 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     LaunchedEffect(paged, state.focused) { paged?.want(state.focused) }
+     LaunchedEffect(paged?.broken) { if (paged?.broken == true) { state.lastKey = null; state.lastList = null; dbRetry++ } }
+ 
+-    LaunchedEffect(ready) {
+-        if (!ready || inFilters || inSidebar) return@LaunchedEffect
++    LaunchedEffect(ready,list.size) {
++        if(!ready)return@LaunchedEffect
++        state.focused=state.focused.coerceIn(0,list.lastIndex.coerceAtLeast(0))
++        restoreIdx=restoreIdx.coerceIn(0,list.lastIndex.coerceAtLeast(0))
++        if (inFilters || inSidebar) return@LaunchedEffect
+         LastFocus.pending = null
+         if (BrowsePrefs.cinema) {
+             if(list.isNotEmpty())listState.scrollToItem(restoreIdx.coerceIn(0,list.lastIndex))
+@@ -633,14 +647,14 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     }
+ 
+     // T-079: a changed filter or sort starts the list at the first title again (the focus stays on the filters)
+-    val filterSig = listOf(state.sort, state.minRi, state.yearFrom, state.yearTo, state.genre, state.country, state.source, state.lang,state.ratingSource)
++    val filterSig = listOf(BlofyReferenceKey(req),state.sort, state.minRi, state.yearFrom, state.yearTo, state.genre, state.country, state.source, state.lang,state.ratingSource)
+     var sigSeen by remember { mutableStateOf(filterSig) }
+     LaunchedEffect(filterSig) {
+         if (sigSeen == filterSig) return@LaunchedEffect
+         sigSeen = filterSig
+         state.focused = 0; restoreIdx = 0; jumpTick++
+     }
+-    LaunchedEffect(ready,key,req) {
++    LaunchedEffect(ready,key,BlofyReferenceKey(req)) {
+         if(ready&&inFilters&&list.isNotEmpty()){
+             if(BrowsePrefs.cinema)listState.scrollToItem(0) else gridState.scrollToItem(0)
+         }
+@@ -676,7 +690,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                 if (state.minRi != 0) add(Triple("rating", if(selectedSource>=4)"≥ "+(state.minRi+4)*10+"%" else RATING_LABELS[state.minRi]) { state.minRi = 0 })
+                 if (state.yearFrom != 0 || state.yearTo != 0) add(Triple("year", yearLabel(state.yearFrom, state.yearTo)) { state.yearFrom = 0; state.yearTo = 0 })
+                 state.genre?.let { g -> add(Triple("genre", g) { state.genre = null }) }
+-                countries.firstOrNull { it.first == state.country }?.let { c -> add(Triple("country", c.second) { state.country = null }) }
++                state.country?.let{code->add(Triple("country",countryName(code)){state.country=null})}
+                 if (state.lang != null) add(Triple("lang", if (state.lang == LangTagLogic.UNKNOWN) Lang.tr("Ohne Kennung") else LangTagLogic.name(state.lang!!))
+                     { state.lang = null; BrowseLangPrefs.set(ctx, browseKind, null) })
+                 if (state.source >= 0) PlaylistStore.sourceNames.getOrNull(state.source)?.let { n -> add(Triple("source", n) { state.source = -1 }) }
+@@ -719,7 +733,12 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                     item {
+                         val sortLabels=blofySortLabels()
+                         DropdownTile(if(Lang.code()=="ar")"الترتيب" else "Sortierung", sortLabels.getOrElse(state.sort){sortLabels.first()}, sortLabels, state.sort.coerceIn(sortLabels.indices),
+-                            active = state.sort != req.sort, modifier = Modifier.focusRequester(filterFocus), icon = FIcon.Sort) { state.sort = it; if(it in 9..13)state.ratingSource=it-8 }
++                            active = state.sort != req.sort, modifier = Modifier.focusRequester(filterFocus), icon = FIcon.Sort) {
++                            val previous=state.sort
++                            state.sort=it
++                            if(it in 9..13)state.ratingSource=it-8
++                            else if(previous in 9..13&&state.minRi==0)state.ratingSource=0
++                        }
+                     }
+                     item {
+                         val ratings=listOf(if(Lang.code()=="ar")"الكل" else "All")+(if(selectedSource>=4)(5..9).map{"≥ "+(it*10)+"%"} else RATING_LABELS.drop(1))
+@@ -729,10 +748,13 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                         val sources=if(Lang.code()=="ar")listOf("تلقائي","IMDb","TMDB","Trakt","RT النقّاد","RT الجمهور") else listOf("Auto","IMDb","TMDB","Trakt","RT Critics","RT Audience")
+                         DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[selectedSource],sources,selectedSource,active=selectedSource!=0,icon=FIcon.Rating){state.ratingSource=it;if(state.sort in 9..13||it>0&&state.sort!=3)state.sort=2}
+                     }
+-                    item {
++                    if(needsRatings)item {
+                         SmallPill(if(ratingBusy){if(Lang.code()=="ar")"جارٍ تحديث التقييمات…" else "Updating ratings…"}else if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results"){
+                             if(ready&&needsRatings&&!ratingBusy){
+                                 reloadRatings++
++                                state.ver=Classifier.version
++                                state.lastFacets=null
++                                BrowseFacetsDb.clear()
+                                 state.lastKey=null
+                                 state.lastList=null
+                                 state.focused=0
+@@ -758,11 +780,19 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                     req.siblings?.let { sibs -> item {
+                         val names = sibs.map { it.first }
+                         DropdownPill("Kategorie", req.category ?: "", names, names.indexOf(req.category).coerceAtLeast(0), active = true, icon = FIcon.Genre) { i ->
+-                            state.req = req.copy(title = names[i], items = sibs[i].second, category = names[i], siblings = sibs, db = req.db?.copy(category = names[i]))
+-                            state.genre = null
++                            if(names[i]!=req.category){
++                                val next=sibs[i].second
++                                val nextKind=req.db?.kind?:next.firstOrNull()?.kind
++                                val nextDb=nextKind?.takeIf{it!=Kind.LIVE&&!isTopEntry(names[i])}?.let{BrowseDbReq(it,names[i])}
++                                state.req=req.copy(title=names[i],items=next,category=names[i],siblings=sibs,db=nextDb,genre=null)
++                                state.genre=null
++                                state.country=null
++                                state.focused=0;restoreIdx=0;jumpTick++
++                                state.lastKey=null;state.lastList=null;state.lastFacets=null
++                            }
+                         }
+                     } }
+-                    if (countries.isNotEmpty()) item {
++                    if (countries.isNotEmpty()||state.country!=null) item {
+                         val co = listOf("Alle") + countries.map { it.second }
+                         val idx = countries.indexOfFirst { it.first == state.country } + 1
+                         DropdownTile("Land", countries.firstOrNull { it.first == state.country }?.second ?: "Alle", co, idx, active = state.country != null, icon = FIcon.Country) {
+@@ -770,7 +800,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                         }
+                     }
+                     // Language of the titles (saved per type)
+-                    if (langOptions.size > 1) item {
++                    if (langOptions.size > 1||state.lang!=null) item {
+                         val lo = listOf("Alle") + langOptions.map { if (it == LangTagLogic.UNKNOWN) Lang.tr("Ohne Kennung") else LangTagLogic.name(it) }
+                         DropdownTile("Sprache", lo.getOrElse(langOptions.indexOf(state.lang) + 1) { "Alle" }, lo, langOptions.indexOf(state.lang) + 1,
+                             active = state.lang != null, icon = FIcon.Language) {
+@@ -834,7 +864,9 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+             }
+             Spacer(Modifier.height(2.dp))
+             BoxWithConstraints(Modifier.fillMaxSize()) {
+-                if (ready && list.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
++                if(ready&&list.isEmpty()&&ratingBusy&&needsRatings)
++                    Text(if(Lang.code()=="ar")"جاري تجميع التقييمات…" else "Loading ratings…",Modifier.align(Alignment.Center),color=Muted,raw=true)
++                if (ready && list.isEmpty()&&!(ratingBusy&&needsRatings)) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                     EmptyState(AIcon.Sliders, "Keine Treffer", "Mit diesen Filtern gibt es hier keine Titel.", action = "Filter zurücksetzen") {
+                         runCatching { filterFocus.requestFocus() }
+                         state.minRi = 0; state.ratingSource=0; state.yearFrom = 0; state.yearTo = 0; state.genre = null; state.country = null; state.lang = null; BrowseLangPrefs.set(ctx, browseKind, null); state.source = -1; state.sort = defaultSort(req.sort)
+diff --git a/app/src/main/java/com/ipvio/stream/Catalog.kt b/app/src/main/java/com/ipvio/stream/Catalog.kt
+index 4dd36dd..1202469 100644
+--- a/app/src/main/java/com/ipvio/stream/Catalog.kt
++++ b/app/src/main/java/com/ipvio/stream/Catalog.kt
+@@ -355,6 +355,7 @@ class Catalog private constructor(
+                 }
+             }
+         }
++        if(category!=null&&kind==Kind.MOVIE)BrowseDbLogic.categoryMovies(rows)
+         return rows
+     }
+ 
+@@ -381,7 +382,7 @@ class Catalog private constructor(
+                 }
+             }
+         }
+-        return BrowseDbLogic.cardCounts(rows, grp, kind == Kind.MOVIE, prefLangs.mapNotNull { langIds[it] }.toIntArray())
++        return BrowseDbLogic.cardCounts(rows,grp,kind==Kind.MOVIE,prefLangs.mapNotNull{langIds[it]}.toIntArray(),categoryLocal=true)
+     }
+ 
+     /**
+diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+index 4af6cbe..6aadc2b 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+@@ -137,11 +137,11 @@ internal object DbCats {
+      * languages), each with its number of cards ([CatCounts], as the old path) or, until counted, of entries in the shown
+      * languages. Background thread.
+      */
+-    fun shown(c: Context, cat: Catalog, kind: Kind): List<Pair<Catalog.Category, Int>> {
++    fun shown(c: Context, cat: Catalog, kind: Kind,withCounts:Boolean=true): List<Pair<Catalog.Category, Int>> {
+         val order = PlaylistStore.catOrder
+         val adult = Parental.hideAdult
+         val hidden = PlaylistStore.hiddenNow
+-        val cards = CatCounts.get(cat, kind)
++        val cards = if(withCounts)CatCounts.exact(cat,kind) else CatCounts.get(cat,kind)
+         if (cards == null) CatCounts.prefetch(c, 0L)
+         return cat.categories(kind).mapNotNull { g ->
+             val n = if (cards != null) cards[g.id] ?: 0 else cat.count(g, hidden)
+diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+index 0f5041e..f94d6b1 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+@@ -107,7 +107,7 @@ private fun ipvioGroups(list: List<Item>): Map<String, List<Item>> {
+     val map = LinkedHashMap<String, ArrayList<Item>>()
+     for (item in list) {
+         val m = MetaRepo.cached(item)
+-        val cats = if (m != null) Genres.categoriesOf(m) else emptyList()
++        val cats = if (m != null) BlofyGenreAliases.categories(m) else emptyList()
+         if (cats.isEmpty()) map.getOrPut("Sonstige") { ArrayList() }.add(item)
+         else for (c in cats) map.getOrPut(c) { ArrayList() }.add(item)
+     }
+@@ -169,7 +169,9 @@ private fun buildHome(all: List<Item>, ipvioWanted: Boolean, trend: Set<String>,
+     // Provider categories keep everything; private categories (T-028) are left out of "All", genres, rows and Top lists
+     // T-099: inside a category the same title in several languages is shown once (categories of one language stay as they are)
+     checkpoint()
+-    val movieP = mergeGroups(providerGroups(moviesAll))
++    val movieP = mergeGroups(providerGroups(movies0).mapValues{(_,items)->
++        PlaylistLogic.firstPerKey(items){it.mk+"|"+it.lang}
++    })
+     checkpoint()
+     val seriesP = mergeGroups(providerGroups(series0))
+     // T-099: rows, genres, Top lists, "Popular" and "All": one card per title across languages (the app language first);
+@@ -217,10 +219,10 @@ private suspend fun catReqOf(ctx: Context, tab: Int, data: HomeData): CatReq {
+  * list leaves out (ignored categories; adult categories with parental control). Each maps to its titles in the window, or to
+  * one placeholder card of the category ([CatPlaceholder]); the counts are the database's. Null without a database.
+  */
+-private fun dbProvider(ctx: Context, kind: Kind, window: Map<String, List<Item>>): Pair<Map<String, List<Item>>, Map<String, Int>>? {
++private fun dbProvider(ctx: Context, kind: Kind, window: Map<String, List<Item>>,withCounts:Boolean=true): Pair<Map<String, List<Item>>, Map<String, Int>>? {
+     val cat = PlaylistStore.catalog(ctx) ?: return null
+     // T-108 (E16): cards per category (as the old path) once counted in the background, until then entries of the shown languages
+-    val shown = DbCats.shown(ctx, cat, kind)
++    val shown = DbCats.shown(ctx, cat, kind,withCounts)
+     val m = LinkedHashMap<String, List<Item>>(shown.size * 2)
+     val counts = HashMap<String, Int>(shown.size * 2)
+     for ((c, n) in shown) {
+@@ -530,7 +532,7 @@ fun HomeScreen(
+         try{
+             val window=if(tab==1)data.movieP else data.seriesP
+             val indexed=withContext(BgWork.io){
+-                dbProvider(ctx,shelfKind,window)?.first?.filterKeys{g->
++                dbProvider(ctx,shelfKind,window,withCounts=false)?.first?.filterKeys{g->
+                     !PrivateCats.isPrivate(shelfKind,g)&&
+                         (!(noAdult||PrivateCats.parental)||!ParentalLogic.isAdult(g,""))
+                 }?.mapValues{(_,list)->PrivateCats.filter(list).filterNot{noAdult&&ParentalLogic.isAdult(it.group,it.title)}}
+diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+index 09141fb..9b8685d 100644
+--- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
++++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+@@ -113,7 +113,7 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+     var started by remember(item.id,item.url,run,channelPanel){mutableStateOf(false)}
+     LaunchedEffect(item.id,item.url,run,channelPanel){
+         if(!run)return@LaunchedEffect
+-        delay(if(channelPanel)480L else 720L)
++        delay(if(channelPanel)300L else 480L)
+         started=true
+     }
+     if(!started){
+@@ -142,7 +142,7 @@ fun LivePreview(item:Item,active:Boolean,modifier:Modifier=Modifier,channelPanel
+                 .build()
+             ExoPlayer.Builder(ctx, if(BlofyUiAudio.previewAudio) SoftAudio.factory(ctx) else androidx.media3.exoplayer.DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+                 .setLoadControl(lc)
+-                .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setLoadErrorHandlingPolicy(IptvLoadErrorPolicy(true)).setDataSourceFactory(BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,true)))))
++                .setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setLoadErrorHandlingPolicy(IptvLoadErrorPolicy(true)).setDataSourceFactory(BlofyScopedPlayback.network(ctx,HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(ctx,http,true)),BlofyScopedPlayback.Flow())))
+                 .build()
+                 .also { p ->
+                     p.volume = 0f
+diff --git a/app/src/main/java/com/ipvio/stream/MainActivity.kt b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+index 5e04c41..1c962cf 100644
+--- a/app/src/main/java/com/ipvio/stream/MainActivity.kt
++++ b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+@@ -365,6 +365,9 @@ private fun AppContent() {
+     LaunchedEffect(browse) { browse?.let { StalkerMore.attach(ctx, it) } ?: StalkerMore.detach() }
+     var cats by remember { mutableStateOf<CatReq?>(null) }
+     var playing by remember { mutableStateOf<PlayReq?>(null) }
++    // Retain the exact tapped series, even when it came from a database page
++    // outside PlaylistStore.channels. A film never owns episode progress.
++    var playSeries by remember { mutableStateOf<Item?>(null) }
+     var tab by remember { mutableStateOf(SettingsLogic.resolveStartTab(General.startTab, AppSettings.menuOrder.toList(), AppSettings.menuHidden.toList())) }
+     // W-002: the start page is the movie or series area: open its categories as well
+     LaunchedEffect(Unit) { if (General.vodCats && (tab == 1 || tab == 2)) AppNav.pendingVodCats = tab }
+@@ -492,7 +495,7 @@ private fun AppContent() {
+     val accessScope=rememberCoroutineScope()
+     var accessJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+     DisposableEffect(Unit){onDispose{accessJob?.cancel();BlofyOriginalContentLock.revoke()}}
+-    LaunchedEffect(playing){if(playing==null)BlofyOriginalContentLock.revoke()}
++    LaunchedEffect(playing){if(playing==null){playSeries=null;BlofyOriginalContentLock.revoke()}}
+     fun startApproved(item: Item, title: String, url: String, startMs: Long = 0L) {
+         if (DemoMode.active) return   // sample entries have no stream address
+         // T-104: end the muted live preview of the home screen first (one connection per login with many providers)
+@@ -527,6 +530,7 @@ private fun AppContent() {
+                 }
+             }
+         }
++        playSeries=item.takeIf{it.kind==Kind.SERIES}
+         playing = PlayReq(title, playUrl, item.id, item.kind == Kind.LIVE, startMs, tmdb, season, ep, alts, note)
+     }
+ 
+@@ -715,7 +719,7 @@ private fun AppContent() {
+                 // T-096: remembered. Before, every recomposition of this screen went through all channels and handed the
+                 // player a new list object, so the whole player screen was recomposed with it.
+                 val ctxList = ZapContext.list
+-                val zap = remember(p, liveAll, ctxList) {
++                val zap = remember(p,BlofyReferenceKey(liveAll),BlofyReferenceKey(ctxList)) {
+                     if (p.live || p.archive != null) {
+                         if (ctxList.any { it.id == p.itemId }) ctxList
+                         else {
+@@ -724,8 +728,8 @@ private fun AppContent() {
+                         }
+                     } else emptyList()
+                 }
+-                val seriesBase = remember(p.itemId, all) {
+-                    if (p.live || p.archive != null) null else all.firstOrNull { it.id == p.itemId }?.let { LazySeries.full(it) }
++                val seriesBase = remember(p.itemId,playSeries) {
++                    playSeries?.takeIf{it.id==p.itemId&&!p.live&&p.archive==null}?.let{LazySeries.full(it)}
+                 }
+                 // Series with a placeholder (e.g. Resume from the home screen): fetch episodes in the background, the player uses them right after
+                 val seriesItem by produceState(seriesBase, seriesBase) {
+@@ -735,7 +739,7 @@ private fun AppContent() {
+                 }
+                 // New start from outside (e.g. reminder "Switch") during playback: rebuild the player
+                 key(p) {
+-                    PlayerScreen(p, zap, liveAll, seriesItem, onXrayPerson = { person -> playing = null; pushTop(person) }) {
++                    PlayerScreen(p, zap, if(p.live||p.archive!=null)liveAll else emptyList(), seriesItem, onXrayPerson = { person -> playing = null; pushTop(person) }) {
+                         // Live: back in Live TV on the last watched channel (also after switching in the player)
+                         // Live TV tab is 3 (see LiveTab: ContentFocus.tab = 3). Without this, a stream started from Home returns to Home.
+                         // Exception: a stream started in the Sports Hub returns to the hub (maintainer, 23 Nov 2026); the hub restores
+diff --git a/app/src/main/java/com/ipvio/stream/Meta.kt b/app/src/main/java/com/ipvio/stream/Meta.kt
+index dcb9571..b8a9531 100644
+--- a/app/src/main/java/com/ipvio/stream/Meta.kt
++++ b/app/src/main/java/com/ipvio/stream/Meta.kt
+@@ -209,6 +209,12 @@ object MetaRepo {
+         return prefix
+     }
+     private fun providerKey(i:Item)=providerPrefix()+i.src+"|"+i.id+"|"+i.tmdb+"|"+key(i)
++    internal fun providerFacts(i:Item):Meta?{
++        if(provMem.isEmpty()||i.kind==Kind.LIVE||DemoMode.active||BlofyAccountRatings.selected())return null
++        val m=provMem[providerKey(i)]?:return null
++        return m.takeIf{it.checked&&it.isTv==(i.kind==Kind.SERIES)&&
++            it.sourceUntil-System.currentTimeMillis() in 1L..86_400_000L}
++    }
+     internal fun providerScores(i:Item):BlofyCentralServices.PosterScores?{
+         if(provMem.isEmpty()||i.kind==Kind.LIVE||DemoMode.active||BlofyAccountRatings.selected())return null
+         val m=provMem[providerKey(i)]?:return null
+@@ -329,7 +335,12 @@ object MetaRepo {
+         val s = HashSet<String>(slim.keys)
+         synchronized(mem) { s.addAll(mem.keys) }
+         val prefix=providerPrefix()
+-        for(k in provMem.keys)if(k.startsWith(prefix))s.add(k.removePrefix(prefix).substringAfter("|"))
++        for(k in provMem.keys)if(k.startsWith(prefix)){
++            val rest=k.removePrefix(prefix)
++            val start=listOf("|MOVIE|","|SERIES|").map{rest.lastIndexOf(it)}.maxOrNull()?:-1
++            if(start>=0)s.add(rest.substring(start+1))
++        }
++        s.addAll(BlofyCentralServices.facetKeys())
+         return s
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/Models.kt b/app/src/main/java/com/ipvio/stream/Models.kt
+index eb627f0..6d07a71 100644
+--- a/app/src/main/java/com/ipvio/stream/Models.kt
++++ b/app/src/main/java/com/ipvio/stream/Models.kt
+@@ -758,7 +758,8 @@ object M3uParser {
+                     acc.add(season, num, pool.of(EpisodeTable.prefixOf(e.url)), e.url, label, q, vl)
+                 }
+                 Kind.MOVIE -> {
+-                    val year = YEAR.find(e.name)?.groupValues?.get(1)?.toIntOrNull()
++                    val year = attr(e.info,"blofy-year")?.toIntOrNull()?.takeIf{it in 1888..2100}
++                        ?:YEAR.find(e.name)?.groupValues?.get(1)?.toIntOrNull()
+                     emit(Item(e.url.hashCode().toString(), Kind.MOVIE, TitleText.title(clean(e.name)), year, e.url,
+                         attr(e.info, "tvg-logo")?.ifBlank { null }, group, quality = q, lang = kd.lang,
+                         added = attr(e.info, "added")?.toLongOrNull() ?: 0L,
+diff --git a/app/src/main/java/com/ipvio/stream/Playback.kt b/app/src/main/java/com/ipvio/stream/Playback.kt
+index 947c3e7..12ee8ca 100644
+--- a/app/src/main/java/com/ipvio/stream/Playback.kt
++++ b/app/src/main/java/com/ipvio/stream/Playback.kt
+@@ -313,6 +313,10 @@ object Sources {
+                 }
+             }
+         }
++        // During cold start the index may still be building. Never scan
++        // the entire library on the UI thread to start the chosen source.
++        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()&&
++            index?.all!==all&&all.size>1500)return listOf(item)
+         val own = alternatives(item, all)
+         val others = LangVersions.others(item)
+         if (item.kind != Kind.MOVIE || others.isEmpty()) return own
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerNet.kt b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+index 65a646c..2202b7c 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerNet.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+@@ -19,11 +19,16 @@ class IptvLoadErrorPolicy(private val live:Boolean=false) : DefaultLoadErrorHand
+         var cause:Throwable?=e
+         repeat(12){
+             val current=cause?:return@repeat
+-            if(current is HttpDataSource.InvalidResponseCodeException&&isFinalStatus(current.responseCode))return C.TIME_UNSET
++            if(current is HttpDataSource.InvalidResponseCodeException&&
++                (isFinalStatus(current.responseCode)||current.responseCode==429))return C.TIME_UNSET
++            if(current is javax.net.ssl.SSLException||current is java.security.cert.CertificateException||
++                current is java.net.UnknownHostException)return C.TIME_UNSET
++            if(current is java.net.SocketTimeoutException||current is java.net.ConnectException||
++                current is java.net.NoRouteToHostException)return C.TIME_UNSET
+             cause=current.cause.takeUnless{it===current}
+         }
+         if (TlsFallback.isHostMismatch(e)) return C.TIME_UNSET
+-        if(live&&loadErrorInfo.errorCount>2)return C.TIME_UNSET
++        if(loadErrorInfo.errorCount>(if(live)1 else 2))return C.TIME_UNSET
+         return super.getRetryDelayMsFor(loadErrorInfo)
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index 9b75c4d..5635fcc 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -364,7 +364,9 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         if (seriesItem != null && seriesItem.kind == Kind.SERIES) seriesItem.episodes.sortedWith(compareBy({ it.season }, { it.num }))
+         else emptyList()
+     }
+-    val epIdx = if (cur.live) -1 else epList.indexOfFirst { it.season == cur.season && it.num == cur.episode }
++    val epIdx = remember(cur.live,cur.season,cur.episode,BlofyReferenceKey(epList)){
++        if(cur.live)-1 else epList.indexOfFirst{it.season==cur.season&&it.num==cur.episode}
++    }
+     val hasPrev = epIdx > 0
+     val hasNext = epIdx >= 0 && epIdx < epList.lastIndex
+ 
+@@ -867,7 +869,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     val loaded=player.bufferedPosition
+                     val received=transportFlow.bytes.get()
+                     val liveNow=cur.live&&cur.archive==null
+-                    val limit=if(liveNow)16_000L else LiveRecoverLogic.stallMs(false)
++                    val limit=BlofyPlaybackTiming.stall(liveNow,readyOnce)
+                     // A segment can be arriving before the extractor reports any playable time.
+                     // Cap this grace period so malformed or trickling data cannot hold the UI.
+                     if(bufSince==0L||loaded<lastBufferPosition||loaded-lastBufferPosition>=500L){
+@@ -896,7 +898,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                             h.postDelayed(this,1000L)
+                             return
+                         }
+-                        if(wdTries<2&&recoverLater(300L,liveNow){
++                        if(wdTries<(if(readyOnce)2 else 1)&&recoverLater(180L,liveNow){
+                             if(player.playbackState!=Player.STATE_BUFFERING||player.bufferedPosition>loaded||
+                                 transportFlow.bytes.get()-received>=32_768L&&bufferNow-bufferWindowStart<limit*2)return@recoverLater
+                             if(liveNow){
+@@ -1020,7 +1022,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 val retryDelay=PlaybackRecoveryPolicy.delayForSameUrlRetry(e.errorCode,status.takeIf{it>0},retries,failures)
+                 val causes=generateSequence<Throwable>(e){it.cause}.take(10).toList()
+                 val secureFailure=causes.any{it is javax.net.ssl.SSLException||it is java.security.cert.CertificateException}
+-                if(retryDelay!=null&&!decoder&&!secureFailure&&foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)){
++                if(retryDelay!=null&&!decoder&&!secureFailure&&status!=429&&(readyOnce||retries<1)&&foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)){
+                     retries++
+                     // T-093: live hiccups are first retried quietly and at once (only the loading circle shows); the message
+                     // appears only when the break lasts. Falling behind the live window jumps back to the live picture at once.
+diff --git a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt b/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+index 27a1bd8..d5a8918 100644
+--- a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+@@ -88,16 +88,16 @@ object XtreamLogic {
+         val id = idOf(f, "stream_id") ?: return null
+         var n = name(f["name"]).ifEmpty { return null }
+         if (!YEAR_IN_NAME.containsMatchIn(n)) {
+-            val y = (f["year"] ?: f["releaseDate"] ?: f["release_date"])?.trim()?.let { YEAR.find(it)?.value }
++            val y = BlofyFilterRules.year(f)?.toString()?:listOfNotNull(f["year"],f["releaseDate"],f["release_date"]).firstNotNullOfOrNull{YEAR.find(it)?.value}
+             if (y != null) n = "$n ($y)"
+         }
+         val sb = StringBuilder(160).append("#EXTINF:-1")
+         attr(f["stream_icon"]).takeIf { it.startsWith("http") }?.let { sb.append(" tvg-logo=\"").append(it).append('"') }
+         sb.append(" group-title=\"").append(attr(group(f, cats))).append('"')
+         // #22: the provider's "added" date (Unix seconds) for "Neu hinzugefügt"; only digits are written
+-        f["added"]?.trim()?.takeIf { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }?.let { sb.append(" added=\"").append(it).append('"') }
++        BlofyFilterRules.added(f)?.let { sb.append(" added=\"").append(it).append('"') }
+         // T-076: the provider's TMDB id (digits only) so that the same film from several entries can be shown once
+-        (f["tmdb"] ?: f["tmdb_id"])?.trim()?.takeIf { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }?.let { sb.append(" tmdb=\"").append(it).append('"') }
++        BlofyFilterRules.tmdb(f)?.let { sb.append(" tmdb=\"").append(it).append('"') }
+         return sb.append(',').append(n).append('\n').append(movieUrl(a, id, f["container_extension"])).toString()
+     }
+ 
+@@ -108,9 +108,7 @@ object XtreamLogic {
+         val id = idOf(f, "series_id") ?: return null
+         val n = name(f["name"]).ifEmpty { return null }
+         return Series(id,n,attr(f["cover"]).takeIf{it.startsWith("http")},group(f,cats),
+-            listOf("year","releaseDate","releasedate","release_date","first_air_date").firstNotNullOfOrNull{k->f[k]?.trim()?.take(4)?.toIntOrNull()?.takeIf{it in 1888..2100}},
+-            (f["tmdb"]?:f["tmdb_id"])?.trim()?.toIntOrNull()?.takeIf{it>0}?:0,
+-            (f["added"]?:f["last_modified"])?.trim()?.toLongOrNull()?.takeIf{it>0}?:0L)
++            BlofyFilterRules.year(f),BlofyFilterRules.tmdb(f)?:0,BlofyFilterRules.added(f)?:0L)
+     }
+ 
+     /** Ending of the placeholder address of a series whose episodes are only loaded on opening. */
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyV20RegressionTest.kt b/app/src/test/java/com/ipvio/stream/BlofyV20RegressionTest.kt
+new file mode 100644
+index 0000000..f234b10
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyV20RegressionTest.kt
+@@ -0,0 +1,74 @@
++package com.ipvio.stream
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyV20RegressionTest {
++    @Test fun categoryKeepsLocalEditionEvenWhenOriginalIsElsewhere(){
++        val r=BrowseDbLogic.Rows(4)
++        r.add(9,0,0,7,1,true)
++        r.add(4,0,0,7,1,true)
++        r.add(11,0,0,7,2,true)
++        r.add(12,0,0,8,2,true)
++        BrowseDbLogic.categoryMovies(r)
++        val pick=BrowseDbLogic.select(r,true,intArrayOf(1,2),BrowseDbLogic.Order.PROVIDER,0)
++        assertArrayEquals(intArrayOf(4,12),pick)
++        assertEquals(2,BrowseDbLogic.cardCounts(r,intArrayOf(5,5,5,5),true,intArrayOf(1,2),true)?.get(5))
++    }
++    @Test fun categoryCountsAgreeAcrossLanguagesAndRepeatedEditions(){
++        for(seed in 1..15){
++            val rnd=kotlin.random.Random(seed)
++            val all=BrowseDbLogic.Rows(5)
++            val group=IntArray(600)
++            val rows=List(7){BrowseDbLogic.Rows(6)}
++            for(i in group.indices){
++                val g=rnd.nextInt(7)
++                group[i]=g
++                val mk=rnd.nextInt(1,65)
++                val lang=rnd.nextInt(1,4)
++                val prior=rnd.nextBoolean()
++                all.add(i+1,i,i,mk,lang,prior)
++                rows[g].add(i+1,i,i,mk,lang,prior)
++            }
++            val pref=intArrayOf(2,1,3)
++            val counts=BrowseDbLogic.cardCounts(all,group,true,pref,true)!!
++            rows.forEachIndexed{g,r->
++                BrowseDbLogic.categoryMovies(r)
++                val ids=BrowseDbLogic.select(r,true,pref,BrowseDbLogic.Order.TITLE,0)
++                assertEquals(counts[g]?:0,ids.size)
++            }
++        }
++    }
++    @Test fun importedSeriesUsesFirstValidDateIdAndUnixSeconds(){
++        val m=mapOf("year" to "", "releaseDate" to "0000-00-00","first_air_date" to "2017-03-04",
++            "tmdb" to "0","tmdb_id" to "25","added" to "0","last_modified" to "1761111010000")
++        assertEquals(2017,BlofyFilterRules.year(m))
++        assertEquals(25,BlofyFilterRules.tmdb(m))
++        assertEquals(1761111010L,BlofyFilterRules.added(m))
++        assertNull(BlofyFilterRules.year(mapOf("added" to "1761111010")))
++    }
++    @Test fun periodIncludesBothEndsAndSkipsUnknown(){
++        assertTrue(BlofyFilterRules.within(2021,2021,2024))
++        assertTrue(BlofyFilterRules.within(2024,2021,2024))
++        assertTrue(BlofyFilterRules.within(2022,2024,2021))
++        assertFalse(BlofyFilterRules.within(0,0,2024))
++        assertTrue(BlofyFilterRules.within(0,0,0))
++        assertFalse(BlofyFilterRules.within(2020,2021,0))
++    }
++    @Test fun consistentGenresAndCountries(){
++        assertEquals(listOf("Action","Abenteuer","Drama"),BlofyGenreAliases.tags("حركة ومغامرات، دراما / Drama"))
++        assertEquals("US",BlofyFilterRules.country(" us "))
++        assertEquals("GB",BlofyFilterRules.country("UK"))
++        assertEquals("SA",BlofyFilterRules.country("السعودية"))
++    }
++    @Test fun fasterStartKeepsRecoveryAndByteBudget(){
++        for(live in listOf(true,false))for(low in listOf(true,false))for(level in 0..2){
++            val base=BlofyOriginalBuffer.plan(low,live)
++            val before=BufferLogic.scale(base,level)
++            val actual=BlofyV60LiveBuffer.resolve(base,live,0,level)
++            assertTrue(actual[2]<=before[2])
++            assertEquals(before[3],actual[3])
++            assertEquals(before[4],actual[4])
++            assertTrue(BlofyPlaybackTiming.stall(live,false)<BlofyPlaybackTiming.stall(live,true))
++        }
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyV60LiveBufferTest.kt b/app/src/test/java/com/ipvio/stream/BlofyV60LiveBufferTest.kt
+index a2188e1..b51aac5 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyV60LiveBufferTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyV60LiveBufferTest.kt
+@@ -10,22 +10,22 @@ class BlofyV60LiveBufferTest {
+             for (learned in 0..2) {
+                 val old = BufferLogic.scale(base, learned)
+                 val actual = BlofyV60LiveBuffer.resolve(base, true, 0, learned)
+-                assertEquals(if (learned == 0) 1000 else 2000, actual[2])
++                assertEquals(if (learned == 0) 500 else 1000, actual[2])
+                 assertEquals(old[3], actual[3])
+                 assertEquals(old[4], actual[4])
+                 assertEquals(old[0], actual[0])
+                 assertTrue(actual[0] >= maxOf(actual[2], actual[3]))
+                 assertTrue(actual[1] >= actual[0])
+-                assertEquals(if (learned == 0) minOf(old[1], old[0]+4000) else old[1], actual[1])
++                assertEquals(if (learned == 0) minOf(old[1], old[0]+8000) else old[1], actual[1])
+             }
+         }
+     }
+-    @Test fun manualPreferencesAndVodStayExactlyTheSame() {
++    @Test fun manualPreferencesStayExactlyTheSame() {
+         for (constrained in listOf(true, false)) {
+             for (live in listOf(true,false)) {
+                 val base = BlofyOriginalBuffer.plan(constrained,live)
+                 for (mode in 0..3) for (learned in 0..2) {
+-                    if (live && mode == 0) continue
++                    if (mode == 0) continue
+                     assertArrayEquals(BufferLogic.scale(base,BufferLogic.level(mode,learned)),
+                         BlofyV60LiveBuffer.resolve(base,live,mode,learned))
+                 }
