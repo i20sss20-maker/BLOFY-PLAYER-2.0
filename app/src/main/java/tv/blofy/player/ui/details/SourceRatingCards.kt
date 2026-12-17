@@ -16,7 +16,7 @@ import java.util.Locale
 
 /** Separate, attributed ratings. No guessed values, averaged scores or fabricated votes. */
 internal object SourceRatingCards {
-    data class Rating(val source: String, val score: Double, val votes: Long?, val accent: Int)
+    data class Rating(val source: String, val score: Double, val votes: Long?, val accent: Int, val percent: Boolean = false)
 
     fun ratings(metadata: ProviderMetadata.Metadata?,summary:UniversalMetadataClient.PosterRatings?=null): List<Rating> = buildList {
         (metadata?.imdbRating ?: summary?.imdb)?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
@@ -25,11 +25,17 @@ internal object SourceRatingCards {
         (metadata?.tmdbRating ?: summary?.tmdb)?.takeIf { it.isFinite() && it > 0 && it <= 10 }?.let {
             add(Rating("TMDB",it,metadata?.tmdbVotes?.takeIf { n -> n >= 0 },0xFF38D5C0.toInt()))
         }
+        fun addPercent(label: String, value: Double?, accent: Int) {
+            value?.takeIf { it.isFinite() && it in 0.0..100.0 }?.let { add(Rating(label,it,null,accent,true)) }
+        }
+        addPercent("Trakt",metadata?.traktRatingPercent ?: summary?.trakt,0xFFB52235.toInt())
+        addPercent("RT Critics",metadata?.rottenTomatoesCriticsPercent ?: summary?.rtCritics,0xFFC52D24.toInt())
+        addPercent("RT Audience",metadata?.rottenTomatoesAudiencePercent ?: summary?.rtAudience,0xFF8C3928.toInt())
     }
 
     fun build(context: Context, metadata: ProviderMetadata.Metadata?,summary:UniversalMetadataClient.PosterRatings?=null): LinearLayout =
         LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             layoutDirection = context.resources.configuration.layoutDirection
             tag = "blofy_source_rating_cards"
@@ -47,7 +53,13 @@ internal object SourceRatingCards {
         val compact = context.resources.configuration.screenWidthDp < 600
         // A compact source capsule, not a large full-width panel. Same logo height,
         // readable scores, and source-specific vote counts underneath.
-        for (rating in ratings) {
+        host.orientation = if (ratings.size > 2) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        var row: LinearLayout? = null
+        for ((index,rating) in ratings.withIndex()) {
+            if (host.orientation == LinearLayout.VERTICAL && index % 2 == 0) {
+                row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START }
+                host.addView(row,LinearLayout.LayoutParams(-2,-2).apply { bottomMargin=dp(context,4) })
+            }
             val group = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -64,7 +76,7 @@ internal object SourceRatingCards {
                 }
             }
             val header = TextView(context).apply {
-                text = rating.source
+                text = if(ar && rating.source=="RT Critics") "RT النقاد" else if(ar && rating.source=="RT Audience") "RT الجمهور" else rating.source
                 textSize = if(compact) 11f else 13f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if(rating.source=="IMDb") Color.BLACK else Color.WHITE)
@@ -77,19 +89,19 @@ internal object SourceRatingCards {
                     setPadding(dp(context,4),0,dp(context,4),0)
                     background = GradientDrawable().apply {
                         cornerRadius=dp(context,5).toFloat()
-                        setColor(if(rating.source=="IMDb") rating.accent else 0xFF146D71.toInt())
+                        setColor(if(rating.source=="TMDB") 0xFF146D71.toInt() else rating.accent)
                     }
                 }
             }
             capsule.addView(header,LinearLayout.LayoutParams(-2,dp(context,22)).apply {rightMargin=dp(context,6)})
             capsule.addView(TextView(context).apply {
-                text = String.format(Locale.US,"%.1f",rating.score)
+                text = if(rating.percent) String.format(Locale.US,"%.0f%%",rating.score) else String.format(Locale.US,"%.1f",rating.score)
                 textSize = if(compact) 14f else 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
                 includeFontPadding = false
                 gravity = Gravity.CENTER_VERTICAL
-                contentDescription = rating.source+" "+text+"/10"
+                contentDescription = rating.source+" "+text+(if(rating.percent) "" else "/10")
             },LinearLayout.LayoutParams(-2,dp(context,24)))
             group.addView(capsule,LinearLayout.LayoutParams(-2,-2))
             rating.votes?.let { number ->
@@ -102,7 +114,7 @@ internal object SourceRatingCards {
                     maxLines=1
                 },LinearLayout.LayoutParams(-2,-2).apply {topMargin=dp(context,3)})
             }
-            host.addView(group,LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(context,7)})
+            (row ?: host).addView(group,LinearLayout.LayoutParams(-2,-2).apply {marginEnd=dp(context,7)})
         }
     }
 
