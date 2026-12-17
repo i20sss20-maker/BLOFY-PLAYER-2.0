@@ -240,7 +240,29 @@ class PosterStreamAdapter(
             addView(rating,LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(3)})
             addView(secondRating,LinearLayout.LayoutParams(-2,-2))
         }
-        frame.addView(ratingsRow,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {bottomMargin=dp(5)})
+        val extraRatings = List(3) {
+            TextView(parent.context).apply {
+                textSize = if(tv) 9f else 8f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(dp(3),dp(1),dp(3),dp(1))
+                visibility = View.GONE
+                background = GradientDrawable().apply { cornerRadius=dp(5).toFloat();setColor(0xE60B1019.toInt()) }
+            }
+        }
+        val extraRow = LinearLayout(parent.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            extraRatings.forEach { addView(it,LinearLayout.LayoutParams(-2,-2).apply {rightMargin=dp(2)}) }
+        }
+        val ratingStack = LinearLayout(parent.context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(ratingsRow)
+            addView(extraRow)
+        }
+        frame.addView(ratingStack,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {bottomMargin=dp(5)})
         val newBadge = TextView(parent.context).apply {
             text = "NEW"
             textSize = if (tv) 11.5f else 10f
@@ -302,7 +324,7 @@ class PosterStreamAdapter(
             includeFontPadding = false
         }
         root.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)))
-        return Holder(root, image, title, meta, rating, secondRating, newBadge, quality, dp(14).toFloat(), dp(1))
+        return Holder(root, image, title, meta, rating, secondRating, extraRatings, newBadge, quality, dp(14).toFloat(), dp(1))
     }
 
     /** Refresh one metadata line without resetting images, scroll, or remote focus. */
@@ -407,6 +429,13 @@ class PosterStreamAdapter(
         // Do not discard an unexpired previously bound value on a null network result.
         val valid=UniversalMetadataClient.cachedPosterRatings(item.key) ?: scores
         holder.lastRatings=valid
+        val extras = listOf("Trakt" to valid?.trakt, "RT-C" to valid?.rtCritics, "RT-A" to valid?.rtAudience)
+        holder.extraRatings.zip(extras).forEach { (view, entry) ->
+            val score = entry.second?.takeIf { it.isFinite() && it in 0.0..100.0 }
+            view.visibility = if(score == null) View.GONE else View.VISIBLE
+            view.text = score?.let { String.format(java.util.Locale.US,"%s %.0f%%",entry.first,it) }.orEmpty()
+            view.contentDescription = view.text
+        }
         val raw = RatingDisplay.score(item.rating)
         val imdb = valid?.imdb ?: raw?.takeIf { item.ratingOrigin == "imdb" }
         val tmdb = valid?.tmdb ?: raw?.takeIf { item.ratingOrigin == "tmdb" }
@@ -563,6 +592,7 @@ class PosterStreamAdapter(
         val meta: TextView,
         val rating: TextView,
         val secondRating: TextView,
+        val extraRatings: List<TextView>,
         val newBadge: TextView,
         val quality: TextView,
         val radius: Float,
