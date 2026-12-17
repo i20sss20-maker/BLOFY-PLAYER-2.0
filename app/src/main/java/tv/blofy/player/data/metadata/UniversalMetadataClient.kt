@@ -50,7 +50,10 @@ internal object UniversalMetadataClient {
             ProviderMetadata.Studio(name,image(item,"logoUrl"))
         }.distinctBy { it.name }
     }
-    data class PosterRatings(val imdb: Double?,val tmdb: Double?,val artwork: List<String> = emptyList())
+    private fun percent(o: JSONObject?, key: String): Double? = o?.optDouble(key)?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    data class PosterRatings(val imdb: Double?,val tmdb: Double?,val artwork: List<String> = emptyList(), val trakt: Double? = null, val rtCritics: Double? = null, val rtAudience: Double? = null) {
+        fun hasRating() = listOf(imdb,tmdb,trakt,rtCritics,rtAudience).any { it != null }
+    }
     private data class RatingEntry(val value: PosterRatings?,val expires: Long)
     private val posterCache = object : LinkedHashMap<String,RatingEntry>(128,0.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,RatingEntry>?) = size > 8192
@@ -67,7 +70,7 @@ internal object UniversalMetadataClient {
     private fun matchKey(kind: String,identity: UniversalMetadataIdentity.Lookup) =
         identity.copy(title=kind+":"+identity.title.lowercase(java.util.Locale.ROOT).trim().replace(Regex("\\s+")," "))
     private fun posterSummary(m: ProviderMetadata.Metadata) = PosterRatings(m.imdbRating,m.tmdbRating,
-        listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct())
+        listOfNotNull(m.posterUrl,m.backdropUrl).mapNotNull(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl).distinct(),m.traktRatingPercent,m.rottenTomatoesCriticsPercent,m.rottenTomatoesAudiencePercent)
     private val resolveLocks=Array(32) { kotlinx.coroutines.sync.Mutex() }
     private val batchMutex = kotlinx.coroutines.sync.Mutex()
     private data class PendingPoster(val key: String,val kind: String,val identity: UniversalMetadataIdentity.Lookup,
@@ -203,9 +206,9 @@ internal object UniversalMetadataClient {
                                     it.startsWith("https://image.tmdb.org/t/p/") }
                                     ?.let(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl)
                             }
-                        }.orEmpty()
+                        }.orEmpty(), percent(hit,"traktRatingPercent"), percent(hit,"rottenTomatoesCriticsPercent"), percent(hit,"rottenTomatoesAudiencePercent")
                     )
-                    if(result.imdb==null&&result.tmdb==null&&result.artwork.isEmpty()) continue
+                    if(!result.hasRating()&&result.artwork.isEmpty()) continue
                     // Server authorizes the remaining rating lifetime; never extend it.
                     // Artwork-bearing responses retain the existing short cache limit.
                     val ttl=MetadataPosterLifetime.bound(serverTtl,result.artwork.isNotEmpty())
@@ -234,8 +237,9 @@ internal object UniversalMetadataClient {
                 val retainTmdb=value.tmdb==null && previous.tmdb!=null
                 val retainArt=value.artwork.isEmpty() && previous.artwork.isNotEmpty()
                 val combined=PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,
-                    value.artwork.ifEmpty { previous.artwork })
-                val expiry=if(retainImdb||retainTmdb||retainArt) minOf(old!!.expires,now+ttl) else now+ttl
+                    value.artwork.ifEmpty { previous.artwork },value.trakt?:previous.trakt,value.rtCritics?:previous.rtCritics,value.rtAudience?:previous.rtAudience)
+                val retainNew = (value.trakt==null && previous.trakt!=null) || (value.rtCritics==null && previous.rtCritics!=null) || (value.rtAudience==null && previous.rtAudience!=null)
+                val expiry=if(retainImdb||retainTmdb||retainArt||retainNew) minOf(old!!.expires,now+ttl) else now+ttl
                 posterCache[key]=RatingEntry(combined,expiry)
             } else posterCache[key]=RatingEntry(value,now+ttl)
         }
@@ -249,8 +253,8 @@ internal object UniversalMetadataClient {
             val now=android.os.SystemClock.elapsedRealtime()
             val old=editionPosterCache[key]?.takeIf { it.expires>now }
             val previous=old?.value
-            val merged=if(previous==null)value else PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,value.artwork.ifEmpty { previous.artwork })
-            val keepsOld=previous!=null && (value.imdb==null && previous.imdb!=null || value.tmdb==null && previous.tmdb!=null || value.artwork.isEmpty() && previous.artwork.isNotEmpty())
+            val merged=if(previous==null)value else PosterRatings(value.imdb?:previous.imdb,value.tmdb?:previous.tmdb,value.artwork.ifEmpty { previous.artwork },value.trakt?:previous.trakt,value.rtCritics?:previous.rtCritics,value.rtAudience?:previous.rtAudience)
+            val keepsOld=previous!=null && (value.imdb==null && previous.imdb!=null || value.tmdb==null && previous.tmdb!=null || value.artwork.isEmpty() && previous.artwork.isNotEmpty() || value.trakt==null && previous.trakt!=null || value.rtCritics==null && previous.rtCritics!=null || value.rtAudience==null && previous.rtAudience!=null)
             editionPosterCache[key]=RatingEntry(merged,if(keepsOld)minOf(old!!.expires,now+ttl) else now+ttl)
         }
     }
@@ -268,7 +272,7 @@ internal object UniversalMetadataClient {
         val remaining = entry.expires - android.os.SystemClock.elapsedRealtime()
         if (remaining <= 0L) return null
         val summary = posterSummary(entry.metadata)
-        if (summary.imdb == null && summary.tmdb == null && summary.artwork.isEmpty()) return null
+        if (!summary.hasRating() && summary.artwork.isEmpty()) return null
         rememberPosterRatings(stream.key,summary,remaining)
         return cachedPosterRatings(stream.key) ?: summary
     }
@@ -518,7 +522,10 @@ internal object UniversalMetadataClient {
                     revenueUsd=tmdb?.optLong("revenueUsd")?.takeIf { it>0 },collectionName=text(tmdb,"collectionName",160),
                     tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 },
                     trailerSource=if(tmdbTrailer!=null) "TMDB" else if(imdbTrailer!=null) "IMDb" else null,
-                    awards=null,recommendedTmdbIds=recommendedIds(tmdb)).also {
+                    awards=null,recommendedTmdbIds=recommendedIds(tmdb),
+                     traktRatingPercent=percent(results.optJSONObject("trakt")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"ratingPercent"),
+                     rottenTomatoesCriticsPercent=percent(results.optJSONObject("rottenTomatoes")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"criticsPercent"),
+                     rottenTomatoesAudiencePercent=percent(results.optJSONObject("rottenTomatoes")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"audiencePercent")).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
                         rememberEditionPoster(stream.kind,identity,posterSummary(it),ttl)
@@ -719,6 +726,9 @@ internal object UniversalMetadataClient {
             genres=extra.genres.ifEmpty { base?.genres.orEmpty() },posterUrl=extra.posterUrl ?: base?.posterUrl,
             backdropUrl=extra.backdropUrl ?: base?.backdropUrl,logoUrl=extra.logoUrl ?: base?.logoUrl,trailerUrl=extra.trailerUrl,
             imdbRating=extra.imdbRating ?: base?.imdbRating,tmdbRating=extra.tmdbRating ?: base?.tmdbRating,
+             traktRatingPercent=extra.traktRatingPercent ?: base?.traktRatingPercent,
+             rottenTomatoesCriticsPercent=extra.rottenTomatoesCriticsPercent ?: base?.rottenTomatoesCriticsPercent,
+             rottenTomatoesAudiencePercent=extra.rottenTomatoesAudiencePercent ?: base?.rottenTomatoesAudiencePercent,
             imdbVotes=if(extra.imdbRating!=null) extra.imdbVotes else base?.imdbVotes,
             tmdbVotes=if(extra.tmdbRating!=null) extra.tmdbVotes else base?.tmdbVotes,
             cast=if(extra.tmdbMatched) extra.cast else base?.cast.orEmpty(),
