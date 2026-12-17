@@ -11,7 +11,7 @@ permissions:
   actions: read
 concurrency:
   group: blofy-v60-0-19-cache-ratings
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   candidate:
     runs-on: ubuntu-latest
