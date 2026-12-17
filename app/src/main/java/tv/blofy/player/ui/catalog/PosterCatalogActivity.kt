@@ -276,12 +276,17 @@ class PosterCatalogActivity : AppCompatActivity() {
             isClickable = true
             contentDescription = text
             setOnClickListener {
-                sortMode = sortMode.next()
-                text = sortModeLabel()
-                contentDescription = text
-                getSharedPreferences("stream_catalog_sort_v1", MODE_PRIVATE).edit()
-                    .putString(kind, sortMode.name).apply()
-                loadStreams(selectedCategoryId, force = true)
+                val modes = CatalogSortPolicy.Mode.entries
+                androidx.appcompat.app.AlertDialog.Builder(this@PosterCatalogActivity)
+                    .setSingleChoiceItems(modes.map { sortModeLabel(it) }.toTypedArray(), sortMode.ordinal) { dialog, index ->
+                        dialog.dismiss()
+                        sortMode = modes[index]
+                        text = sortModeLabel()
+                        contentDescription = text
+                        getSharedPreferences("stream_catalog_sort_v1", MODE_PRIVATE).edit()
+                            .putString(kind, sortMode.name).apply()
+                        loadStreams(selectedCategoryId, force = true)
+                    }.setNegativeButton(android.R.string.cancel, null).show()
             }
             setOnFocusChangeListener { _, focused ->
                 background = CinemaStyle.surface(this@PosterCatalogActivity, focused)
@@ -678,6 +683,11 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun refreshExactCount() {
         countJob?.cancel()
         exactCount = null
+        if (sortMode.sourceFilter != null) {
+            // The unfiltered DAO count is not the filtered count.
+            updateCount()
+            return
+        }
         countView.text = getString(R.string.catalog_count_loading)
         if (providerId.isBlank()) return
         val owner = providerId
@@ -756,12 +766,20 @@ class PosterCatalogActivity : AppCompatActivity() {
         })
     }
 
-    private fun sortModeLabel(): String = getString(when (sortMode) {
-        CatalogSortPolicy.Mode.SOURCE -> R.string.stream_catalog_sort_source
-        CatalogSortPolicy.Mode.NEWEST -> R.string.stream_catalog_sort_newest
-        CatalogSortPolicy.Mode.RATING -> R.string.stream_catalog_sort_rating
-        CatalogSortPolicy.Mode.YEAR -> R.string.stream_catalog_sort_year
-    })
+    private fun sortModeLabel(mode: CatalogSortPolicy.Mode = sortMode): String {
+        val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        return when (mode) {
+            CatalogSortPolicy.Mode.SOURCE -> getString(R.string.stream_catalog_sort_source)
+            CatalogSortPolicy.Mode.NEWEST -> getString(R.string.stream_catalog_sort_newest)
+            CatalogSortPolicy.Mode.RATING -> getString(R.string.stream_catalog_sort_rating)
+            CatalogSortPolicy.Mode.YEAR -> getString(R.string.stream_catalog_sort_year)
+            CatalogSortPolicy.Mode.RATING_ASC -> if (ar) "الأقل تقييمًا" else "Lowest rated"
+            CatalogSortPolicy.Mode.IMDB_DESC -> "IMDb ↓"
+            CatalogSortPolicy.Mode.IMDB_ASC -> "IMDb ↑"
+            CatalogSortPolicy.Mode.TMDB_DESC -> "TMDB ↓"
+            CatalogSortPolicy.Mode.TMDB_ASC -> "TMDB ↑"
+        }
+    }
 
     private fun displayCategoryName(raw: String): String {
         val cleaned = raw
