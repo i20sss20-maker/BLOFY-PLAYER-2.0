@@ -50,6 +50,7 @@ internal object UniversalMetadataClient {
             ProviderMetadata.Studio(name,image(item,"logoUrl"))
         }.distinctBy { it.name }
     }
+    private fun rating10(o: JSONObject?, key: String): Double? = o?.optDouble(key)?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
     private fun percent(o: JSONObject?, key: String): Double? = o?.optDouble(key)?.takeIf { it.isFinite() && it in 0.0..100.0 }
     data class PosterRatings(val imdb: Double?,val tmdb: Double?,val artwork: List<String> = emptyList(), val trakt: Double? = null, val rtCritics: Double? = null, val rtAudience: Double? = null) {
         fun hasRating() = listOf(imdb,tmdb,trakt,rtCritics,rtAudience).any { it != null }
@@ -206,7 +207,7 @@ internal object UniversalMetadataClient {
                                     it.startsWith("https://image.tmdb.org/t/p/") }
                                     ?.let(tv.blofy.player.data.remote.ExternalArtworkPolicy::safeUrl)
                             }
-                        }.orEmpty(), percent(hit,"traktRatingPercent"), percent(hit,"rottenTomatoesCriticsPercent"), percent(hit,"rottenTomatoesAudiencePercent")
+                        }.orEmpty(), percent(hit,"traktRatingPercent") ?: rating10(hit,"trakt")?.times(10.0), percent(hit,"rottenTomatoesCriticsPercent") ?: percent(hit,"rt_critics"), percent(hit,"rottenTomatoesAudiencePercent") ?: percent(hit,"rt_audience")
                     )
                     if(!result.hasRating()&&result.artwork.isEmpty()) continue
                     // Server authorizes the remaining rating lifetime; never extend it.
@@ -511,7 +512,9 @@ internal object UniversalMetadataClient {
                 val results = root.optJSONObject("results") ?: return@withContext null
                 val tmdb = results.optJSONObject("tmdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
                 val imdb = results.optJSONObject("imdb")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
-                if (tmdb == null && imdb == null) return@withContext null
+                val trakt = results.optJSONObject("trakt")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                val rt = results.optJSONObject("rottenTomatoes")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata")
+                if (tmdb == null && imdb == null && trakt == null && rt == null) return@withContext null
                 val people = tmdb?.optJSONArray("cast")
                 val cast = if (people == null) emptyList() else (0 until minOf(people.length(), 24)).mapNotNull { i ->
                     val person = people.optJSONObject(i) ?: return@mapNotNull null
@@ -541,9 +544,9 @@ internal object UniversalMetadataClient {
                     tmdbId=tmdb?.optInt("id")?.takeIf { it>0 },collectionId=tmdb?.optInt("collectionId")?.takeIf { it>0 },
                     trailerSource=if(tmdbTrailer!=null) "TMDB" else if(imdbTrailer!=null) "IMDb" else null,
                     awards=null,recommendedTmdbIds=recommendedIds(tmdb),
-                     traktRatingPercent=percent(results.optJSONObject("trakt")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"ratingPercent"),
-                     rottenTomatoesCriticsPercent=percent(results.optJSONObject("rottenTomatoes")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"criticsPercent"),
-                     rottenTomatoesAudiencePercent=percent(results.optJSONObject("rottenTomatoes")?.takeIf { it.optInt("confidence") >= 95 }?.optJSONObject("metadata"),"audiencePercent")).also {
+                     traktRatingPercent=percent(trakt,"ratingPercent") ?: rating(trakt)?.times(10.0),
+                     rottenTomatoesCriticsPercent=percent(rt,"criticsPercent") ?: percent(trakt,"rt_critics"),
+                     rottenTomatoesAudiencePercent=percent(rt,"audiencePercent") ?: percent(trakt,"rt_audience")).also {
                         val ttl = if(it.imdbRating != null && it.tmdbRating != null && !it.posterUrl.isNullOrBlank()) 300_000L else 45_000L
                         synchronized(matchedCache) { matchedCache[key] = MatchedEntry(it,android.os.SystemClock.elapsedRealtime()+ttl) }
                         rememberEditionPoster(stream.kind,identity,posterSummary(it),ttl)
