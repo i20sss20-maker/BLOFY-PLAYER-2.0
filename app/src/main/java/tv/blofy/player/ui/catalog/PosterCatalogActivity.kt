@@ -51,6 +51,9 @@ class PosterCatalogActivity : AppCompatActivity() {
     private lateinit var countView: TextView
     private lateinit var sortControl: TextView
     private var sortMode = CatalogSortPolicy.Mode.SOURCE
+    private var minRating = 0.0
+    private var maxRating = 10.0
+    private var cachedFilterKeys: List<String> = emptyList()
     private lateinit var searchBar: TextView
     private var genreRefreshJob: Job? = null
     private var genreWarmJob: Job? = null
@@ -280,12 +283,10 @@ class PosterCatalogActivity : AppCompatActivity() {
                 androidx.appcompat.app.AlertDialog.Builder(this@PosterCatalogActivity)
                     .setSingleChoiceItems(modes.map { sortModeLabel(it) }.toTypedArray(), sortMode.ordinal) { dialog, index ->
                         dialog.dismiss()
-                        sortMode = modes[index]
-                        text = sortModeLabel()
-                        contentDescription = text
-                        getSharedPreferences("stream_catalog_sort_v1", MODE_PRIVATE).edit()
-                            .putString(kind, sortMode.name).apply()
-                        loadStreams(selectedCategoryId, force = true)
+                        val mode = modes[index]
+                        if (mode.sourceFilter != null || mode.cachedSource != null) {
+                            chooseRatingRange(mode)
+                        } else applyRatingFilter(mode, 0.0, 10.0)
                     }.setNegativeButton(android.R.string.cancel, null).show()
             }
             setOnFocusChangeListener { _, focused ->
@@ -422,7 +423,10 @@ class PosterCatalogActivity : AppCompatActivity() {
         // Pagination state belongs to the last committed snapshot until the next read succeeds.
         loadingPage = false
 
-        val cached = if(force) null else CatalogPageMemory.get(memoryKey(id)+"@"+epoch)
+        cachedFilterKeys = sortMode.cachedSource?.let {
+            tv.blofy.player.data.metadata.UniversalMetadataClient.cachedRatingKeys(it, sortMode.ascending, minRating * 10, maxRating * 10)
+        }.orEmpty()
+        val cached = if(force || sortMode.cachedSource != null) null else CatalogPageMemory.get(memoryKey(id)+"@"+epoch)
         if (cached != null) {
             // Restore visible rows immediately. The existing visible-window cache
             // warmer decorates them independently; never blank a cached category.
@@ -454,6 +458,9 @@ class PosterCatalogActivity : AppCompatActivity() {
         val cursor = if (reset) 0L else lastRowId
         val offset = if (reset) 0 else loadedItems.size
         val requestedSort = sortMode
+        val requestedMin = minRating
+        val requestedMax = maxRating
+        val requestedKeys = cachedFilterKeys
         val hadSamePage = reset && displayedCategoryId == requestCategoryId &&
             displayedSort == requestedSort && loadedItems.isNotEmpty()
         val requestedEpoch=tv.blofy.player.data.CatalogSyncState.lastSyncedAt(applicationContext,providerId)
@@ -463,10 +470,32 @@ class PosterCatalogActivity : AppCompatActivity() {
             try {
             val result = kotlinx.coroutines.withTimeoutOrNull(8_000L) { withContext(Dispatchers.IO) {
                 val dao = BlofyDatabase.get(applicationContext).dao()
+                if (requestedSort.cachedSource != null) {
+                    var position = cursor.toInt().coerceIn(0, requestedKeys.size)
+                    val selected = ArrayList<StreamEntity>(PAGE_SIZE)
+                    while (position < requestedKeys.size && selected.size < PAGE_SIZE) {
+                        val keys = requestedKeys.subList(position, minOf(position + 128, requestedKeys.size))
+                        val args = mutableListOf<Any>(providerId, kind)
+                        val sql = buildString {
+                            append("SELECT s.* FROM streams s WHERE s.providerId = ? AND s.kind = ?")
+                            if (requestCategoryId != null) { append(" AND s.categoryId = ?"); args.add(requestCategoryId) }
+                            append(" AND s.key IN (" + keys.joinToString(",") { "?" } + ")")
+                        }
+                        args.addAll(keys)
+                        val rows = dao.catalogSortedPage(androidx.sqlite.db.SimpleSQLiteQuery(sql, args.toTypedArray())).associateBy { it.key }
+                        for (key in keys) {
+                            position++
+                            rows[key]?.let { selected.add(it) }
+                            if (selected.size == PAGE_SIZE) break
+                        }
+                    }
+                    if (dao.activeProviderId() != providerId) throw java.io.IOException("catalog_owner_changed")
+                    return@withContext selected.toList() to position.toLong()
+                }
                 suspend fun readPage() = when {
                     requestedSort != CatalogSortPolicy.Mode.SOURCE ->
                         dao.catalogSortedPage(CatalogSortPolicy.query(
-                            providerId, kind, requestCategoryId, requestedSort, offset, PAGE_SIZE))
+                            providerId, kind, requestCategoryId, requestedSort, offset, PAGE_SIZE, requestedMin, requestedMax))
                     requestCategoryId == null ->
                         dao.catalogPageAfterAll(providerId, kind, cursor, PAGE_SIZE)
                     else ->
@@ -493,7 +522,7 @@ class PosterCatalogActivity : AppCompatActivity() {
             pageReadRetries = 0
             pageNeedsRetry = false
             lastRowId = result.second
-            hasMore = result.first.size >= PAGE_SIZE
+            hasMore = if (requestedSort.cachedSource != null) result.second < requestedKeys.size.toLong() else result.first.size >= PAGE_SIZE
             if (reset) {
                 loadedItems.clear()
                 loadedItems.addAll(result.first)
@@ -683,7 +712,7 @@ class PosterCatalogActivity : AppCompatActivity() {
     private fun refreshExactCount() {
         countJob?.cancel()
         exactCount = null
-        if (sortMode.sourceFilter != null) {
+        if (sortMode.sourceFilter != null || sortMode.cachedSource != null) {
             // The unfiltered DAO count is not the filtered count.
             updateCount()
             return
@@ -728,14 +757,14 @@ class PosterCatalogActivity : AppCompatActivity() {
     }
 
     private fun saveMemorySnapshot() {
-        if (providerId.isBlank() || displayedEpoch < 0L || pageNeedsRetry || loadingPage) return
+        if (providerId.isBlank() || displayedEpoch < 0L || pageNeedsRetry || loadingPage || sortMode.cachedSource != null) return
         if (loadedItems.isEmpty() && displayedEpoch == 0L) return
         if (displayedCategoryId != selectedCategoryId || displayedSort != sortMode) return
         CatalogPageMemory.put(memoryKey(displayedCategoryId)+"@"+displayedEpoch, loadedItems, if (hasMore) Int.MAX_VALUE else loadedItems.size, lastRowId, focusedPosterKeys[memoryKey(displayedCategoryId)])
     }
 
     private fun memoryKey(categoryId: String? = selectedCategoryId) =
-        "$providerId:$kind:${categoryId ?: ALL_CATEGORY_ID}:${sortMode.name}"
+        "$providerId:$kind:${categoryId ?: ALL_CATEGORY_ID}:${sortMode.name}:$minRating:$maxRating"
 
     private fun requestPosterFocus(): Boolean {
         if (loadedItems.isEmpty()) return false
@@ -766,6 +795,33 @@ class PosterCatalogActivity : AppCompatActivity() {
         })
     }
 
+    private fun applyRatingFilter(mode: CatalogSortPolicy.Mode, minimum: Double, maximum: Double) {
+        sortMode = mode
+        minRating = minimum
+        maxRating = maximum
+        val range = if (mode.cachedSource != null) "${(minimum * 10).toInt()}–${(maximum * 10).toInt()}%" else "$minimum–$maximum"
+        sortControl.text = sortModeLabel() + if (minimum > 0 || maximum < 10) " ($range)" else ""
+        sortControl.contentDescription = sortControl.text
+        getSharedPreferences("stream_catalog_sort_v1", MODE_PRIVATE).edit()
+            .putString(kind, if (mode.cachedSource == null && minimum == 0.0 && maximum == 10.0) mode.name else CatalogSortPolicy.Mode.SOURCE.name).apply()
+        loadStreams(selectedCategoryId, force = true)
+    }
+
+    private fun chooseRatingRange(mode: CatalogSortPolicy.Mode) {
+        val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val percent = mode.cachedSource != null
+        val scores = (0..10).map { if(percent) "${it * 10}%" else "$it/10" }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(if(ar) "الحد الأدنى للتقييم" else "Minimum rating")
+            .setItems(scores.toTypedArray()) { _, low ->
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(if(ar) "الحد الأعلى للتقييم" else "Maximum rating")
+                    .setItems(scores.drop(low).toTypedArray()) { _, high ->
+                        applyRatingFilter(mode, low.toDouble(), (low + high).toDouble())
+                    }.setNegativeButton(android.R.string.cancel,null).show()
+            }.setNegativeButton(android.R.string.cancel,null).show()
+    }
+
     private fun sortModeLabel(mode: CatalogSortPolicy.Mode = sortMode): String {
         val ar = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
         return when (mode) {
@@ -778,6 +834,12 @@ class PosterCatalogActivity : AppCompatActivity() {
             CatalogSortPolicy.Mode.IMDB_ASC -> "IMDb ↑"
             CatalogSortPolicy.Mode.TMDB_DESC -> "TMDB ↓"
             CatalogSortPolicy.Mode.TMDB_ASC -> "TMDB ↑"
+            CatalogSortPolicy.Mode.TRAKT_DESC -> "Trakt ↓" + if(ar) " · مخزن مؤقتًا" else " · cached"
+            CatalogSortPolicy.Mode.TRAKT_ASC -> "Trakt ↑" + if(ar) " · مخزن مؤقتًا" else " · cached"
+            CatalogSortPolicy.Mode.RT_CRITICS_DESC -> "RT-C ↓" + if(ar) " · مخزن مؤقتًا" else " · cached"
+            CatalogSortPolicy.Mode.RT_CRITICS_ASC -> "RT-C ↑" + if(ar) " · مخزن مؤقتًا" else " · cached"
+            CatalogSortPolicy.Mode.RT_AUDIENCE_DESC -> "RT-A ↓" + if(ar) " · مخزن مؤقتًا" else " · cached"
+            CatalogSortPolicy.Mode.RT_AUDIENCE_ASC -> "RT-A ↑" + if(ar) " · مخزن مؤقتًا" else " · cached"
         }
     }
 
