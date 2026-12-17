@@ -9,11 +9,12 @@ class CatalogSortPolicyTest {
         assertEquals(CatalogSortPolicy.Mode.NEWEST, CatalogSortPolicy.Mode.SOURCE.next())
         assertEquals(CatalogSortPolicy.Mode.RATING, CatalogSortPolicy.Mode.NEWEST.next())
         assertEquals(CatalogSortPolicy.Mode.YEAR, CatalogSortPolicy.Mode.RATING.next())
-        assertEquals(CatalogSortPolicy.Mode.SOURCE, CatalogSortPolicy.Mode.YEAR.next())
+        assertEquals(CatalogSortPolicy.Mode.RATING_ASC, CatalogSortPolicy.Mode.YEAR.next())
+        assertEquals(CatalogSortPolicy.Mode.SOURCE, CatalogSortPolicy.Mode.entries.last().next())
     }
 
     @Test fun sortingNeverInterpolatesProviderValuesOrChangesPlaybackIdentity() {
-        for (mode in CatalogSortPolicy.Mode.entries.filterNot { it == CatalogSortPolicy.Mode.SOURCE }) {
+        for (mode in CatalogSortPolicy.Mode.entries.filterNot { it == CatalogSortPolicy.Mode.SOURCE || it.cachedSource != null }) {
             val query = CatalogSortPolicy.query("evil' OR 1=1 --", "movie", "genre-4",
                 mode, offset = 192, limit = 64)
             assertTrue(query.sql.startsWith("SELECT s.* FROM streams s"))
@@ -23,6 +24,19 @@ class CatalogSortPolicyTest {
             assertFalse(query.sql.contains("evil'"))
             assertFalse(query.sql.contains("genre-4"))
             assertFalse(query.sql.contains("UPDATE"))
+        }
+    }
+
+    @Test fun sourceRangeIsParameterizedAndCacheModesDoNotPretendToBeDatabaseScores() {
+        val q = CatalogSortPolicy.query("p", "movie", null, CatalogSortPolicy.Mode.IMDB_ASC, 0, 64, 7.0, 9.0)
+        assertTrue(q.sql.contains("s.ratingOrigin = ?"))
+        assertTrue(q.sql.contains("BETWEEN ? AND ?"))
+        assertTrue(q.sql.contains("IS NULL"))
+        assertThrows(IllegalArgumentException::class.java) {
+            CatalogSortPolicy.query("p", "movie", null, CatalogSortPolicy.Mode.TMDB_DESC, 0, 64, 9.0, 7.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CatalogSortPolicy.query("p", "movie", null, CatalogSortPolicy.Mode.TRAKT_DESC, 0, 64)
         }
     }
 
