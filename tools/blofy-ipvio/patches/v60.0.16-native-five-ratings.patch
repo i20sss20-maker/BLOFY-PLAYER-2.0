@@ -1,0 +1,261 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index ea7b652..2fcb45c 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000175
+-        versionName = "60.0.15-PERF-QA"
++        versionCode = 2000176
++        versionName = "60.0.16"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyBrowseRating.kt b/app/src/main/java/com/ipvio/stream/BlofyBrowseRating.kt
+index 81d752d..afbca05 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyBrowseRating.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyBrowseRating.kt
+@@ -12,7 +12,7 @@ internal object BlofyBrowseRating{
+     }
+     fun matchesMinimum(score:Double?,minimum:Double):Boolean=
+         minimum<=0.0||(valid(score)?.let{it>=minimum}==true)
+-    fun sortForSource(source:Int):Int=when(source){1->9;2->10;else->2}
++    fun sortForSource(source:Int):Int=when(source){1->9;2->10;3->11;4->12;5->13;else->2}
+     fun score(imdb:Double?,tmdb:Double?,sort:Int):Double?=when(sort){
+         9->valid(imdb)
+         10->valid(tmdb)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index a351fd0..ac53e1a 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -163,7 +163,10 @@ internal object BlofyCentralServices {
+     /** Detail-only enrichment, independently adapted to IPVIO's Item/Meta types.
+      * The gateway never receives provider IDs, playback URLs or credentials.
+      * The native cache remains untouched; licensed response fields are transient. */
+-    data class PosterScores(val imdb:Double?,val tmdb:Double?,val artwork:List<String> = emptyList())
++    data class PosterScores(val imdb:Double?,val tmdb:Double?,val artwork:List<String> = emptyList(),
++        val trakt:Double?=null,val rtCritics:Double?=null,val rtAudience:Double?=null){
++        fun hasRatings()=imdb!=null||tmdb!=null||trakt!=null||rtCritics!=null||rtAudience!=null
++    }
+     private data class PosterIdentity(val kind:String,val name:String,val year:Int?,val tmdbId:Int?,val imdbId:String?,val locale:String){
+         fun body()=JSONObject().put("kind",kind).put("title",name).put("year",year)
+             .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)
+@@ -223,7 +226,7 @@ internal object BlofyCentralServices {
+         val known=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||it.tmdbId==item.tmdb)}
+         val tmdb=known?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0}
+         val imdb=BlofyMetadataTitle.imdbId(known?.imdbId)
+-        val identity=BlofyMetadataTitle.parse(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())
++        val identity=BlofyMetadataTitle.forLookup(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())?:return null
+         val name=identity.name
+         val year=identity.year
+         if(name.isBlank()||name.contains("://")||(year!=null&&year !in 1888..2100)||
+@@ -237,7 +240,8 @@ internal object BlofyCentralServices {
+         val ratingKey=identity.ratingKey
+         val transient=synchronized(posterLock){posterCache[identity]?.takeIf{it.until>SystemClock.elapsedRealtime()}?.value}
+         val (i,t)=BlofyRatingRetention.get(ratingKey)
+-        return if(i==null&&t==null)transient else PosterScores(i?:transient?.imdb,t?:transient?.tmdb,transient?.artwork.orEmpty())
++        return if(i==null&&t==null)transient else PosterScores(i?:transient?.imdb,t?:transient?.tmdb,transient?.artwork.orEmpty(),
++            transient?.trakt,transient?.rtCritics,transient?.rtAudience)
+     }
+     fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged().flowOn(Dispatchers.Default)
+     suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
+@@ -313,9 +317,12 @@ internal object BlofyCentralServices {
+                             val artwork=(0 until minOf(images?.length()?:0,2)).mapNotNull{n->
+                                 images?.optString(n)?.takeIf{it.length<=300&&it.matches(Regex("https://image\\.tmdb\\.org/t/p/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+"))}
+                             }.distinct()
+-                            val value=PosterScores(rating("imdb"),rating("tmdb"),artwork)
++                            val value=PosterScores(rating("imdb"),rating("tmdb"),artwork,
++                                BlofyExtendedRatings.ten(row.optDouble("trakt")),
++                                BlofyExtendedRatings.percent(row.optDouble("rt_critics")),
++                                BlofyExtendedRatings.percent(row.optDouble("rt_audience")))
+                             BlofyRatingRetention.put(batch[i].first.ratingKey,value.imdb,value.tmdb,ttl)
+-                            if(value.imdb!=null||value.tmdb!=null||artwork.isNotEmpty()){
++                            if(value.hasRatings()||artwork.isNotEmpty()){
+                                 val lifetime=if(artwork.isEmpty())ttl else ttl.coerceAtMost(300_000L)
+                                 hits[batch[i].first]=PosterEntry(value,SystemClock.elapsedRealtime()+lifetime)
+                             }
+@@ -334,7 +341,8 @@ internal object BlofyCentralServices {
+                     val previous=old?.value
+                     val entry=if(hit!=null&&fresh!=null&&old!=null&&previous!=null){
+                         val combined=PosterScores(fresh.imdb?:previous.imdb,fresh.tmdb?:previous.tmdb,
+-                            fresh.artwork.ifEmpty{previous.artwork})
++                            fresh.artwork.ifEmpty{previous.artwork},fresh.trakt?:previous.trakt,
++                            fresh.rtCritics?:previous.rtCritics,fresh.rtAudience?:previous.rtAudience)
+                         val reused=combined!=fresh
+                         PosterEntry(combined,if(reused)minOf(hit.until,old.until)else hit.until)
+                     }else if(hit!=null&&fresh!=null)hit else old?:hit?:PosterEntry(null,now+12_000L)
+@@ -376,7 +384,7 @@ internal object BlofyCentralServices {
+         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
+         val tv=item.kind==Kind.SERIES
+         val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0&&(item.tmdb<=0||item.tmdb==it.tmdbId)}
+-        val identity=BlofyMetadataTitle.parse(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())
++        val identity=BlofyMetadataTitle.forLookup(item.title,item.year?:known?.year?.take(4)?.toIntOrNull())?:return null
+         val name=identity.name
+         val year=identity.year
+         val trustedId=known?.tmdbId?:item.tmdb.takeIf{it>0}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index 2edf277..e24757c 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -94,10 +94,13 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
+     } else null
+     val imdb=fetched?.imdb?:detail?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+     val tmdb=fetched?.tmdb?:detail?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}?:known?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+-    if(imdb==null&&tmdb==null)return
++    if(imdb==null&&tmdb==null&&fetched?.hasRatings()!=true)return
+     Column(modifier,verticalArrangement=Arrangement.spacedBy(3.dp),horizontalAlignment=Alignment.End){
+         imdb?.let{BlofyCinemaRating("IMDb",it,Color(0xFFF5C518),13)}
+         tmdb?.let{BlofyCinemaRating("TMDB",it,Color(0xFF65D9C7),13)}
++        fetched?.trakt?.let{BlofyCinemaRating("Trakt",it,Color(0xFFFA6B70),11)}
++        fetched?.rtCritics?.let{BlofyCinemaRating("RT Critics",it,Color(0xFFFF7863),10,percent=true)}
++        fetched?.rtAudience?.let{BlofyCinemaRating("RT Audience",it,Color(0xFFFFC47A),10,percent=true)}
+     }
+ }
+ 
+@@ -263,6 +266,13 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
+     val ar=Lang.code()=="ar"
+     fun label(a:String,e:String)=if(ar)a else e
+     val m=detail?.meta?:meta
++    val extra by key(item.id,item.kind,item.title,item.tmdb,item.year,m?.tmdbId,m?.imdbId,m?.year,m?.checked,m?.isTv,Lang.code(),
++        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
++        produceState(BlofyCentralServices.cachedPosterScores(item,m)){
++            launch{BlofyCentralServices.posterScores(item,m)}
++            BlofyCentralServices.observePosterScores(item,m).collect{value=it}
++        }
++    }
+     val verified=m?.takeIf{it.checked&&it.isTv==(item.kind==Kind.SERIES)}
+     val countries=detail?.facts?.countries.orEmpty().ifEmpty{verified?.countries.orEmpty()}.map{country->
+         if(country.length==2&&country.all{it.isLetter()})java.util.Locale("",country.uppercase(java.util.Locale.ROOT)).getDisplayCountry(Lang.locale()) else country
+@@ -301,6 +311,11 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
+             if(imdb!=null)BlofyHeaderRating("IMDb",imdb,detail?.imdbVotes,Color(0xFFF5C518))
+             if(tmdb!=null)BlofyHeaderRating("TMDB",tmdb,detail?.tmdbVotes,Color(0xFF65D9C7))
+         }
++        if(extra?.trakt!=null||extra?.rtCritics!=null||extra?.rtAudience!=null)Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
++            extra?.trakt?.let{BlofyCinemaRating("Trakt",it,Color(0xFFFA6B70),18)}
++            extra?.rtCritics?.let{BlofyCinemaRating("RT Critics",it,Color(0xFFFF7863),17,percent=true)}
++            extra?.rtAudience?.let{BlofyCinemaRating("RT Audience",it,Color(0xFFFFC47A),17,percent=true)}
++        }
+     }
+ }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyExtendedRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyExtendedRatings.kt
+new file mode 100644
+index 0000000..d7890b8
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyExtendedRatings.kt
+@@ -0,0 +1,13 @@
++package com.ipvio.stream
++
++/** Independently attributed values from the authorized metadata response only. */
++internal object BlofyExtendedRatings {
++    fun ten(value:Double?):Double?=value?.takeIf{it.isFinite()&&it>0.0&&it<=10.0}
++    fun percent(value:Double?):Double?=value?.takeIf{it.isFinite()&&it>=0.0&&it<=100.0}
++    fun sortScore(sort:Int,trakt:Double?,critics:Double?,audience:Double?):Double?=when(sort){
++        11->ten(trakt)
++        12->percent(critics)?.div(10.0)
++        13->percent(audience)?.div(10.0)
++        else->null
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyMetadataTitle.kt b/app/src/main/java/com/ipvio/stream/BlofyMetadataTitle.kt
+index f63ef20..8aed2c3 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyMetadataTitle.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyMetadataTitle.kt
+@@ -19,6 +19,16 @@ internal object BlofyMetadataTitle {
+         val result=parseNow(raw,year)
+         return synchronized(cache){cache.getOrPut(key){result}}
+     }
++    private val lookupSuffix=Regex("""\s+(?:\[(?:4K|8K|UHD|FHD|HD|SD|720P|1080P|2160P|4320P|HDR|HDR10|HEVC|DV)\]|\((?:4K|8K|UHD|FHD|HD|SD|720P|1080P|2160P|4320P|HDR|HDR10|HEVC|DV)\))$""",RegexOption.IGNORE_CASE)
++    fun forLookup(raw:String,year:Int?):Identity?{
++        var clean=BlofyCinemaTitle.clean(raw).trim()
++        repeat(4){clean=lookupSuffix.replace(clean,"").trim()}
++        val match=suffix.find(clean)
++        val explicit=match?.groupValues?.drop(1)?.firstOrNull{it.isNotEmpty()}?.toIntOrNull()?.takeIf{it in 1888..2100}
++        if(year!=null&&explicit!=null&&year!=explicit)return null
++        val value=parse(clean,year)
++        return value.takeIf{it.name.isNotBlank()&&!it.name.contains("://")}
++    }
+     private fun parseNow(raw:String,year:Int?):Identity{
+         val clean=BlofyCinemaTitle.clean(raw).trim()
+         val match=suffix.find(clean)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+index c157699..b64f228 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+@@ -848,13 +848,13 @@ internal fun BlofySeriesFactsSection(data:BlofyCentralServices.SeriesFacts?) {
+ 
+ /** Compact dual-source score treatment shared by home, detail and previews. */
+ @Composable
+-internal fun BlofyCinemaRating(source:String,score:Double,tint:Color,size:Int) {
++internal fun BlofyCinemaRating(source:String,score:Double,tint:Color,size:Int,percent:Boolean=false) {
+     val shape=RoundedCornerShape(DS.RadiusBadge)
+     Row(Modifier.clip(shape).background(Color.Black.copy(alpha=.68f))
+         .border(1.dp,tint.copy(alpha=.52f),shape).padding(horizontal=dpx(size*.44f),vertical=dpx(size*.17f)),
+         horizontalArrangement=Arrangement.spacedBy(dpx(size*.34f)),verticalAlignment=Alignment.CenterVertically) {
+         Text(source,color=tint,fontSize=spx(size*.80f),fontWeight=FontWeight.ExtraBold,maxLines=1,raw=true)
+-        Text(String.format(java.util.Locale.ROOT,"%.1f",score),color=Color.White,
++        Text(if(percent)String.format(java.util.Locale.ROOT,"%.0f%%",score)else String.format(java.util.Locale.ROOT,"%.1f",score),color=Color.White,
+             fontSize=spx(size*.95f),fontWeight=FontWeight.Bold,maxLines=1,raw=true)
+     }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index 87579c1..b09a669 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -76,7 +76,7 @@ class BrowseState(req0: BrowseReq) {
+     var req by mutableStateOf(req0)
+     var sort by mutableIntStateOf(if(req0.homeRatingSource in 1..2)2 else defaultSort(req.sort))
+     var minRi by mutableIntStateOf(req0.homeMinRating.coerceIn(0,5))
+-    var ratingSource by mutableIntStateOf(req0.homeRatingSource.coerceIn(0,2))
++    var ratingSource by mutableIntStateOf(req0.homeRatingSource.coerceIn(0,5))
+     /** Year range: from/to, 0 = no limit ("Alle"). #27 UX: "Ab" and "Bis" pills; "2025 – 2025" = only 2025. */
+     var yearFrom by mutableIntStateOf(0)
+     var yearTo by mutableIntStateOf(0)
+@@ -136,6 +136,7 @@ private fun blofySortLabels():List<String> = when(Lang.code()){
+ internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i)):Double? {
+     val verified=m?.takeIf{it.checked&&BlofyBrowseRating.matchesIdentity(i.kind==Kind.SERIES,i.tmdb,it.isTv,it.tmdbId)}
+     val poster=BlofyCentralServices.cachedPosterScores(i,m)
++    if(sort in 11..13)return BlofyExtendedRatings.sortScore(sort,poster?.trakt,poster?.rtCritics,poster?.rtAudience)
+     val pi=BlofyBrowseRating.valid(poster?.imdb)
+     val pt=BlofyBrowseRating.valid(poster?.tmdb)
+     // Same cached detail fallback as the visible poster. Only consult
+@@ -686,8 +687,9 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                         DropdownTile(if(Lang.code()=="ar")"التقييم" else "Rating",ratings[state.minRi],ratings,state.minRi,active=state.minRi!=0,icon=FIcon.Rating){state.minRi=it}
+                     }
+                     item {
+-                        val sources=listOf(if(Lang.code()=="ar")"تلقائي" else "Auto","IMDb","TMDB")
+-                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it}
++                        val cachedLabel=if(Lang.code()=="ar")" · محفوظ" else " · cached"
++                        val sources=listOf(if(Lang.code()=="ar")"تلقائي" else "Auto","IMDb","TMDB","Trakt"+cachedLabel,"RT Critics"+cachedLabel,"RT Audience"+cachedLabel)
++                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it;if(it>=3&&state.sort in listOf(9,10))state.sort=2}
+                     }
+                     item {
+                         SmallPill(if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results"){
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyFiveRatingsTest.kt b/app/src/test/java/com/ipvio/stream/BlofyFiveRatingsTest.kt
+new file mode 100644
+index 0000000..1f030fd
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyFiveRatingsTest.kt
+@@ -0,0 +1,20 @@
++package com.ipvio.stream
++import org.junit.Assert.*
++import org.junit.Test
++class BlofyFiveRatingsTest {
++    @Test fun sourcesAndScalesAreIndependent(){
++        assertEquals(8.7,BlofyExtendedRatings.sortScore(11,8.7,12.0,94.0)!!,0.001)
++        assertEquals(1.2,BlofyExtendedRatings.sortScore(12,8.7,12.0,94.0)!!,0.001)
++        assertEquals(9.4,BlofyExtendedRatings.sortScore(13,8.7,12.0,94.0)!!,0.001)
++        assertEquals(0.0,BlofyExtendedRatings.sortScore(12,null,0.0,null)!!,0.001)
++        assertNull(BlofyExtendedRatings.sortScore(11,null,100.0,100.0))
++        assertNull(BlofyExtendedRatings.percent(101.0))
++        assertNull(BlofyExtendedRatings.ten(Double.NaN))
++        assertEquals(13,BlofyBrowseRating.sortForSource(5))
++    }
++    @Test fun lookupSupportsTaggedProvidersWithoutGuessingYear(){
++        assertEquals(BlofyMetadataTitle.Identity("John Wick: Chapter 4",2023),BlofyMetadataTitle.forLookup("[AR] 4K | John Wick: Chapter 4 (2023) [2160P]",null))
++        assertNull(BlofyMetadataTitle.forLookup("John Wick (2014) [HD]",2023))
++        assertEquals(BlofyMetadataTitle.Identity("Blade Runner 2049",null),BlofyMetadataTitle.forLookup("Blade Runner 2049",null))
++    }
++}
