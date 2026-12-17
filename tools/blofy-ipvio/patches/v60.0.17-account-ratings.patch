@@ -1,0 +1,1077 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 2fcb45c..58a4963 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000176
+-        versionName = "60.0.16"
++        versionCode = 2000177
++        versionName = "60.0.17"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+new file mode 100644
+index 0000000..a60390e
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -0,0 +1,224 @@
++package com.ipvio.stream
++
++import android.content.Context
++import android.os.SystemClock
++import kotlinx.coroutines.*
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import org.json.JSONArray
++import org.json.JSONObject
++
++/** The only identities accepted here are from the selected paid catalogue.
++ * No title, provider URL, password or local account digest goes to metadata. */
++internal object BlofyAccountRatings {
++    private val positive=Regex("[1-9][0-9]{0,18}")
++    private val movie=Regex("https://blofyplayer[.]com/api/v1/stream/media/movie/([1-9][0-9]{0,18})[.][a-z0-9]+[?]blofy_local_scope=([0-9a-f]{32})")
++    private val series=Regex("https://blofyplayer[.]com/__blofy_local_v1/series/([0-9a-f]{32})/([1-9][0-9]{0,18})[.]xtser")
++    private const val prefix="https://blofyplayer.com/__blofy_local_v1/catalog/"
++    private val clock get()=SystemClock.elapsedRealtime()
++    private val lock=Mutex()
++    private var nextCall=0L
++    private val work=CoroutineScope(SupervisorJob()+Dispatchers.IO)
++    @Volatile private var app:Context?=null
++    fun init(c:Context){app=c.applicationContext}
++    private class Hit(val tmdb:Int,val scores:BlofyCentralServices.PosterScores,val until:Long)
++    private class Window(val route:String,val profile:Int,val stamp:Long){
++        val digest=route.removePrefix(prefix)
++        val hits=android.util.LruCache<String,Hit>(16000)
++        val seriesByTmdb=android.util.LruCache<Int,Hit>(6000)
++        val seriesByItem=android.util.LruCache<String,String>(6000)
++        val misses=android.util.LruCache<String,Long>(2048)
++        val categories=HashMap<Kind,Map<String,String>>()
++        val ranked=java.util.concurrent.ConcurrentHashMap<String,Pair<Long,List<Int>>>()
++        var pause=0L
++        fun current()=route==PlaylistStore.shownUrl&&profile==Profiles.active&&stamp==PlaylistStore.studioDbStamp&&!DemoMode.active
++        fun id(i:Item):String?{
++            if(i.kind==Kind.MOVIE){
++                val m=movie.matchEntire(i.url)?:return null
++                return m.groupValues[1].takeIf{m.groupValues[2]==digest}
++            }
++            if(i.kind!=Kind.SERIES)return null
++            val e=i.episodes.firstOrNull()
++            val m=series.matchEntire(i.url)?:series.matchEntire(e?.variants?.firstOrNull()?.url?:e?.url?:return null)?:return null
++            return m.groupValues[2].takeIf{m.groupValues[1]==digest}
++        }
++    }
++    @Volatile private var active:Window?=null
++    private fun window():Window?{
++        val route=PlaylistStore.shownUrl?:return null
++        if(!route.startsWith(prefix)||DemoMode.active)return null
++        return active?.takeIf{it.current()}?:synchronized(this){
++            active?.takeIf{it.current()}?:Window(route,Profiles.active,PlaylistStore.studioDbStamp).also{active=it}
++        }
++    }
++    private fun account(w:Window):BlofyDeviceIdentity.Local.Saved?{
++        val c=app?:return null
++        if(!w.current()||AppNav.playing||PlaylistStore.loading||BlofyNativeBridge.adapter!==BlofyAccountAdapter)return null
++        return BlofyPaidLibrary.session(c)?.takeIf{BlofyPaidRoutes.playlist(it.bearer).toString()==w.route&&w.current()}
++    }
++    private fun key(kind:Kind,id:String)=if(kind==Kind.MOVIE)"m"+id else "s"+id
++    fun cached(i:Item):BlofyCentralServices.PosterScores?{
++        val w=active?:return null
++        if(!w.current()||i.kind==Kind.LIVE)return null
++        val id=w.id(i)?:if(i.kind==Kind.SERIES&&i.src==0)w.seriesByItem.get(i.id) else null
++        val h=if(id!=null)w.hits.get(key(i.kind,id)) else if(i.kind==Kind.SERIES&&i.src==0&&i.tmdb>0)
++            w.seriesByTmdb.get(i.tmdb) else null
++        if(h==null)return null
++        return h.scores.takeIf{h.until>clock&&(i.tmdb<=0||i.tmdb==h.tmdb)}
++    }
++    private val pending=LinkedHashMap<String,Item>()
++    private var running=false
++    fun enqueue(i:Item){
++        val w=window()?:return
++        val id=w.id(i)?:return
++        if(i.kind==Kind.SERIES)w.seriesByItem.put(i.id,id)
++        val k=key(i.kind,id)
++        if((w.hits.get(k)?.until?:0)>clock||(w.misses.get(k)?:0)>clock)return
++        synchronized(pending){
++            pending[k]=i
++            if(pending.size>100)pending.remove(pending.keys.first())
++            if(running)return
++            running=true
++            work.launch{
++                while(true){
++                    delay(140)
++                    val batch=synchronized(pending){
++                        if(pending.isEmpty()){running=false;return@launch}
++                        pending.values.toList().also{pending.clear()}
++                    }
++                    runCatching{lookup(batch)}
++                }
++            }
++        }
++    }
++    private suspend fun categories(w:Window,kind:Kind):Map<String,String>{
++        w.categories[kind]?.let{return it}
++        val saved=account(w)?:return emptyMap()
++        val result=HashMap<String,String>()
++        val action=if(kind==Kind.MOVIE)BlofyPaidRoutes.Action.MOVIE_CATEGORIES else BlofyPaidRoutes.Action.SERIES_CATEGORIES
++        BlofyPaidCatalog(saved).rows(action){row->
++            val id=row["category_id"]?.trim()?.takeIf{positive.matches(it)}?:return@rows
++            val name=XtreamLogic.attr(row["category_name"])
++            if(name.isNotEmpty())result[name]=if(result[name]?.let{it!=id}==true)"" else id
++        }
++        return result.filterValues{it.isNotEmpty()}.also{w.categories[kind]=it}
++    }
++    private fun body(kind:Kind,op:String)=JSONObject().put("action","account_ratings").put("op",op)
++        .put("kind",if(kind==Kind.MOVIE)"movie" else "series")
++    private suspend fun fetch(w:Window,kind:Kind,q:JSONObject,wanted:Set<String>?=null,after:(String?)->Unit={}):List<Int>?{
++        if(!w.current()||clock<w.pause)return null
++        delay((nextCall-clock).coerceAtLeast(0L))
++        val saved=account(w)?:return null
++        nextCall=clock+550
++        val data=BlofyCentralServices.accountRead(saved.bearer,q){status->
++            if(status==429)nextCall=clock+60_000L
++            if(status==401||status==403){
++                w.hits.evictAll();w.seriesByTmdb.evictAll();w.ranked.clear();w.pause=clock+60_000L
++                BlofyCentralServices.accountChanged()
++            }
++        }?:run{w.pause=maxOf(w.pause,clock+5000L);return null}
++        if(!w.current()||account(w)?.bearer!=saved.bearer)return null
++        after(data.optString("next_after").takeIf{positive.matches(it)})
++        val rows=data.optJSONArray("items")?:return null
++        if(rows.length()>100)return null
++        val found=ArrayList<Int>()
++        for(n in 0 until rows.length()){
++            val row=rows.optJSONObject(n)?:continue
++            val id=row.optString("gateway_id")
++            if(!positive.matches(id)||(wanted!=null&&id !in wanted))continue
++            val tmdb=row.optString("tmdb_id").toIntOrNull()?.takeIf{it>0}?:continue
++            val r=row.optJSONObject("ratings")?:continue
++            fun num(s:String)=(r.opt(s) as? Number)?.toDouble()
++            val scores=BlofyCentralServices.PosterScores(BlofyExtendedRatings.ten(num("imdb")),
++                BlofyExtendedRatings.ten(num("tmdb")),trakt=BlofyExtendedRatings.ten(num("trakt")),
++                rtCritics=BlofyExtendedRatings.percent(num("rt_critics")),rtAudience=BlofyExtendedRatings.percent(num("rt_audience")))
++            if(!scores.hasRatings())continue
++            val hit=Hit(tmdb,scores,clock+900_000L)
++            w.hits.put(key(kind,id),hit)
++            if(kind==Kind.SERIES)w.seriesByTmdb.put(tmdb,hit)
++            found.add(tmdb)
++        }
++        if(found.isNotEmpty())BlofyCentralServices.accountChanged()
++        return found
++    }
++    private suspend fun lookup(items:List<Item>,refresh:Boolean=false):Boolean{
++        val w=window()?:return false
++        var changed=false
++        for((kind,rows) in items.filter{it.kind!=Kind.LIVE}.groupBy{it.kind}){
++            val cats=lock.withLock{categories(w,kind)}
++            for((group,part) in rows.groupBy{it.group}){
++                val cat=cats[group]?:continue
++                for(chunk in part.mapNotNull{i->w.id(i)?.also{if(kind==Kind.SERIES)w.seriesByItem.put(i.id,it)}}.distinct().chunked(100)){
++                    lock.withLock{
++                        if(!w.current()||AppNav.playing||clock<w.pause)return changed
++                        val ids=chunk.filter{val k=key(kind,it);refresh||((w.hits.get(k)?.until?:0L)<=clock&&(w.misses.get(k)?:0L)<=clock)}
++                        if(ids.isNotEmpty()){
++                            val q=body(kind,"lookup").put("category",cat).put("gateway_ids",JSONArray(ids))
++                            val result=fetch(w,kind,q,ids.toSet())?:return changed
++                            if(result.isNotEmpty())changed=true
++                            ids.forEach{w.misses.put(key(kind,it),clock+90_000L)}
++                        }
++                    }
++                }
++            }
++        }
++        return changed
++    }
++    private suspend fun top(w:Window,kind:Kind,source:String,refresh:Boolean=false):List<Int> = lock.withLock{
++        val k=kind.name+source
++        if(!refresh)w.ranked[k]?.takeIf{it.first>clock}?.let{return@withLock it.second}
++        val q=body(kind,"global-top").put("source",source).put("limit",100)
++        val ids=fetch(w,kind,q)?:return@withLock emptyList()
++        w.ranked[k]=(clock+300_000L) to ids
++        ids
++    }
++    fun needsHome():Boolean{
++        val w=window()?:return false
++        return listOf(Kind.MOVIE,Kind.SERIES).any{(w.ranked[it.name+"imdb"]?.first?:0L)<=clock}
++    }
++    suspend fun home(kind:Kind):List<Int> = withContext(Dispatchers.IO){
++        val w=window()?:return@withContext emptyList()
++        try{top(w,kind,"imdb").ifEmpty{top(w,kind,"tmdb")}}
++        catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
++    }
++    /** Read category pages independently of the current (possibly empty) local
++     * filter. R6 supports server thresholds only for IMDb and TMDB. */
++    suspend fun fill(req:BrowseReq,source:Int,refresh:Boolean,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
++        val w=window()?:return@withContext
++        val kind=req.db?.kind?:req.items.firstOrNull()?.kind?:return@withContext
++        if(kind==Kind.LIVE||account(w)==null)return@withContext
++        val category=req.db?.category?:req.category
++        if(category==null){
++            if(source<=2&&top(w,kind,if(source==2)"tmdb" else "imdb",refresh).isNotEmpty())notify()
++            if(!w.current())return@withContext
++        }
++        val cats=lock.withLock{categories(w,kind)}
++        val cat=category?.let{cats[it]}
++        if(cat!=null){
++            var cursor:String?=null
++            val seen=HashSet<String>()
++            var dirty=false
++            var last=0L
++            do{
++                val q=body(kind,"page").put("category",cat).put("limit",100)
++                cursor?.let{q.put("after",it)}
++                val ids=lock.withLock{fetch(w,kind,q){cursor=it}}?:break
++                if(ids.isNotEmpty())dirty=true
++                if(dirty&&clock-last>2200L){notify();dirty=false;last=clock}
++                cursor=cursor?.takeIf{seen.add(it)}
++            }while(cursor!=null&&w.current()&&seen.size<160)
++            if(dirty)notify()
++        }else{
++            var last=0L
++            var dirty=false
++            val chunks=req.items.asSequence().take(16000).filter{it.kind==kind&&w.id(it)!=null}.chunked(400)
++            for(chunk in chunks){
++                ensureActive()
++                if(!w.current()||clock<w.pause||AppNav.playing)break
++                if(lookup(chunk,refresh))dirty=true
++                if(dirty&&clock-last>3000L){notify();dirty=false;last=clock}
++            }
++            if(dirty)notify()
++        }
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index ac53e1a..09af88d 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -202,7 +202,25 @@ internal object BlofyCentralServices {
+     private var workerRunning=false
+     private val metadataSlots=kotlinx.coroutines.sync.Semaphore(2)
+     private val backgroundMetadataSlots=kotlinx.coroutines.sync.Semaphore(1)
+-    fun initializeRatingRetention(c:android.content.Context)=BlofyRatingRetention.initialize(c){
++    fun initializeRatingRetention(c:android.content.Context){
++        BlofyAccountRatings.init(c)
++        BlofyRatingRetention.initialize(c){ synchronized(posterLock){posterChanged()} }
++    }
++    internal suspend fun accountRead(token:String,q:JSONObject,onStatus:(Int)->Unit):JSONObject?{
++        if(!ENABLED||!validBearer(token)||q.optString("action")!="account_ratings"||DemoMode.active)return null
++        val bytes=q.toString().toByteArray(Charsets.UTF_8)
++        if(bytes.size>4096)return null
++        val req=Request.Builder().url(METADATA_ORIGIN+"/api/metadata/v1/resolve")
++            .header("Authorization","Bearer "+token).header("Cache-Control","no-store")
++            .header("Accept","application/json").post(bytes.toRequestBody(json)).build()
++        var marker=false
++        val out=readJson(metadataClient,req,131072L){
++            marker=it.header("X-Blofy-Account-Ratings")=="v5"
++            onStatus(it.code)
++        }
++        return out?.takeIf{marker&&it.optString("status")=="ready"}
++    }
++    internal fun accountChanged(){
+         synchronized(posterLock){posterChanged()}
+     }
+     fun trimTransientArtwork(){synchronized(posterLock){
+@@ -235,6 +253,13 @@ internal object BlofyCentralServices {
+             tmdb,imdb,if(Lang.code()=="ar")"ar" else "en")
+     }
+     fun cachedPosterScores(item:Item,m:Meta?):PosterScores? {
++        val a=BlofyAccountRatings.cached(item)
++        val local=localPosterScores(item,m)
++        if(a==null)return local
++        if(local==null)return a
++        return a.copy(imdb=a.imdb?:local.imdb,tmdb=a.tmdb?:local.tmdb,artwork=local.artwork)
++    }
++    private fun localPosterScores(item:Item,m:Meta?):PosterScores? {
+         if(!BlofyRatingRetention.hasEntries()&&synchronized(posterLock){posterCache.isEmpty()})return null
+         val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null
+         val ratingKey=identity.ratingKey
+@@ -245,6 +270,7 @@ internal object BlofyCentralServices {
+     }
+     fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged().flowOn(Dispatchers.Default)
+     suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
++        BlofyAccountRatings.enqueue(item)
+         val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null
+         val deferred=synchronized(posterLock){
+             val now=SystemClock.elapsedRealtime()
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index e24757c..4d0d26d 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -64,6 +64,7 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
+                 var gap=60_000L
+                 var attempts=0
+                 while(true){
++                    BlofyAccountRatings.enqueue(item)
+                     val cached=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)}
+                     if(cached?.imdb==null||cached.tmdb==null){
+                         if(attempts>=3){
+@@ -305,8 +306,8 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
+     }
+     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+         Text(facts.distinct().joinToString("  •  "),color=Tok.TextMid,fontSize=spx(16),lineHeight=spx(25),raw=true)
+-        val imdb=verified?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
+-        val tmdb=verified?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
++        val imdb=extra?.imdb?:verified?.imdbRating?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&it>0&&it<=10}
++        val tmdb=extra?.tmdb?:verified?.rating?.takeIf{it.isFinite()&&it>0&&it<=10}
+         if(imdb!=null||tmdb!=null)Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+             if(imdb!=null)BlofyHeaderRating("IMDb",imdb,detail?.imdbVotes,Color(0xFFF5C518))
+             if(tmdb!=null)BlofyHeaderRating("TMDB",tmdb,detail?.tmdbVotes,Color(0xFF65D9C7))
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt b/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+index 8a040ad..da544b7 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
+@@ -6,6 +6,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+ import android.util.JsonReader
+ import android.util.JsonToken
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.async
++import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.withContext
+@@ -19,9 +22,9 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+     private val paths=BlofyPaidRoutes.ImportPaths(session.bearer)
+     private val identifierPattern=Regex("[0-9]{1,20}")
+     private val existingYear=Regex("[\\[(](?:19|20)\\d{2}[\\])]")
+-    private val client=OkHttpClient.Builder()
++    private companion object { private val client=OkHttpClient.Builder()
+         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(60,TimeUnit.SECONDS)
+-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
++        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
+ 
+     class Rejected:IOException("Subscription unavailable")
+     private fun request(action:BlofyPaidRoutes.Action,category:String?=null)=
+@@ -34,7 +37,14 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+         require(action in setOf(BlofyPaidRoutes.Action.LIVE_CATEGORIES,
+             BlofyPaidRoutes.Action.MOVIE_CATEGORIES,BlofyPaidRoutes.Action.SERIES_CATEGORIES,
+             BlofyPaidRoutes.Action.LIVE,BlofyPaidRoutes.Action.MOVIES,BlofyPaidRoutes.Action.SERIES))
+-        client.newCall(request(action,category)).execute().use{r->
++        val call=client.newCall(request(action,category))
++        val job=currentCoroutineContext()
++        // Abort a blocked socket as soon as the active import or screen is cancelled.
++        kotlinx.coroutines.coroutineScope {
++        val watcher=launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
++            try{kotlinx.coroutines.awaitCancellation()}finally{if(!job.isActive)call.cancel()}
++        }
++        try{call.execute().use{r->
+             if(r.code==401||r.code==403)throw Rejected()
+             if(!r.isSuccessful)throw IOException("Catalog HTTP "+r.code)
+             val body=r.body?:throw IOException("Missing catalog")
+@@ -85,31 +95,42 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+                 if(j.peek()!=JsonToken.END_DOCUMENT)throw IOException("Trailing catalog content")
+                 count
+             }
++        }}finally{watcher.cancel()}
+         }
+     }
+ 
+     /** The original loader receives a streaming M3U, not a second in-memory
+      * catalogue. No user/password emulation, bearer in URL, or catchup flags.
+      * The caller must commit only after all three kinds succeed. */
+-    suspend fun writePlaylist(out:java.io.Writer,phase:(String)->Unit={},check:()->Unit={}):Long {
++    suspend fun writePlaylist(out:java.io.Writer,phase:(String)->Unit={},check:()->Unit={}):Long = kotlinx.coroutines.coroutineScope {
+         out.write("#EXTM3U\n")
+         var total=0L
+-        for((catAction,action,kind) in listOf(
++        val sections=listOf(
+             Triple(BlofyPaidRoutes.Action.LIVE_CATEGORIES,BlofyPaidRoutes.Action.LIVE,Kind.LIVE),
+             Triple(BlofyPaidRoutes.Action.MOVIE_CATEGORIES,BlofyPaidRoutes.Action.MOVIES,Kind.MOVIE),
+-            Triple(BlofyPaidRoutes.Action.SERIES_CATEGORIES,BlofyPaidRoutes.Action.SERIES,Kind.SERIES))){
++            Triple(BlofyPaidRoutes.Action.SERIES_CATEGORIES,BlofyPaidRoutes.Action.SERIES,Kind.SERIES))
++        // Overlap only the next small category directory. Large lists remain
++        // sequential and are committed through the original staging file.
++        fun directory(action:BlofyPaidRoutes.Action)=async(Dispatchers.IO){
++            val cats=LinkedHashMap<String,String>()
++            rows(action,checkCancelled=check){row->
++                val id=row["category_id"]?.trim()
++                val label=row["category_name"]?.trim()
++                if(id!=null&&identifierPattern.matches(id)&&!label.isNullOrBlank())cats[id]=label
++            }
++            cats
++        }
++        var next=directory(sections.first().first)
++        for((idx,section) in sections.withIndex()){
++            val (_,action,kind)=section
+             check()
+             phase(when(kind){
+                 Kind.LIVE->"Sender werden geladen …"
+                 Kind.MOVIE->"Filme werden geladen …"
+                 Kind.SERIES->"Serien werden geladen …"
+             })
+-            val cats=LinkedHashMap<String,String>()
+-            rows(catAction,checkCancelled=check){row->
+-                val id=row["category_id"]?.trim()
+-                val label=row["category_name"]?.trim()
+-                if(id!=null&&identifierPattern.matches(id)&&!label.isNullOrBlank())cats[id]=label
+-            }
++            val cats=next.await()
++            sections.getOrNull(idx+1)?.let{next=directory(it.first)}
+             var written=0L
+             var unsupported=0L
+             rows(action,checkCancelled=check){row->
+@@ -131,7 +152,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+                     Kind.SERIES->paths.series(identifier)
+                 }
+                 val cover=row[if(kind==Kind.SERIES)"cover" else "stream_icon"]
+-                val sb=StringBuilder("#EXTINF:-1")
++                val sb=StringBuilder(320).append("#EXTINF:-1")
+                 fun attr(key:String,value:String?){
+                     val safe=XtreamLogic.attr(value)
+                     if(safe.isNotEmpty())sb.append(" ").append(key).append("=\"").append(safe).append('"')
+@@ -155,7 +176,7 @@ internal class BlofyPaidCatalog(private val session:BlofyDeviceIdentity.Local.Sa
+         }
+         if(total==0L)throw IOException("Empty catalogue")
+         out.flush()
+-        return total
++        total
+     }
+ 
+     /** Fetch only the selected series. Never try anonymous Xtream credentials
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+index b64f228..62632c0 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+@@ -853,7 +853,23 @@ internal fun BlofyCinemaRating(source:String,score:Double,tint:Color,size:Int,pe
+     Row(Modifier.clip(shape).background(Color.Black.copy(alpha=.68f))
+         .border(1.dp,tint.copy(alpha=.52f),shape).padding(horizontal=dpx(size*.44f),vertical=dpx(size*.17f)),
+         horizontalArrangement=Arrangement.spacedBy(dpx(size*.34f)),verticalAlignment=Alignment.CenterVertically) {
+-        Text(source,color=tint,fontSize=spx(size*.80f),fontWeight=FontWeight.ExtraBold,maxLines=1,raw=true)
++        val symbol=when(source){
++            "Trakt"->R.drawable.blofy_score_trakt
++            "RT Critics"->R.drawable.blofy_score_critics
++            "RT Audience"->R.drawable.blofy_score_audience
++            else->null
++        }
++        if(symbol!=null)Image(painterResource(symbol),source,Modifier.size(dpx(size*1.35f)))
++        if(symbol==null||size>=16){
++            val label=if(Lang.code()=="ar")when(source){
++                "RT Critics"->"RT النقّاد"
++                "RT Audience"->"RT الجمهور"
++                else->source
++            }else source
++            Text(label,color=if(source=="IMDb")Color.Black else tint,
++                modifier=if(source=="IMDb")Modifier.background(tint,RoundedCornerShape(2.dp)).padding(horizontal=2.dp)else Modifier,
++                fontSize=spx(size*.80f),fontWeight=FontWeight.ExtraBold,maxLines=1,raw=true)
++        }
+         Text(if(percent)String.format(java.util.Locale.ROOT,"%.0f%%",score)else String.format(java.util.Locale.ROOT,"%.1f",score),color=Color.White,
+             fontSize=spx(size*.95f),fontWeight=FontWeight.Bold,maxLines=1,raw=true)
+     }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+index 744a99f..532a177 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+@@ -63,7 +63,11 @@ internal object BlofyScopedPlayback {
+                 val (clean,bearer)=auth
+                 // Never let a fallback, redirect, or caller-provided authorization
+                 // header move the bearer to another URL.
+-                val client=strict.newBuilder().addInterceptor{chain->
++                val builder=strict.newBuilder()
++                if(clean.pathSegments.getOrNull(4)=="live"){
++                    builder.connectTimeout(8,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
++                }
++                val client=builder.addInterceptor{chain->
+                     val request=chain.request()
+                     if(request.url!=clean||!BlofyPaidRoutes.isProtectedMedia(request.url))
+                         throw IOException("Unexpected protected media destination")
+diff --git a/app/src/main/java/com/ipvio/stream/Brand.kt b/app/src/main/java/com/ipvio/stream/Brand.kt
+index 28c45e6..f8eadac 100644
+--- a/app/src/main/java/com/ipvio/stream/Brand.kt
++++ b/app/src/main/java/com/ipvio/stream/Brand.kt
+@@ -7,7 +7,7 @@ import androidx.compose.ui.res.painterResource
+ import androidx.compose.runtime.Composable
+ 
+ /**
+- * The IPVIO emblem (neon ring with a remote) as an image: res/drawable/blofy_brand_mark.png.
++ * The BLOFY STREAM play mark as an image: res/drawable/blofy_brand_mark.xml.
+  * Used in the sidebar, on the home screen, the playlist dialog and the loading screen.
+  */
+ @Composable
+@@ -21,7 +21,7 @@ fun BrandMark(modifier: Modifier = Modifier) {
+ }
+ 
+ /**
+- * The emblem with the bold "IPVIO" wordmark as one image: res/drawable/blofy_brand_lockup.png (width : height 2.4 : 1).
++ * The emblem with the bold "BLOFY STREAM" wordmark as one image: res/drawable/blofy_brand_lockup.xml (width : height 2.4 : 1).
+  * Used on the loading screen. Give it a height; the width follows from the image.
+  */
+ @Composable
+@@ -35,7 +35,7 @@ fun BrandLockup(modifier: Modifier = Modifier) {
+ }
+ 
+ /**
+- * The bold "IPVIO" wordmark alone: res/drawable/blofy_brand_wordmark.png (white, transparent, width : height about 3.7 : 1).
++ * The bold "BLOFY STREAM" wordmark alone: res/drawable/blofy_brand_wordmark.xml (white, transparent, width : height about 3.7 : 1).
+  * Used on the loading screen next to the turning [BrandMark] (T-137). Give it a height; the width follows from the image.
+  */
+ @Composable
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index b09a669..b0c909e 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -74,7 +74,7 @@ class BrowseState(req0: BrowseReq) {
+     internal val blofyStudioMemory = BlofyStudioMemory()
+     /** Titles of the view; grows when a Stalker category is loaded further on opening ([StalkerMore]). */
+     var req by mutableStateOf(req0)
+-    var sort by mutableIntStateOf(if(req0.homeRatingSource in 1..2)2 else defaultSort(req.sort))
++    var sort by mutableIntStateOf(if(req0.homeRatingSource in 1..5)2 else defaultSort(req.sort))
+     var minRi by mutableIntStateOf(req0.homeMinRating.coerceIn(0,5))
+     var ratingSource by mutableIntStateOf(req0.homeRatingSource.coerceIn(0,5))
+     /** Year range: from/to, 0 = no limit ("Alle"). #27 UX: "Ab" and "Bis" pills; "2025 – 2025" = only 2025. */
+@@ -423,7 +423,7 @@ private fun keepOf(k: BrowseKey): (Item) -> Boolean {
+     val minR = RATING_VALUES[k.minRi]
+     return { i ->
+         val m=if(k.genre!=null||k.country!=null)blofyFacetMeta(i)else null
+-        val r=if(minR>0)blofySourceScore(i,BlofyBrowseRating.sortForSource(k.ratingSource))else null
++        val r=if(minR>0)blofySourceScore(i,BlofyBrowseRating.sortForSource(if(k.sort in 9..13)k.sort-8 else k.ratingSource))else null
+         BlofyBrowseRating.matchesMinimum(r,minR) &&
+             (k.year==yearKey(0,0)||yearInRange(k.year,yearOf(i))) &&
+             (k.genre==null||m?.let{BlofyGenreAliases.categories(it).contains(k.genre)}==true) &&
+@@ -440,7 +440,7 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey): List<Item> {
+     return when (k.sort) {
+         0 -> RecentSortLogic.newestFirst(f) { it.added }   // #22: provider's added date, playlist order without dates
+         1 -> f.sortedByCached(true) { MetaRepo.cached(it)?.votes ?: -1 }
+-        2,9,10 -> f.sortedByCached(true) { blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0 }
++        2,9,10,11,12,13 -> f.sortedByCached(true) { blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0 }
+         3 -> f.sortedByCached(false) { blofySourceScore(it,BlofyBrowseRating.sortForSource(k.ratingSource)) ?: 99.0 }
+         4 -> f.sortedByCached(true) { yearOf(it) }
+         5 -> f.sortedByCached(false) { if (yearOf(it) == 0) 9999 else yearOf(it) }
+@@ -462,7 +462,7 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+     val all: (Item) -> Boolean = { i -> keep(i) && shown(i) && !(priv && PrivateCats.filter(listOf(i)).isEmpty()) }
+     return when (k.sort) {
+         1 -> BrowseDb.Pass(all, { (MetaRepo.cached(it)?.votes ?: -1).toDouble() }, true)
+-        2,9,10 -> BrowseDb.Pass(all, { blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0 }, true)
++        2,9,10,11,12,13 -> BrowseDb.Pass(all, { blofySourceScore(it,if(k.sort==2) BlofyBrowseRating.sortForSource(k.ratingSource) else k.sort) ?: -1.0 }, true)
+         3 -> BrowseDb.Pass(all, { blofySourceScore(it,BlofyBrowseRating.sortForSource(k.ratingSource)) ?: 99.0 }, false)
+         4 -> BrowseDb.Pass(all, { yearOf(it).toDouble() }, true)
+         5 -> BrowseDb.Pass(all, { (if (yearOf(it) == 0) 9999 else yearOf(it)).toDouble() }, false)
+@@ -555,7 +555,26 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     // T-108e: a database page could not be read (playlist reloaded meanwhile): compute the list on the old path again
+     var dbRetry by remember { mutableIntStateOf(0) }
+     var ratingRefresh by remember { mutableIntStateOf(0) }
+-    val listOrNull by androidx.compose.runtime.key(BlofyReferenceKey(req),key,dbRetry,ratingRefresh){ produceState(state.lastList?.takeIf { state.lastKey == key && state.lastReq === req }, BlofyReferenceKey(req), key, dbRetry,ratingRefresh) {
++    var reloadRatings by remember {mutableIntStateOf(0)}
++    var ratingBusy by remember { mutableStateOf(false) }
++    val selectedSource=if(key.sort in 9..13)key.sort-8 else key.ratingSource
++    val needsRatings=key.minRi>0||key.sort in 2..3||key.sort in 9..13||selectedSource!=0
++    LaunchedEffect(BlofyReferenceKey(req),key.account,key.profile,key.generation,needsRatings,selectedSource,reloadRatings){
++        if(!needsRatings)return@LaunchedEffect
++        delay(320)
++        ratingBusy=true
++        try{
++            BlofyAccountRatings.fill(req,selectedSource,reloadRatings!=0){
++                withContext(Dispatchers.Main.immediate){
++                    state.lastKey=null
++                    ratingRefresh++
++                }
++            }
++        }catch(e:kotlinx.coroutines.CancellationException){throw e}
++        catch(_:Exception){Diag.note("Account ranking unavailable")}
++        finally{ratingBusy=false}
++    }
++    val listOrNull by androidx.compose.runtime.key(BlofyReferenceKey(req),key,dbRetry,ratingRefresh){ produceState(state.lastList?.takeIf { (state.lastKey == key || state.lastKey==null&&ratingRefresh>0) && state.lastReq === req }, BlofyReferenceKey(req), key, dbRetry,ratingRefresh) {
+         // T-108e: the paged list of the return from the detail page is kept with its page cache (S6); only for the same request
+         if(dbRetry==0&&state.lastKey==key&&state.lastReq===req&&state.lastList!=null&&
+             (state.lastList as? BrowsePaged)?.broken!=true)return@produceState
+@@ -634,7 +653,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+             // T-079: chips for the active filters (OK removes one), "Zurücksetzen" removes all; only shown while a filter is on
+             val chips = buildList<Triple<String, String, () -> Unit>> {
+                 if (state.sort != req.sort) add(Triple("sort", blofySortLabels().getOrElse(state.sort){blofySortLabels().first()}) { state.sort = defaultSort(req.sort) })
+-                if (state.minRi != 0) add(Triple("rating", RATING_LABELS[state.minRi]) { state.minRi = 0 })
++                if (state.minRi != 0) add(Triple("rating", if(selectedSource>=4)"≥ "+(state.minRi+4)*10+"%" else RATING_LABELS[state.minRi]) { state.minRi = 0 })
+                 if (state.yearFrom != 0 || state.yearTo != 0) add(Triple("year", yearLabel(state.yearFrom, state.yearTo)) { state.yearFrom = 0; state.yearTo = 0 })
+                 state.genre?.let { g -> add(Triple("genre", g) { state.genre = null }) }
+                 countries.firstOrNull { it.first == state.country }?.let { c -> add(Triple("country", c.second) { state.country = null }) }
+@@ -680,20 +699,20 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                     item {
+                         val sortLabels=blofySortLabels()
+                         DropdownTile(if(Lang.code()=="ar")"الترتيب" else "Sortierung", sortLabels.getOrElse(state.sort){sortLabels.first()}, sortLabels, state.sort.coerceIn(sortLabels.indices),
+-                            active = state.sort != req.sort, modifier = Modifier.focusRequester(filterFocus), icon = FIcon.Sort) { state.sort = it }
++                            active = state.sort != req.sort, modifier = Modifier.focusRequester(filterFocus), icon = FIcon.Sort) { state.sort = it; if(it in 9..13)state.ratingSource=it-8 }
+                     }
+                     item {
+-                        val ratings= listOf(if(Lang.code()=="ar")"الكل" else "All")+RATING_LABELS.drop(1)
++                        val ratings=listOf(if(Lang.code()=="ar")"الكل" else "All")+(if(selectedSource>=4)(5..9).map{"≥ "+(it*10)+"%"} else RATING_LABELS.drop(1))
+                         DropdownTile(if(Lang.code()=="ar")"التقييم" else "Rating",ratings[state.minRi],ratings,state.minRi,active=state.minRi!=0,icon=FIcon.Rating){state.minRi=it}
+                     }
+                     item {
+-                        val cachedLabel=if(Lang.code()=="ar")" · محفوظ" else " · cached"
+-                        val sources=listOf(if(Lang.code()=="ar")"تلقائي" else "Auto","IMDb","TMDB","Trakt"+cachedLabel,"RT Critics"+cachedLabel,"RT Audience"+cachedLabel)
+-                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[state.ratingSource],sources,state.ratingSource,active=state.ratingSource!=0,icon=FIcon.Rating){state.ratingSource=it;if(it>=3&&state.sort in listOf(9,10))state.sort=2}
++                        val sources=if(Lang.code()=="ar")listOf("تلقائي","IMDb","TMDB","Trakt","RT النقّاد","RT الجمهور") else listOf("Auto","IMDb","TMDB","Trakt","RT Critics","RT Audience")
++                        DropdownTile(if(Lang.code()=="ar")"مصدر التقييم" else "Rating source",sources[selectedSource],sources,selectedSource,active=selectedSource!=0,icon=FIcon.Rating){state.ratingSource=it;if(state.sort in 9..13||it>0&&state.sort!=3)state.sort=2}
+                     }
+                     item {
+-                        SmallPill(if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results"){
+-                            if(ready&&(state.minRi>0||state.sort in listOf(2,3,9,10)||state.ratingSource!=0)){
++                        SmallPill(if(ratingBusy){if(Lang.code()=="ar")"جارٍ تحديث التقييمات…" else "Updating ratings…"}else if(Lang.code()=="ar")"تحديث نتائج التقييمات" else "Refresh rating results"){
++                            if(ready&&needsRatings&&!ratingBusy){
++                                reloadRatings++
+                                 state.lastKey=null
+                                 state.lastList=null
+                                 state.focused=0
+diff --git a/app/src/main/java/com/ipvio/stream/DownloadStore.kt b/app/src/main/java/com/ipvio/stream/DownloadStore.kt
+index 9f2b7e6..ba6d93a 100644
+--- a/app/src/main/java/com/ipvio/stream/DownloadStore.kt
++++ b/app/src/main/java/com/ipvio/stream/DownloadStore.kt
+@@ -3,6 +3,7 @@
+ package com.ipvio.stream
+ 
+ import android.content.Context
++import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+ import android.content.Intent
+ import android.net.Uri
+ import android.os.Handler
+@@ -61,6 +62,7 @@ object DownloadStore {
+     private var volumeWatch:kotlinx.coroutines.Job?=null
+     private const val STORAGE_STOP_REASON=2
+     /** Addresses of finished downloads (address → download id): the player reads these from the cache (cache key = address). */
++    private val failedRequests=ConcurrentHashMap<String,Download>()
+     private val doneIds: MutableMap<String, String> = ConcurrentHashMap()
+     private val bg = CoroutineScope(SupervisorJob() + Dispatchers.IO + BgWork.guard)   // T-093: errors logged, no app crash
+ 
+@@ -199,6 +201,7 @@ object DownloadStore {
+         store?.release()
+         store = null
+         doneIds.clear()
++        failedRequests.clear()
+         progress.clear()
+     }
+ 
+@@ -232,12 +235,38 @@ object DownloadStore {
+         m.setMaxParallelDownloads(1)
+         m.setRequirements(requirementsFor(wifiOnly(app)))
+         m.addListener(object : DownloadManager.Listener {
++            override fun onInitialized(manager:DownloadManager){
++                if(DownloadStore.manager!==manager)return
++                manager.currentDownloads.forEach{update(it)}
++                val versionAtRead=version
++                val profile=Profiles.active
++                val route=PlaylistStore.shownUrl
++                bg.launch{
++                    val failed=ArrayList<Download>()
++                    val knownDone=doneList(app)
++                    manager.downloadIndex.getDownloads(Download.STATE_FAILED).use{cursor->
++                        while(cursor.moveToNext()){
++                            val d=cursor.download
++                            if(matchesRoute(app,d.request.uri.toString()))failed.add(d)
++                        }
++                    }
++                    withContext(Dispatchers.Main.immediate){
++                        if(DownloadStore.manager!==manager||Profiles.active!=profile||PlaylistStore.shownUrl!=route)return@withContext
++                        knownDone.forEach{if(it.id !in progress)progress[it.id]=DONE}
++                        if(version==versionAtRead)failed.forEach{update(it)}
++                        version++
++                    }
++                }
++            }
+             override fun onDownloadChanged(manager: DownloadManager, download: Download, finalException: Exception?) {
++                if(DownloadStore.manager!==manager)return
+                 // T-085 diagnostics: state changes in the in-app log, to find lists that show "no downloads"
+                 Diag.note("Download ${download.request.id.take(40)}: state ${download.state}, known ${manager.currentDownloads.size}")
+                 update(download)
+             }
+             override fun onDownloadRemoved(manager: DownloadManager, download: Download) {
++                if(DownloadStore.manager!==manager)return
++                failedRequests.remove(download.request.id)
+                 Diag.note("Download ${download.request.id.take(40)}: removed from the engine, state ${download.state}")
+                 version++
+                 progress.remove(download.request.id)
+@@ -273,7 +302,14 @@ object DownloadStore {
+         return m
+     }
+ 
++    private fun matchesRoute(c:Context,raw:String):Boolean{
++        if(!BlofyScopedPlayback.reserved(raw))return PlaylistStore.shownUrl?.let{!BlofyPaidLibrary.reserved(it)}==true
++        val url=raw.toHttpUrlOrNull()?:return false
++        val a=BlofyPaidLibrary.session(c)?:return false
++        return BlofyPaidRoutes.cleanScopedMedia(url,a.bearer)!=null
++    }
+     private fun update(d: Download) {
++        if(d.state==Download.STATE_FAILED)failedRequests[d.request.id]=d else failedRequests.remove(d.request.id)
+         version++
+         if (d.state == Download.STATE_COMPLETED) recordDone(d)
+         val addr = d.request.uri.toString()
+@@ -372,7 +408,7 @@ object DownloadStore {
+ 
+     /** All downloads (finished, running, failed), for the download list. */
+     fun entries(c: Context): List<Entry> {
+-        val live = manager(c).currentDownloads
++        val live=(manager(c).currentDownloads+failedRequests.values).distinctBy{it.request.id}
+         val fromEngine = live.map { d ->
+             Entry(d.request.id, runCatching { String(d.request.data ?: ByteArray(0), Charsets.UTF_8) }.getOrDefault(d.request.id), d.state, d.bytesDownloaded, d.request.uri.toString(),
+                 d.percentDownloaded.toInt().coerceIn(0, 99))
+@@ -401,14 +437,18 @@ object DownloadStore {
+         DownloadService.sendSetStopReason(c,VodDownloadService::class.java,id,Download.STOP_REASON_NONE,false)
+     }
+ 
+-    /** Starts a failed download again: removes it, then adds the same request again (after the removal has been processed). */
++    /** Media3 removes terminal failures from currentDownloads. Reuse the indexed request and cached ranges. */
+     fun retry(c: Context, id: String) {
+-        val request = manager(c).currentDownloads.firstOrNull { it.request.id == id }?.request ?: return
++        val request = manager(c).currentDownloads.firstOrNull { it.request.id == id }?.request ?: failedRequests[id]?.request ?: return
++        val src=request.uri.toString()
++        val reason=refusal(c,src)?:if(!matchesRoute(c,src))Refusal.ACCOUNT_CHANGED else null
++        if(reason!=null){AppToast.show(c,refusalText(reason),true);return}
+         if(!DownloadLogic.hasRoom(freeBytes(c))){
+             AppToast.show(c,if(Lang.code()=="ar")"مساحة التخزين غير كافية لإعادة التنزيل." else "Not enough storage to retry download.",true)
+             return
+         }
+-        DownloadService.sendAddDownload(c,VodDownloadService::class.java,request,true)
++        try{DownloadService.sendAddDownload(c,VodDownloadService::class.java,request,true)}
++        catch(_:Exception){AppToast.show(c,refusalText(Refusal.SERVICE),true)}
+     }
+ 
+     /** True when at least one download exists (the sidebar tab is shown only then). */
+diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+index c99647a..3b1e67e 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+@@ -70,7 +70,7 @@ internal object HomeDb {
+      * The lists for the current state: [trend] = trending titles ([Trending.titles]), [noAdult] = no adult titles on Home,
+      * [top] = Home's Top list step (one entry per TMDB title, best rated first). Null outside the database mode.
+      */
+-    fun lists(key: Any, trend: Set<String>, noAdult: Boolean, seed:Lists?=null, top: (List<Item>) -> List<Item>): Lists? {
++    fun lists(key: Any, trend: Set<String>, noAdult: Boolean, seed:Lists?=null,remoteMovies:List<Int> = emptyList(),remoteSeries:List<Int> = emptyList(), top: (List<Item>) -> List<Item>): Lists? {
+         if (PlaylistStore.dbKey == null) return null
+         val cat = PlaylistStore.catalogNow() ?: return null
+         val t0 = SpeedLog.now()
+@@ -88,6 +88,14 @@ internal object HomeDb {
+         val keys = MetaRepo.knownKeys()
+         var topM=seed?.topM.orEmpty()
+         var topS=seed?.topS.orEmpty()
++        // Join only locally visible records. A ranked response never grants playback.
++        for((kind,ids) in listOf(Kind.MOVIE to remoteMovies,Kind.SERIES to remoteSeries)){
++            for(chunk in ids.distinct().chunked(40)){
++                check()
++                val matching=rows(cat.blofyByTmdb(kind,chunk).filter(shown),kind)
++                if(kind==Kind.MOVIE)topM=top(topM+matching) else topS=top(topS+matching)
++            }
++        }
+         var matchedCount=0
+         for(group in keys.asSequence().chunked(256)){
+             check()
+diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+index a90f06b..ef3fd01 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.async
++import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.flow.collectLatest
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -541,25 +543,34 @@ fun HomeScreen(
+         produceState(HomeDb.cached(data),tab,hidden) {
+         if(hidden||tab !in 0..2)return@produceState
+         if(data.provisional||data.byId.isEmpty())return@produceState
+-        if(HomeDb.cached(data)!=null)return@produceState
++        if(HomeDb.cached(data)!=null&&(tab!=0||!BlofyAccountRatings.needsHome()))return@produceState
+         if(!BlofyRefreshAdmission.awaitHeavy()){
+             value=HomeDb.Lists(emptyList(),emptyList(),data.trendItems)
+             return@produceState
+         }
+         try{
+-            val window=withContext(BgWork.index){
++            coroutineScope {
++            val moviesJob=async{if(tab==0)BlofyAccountRatings.home(Kind.MOVIE) else emptyList()}
++            val seriesJob=async{if(tab==0)BlofyAccountRatings.home(Kind.SERIES) else emptyList()}
++            val window=HomeDb.cached(data)?:withContext(BgWork.index){
+                 val job=kotlinx.coroutines.currentCoroutineContext()
+                 fun checkpoint(){job.ensureActive();if(AppNav.playing||Mem.heapTight(.78))throw IllegalStateException("Ranking deferred")}
+                 HomeDb.Lists(topRated(data.rowMovies,::checkpoint),topRated(data.rowSeries,::checkpoint),data.trendItems)
+             }
+             value=window
++            val remoteMovies=moviesJob.await()
++            val remoteSeries=seriesJob.await()
++            if(remoteMovies.isNotEmpty()||remoteSeries.isNotEmpty()){
++                value=withContext(BgWork.index){HomeDb.Lists(topRated(window.topM+data.rowMovies),topRated(window.topS+data.rowSeries),data.trendItems)}
++            }
+             if(PlaylistStore.dbKey!=null&&BlofyRefreshAdmission.canRunHeavy()){
+                 val next=withContext(BgWork.index){
+                     val job=kotlinx.coroutines.currentCoroutineContext()
+-                    HomeDb.lists(data,trend,noAdult,seed=window){rows->topRated(rows){job.ensureActive()}}
++                    HomeDb.lists(data,trend,noAdult,seed=window,remoteMovies=remoteMovies,remoteSeries=remoteSeries){rows->topRated(rows){job.ensureActive()}}
+                 }
+                 if(next!=null)value=next
+             }
++            }
+         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(_:Exception){if(value==null)value=HomeDb.Lists(emptyList(),emptyList(),data.trendItems);Diag.note("BLOFY optional home enrichment unavailable")}
+         catch(_:OutOfMemoryError){Diag.note("BLOFY optional home enrichment stopped for memory")}
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index 8a6db51..c61eccf 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -781,6 +781,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     DisposableEffect(Unit) {
+         // If the player hangs in buffering for a long time (dead connection without an error): reconnect up to twice
+         var bufSince=0L
++        var lastBufferPosition=-1L
++        var lastSave=android.os.SystemClock.elapsedRealtime()
+         var wdTries=0
+         var watchedRequest=cur
+         val tick = object : Runnable {
+@@ -790,7 +792,11 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     bufSince=0L
+                     wdTries=0
+                 }
+-                try{saveProgress()}catch(_:Exception){Diag.note("BLOFY progress checkpoint unavailable")}
++                val monotonic=android.os.SystemClock.elapsedRealtime()
++                if(monotonic-lastSave>=5000L){
++                    lastSave=monotonic
++                    try{saveProgress()}catch(_:Exception){Diag.note("BLOFY progress checkpoint unavailable")}
++                }
+                 val nowT = System.currentTimeMillis()
+                 val videoExpected=player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+                 val eligible=!cur.live && cur.archive==null && foreground && !pError &&
+@@ -825,16 +831,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 }
+                 val bufferNow=android.os.SystemClock.elapsedRealtime()
+                 if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError) {
+-                    if (bufSince == 0L) bufSince = bufferNow
++                    val loaded=player.bufferedPosition
++                    // Do not tear down a slow connection while the buffer is growing.
++                    if (bufSince==0L||loaded<lastBufferPosition||loaded-lastBufferPosition>=500L){
++                        bufSince=bufferNow
++                        lastBufferPosition=loaded
++                    }
+                     else if(!blofyRecovery.pending&&bufferNow-bufSince>LiveRecoverLogic.stallMs(cur.live)){
+                         bufSince=bufferNow
+                         val liveNow=cur.live&&cur.archive==null
+                         if((liveNow||wdTries<2)&&recoverLater(300L,liveNow){
++                            if(player.playbackState!=Player.STATE_BUFFERING)return@recoverLater
+                             if(liveNow){
+                                 originalLiveClock.reset()
+                                 LiveTimeshift.reconnect(player)
+                             }else{
+                                 val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
++                                // prepare() alone is ignored by an already buffering ExoPlayer.
++                                player.stop()
+                                 player.prepare()
+                                 if(at>0L)player.seekTo(at)
+                             }
+@@ -855,7 +869,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     bufSince = 0L
+                     if (player.playbackState == Player.STATE_READY && blofyRecovery.stable(android.os.SystemClock.elapsedRealtime())) { wdTries=0; retries=0 }
+                 }
+-                h.postDelayed(this, 5000)
++                h.postDelayed(this,if(foreground&&(buffering||!cur.live&&videoExpected))1000L else 2500L)
+             }
+         }
+         fun showInfo(w: Int, hh: Int) {
+@@ -1027,7 +1041,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         }
+         player.addListener(l)
+         applyTrackPrefs()
+-        h.postDelayed(tick, 5000)
++        h.postDelayed(tick, 1000L)
+         AppNav.playing = true
+         RemoteHub.player = player
+         onDispose {
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+index ee30c6b..3ddfe86 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+@@ -144,9 +144,9 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+     }
+     LaunchedEffect(key,run,started,attempt,done,sound){
+         if(!run||!started||done)return@LaunchedEffect
+-        delay(if(DevicePerf.cinematicPreviewConstrained)15_000L else PREVIEW_ATTEMPT_MS)
++        delay(if(DevicePerf.cinematicPreviewConstrained)12_000L else PREVIEW_ATTEMPT_MS)
+         if (!playing) {
+-            Diag.report("Trailer preview: way ${attempt + 1} no playback after 10 s")
++            Diag.report("Trailer preview: way ${attempt + 1} timed out")
+             if (attempt + 1 < TrailerLogic.ATTEMPTS) attempt++ else done = true
+         }
+     }
+@@ -164,7 +164,7 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+     LaunchedEffect(done){if(done)finishCallback.value()}
+     if (!run || !started || done) return
+     val content = remember(activity) { activity?.findViewById<FrameLayout>(android.R.id.content) } ?: return
+-    androidx.compose.runtime.key(attempt,sound) {
++    androidx.compose.runtime.key(key,attempt,sound) {
+         val n = attempt
+         val holder = remember { arrayOfNulls<WebView>(1) }
+         var box by remember { mutableStateOf<Rect?>(null) }
+@@ -244,7 +244,11 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+                             TrailerLogic.diagLine(msg)?.let { Diag.report("$it (preview way ${n + 1})") }
+                             if (TrailerLogic.isPlaying(msg)) playing = true
+                             // Over, or YouTube forbids embedding: back to the still picture
+-                            if ((playing&&TrailerLogic.isEnded(msg)) || TrailerLogic.isVideoBlocked(TrailerLogic.playerError(msg))) done = true
++                            val code=TrailerLogic.playerError(msg)
++                            if ((playing&&TrailerLogic.isEnded(msg))||TrailerLogic.isVideoBlocked(code))done=true
++                            else if(code!=null&&!playing&&n==attempt){
++                                if(n+1<TrailerLogic.ATTEMPTS)attempt=n+1 else done=true
++                            }
+                             return true
+                         }
+                     }
+diff --git a/app/src/main/res/drawable/blofy_brand_lockup.xml b/app/src/main/res/drawable/blofy_brand_lockup.xml
+index 2d41123..b1a07e1 100644
+--- a/app/src/main/res/drawable/blofy_brand_lockup.xml
++++ b/app/src/main/res/drawable/blofy_brand_lockup.xml
+@@ -1,7 +1,22 @@
+-<?xml version='1.0' encoding='utf-8'?>
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="120dp" android:viewportWidth="288" android:viewportHeight="120"><group android:translateX="0" android:translateY="0" android:scaleX="0.9375" android:scaleY="0.9375"><path android:fillColor="#08070D" android:pathData="M28,8 L100,8 Q120,8 120,28 L120,100 Q120,120 100,120 L28,120 Q8,120 8,100 L8,28 Q8,8 28,8 Z" />
+-    <path android:fillColor="#1E192B" android:pathData="M64,15 A49,49 0,1 1,63.99 15 Z" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#9333EA" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M36,49 C42,31 59,30 73,36 C84,41 90,47 92,57" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#B985FF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M92,78 C83,96 65,99 51,93 C40,89 34,82 31,72" />
+-    <path android:fillColor="#FFFFFF" android:pathData="M56,46 L56,82 L87,64 Z" />
+-</group><group android:translateX="130" android:translateY="38" android:scaleX="0.84" android:scaleY="0.84"><group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H20 Q30,0 30,12 Q30,21 23,24 Q32,27 32,38 Q32,50 20,50 H0 Z M9,8 V20 H18 Q22,20 22,14 Q22,8 18,8 Z M9,29 V42 H19 Q24,42 24,35 Q24,29 19,29 Z" /></group><group android:translateX="38" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H9 V42 H29 V50 H0 Z" /></group><group android:translateX="76" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M15,0 Q0,0 0,15 V35 Q0,50 15,50 H17 Q32,50 32,35 V15 Q32,0 17,0 Z M15,8 H17 Q23,8 23,16 V34 Q23,42 17,42 H15 Q9,42 9,34 V16 Q9,8 15,8 Z" /></group><group android:translateX="114" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H30 V8 H9 V21 H27 V29 H9 V50 H0 Z" /></group><group android:translateX="152" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H10 L16,18 L22,0 H32 L20,28 V50 H11 V28 Z" /></group></group></vector>
+\ No newline at end of file
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="288dp" android:height="120dp" android:viewportWidth="288" android:viewportHeight="120">
++<group android:translateX="-8" android:translateY="0" android:scaleX="0.94" android:scaleY="0.94">
++<path android:pathData="M45 29 Q45 8 62 15 L108 46 Q128 64 108 82 L62 113 Q45 121 45 100 L45 94 Q45 88 51 84 L72 70 Q79 64 72 58 L51 44 Q45 40 45 34 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="48" android:startY="94" android:endX="108" android:endY="42" android:startColor="#8E00FE" android:centerColor="#CF00FF" android:endColor="#FF81FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:pathData="M17 38 Q17 25 29 29 L37 34 Q41 37 41 42 L41 86 Q41 91 37 94 L29 99 Q17 103 17 90 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="18" android:startY="95" android:endX="36" android:endY="31" android:startColor="#7F00EA" android:centerColor="#A100F4" android:endColor="#D600FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:fillColor="#CF4AFF" android:pathData="M31 23 L37 19 Q41 17 41 22 V31 Z M31 105 L41 97 V106 Q41 111 37 109 Z" />
++</group>
++<group android:translateX="111" android:translateY="32" android:scaleX="0.92" android:scaleY="0.92">
++<path android:fillColor="#FFFFFF" android:pathData="M2 1H22Q35 1 35 11Q35 16 30 19Q37 21 37 28Q37 39 23 39H2Z M12 9V16H21Q25 16 25 12.5Q25 9 21 9Z M12 23V31H22Q27 31 27 27Q27 23 22 23Z M42 1H53V30H71V39H42Z M93 0A20 20 0 1 1 92.99 0Z M93 9.5A10.3 10.5 0 1 0 93.01 9.5Z M118 1H148V10H129V16H145V25H129V39H118Z M150 1H162L170 15L178 1H190L175 25V39H165V25Z" />
++<path android:strokeColor="#F6F3FF" android:strokeWidth="1.65" android:strokeLineJoin="round" android:pathData="M59 51C55 48 50 49 50 52C50 56 59 53 59 57C59 60 53 61 50 58 M65 50H75 M70 50V60 M82 60V50H87C92 50 92 56 87 56H82 M87 56L91 60 M106 50H98V60H106 M98 55H105 M112 60L117 50L122 60 M114 57H120 M129 60V50L134 57L139 50V60"/>
++<path android:fillColor="#B839FF" android:pathData="M9 54H42V55H9Z M147 54H181V55H147Z" />
++</group>
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_brand_mark.xml b/app/src/main/res/drawable/blofy_brand_mark.xml
+index 14ac1b5..53d6c50 100644
+--- a/app/src/main/res/drawable/blofy_brand_mark.xml
++++ b/app/src/main/res/drawable/blofy_brand_mark.xml
+@@ -1,8 +1,18 @@
+-<?xml version='1.0' encoding='utf-8'?>
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="128dp" android:height="128dp" android:viewportWidth="128" android:viewportHeight="128">
+-    <path android:fillColor="#08070D" android:pathData="M28,8 L100,8 Q120,8 120,28 L120,100 Q120,120 100,120 L28,120 Q8,120 8,100 L8,28 Q8,8 28,8 Z" />
+-    <path android:fillColor="#1E192B" android:pathData="M64,15 A49,49 0,1 1,63.99 15 Z" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#9333EA" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M36,49 C42,31 59,30 73,36 C84,41 90,47 92,57" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#B985FF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M92,78 C83,96 65,99 51,93 C40,89 34,82 31,72" />
+-    <path android:fillColor="#FFFFFF" android:pathData="M56,46 L56,82 L87,64 Z" />
+-</vector>
+\ No newline at end of file
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="128dp" android:height="128dp" android:viewportWidth="128" android:viewportHeight="128">
++<path android:fillColor="#13051F" android:pathData="M22 0H106Q128 0 128 22V106Q128 128 106 128H22Q0 128 0 106V22Q0 0 22 0Z" />
++<group android:translateX="4" android:translateY="6" android:scaleX="0.9" android:scaleY="0.9">
++<path android:pathData="M45 29 Q45 8 62 15 L108 46 Q128 64 108 82 L62 113 Q45 121 45 100 L45 94 Q45 88 51 84 L72 70 Q79 64 72 58 L51 44 Q45 40 45 34 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="48" android:startY="94" android:endX="108" android:endY="42" android:startColor="#8E00FE" android:centerColor="#CF00FF" android:endColor="#FF81FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:pathData="M17 38 Q17 25 29 29 L37 34 Q41 37 41 42 L41 86 Q41 91 37 94 L29 99 Q17 103 17 90 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="18" android:startY="95" android:endX="36" android:endY="31" android:startColor="#7F00EA" android:centerColor="#A100F4" android:endColor="#D600FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:fillColor="#CF4AFF" android:pathData="M31 23 L37 19 Q41 17 41 22 V31 Z M31 105 L41 97 V106 Q41 111 37 109 Z" />
++</group>
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_brand_wordmark.xml b/app/src/main/res/drawable/blofy_brand_wordmark.xml
+index 10386a8..51209c7 100644
+--- a/app/src/main/res/drawable/blofy_brand_wordmark.xml
++++ b/app/src/main/res/drawable/blofy_brand_wordmark.xml
+@@ -1,2 +1,9 @@
+-<?xml version='1.0' encoding='utf-8'?>
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="185dp" android:height="50dp" android:viewportWidth="185" android:viewportHeight="50"><group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1"><group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H20 Q30,0 30,12 Q30,21 23,24 Q32,27 32,38 Q32,50 20,50 H0 Z M9,8 V20 H18 Q22,20 22,14 Q22,8 18,8 Z M9,29 V42 H19 Q24,42 24,35 Q24,29 19,29 Z" /></group><group android:translateX="38" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H9 V42 H29 V50 H0 Z" /></group><group android:translateX="76" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M15,0 Q0,0 0,15 V35 Q0,50 15,50 H17 Q32,50 32,35 V15 Q32,0 17,0 Z M15,8 H17 Q23,8 23,16 V34 Q23,42 17,42 H15 Q9,42 9,34 V16 Q9,8 15,8 Z" /></group><group android:translateX="114" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H30 V8 H9 V21 H27 V29 H9 V50 H0 Z" /></group><group android:translateX="152" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H10 L16,18 L22,0 H32 L20,28 V50 H11 V28 Z" /></group></group></vector>
+\ No newline at end of file
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="185dp" android:height="50dp" android:viewportWidth="185" android:viewportHeight="50">
++<group android:translateX="16" android:translateY="0" android:scaleX="0.805" android:scaleY="0.805">
++<path android:fillColor="#FFFFFF" android:pathData="M2 1H22Q35 1 35 11Q35 16 30 19Q37 21 37 28Q37 39 23 39H2Z M12 9V16H21Q25 16 25 12.5Q25 9 21 9Z M12 23V31H22Q27 31 27 27Q27 23 22 23Z M42 1H53V30H71V39H42Z M93 0A20 20 0 1 1 92.99 0Z M93 9.5A10.3 10.5 0 1 0 93.01 9.5Z M118 1H148V10H129V16H145V25H129V39H118Z M150 1H162L170 15L178 1H190L175 25V39H165V25Z" />
++<path android:strokeColor="#F6F3FF" android:strokeWidth="1.65" android:strokeLineJoin="round" android:pathData="M59 51C55 48 50 49 50 52C50 56 59 53 59 57C59 60 53 61 50 58 M65 50H75 M70 50V60 M82 60V50H87C92 50 92 56 87 56H82 M87 56L91 60 M106 50H98V60H106 M98 55H105 M112 60L117 50L122 60 M114 57H120 M129 60V50L134 57L139 50V60"/>
++<path android:fillColor="#B839FF" android:pathData="M9 54H42V55H9Z M147 54H181V55H147Z" />
++</group>
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_score_audience.xml b/app/src/main/res/drawable/blofy_score_audience.xml
+new file mode 100644
+index 0000000..92909e3
+--- /dev/null
++++ b/app/src/main/res/drawable/blofy_score_audience.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++<path android:fillColor="#FFE099" android:pathData="M4 10Q0 4 6 4Q7 0 12 3Q18 0 19 5Q25 6 20 12Z" />
++<path android:fillColor="#F2423E" android:pathData="M4 10H20L18 22H6Z" />
++<path android:fillColor="#FFFFFF" android:pathData="M7 10H10L11 22H9Z M14 10H17L15 22H13Z" />
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_score_critics.xml b/app/src/main/res/drawable/blofy_score_critics.xml
+new file mode 100644
+index 0000000..29dcf1e
+--- /dev/null
++++ b/app/src/main/res/drawable/blofy_score_critics.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++<path android:fillColor="#FF4135" android:pathData="M3 13 C2 3 22 3 21 13 C21 24 4 25 3 13Z" />
++<path android:fillColor="#62D478" android:pathData="M12 5Q12 1 16 1L14 6L21 5L16 9L17 12L12 9L7 12L8 9L3 6L10 6L7 2Z" />
++<path android:fillColor="#FFFFFF" android:pathData="M6 14Q6 10 10 11L8 15Z" />
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_score_trakt.xml b/app/src/main/res/drawable/blofy_score_trakt.xml
+new file mode 100644
+index 0000000..f4c3f89
+--- /dev/null
++++ b/app/src/main/res/drawable/blofy_score_trakt.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++<path android:fillColor="#ED233A" android:pathData="M12 1A11 11 0 1 1 11.99 1Z" />
++<path android:fillColor="#FFFFFF" android:pathData="M2 13L12 3L14 5L4 15Z M5 17L12 10L21 19L19 21L12 14L7 19Z M9 21L12 18L16 22L12 23Z" />
++
++</vector>
+diff --git a/app/src/main/res/drawable/blofy_tv_banner.xml b/app/src/main/res/drawable/blofy_tv_banner.xml
+index 2690368..a799ff3 100644
+--- a/app/src/main/res/drawable/blofy_tv_banner.xml
++++ b/app/src/main/res/drawable/blofy_tv_banner.xml
+@@ -1,7 +1,27 @@
+-<?xml version='1.0' encoding='utf-8'?>
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180"><path android:fillColor="#08070D" android:pathData="M0,0 H320 V180 H0 Z" /><group android:translateX="22" android:translateY="42" android:scaleX="0.75" android:scaleY="0.75"><path android:fillColor="#08070D" android:pathData="M28,8 L100,8 Q120,8 120,28 L120,100 Q120,120 100,120 L28,120 Q8,120 8,100 L8,28 Q8,8 28,8 Z" />
+-    <path android:fillColor="#1E192B" android:pathData="M64,15 A49,49 0,1 1,63.99 15 Z" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#9333EA" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M36,49 C42,31 59,30 73,36 C84,41 90,47 92,57" />
+-    <path android:fillColor="@android:color/transparent" android:strokeColor="#B985FF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M92,78 C83,96 65,99 51,93 C40,89 34,82 31,72" />
+-    <path android:fillColor="#FFFFFF" android:pathData="M56,46 L56,82 L87,64 Z" />
+-</group><group android:translateX="128" android:translateY="69" android:scaleX="0.91" android:scaleY="0.91"><group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H20 Q30,0 30,12 Q30,21 23,24 Q32,27 32,38 Q32,50 20,50 H0 Z M9,8 V20 H18 Q22,20 22,14 Q22,8 18,8 Z M9,29 V42 H19 Q24,42 24,35 Q24,29 19,29 Z" /></group><group android:translateX="38" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H9 V42 H29 V50 H0 Z" /></group><group android:translateX="76" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M15,0 Q0,0 0,15 V35 Q0,50 15,50 H17 Q32,50 32,35 V15 Q32,0 17,0 Z M15,8 H17 Q23,8 23,16 V34 Q23,42 17,42 H15 Q9,42 9,34 V16 Q9,8 15,8 Z" /></group><group android:translateX="114" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H30 V8 H9 V21 H27 V29 H9 V50 H0 Z" /></group><group android:translateX="152" android:translateY="0" android:scaleX="1" android:scaleY="1"><path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M0,0 H10 L16,18 L22,0 H32 L20,28 V50 H11 V28 Z" /></group></group><path android:fillColor="#9333EA" android:pathData="M130,128 H293 V131 H130 Z" /></vector>
+\ No newline at end of file
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
++<path android:pathData="M0 0H320V180H0Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="5" android:startY="6" android:endX="306" android:endY="175" android:startColor="#0A0414" android:centerColor="#240639" android:endColor="#0A0414" android:type="linear"/>
++  </aapt:attr>
++</path>
++<group android:translateX="105" android:translateY="0" android:scaleX="0.84" android:scaleY="0.84">
++<path android:pathData="M45 29 Q45 8 62 15 L108 46 Q128 64 108 82 L62 113 Q45 121 45 100 L45 94 Q45 88 51 84 L72 70 Q79 64 72 58 L51 44 Q45 40 45 34 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="48" android:startY="94" android:endX="108" android:endY="42" android:startColor="#8E00FE" android:centerColor="#CF00FF" android:endColor="#FF81FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:pathData="M17 38 Q17 25 29 29 L37 34 Q41 37 41 42 L41 86 Q41 91 37 94 L29 99 Q17 103 17 90 Z">
++  <aapt:attr name="android:fillColor">
++    <gradient android:startX="18" android:startY="95" android:endX="36" android:endY="31" android:startColor="#7F00EA" android:centerColor="#A100F4" android:endColor="#D600FA" android:type="linear"/>
++  </aapt:attr>
++</path>
++<path android:fillColor="#CF4AFF" android:pathData="M31 23 L37 19 Q41 17 41 22 V31 Z M31 105 L41 97 V106 Q41 111 37 109 Z" />
++</group>
++<group android:translateX="69" android:translateY="105" android:scaleX="0.96" android:scaleY="0.96">
++<path android:fillColor="#FFFFFF" android:pathData="M2 1H22Q35 1 35 11Q35 16 30 19Q37 21 37 28Q37 39 23 39H2Z M12 9V16H21Q25 16 25 12.5Q25 9 21 9Z M12 23V31H22Q27 31 27 27Q27 23 22 23Z M42 1H53V30H71V39H42Z M93 0A20 20 0 1 1 92.99 0Z M93 9.5A10.3 10.5 0 1 0 93.01 9.5Z M118 1H148V10H129V16H145V25H129V39H118Z M150 1H162L170 15L178 1H190L175 25V39H165V25Z" />
++<path android:strokeColor="#F6F3FF" android:strokeWidth="1.65" android:strokeLineJoin="round" android:pathData="M59 51C55 48 50 49 50 52C50 56 59 53 59 57C59 60 53 61 50 58 M65 50H75 M70 50V60 M82 60V50H87C92 50 92 56 87 56H82 M87 56L91 60 M106 50H98V60H106 M98 55H105 M112 60L117 50L122 60 M114 57H120 M129 60V50L134 57L139 50V60"/>
++<path android:fillColor="#B839FF" android:pathData="M9 54H42V55H9Z M147 54H181V55H147Z" />
++</group>
++
++</vector>
