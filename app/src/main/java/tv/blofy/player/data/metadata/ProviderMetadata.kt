@@ -25,6 +25,9 @@ object ProviderMetadata {
         val collectionId: Int? = null,
         val trailerSource: String? = null,
         val awards: List<Award>? = null,
-        val recommendedTmdbIds: List<Int>? = null
+        val recommendedTmdbIds: List<Int>? = null,
+        val traktRatingPercent: Double? = null,
+        val rottenTomatoesCriticsPercent: Double? = null,
+        val rottenTomatoesAudiencePercent: Double? = null
     )
 }
