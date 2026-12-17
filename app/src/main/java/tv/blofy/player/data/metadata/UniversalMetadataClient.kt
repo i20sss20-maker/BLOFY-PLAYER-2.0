@@ -225,6 +225,24 @@ internal object UniversalMetadataClient {
     fun cachedPosterRatings(key: String): PosterRatings? = synchronized(posterCache) {
         posterCache[key]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.value
     }
+    // Only server-authorized, unexpired in-memory scores are exposed to cached filters.
+    fun cachedRatingKeys(source: String, ascending: Boolean, minPercent: Double, maxPercent: Double): List<String> {
+        val values = synchronized(posterCache) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            posterCache.entries.mapNotNull { (key, entry) ->
+                val value = entry.value ?: return@mapNotNull null
+                if (entry.expires <= now) return@mapNotNull null
+                val score = when(source) {
+                    "trakt" -> value.trakt
+                    "rtCritics" -> value.rtCritics
+                    "rtAudience" -> value.rtAudience
+                    else -> null
+                } ?: return@mapNotNull null
+                if (!score.isFinite() || score !in minPercent..maxPercent) null else key to score
+            }
+        }
+        return values.sortedWith(compareBy<Pair<String,Double>> { if(ascending) it.second else -it.second }.thenBy { it.first }).map { it.first }
+    }
     private fun rememberPosterRatings(key: String, value: PosterRatings?, ttl: Long) {
         if(ttl<=0)return
         synchronized(posterCache) {
