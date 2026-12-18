@@ -68,6 +68,12 @@ jobs:
           root=Path("ipvio/app/src/main/java/com/ipvio/stream")
           p=root/"Meta.kt"
           p.write_text(p.read_text().replace("private fun memPut(", "internal fun memPut("))
+          # Only the disposable, offline debug APK receives these five-field responses.
+          p=root/"BlofyCentralServices.kt"
+          marker="        val a=BlofyAccountRatings.cached(item)"
+          assert p.read_text().count(marker)==1
+          code='        if(BuildConfig.DEBUG&&DemoMode.active&&item.id.startsWith("test-"))return BlofyAccountWire.scores(JSONObject().put("trakt",8.4).put("rt_critics",87).put("rt_audience",94))'
+          p.write_text(p.read_text().replace(marker,code+chr(10)+marker))
           p=root/"HomeScreen.kt"
           marker="    val isVod = tab == 1 || tab == 2"
           assert p.read_text().count(marker)==1
@@ -139,7 +145,7 @@ jobs:
           package=tv.blofy.player.v2.stream.test
           mkdir -p captures
           adb shell am start -W -n "$package/com.ipvio.stream.MainActivity" >/dev/null
-          for screen in entry loading action all downloads home DONE; do
+          for screen in entry loading action all downloads home settings DONE; do
             for n in {1..140}; do
               current=$(adb shell run-as "$package" cat files/qa_screen 2>/dev/null | tr -d '\r\n' || true)
               if [[ "$current" == "$screen" ]]; then break; fi
@@ -159,7 +165,7 @@ jobs:
           if adb shell run-as "$package" test -s files/qa_intro.png; then
             adb exec-out run-as "$package" cat files/qa_intro.png > captures/intro.png
           fi
-          echo 'CATALOG=120 FILTERED_ACTION=80 RESET=120 SETTINGS_ROUNDTRIP_OK HOME_AUTO_9 IMDB_6 IMDB9_3 TMDB8_9 RESTORED_9 BANNER_UNIQUE'
+          echo 'CATALOG=120 FILTERED_ACTION=80 RESET=120 SETTINGS_ROUNDTRIP_OK HOME_AUTO_9 IMDB_6 IMDB9_3 TMDB8_9 RESTORED_9 BANNER_UNIQUE LOCAL_FIVE_OK EXTRA_SOURCES_12'
           test "$(ip -o link show | wc -l)" = 1
           adb kill-server
           }

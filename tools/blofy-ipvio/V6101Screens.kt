@@ -3,6 +3,12 @@ package com.ipvio.stream
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.*
 import java.io.File
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 internal object HomeProbe6101{
@@ -38,6 +44,9 @@ internal fun V6101Screens(c: MainActivity){
         2 -> PlaylistLoadingOverlay()
         3 -> library?.let{ BrowseScreen(it,rememberLazyGridState(),2,{},{},{},all=it.req.items) }
         4 -> DownloadsTab(7,{},{})
+        6 -> androidx.compose.foundation.layout.Column(
+            androidx.compose.ui.Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(22.dp),
+            verticalArrangement=androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)){ HomeLayoutPage(c) }
         5 -> HomeScreen(0,{},remember{List(11){androidx.compose.foundation.lazy.LazyListState()}},{},{},{_,_->},{},{},{})
     }
     LaunchedEffect(Unit){
@@ -63,6 +72,15 @@ internal fun V6101Screens(c: MainActivity){
             }
             withTimeout(15_000L){while(!BlofyLaunch.dismissed)delay(100)}
             phase="settings"
+            val cached=BlofyCentralServices.PosterScores(7.0,8.0,trakt=8.4,rtCritics=0.0,rtAudience=94.0)
+            val bucket="4".repeat(64)
+            BlofyRatingRetention.putAll(bucket,cached,900000L)
+            check(BlofyRatingRetention.getAll(bucket)==cached)
+            BlofyRatingRetention.putAll(bucket,BlofyCentralServices.PosterScores(7.1,null),900000L)
+            check(BlofyRatingRetention.getAll(bucket)==cached.copy(imdb=7.1))
+            check(BlofyRatingRetention.getAll("5".repeat(64))==null)
+            AppSettings.setBrowseSort(c,6)
+            AppSettings.setCardW(c,190)
             General.setHomeMin(c,4)
             General.setHomeSource(c,2)
             General.setHeroSec(c,6)
@@ -76,6 +94,7 @@ internal fun V6101Screens(c: MainActivity){
             check(General.homeMin==4&&General.homeSource==2&&General.heroSec==6&&General.homeClassic)
             check(!General.trailerHome&&!General.trailerPreview&&!BlofyUiAudio.trailerSound)
             SettingsReset.page(c,SettingsResetLogic.VIEW)
+            check(AppSettings.browseSort== -1&&AppSettings.cardW==150)
             check(General.homeMin==3&&General.homeSource==0&&General.heroSec==9&&!General.homeClassic)
             check(!General.trailerHome&&!General.trailerPreview&&!BlofyUiAudio.trailerSound)
             General.setHomeMin(c,5)
@@ -168,6 +187,17 @@ internal fun V6101Screens(c: MainActivity){
             verify("tmdb",setOf(0,1,3))
             SettingsReset.page(c,SettingsResetLogic.VIEW)
             verify("default",setOf(0,2,3))
+            General.setHomeSource(c,3)
+            verify("trakt",setOf(0,1,2,3))
+            General.setHomeSource(c,4)
+            verify("critics",setOf(0,1,2,3))
+            General.setHomeSource(c,5)
+            verify("audience",setOf(0,1,2,3))
+            General.setHomeSource(c,0)
+            verify("again",setOf(0,2,3))
+            page=6
+            delay(1200)
+            ready("settings")
             out.writeText("DONE")
         }catch(e:Exception){
             out.writeText("FAILED_"+phase)
