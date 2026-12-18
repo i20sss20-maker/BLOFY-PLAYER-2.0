@@ -1,0 +1,1808 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 432bc2a..38fdf66 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000189
+-        versionName = "61.0.7"
++        versionCode = 2000190
++        versionName = "61.0.8"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/AutoTest.kt b/app/src/debug/java/com/ipvio/stream/AutoTest.kt
+similarity index 100%
+rename from app/src/main/java/com/ipvio/stream/AutoTest.kt
+rename to app/src/debug/java/com/ipvio/stream/AutoTest.kt
+diff --git a/app/src/fasttest/java/com/ipvio/stream/AutoTest.kt b/app/src/fasttest/java/com/ipvio/stream/AutoTest.kt
+new file mode 100644
+index 0000000..4d9655e
+--- /dev/null
++++ b/app/src/fasttest/java/com/ipvio/stream/AutoTest.kt
+@@ -0,0 +1,7 @@
++package com.ipvio.stream
++
++/** The device test implementation exists only in the debug source set. */
++internal object AutoTest {
++    @Suppress("UNUSED_PARAMETER")
++    fun maybeStart(context:android.content.Context,intent:android.content.Intent?) = Unit
++}
+diff --git a/app/src/main/java/com/ipvio/stream/AddPlaylistScreen.kt b/app/src/main/java/com/ipvio/stream/AddPlaylistScreen.kt
+index 50ab061..4f245eb 100644
+--- a/app/src/main/java/com/ipvio/stream/AddPlaylistScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/AddPlaylistScreen.kt
+@@ -142,8 +142,8 @@ fun AddPlaylistScreen(onDone: () -> Unit) {
+         scope.launch {
+             val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                 runCatching {
+-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching -1
+-                    if (bytes.size > 4 * 1024 * 1024) -1 else Backup.restoreText(ctx, String(bytes, Charsets.UTF_8))
++                    val text = ctx.contentResolver.openInputStream(uri)?.use { Backup.readLimited(it) } ?: return@runCatching -1
++                    Backup.restoreText(ctx, text)
+                 }.getOrDefault(-1)
+             }
+             if (n >= 0) Profiles.restart(ctx) else PlaylistStore.error = "Keine gültige Sicherung gefunden."
+diff --git a/app/src/main/java/com/ipvio/stream/Backup.kt b/app/src/main/java/com/ipvio/stream/Backup.kt
+index 5d50a38..53b120a 100644
+--- a/app/src/main/java/com/ipvio/stream/Backup.kt
++++ b/app/src/main/java/com/ipvio/stream/Backup.kt
+@@ -111,16 +111,43 @@ object Backup {
+      */
+     fun exportText(c: Context, withPlaylists: Boolean): String? = exportText(c, withPlaylists, false)
+ 
++    // Local and remote backups share the restore policy. Retain empty
++    // preference files for undo so an originally empty profile stays empty.
++    internal fun portablePreferences(name: String, all: Map<String, *>, includeEmpty: Boolean): JSONObject? {
++        if (!SyncLogic.travels(name)) return null
++        return prefsToJson(all) { SyncLogic.deviceOnlyKey(name, it) }
++            .takeIf { includeEmpty || it.length() > 0 }
++    }
++
++    // The document picker may return a stream without a trustworthy length.
++    // Consume at most the permitted number of bytes and one overflow probe.
++    internal fun readLimited(input: java.io.InputStream): String? {
++        val output = java.io.ByteArrayOutputStream()
++        val buffer = ByteArray(8192)
++        val limit = MAX_BYTES.toInt()
++        while (output.size() < limit) {
++            val count = input.read(buffer, 0, minOf(buffer.size, limit - output.size()))
++            if (count < 0) return output.toString("UTF-8")
++            if (count == 0) return null
++            output.write(buffer, 0, count)
++        }
++        return if (input.read() == -1) output.toString("UTF-8") else null
++    }
++
++    private fun portableFiles(c: Context, includeEmpty: Boolean): JSONObject {
++        val files = JSONObject()
++        for (name in fileNames(c)) {
++            if (!SyncLogic.travels(name)) continue
++            val all = c.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE).all
++            portablePreferences(name, all, includeEmpty)?.let { files.put(name, it) }
++        }
++        return files
++    }
++
+     /** [includeEmpty] = also empty files, so restoring this text clears what was empty (safety copy for undo). */
+     private fun exportText(c: Context, withPlaylists: Boolean, includeEmpty: Boolean): String? = runCatching {
+         val root = JSONObject().put("v", 1).put("at", System.currentTimeMillis())
+-        val files = JSONObject()
+-        for (n in fileNames(c)) {
+-            val all = c.applicationContext.getSharedPreferences(n, Context.MODE_PRIVATE).all
+-            if (all.isEmpty() && !includeEmpty) continue
+-            files.put(n, prefsToJson(all))
+-        }
+-        root.put("files", files)
++        root.put("files", portableFiles(c, includeEmpty))
+         if (withPlaylists) root.put("playlists", PlaylistStore.exportLists(c))
+         root.toString()
+     }.getOrNull()
+@@ -134,14 +161,7 @@ object Backup {
+         val root = JSONObject().put("v", SyncLogic.FORMAT_VERSION).put("at", System.currentTimeMillis())
+             .put("device", JSONObject().put("id", deviceId(c)).put("name", deviceName()))
+             .put("app", BuildConfig.VERSION_NAME)
+-        val files = JSONObject()
+-        for (n in fileNames(c)) {
+-            if (!SyncLogic.travels(n)) continue
+-            val all = c.applicationContext.getSharedPreferences(n, Context.MODE_PRIVATE).all
+-            val o = prefsToJson(all) { SyncLogic.deviceOnlyKey(n, it) }
+-            if (o.length() > 0) files.put(n, o)
+-        }
+-        root.put("files", files)
++        root.put("files", portableFiles(c, false))
+         if (passphrase != null && SyncLogic.validPassphrase(passphrase)) {
+             val keys = c.applicationContext.getSharedPreferences(KEYS, Context.MODE_PRIVATE).all
+             val plain = JSONObject().put("playlists", PlaylistStore.exportLists(c)).put("keys", prefsToJson(keys)).toString()
+@@ -196,13 +216,13 @@ object Backup {
+         )
+     }.getOrNull()
+ 
+-    private fun known(n: String) = n == Profiles.META || NAMES.any { n == it || n.startsWith(it + "_p") }
++    private fun known(n: String) = n == Profiles.META || SyncLogic.baseName(n) in NAMES
+ 
+     /** Reads the backup back. Returns the number of restored files, below zero on error. */
+     fun restore(c: Context): Int = runCatching {
+         val f = file(c)
+         if (!f.exists() || f.length() > MAX_BYTES) return ERR_INVALID
+-        restoreText(c, f.readText())
++        restoreText(c, f.inputStream().use { readLimited(it) } ?: return ERR_INVALID)
+     }.getOrDefault(ERR_INVALID)
+ 
+     /**
+@@ -319,7 +339,7 @@ object Backup {
+     fun undoLastAutoSync(c: Context): Int = runCatching {
+         val f = autoSafetyFile(c)
+         if (!f.exists() || f.length() > MAX_BYTES) return ERR_INVALID
+-        restoreText(c, f.readText(), safety = false)
++        restoreText(c, f.inputStream().use { readLimited(it) } ?: return ERR_INVALID, safety = false)
+     }.getOrDefault(ERR_INVALID)
+ 
+     /** Time of the safety copy from the last restore (ms), 0 = none. */
+@@ -329,6 +349,6 @@ object Backup {
+     fun undoLastRestore(c: Context): Int = runCatching {
+         val f = safetyFile(c)
+         if (!f.exists() || f.length() > MAX_BYTES) return ERR_INVALID
+-        restoreText(c, f.readText(), safety = false)
++        restoreText(c, f.inputStream().use { readLimited(it) } ?: return ERR_INVALID, safety = false)
+     }.getOrDefault(ERR_INVALID)
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+index dd80b29..1d7167d 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -156,7 +156,11 @@ internal object BlofyAccountRatings {
+                         if(pending.isEmpty()){w.running=false;return@launch}
+                         pending.values.toList().asReversed().also{pending.clear()}
+                     }
+-                    if(!w.current())return@launch
++                    if(!w.current()){
++                        // The same account can be selected again after a short switch.
++                        synchronized(pending){pending.clear();w.running=false}
++                        return@launch
++                    }
+                     try{lookup(batch,owner=w)}
+                     catch(e:CancellationException){throw e}
+                     catch(_:Exception){Diag.note("Ratings batch unavailable")}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index 763ec7e..a2409e2 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -308,6 +308,7 @@ internal object BlofyCentralServices {
+         return indexed?.plusMissing(feed)?:feed
+     }
+     private fun localPosterScores(item:Item,m:Meta?,extrasOnly:Boolean):PosterScores? {
++        if(BlofyLibraryIndex.conflicted(item))return null
+         if(synchronized(posterLock){posterCache.isEmpty()}&&
+             !BlofyRatingRetention.hasEntries())return null
+         val identity=posterIdentity(item,m)?:posterIdentity(item,cachedDetail(item,m)?.meta)?:return null
+@@ -330,7 +331,7 @@ internal object BlofyCentralServices {
+         if(paid){
+             if(!BlofyAccountRatings.allowsPosterBatch(item))return cachedPosterScores(item,m)
+             BlofyAccountRatings.enqueue(item)
+-        }else if(!BlofyWorkReader.sourceAllowed(item)||BlofyPaidLibrary.reserved(route)||!BlofyPublicRatings.visible(item)||
++        }else if(BlofyLibraryIndex.conflicted(item)||!BlofyWorkReader.sourceAllowed(item)||BlofyPaidLibrary.reserved(route)||!BlofyPublicRatings.visible(item)||
+             !PlaylistStore.shownFilter()(item))return cachedPosterScores(item,m)
+         val identity=posterIdentity(item,m,owner)?:posterIdentity(item,cachedDetail(item,m)?.meta,owner)?:return null
+         if(identity.paidScope==null||!owner.current()||!BlofyPublicRatings.safe(identity.name))return null
+@@ -364,8 +365,8 @@ internal object BlofyCentralServices {
+     // Explicit diagnostics bypass stale local values. Counts are based on this reply only.
+     // Library warming bypasses the small image LRU. Same public cache-only
+     // transport, validation, foreground priority and server retry policy.
+-    internal suspend fun libraryBatch(rows:List<Item>):List<BlofyLibraryIndex.Update>?{
+-        val owner=BlofyDetailOwner.capture()
++    internal suspend fun libraryBatch(rows:List<Item>,owner:BlofyDetailOwner=BlofyDetailOwner.capture()):List<BlofyLibraryIndex.Update>?{
++        if(!owner.current())return null
+         val route=PlaylistStore.shownUrl?:return null
+         if(BlofyPaidLibrary.reserved(route)||DemoMode.active||AppNav.playing||PlaylistStore.loading)return null
+         val visible=PlaylistStore.shownFilter()
+@@ -493,6 +494,13 @@ internal object BlofyCentralServices {
+         while(true){
+             kotlinx.coroutines.delay(120)
+             val batch=synchronized(posterLock){
++                // A catalog switch can leave requests from both owners in the queue.
++                // Drop only the obsolete requests instead of failing the new batch too.
++                val stale=posterPending.keys.filterNot{it.owner.current()}
++                for(key in stale){
++                    pendingWork.remove(key)
++                    posterPending.remove(key)?.complete(null)
++                }
+                 if(posterPending.isEmpty()){
+                     workerRunning=false
+                     return
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt b/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt
+index 3c9fbb6..748299a 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt
+@@ -3,16 +3,17 @@ package com.ipvio.stream
+ /** A request belongs to the visible subscription. Never serialize the route or use it in logs. */
+ internal data class BlofyDetailOwner(
+     private val route: String?, private val profile: Int, private val catalog: Int?,
+-    private val locale: String, private val sources: Set<Int>
++    private val locale: String, private val sources: Set<Int>, private val generation: Long = 0L
+ ) {
+     override fun toString() = "BlofyDetailOwner(redacted)"
+ 
+     fun current() = profile == Profiles.active && route == PlaylistStore.shownUrl &&
+-        catalog == PlaylistStore.dbKey && locale == Lang.code() && sources == PlaylistStore.multi
++        catalog == PlaylistStore.dbKey && generation == PlaylistStore.studioDbStamp &&
++        locale == Lang.code() && sources == PlaylistStore.multi
+ 
+     companion object {
+         fun capture() = BlofyDetailOwner(PlaylistStore.shownUrl, Profiles.active,
+-            PlaylistStore.dbKey, Lang.code(), PlaylistStore.multi)
++            PlaylistStore.dbKey, Lang.code(), PlaylistStore.multi, PlaylistStore.studioDbStamp)
+     }
+ }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+index 682f0ce..3fefcd9 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+@@ -203,15 +203,22 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+     BackHandler{leave()}
+     LaunchedEffect(Unit){runCatching{focus.requestFocus()}}
+     DisposableEffect(Unit){AppNav.playing=true;DownloadStore.playbackStarted();TrailerHole.stopNow();LivePreviewHub.stopNow();onDispose{AppNav.playing=false}}
+-    KeepScreenOn("blofy-vlc",!failed)
+     val lifecycle=remember(ctx){generateSequence<Context>(ctx){(it as? android.content.ContextWrapper)?.baseContext}.filterIsInstance<androidx.activity.ComponentActivity>().firstOrNull()?.lifecycle}
+-    DisposableEffect(lifecycle,active){
+-        var resume=false
++    var foreground by remember(lifecycle){mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)!=false)}
++    var wantsPlayback by remember(req,software){mutableStateOf(true)}
++    KeepScreenOn("blofy-vlc",foreground&&!failed&&!cleaning)
++    DisposableEffect(lifecycle){
+         val observer=LifecycleEventObserver{_,event->
+             val p=active
+-            if(p!=null&&!cleaning)when(event){
+-                Lifecycle.Event.ON_PAUSE->{resume=p.isPlaying;runCatching{p.pause()}}
+-                Lifecycle.Event.ON_RESUME->{if(resume&&!failed)runCatching{p.play()};resume=false}
++            when(event){
++                Lifecycle.Event.ON_PAUSE->{
++                    foreground=false
++                    if(p!=null&&!cleaning)runCatching{p.pause()}
++                }
++                Lifecycle.Event.ON_RESUME->{
++                    foreground=true
++                    if(p!=null&&!cleaning&&wantsPlayback&&!failed&&!handoff.taken&&sameOwner())runCatching{p.play()}
++                }
+                 else->Unit
+             }
+         }
+@@ -240,6 +247,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                 lib=LibVLC(ctx.applicationContext,arrayListOf("--no-video-title-show","--network-caching="+cacheMs))
+             }
++            if(!foreground&&!awaitPlaybackForeground(snapshotFlow{foreground}){!handoff.taken})return@LaunchedEffect
+             if(!sameOwner()){leave();return@LaunchedEffect}
+             if(handoff.taken)return@LaunchedEffect
+             val l=checkNotNull(lib)
+@@ -249,6 +257,11 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+                 val type=event.type
+                 handler.post{if(alive&&!handoff.taken&&sameOwner())when(type){
+                     MediaPlayer.Event.Playing->{
++                        if(!foreground||!wantsPlayback){
++                            if(p.isPlaying)runCatching{p.pause()}
++                            playing=false
++                            return@post
++                        }
+                         playing=true;ready=true
+                         if(!playingReported){
+                             trace.playing() // VLC Playing is not a rendered frame.
+@@ -267,11 +280,17 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             if(!sameOwner()||!BlofyOriginalContentLock.routeAllowed(ctx,req.url)){leave();return@LaunchedEffect}
+             trace.opening()
+             active=p;p.play()
+-            val start=android.os.SystemClock.elapsedRealtime()
++            var start=android.os.SystemClock.elapsedRealtime()
+             var lastSave=start
+             while(!failed&&!handoff.taken){
+                 delay(500)
++                if(handoff.taken)break
+                 if(!sameOwner()){leave();break}
++                if(!foreground){
++                    // Time in standby is not a playback startup timeout.
++                    start=android.os.SystemClock.elapsedRealtime()
++                    continue
++                }
+                 if(resumePending&&p.isSeekable&&ready){p.time=req.startMs;resumePending=false}
+                 if(!resumePending&&ready&&p.time>=0L){position=p.time;observed=true}
+                 duration=p.length.coerceAtLeast(0L)
+@@ -297,6 +316,9 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             // Do not signal that another decoder may start until cleanup completes.
+             cleaning=false
+         }
++        if(handoff.finishNative()){
++            if(sameOwner())onNative(req.copy(startMs=position)) else onBack()
++        }
+     }
+     LaunchedEffect(failed,active,autoReturnToNative,cleaning){
+         if(failed&&!cleaning&&active==null&&!handoff.taken&&sameOwner()){
+@@ -316,11 +338,26 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             Text(bt("تعذر تشغيل المصدر على هذا الجهاز","Could not play this source"),modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=20.sp,raw=true)
+         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.84f)).padding(16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+             Text(if(software)"VLC · SW" else "VLC · Auto",color=Accent2,fontSize=15.sp,raw=true)
+-            FocusButton(if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){if(!cleaning&&!failed&&sameOwner())active?.let{p->if(p.isPlaying)p.pause()else p.play()}}
+-            FocusButton("−10s"){if(!cleaning&&!failed&&sameOwner())active?.let{p->if(p.isSeekable)p.time=(p.time-10_000L).coerceAtLeast(0L)}}
+-            FocusButton("+10s"){if(!cleaning&&!failed&&sameOwner())active?.let{p->if(p.isSeekable)p.time=(p.time+10_000L).coerceAtMost(p.length.coerceAtLeast(0L))}}
++            FocusButton(if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){
++                if(foreground&&!cleaning&&!failed&&!handoff.taken&&sameOwner())active?.let{p->
++                    wantsPlayback=!p.isPlaying
++                    if(wantsPlayback)p.play() else p.pause()
++                }
++            }
++            fun seek(delta:Long){
++                if(foreground&&!cleaning&&!failed&&!handoff.taken&&sameOwner())active?.let{p->
++                    if(p.isSeekable)playbackSeekTarget(p.time,p.length,delta)?.let{p.time=it}
++                }
++            }
++            FocusButton("−10s"){seek(-10_000L)}
++            FocusButton("+10s"){seek(10_000L)}
+             Text((position/1000).toString()+" / "+(duration/1000)+" s",color=Muted,fontSize=14.sp,raw=true)
+-            FocusButton("Media3"){if(!cleaning&&sameOwner()&&handoff.take())onNative(req.copy(startMs=position))}
++            FocusButton("Media3"){
++                if(!cleaning&&sameOwner()){
++                    if(active!=null)handoff.requestNative()
++                    else if(handoff.take())onNative(req.copy(startMs=position))
++                }
++            }
+             FocusButton(bt("رجوع","Back")){leave()}
+         }
+     }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLegacyLibrary.kt b/app/src/main/java/com/ipvio/stream/BlofyLegacyLibrary.kt
+index 25d440b..a8af23f 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLegacyLibrary.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLegacyLibrary.kt
+@@ -19,6 +19,33 @@ internal object BlofyLegacyLibrary {
+     private data class Match(val row:Saved,val item:Item)
+     private data class Plan(val matches:List<Match>,val missing:Int,val series:Int)
+ 
++    // An import may outlive a catalogue refresh even if the subscription URL
++    // stays unchanged. Discard the old result when the source generation moves.
++    internal class SourceWindow(
++        val items:List<Item> = PlaylistStore.channels,
++        private val key:Int? = PlaylistStore.dbKey,
++        private val stamp:Long = PlaylistStore.studioDbStamp,
++        private val privacy:Int = PrivateCats.version
++    ){
++        fun current(rows:List<Item> = PlaylistStore.channels,dbKey:Int? = PlaylistStore.dbKey,
++            generation:Long = PlaylistStore.studioDbStamp,version:Int = PrivateCats.version,
++            busy:Boolean = PlaylistStore.catalogBusy):Boolean =
++            !busy&&rows===items&&key==dbKey&&stamp==generation&&privacy==version
++    }
++    // The private ID index is rebuilt asynchronously on playlist load.
++    // Check the category itself too, including items outside the visible window.
++    internal fun importable(item:Item,keys:Set<String> = PrivateCats.keys,
++        parental:Boolean = PrivateCats.parental,privateId:Boolean = PrivateCats.isPrivateId(item.id)) =
++        item.src==0&&!privateId&&!PrivateLogic.isPrivate(item,keys,parental)
++
++    internal fun existingResume(raw:String?,entries:List<Entry>):JSONArray?{
++        val persisted=if(raw==null)JSONArray() else runCatching{JSONArray(raw)}.getOrNull()?:return null
++        if(persisted.length()!=entries.size||entries.indices.any{n->
++            persisted.optJSONObject(n)?.opt("i")!=entries[n].itemId
++        })return null
++        return persisted
++    }
++
+     internal fun mainProfile(c:Context):Boolean{
+         val mapped=c.getSharedPreferences("ipvio_profiles",Context.MODE_PRIVATE).getString("legacy_id_0",null)
+         if(mapped!=null&&mapped!="main")return false
+@@ -98,8 +125,10 @@ internal object BlofyLegacyLibrary {
+         val scope=url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return
+         val done="paid_library_v1:"+scope
+         if(marker.getBoolean(done,false))return
+-        val window=PlaylistStore.channels
++        val source=SourceWindow()
++        val window=source.items
+         val catalog=PlaylistStore.catalog(c)
++        if(PlaylistStore.dbKey!=null&&catalog==null)return
+         val result=withContext(Dispatchers.IO){
+             val (rows,series)=read(c)?:return@withContext null
+             val matches=ArrayList<Match>()
+@@ -118,9 +147,9 @@ internal object BlofyLegacyLibrary {
+         }?:return
+         // No account/profile switch, refresh, or new selection may inherit
+         // an earlier account's migration result.
+-        if(Profiles.active!=0||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||
++        if(!source.current()||Profiles.active!=0||PlaylistStore.savedUrl(c)!=url||PlaylistStore.shownUrl!=url||
+             BlofyPaidLibrary.forPlaylist(c,url)?.bearer!=account.bearer)return
+-        val safe=result.matches.filterNot{PrivateCats.isPrivateId(it.item.id)}
++        val safe=result.matches.filter{importable(it.item)}
+         val lib=Profiles.sp(c,"ipvio_lib")
+         val watch=Profiles.sp(c,"ipvio_watch")
+         val favs=mergeIds(Library.favs.toList(),safe.filter{it.row.favorite}.map{it.item.id})
+@@ -128,6 +157,9 @@ internal object BlofyLegacyLibrary {
+         // Keep the user's newer resume entries first. Only exact unfinished
+         // movie checkpoints enter the existing 30-card resume shelf.
+         val entries=WatchStore.entries.toMutableList()
++        // The ordinary reader tolerates truncated data. An import must never
++        // replace it with a partial in-memory list when the original is unreadable.
++        val persisted=existingResume(watch.getString("e",null),entries)?:return
+         val known=entries.mapTo(HashSet()){it.itemId}
+         for(m in safe.sortedByDescending{it.row.timestamp}){
+             val r=m.row
+@@ -136,11 +168,11 @@ internal object BlofyLegacyLibrary {
+             if(r.duration>0&&r.pos>=r.duration)continue
+             entries.add(Entry(m.item.id,m.item.title,m.item.url,r.pos,r.duration.coerceAtLeast(0L),r.timestamp))
+         }
+-        val a=JSONArray()
+-        for(e in entries)a.put(JSONObject().put("i",e.itemId).put("t",e.title).put("u",e.url)
++        val originalSize=persisted.length()
++        for(e in entries.drop(originalSize))persisted.put(JSONObject().put("i",e.itemId).put("t",e.title).put("u",e.url)
+             .put("p",e.pos).put("d",e.dur).put("ts",e.ts).put("s",e.season).put("e",e.ep).put("n",e.next))
+         if(!lib.edit().putString("favs",favs.joinToString("\n")).putString("watch",list.joinToString("\n")).commit())return
+-        if(!watch.edit().putString("e",a.toString()).commit())return
++        if(persisted.length()>originalSize&&!watch.edit().putString("e",persisted.toString()).commit())return
+         Library.reload(c);WatchStore.reload(c);PlaylistStore.syncRefs(c)
+         // Record that this one-time non-destructive subset was applied.
+         // Series, protected profiles, offline downloads and unmatched rows
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLegacyProfileLibrary.kt b/app/src/main/java/com/ipvio/stream/BlofyLegacyProfileLibrary.kt
+index 7546b31..3212801 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLegacyProfileLibrary.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLegacyProfileLibrary.kt
+@@ -28,6 +28,17 @@ internal object BlofyLegacyProfileLibrary {
+     internal fun mappedAdult(plan:BlofyLegacyProfilePlan.Plan,slot:Int,oldId:String):Boolean=
+         plan.rows.singleOrNull{it.slot==slot&&it.oldId==oldId}?.kids==false
+ 
++    // Missing source keys are not equivalent to locked records. A partially
++    // available database must not commit a completed migration for fewer rows.
++    internal fun <T:Any> orderedRows(requested:Set<String>,available:Map<String,T>,excluded:Set<String>):List<T>?{
++        if(requested.size!=available.size+excluded.size)return null
++        val out=ArrayList<T>(available.size)
++        for(key in requested){
++            if(key in excluded){if(key in available)return null;continue}
++            out.add(available[key]?:return null)
++        }
++        return out
++    }
+     private fun rows(c:Context,slot:Int,oldId:String):List<Row>?{
+         val profile=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+         val plan=BlofyLegacyProfilePlan.plan(profile.getString("profiles_v2",null)?.takeUnless{it.isBlank()},
+@@ -51,14 +62,23 @@ internal object BlofyLegacyProfileLibrary {
+             }
+             if(!active)return@use null
+             val byKey=HashMap<String,Row>()
++            val excluded=HashSet<String>()
+             for(batch in ordered.chunked(200)){
+                 val placeholders=batch.joinToString(","){"?"}
+-                val sql="SELECT key,kind,remoteId,COALESCE(extension,'') FROM streams WHERE providerId=? AND locked=0 AND kind IN ('movie','live','series') AND key IN ("+placeholders+")"
++                val sql="SELECT key,kind,CASE WHEN locked=0 THEN remoteId END,"+
++                    "CASE WHEN locked=0 THEN COALESCE(extension,'') END,locked FROM streams "+
++                    "WHERE providerId=? AND key IN ("+placeholders+")"
+                 d.rawQuery(sql,(listOf(provider)+batch).toTypedArray()).use{q->
+-                    while(q.moveToNext())byKey[q.getString(0)]=Row(q.getString(1),q.getString(2),q.getString(3))
++                    while(q.moveToNext()){
++                        val key=q.getString(0)
++                        require(key !in byKey&&key !in excluded)
++                        val kind=q.getString(1)
++                        if(q.isNull(4)||q.getInt(4)!=0||kind !in setOf("movie","live","series"))excluded.add(key)
++                        else byKey[key]=Row(kind,q.getString(2),q.getString(3))
++                    }
+                 }
+             }
+-            ordered.mapNotNull{byKey[it]}
++            orderedRows(ordered,byKey,excluded)
+         }
+     }
+     internal fun completeResolution(expected:Int,matched:List<String>):List<String>?{
+@@ -76,20 +96,28 @@ internal object BlofyLegacyProfileLibrary {
+         val marker=c.getSharedPreferences("blofy_native_migration",Context.MODE_PRIVATE)
+         val done="profile_watchlist_v1:"+initial.accountScope+":"+initial.oldId
+         if(marker.getBoolean(done,false))return
+-        val window=PlaylistStore.channels
+-        val catalogKey=PlaylistStore.dbKey
++        val source=BlofyLegacyLibrary.SourceWindow()
++        val window=source.items
+         val cat=PlaylistStore.catalog(c)
++        if(PlaylistStore.dbKey!=null&&cat==null)return
+         val resolved=withContext(Dispatchers.IO){
+             val rows=rows(c,initial.slot,initial.oldId)?:return@withContext null
+             val urls=rows.filter{it.kind!="series"}.mapNotNull{uri(it,a.bearer)}.toHashSet()
+             val wanted=rows.filter{it.kind=="series"}.map{it.remote}.toHashSet()
++            // Keep only compact identifiers while scanning a large catalogue.
+             val byUri=HashMap<String,String>()
+             val bySeries=HashMap<String,String>()
++            val hidden=HashSet<String>()
++            fun record(i:Item):String{
++                if(!BlofyLegacyLibrary.importable(i))hidden.add(i.id)
++                return i.id
++            }
+             val ambiguous=HashSet<String>()
+             fun collect(items:List<Item>){
+                 for(i in items){
++                    if(i.src!=0)continue
+                     if(i.kind!=Kind.SERIES){
+-                        if(i.url in urls)byUri[i.url]=i.id
++                        if(i.url in urls)byUri[i.url]=record(i)
+                         continue
+                     }
+                     if(wanted.isEmpty())continue
+@@ -99,7 +127,7 @@ internal object BlofyLegacyProfileLibrary {
+                     if(remote !in wanted||remote in ambiguous)continue
+                     val previous=bySeries[remote]
+                     if(previous!=null&&previous!=i.id){ambiguous.add(remote);bySeries.remove(remote)}
+-                    else bySeries[remote]=i.id
++                    else bySeries[remote]=record(i)
+                 }
+             }
+             collect(window)
+@@ -108,7 +136,7 @@ internal object BlofyLegacyProfileLibrary {
+                     currentCoroutineContext().ensureActive()
+                     val id=raw.hashCode().toString()
+                     val i=cat.byId(id)
+-                    if(i!=null&&i.url==raw&&i.kind!=Kind.SERIES)byUri[raw]=i.id
++                    if(i!=null&&i.src==0&&i.url==raw&&i.kind!=Kind.SERIES)byUri[raw]=record(i)
+                 }
+                 if(wanted.isNotEmpty())for(part in cat.legacySeriesParts()){
+                     currentCoroutineContext().ensureActive()
+@@ -116,12 +144,12 @@ internal object BlofyLegacyProfileLibrary {
+                     collect(part)
+                 }
+             }
+-            completeResolution(rows.size,rows.mapNotNull{r->
++            val matched=rows.mapNotNull{r->
+                 if(r.kind=="series")bySeries[r.remote] else uri(r,a.bearer)?.let{byUri[it]}
+-            })
++            }
++            completeResolution(rows.size,matched)?.filterNot{it in hidden}
+         }?:return
+-        if(selection(c,url,a)!=initial||marker.getBoolean(done,false)||
+-            PlaylistStore.dbKey!=catalogKey||PlaylistStore.channels!==window)return
++        if(selection(c,url,a)!=initial||marker.getBoolean(done,false)||!source.current())return
+         val safe=resolved.filterNot{PrivateCats.isPrivateId(it)}
+         val prefs=Profiles.sp(c,"ipvio_lib")
+         val merged=BlofyLegacyLibrary.mergeIds(Library.watch.toList(),safe)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLegacyProfilePlan.kt b/app/src/main/java/com/ipvio/stream/BlofyLegacyProfilePlan.kt
+index 77177f6..3fbe307 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLegacyProfilePlan.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLegacyProfilePlan.kt
+@@ -103,6 +103,9 @@ internal object BlofyLegacyProfilePlan {
+             .putInt("legacy_deferred_kids",result.rows.count{it.kids})
+             .putInt("legacy_reserved_floor_v1",result.rows.size).commit())
+     }
++    internal fun stagedMatches(data:Map<String,*>,rows:String,active:Int,children:Int,pins:Int,global:Boolean) =
++        data["rows"]==rows&&data["active"]==active&&data["validated_child_count_v1"]==children&&
++            data["validated_pin_count_v1"]==pins&&data["validated_global_pin_v1"]==global
+     fun stage(c:Context){
+         if(c.packageName!=BlofyAccountGate.ORIGINAL_PACKAGE||!BlofyAccountGate.originalSigner(c))return
+         val old=c.getSharedPreferences("blofy_profiles",Context.MODE_PRIVATE)
+@@ -137,6 +140,8 @@ internal object BlofyLegacyProfilePlan {
+         // when its complete ordered representation and selected slot match.
+         val children=inventory.entries.count{it.child}
+         val pins=inventory.entries.count{it.protected}
++        // Startup runs on the UI thread. Avoid committing an unchanged plan.
++        if(stagedMatches(staged.all,serialized,result.active,children,pins,inventory.globalPin))return
+         check(staged.edit().putString("rows",serialized).putInt("active",result.active)
+             .putInt("validated_child_count_v1",children)
+             .putInt("validated_pin_count_v1",pins)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLegacySeries.kt b/app/src/main/java/com/ipvio/stream/BlofyLegacySeries.kt
+index 7e35969..0be07f3 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLegacySeries.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLegacySeries.kt
+@@ -30,8 +30,8 @@ internal object BlofyLegacySeries {
+         db.rawQuery("SELECT id FROM providers WHERE enabled=1 LIMIT 2",null).use{q->
+             q.moveToFirst()&&q.getString(0)==provider&&!q.moveToNext()
+         }
+-    private fun references(c:Context):Map<String,Ref>{
+-        val file=db(c)?:return emptyMap()
++    private fun references(c:Context):Map<String,Ref>?{
++        val file=db(c)?:return null
+         val keys=HashSet<String>()
+         val raw=c.getSharedPreferences("blofy_profile_library_v1",Context.MODE_PRIVATE).getString("main:watchlist",null)
+         if(raw!=null){
+@@ -40,7 +40,7 @@ internal object BlofyLegacySeries {
+             for(i in 0 until a.length())keys.add(a.getString(i))
+         }
+         return SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+-            if(!activeOriginal(d))return@use emptyMap()
++            if(!activeOriginal(d))return@use null
+             val out=LinkedHashMap<String,Ref>()
+             d.rawQuery("SELECT key,remoteId,favorite FROM streams WHERE providerId=? AND kind='series' AND locked=0",arrayOf(provider)).use{q->
+                 while(q.moveToNext()){
+@@ -58,10 +58,12 @@ internal object BlofyLegacySeries {
+         val scope=scope(url)?:return
+         val marker=prefs(c)
+         if(marker.getBoolean("series_refs_v1:"+scope,false))return
+-        val window=PlaylistStore.channels
++        val source=BlofyLegacyLibrary.SourceWindow()
++        val window=source.items
+         val cat=PlaylistStore.catalog(c)
++        if(PlaylistStore.dbKey!=null&&cat==null)return
+         val result=withContext(Dispatchers.IO){
+-            val refs=references(c)
++            val refs=references(c)?:return@withContext null
+             val matches=LinkedHashMap<String,Pair<Item,Ref>>()
+             val ambiguous=HashSet<String>()
+             if(refs.isNotEmpty()){
+@@ -83,8 +85,8 @@ internal object BlofyLegacySeries {
+             }
+             matches.values.toList()
+         }?:return
+-        if(!valid(c,url,a))return
+-        val safe=result.filterNot{PrivateCats.isPrivateId(it.first.id)}
++        if(!source.current()||!valid(c,url,a))return
++        val safe=result.filter{BlofyLegacyLibrary.importable(it.first)}
+         val lib=Profiles.sp(c,"ipvio_lib")
+         val favs=BlofyLegacyLibrary.mergeIds(Library.favs.toList(),safe.filter{it.second.favorite}.map{it.first.id})
+         val watch=BlofyLegacyLibrary.mergeIds(Library.watch.toList(),safe.filter{it.second.watch}.map{it.first.id})
+@@ -111,10 +113,11 @@ internal object BlofyLegacySeries {
+         val id=seriesIds(stub,a).singleOrNull()?:return
+         val marker="episode_v1:"+scope+":"+id
+         if(prefs(c).getBoolean(marker,false))return
+-        val marks=withContext(Dispatchers.IO){
+-            val file=db(c)?:return@withContext emptyList()
++        val source=withContext(Dispatchers.Main){BlofyLegacyLibrary.SourceWindow()}
++        val marks=withContext<List<Mark>?>(Dispatchers.IO){
++            val file=db(c)?:return@withContext null
+             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{d->
+-                if(!activeOriginal(d))return@use emptyList()
++                if(!activeOriginal(d))return@use null
+                 val sql="SELECT e.remoteId,e.season,e.episode,w.positionMs,w.durationMs,w.completed FROM episodes e JOIN watch_state w ON w.contentKey=e.key AND w.providerId=e.providerId WHERE e.providerId=? AND e.seriesId=? AND w.kind='episode' AND EXISTS(SELECT 1 FROM streams s WHERE s.providerId=e.providerId AND s.kind='series' AND s.remoteId=e.seriesId AND s.locked=0) LIMIT 5001"
+                 d.rawQuery(sql,arrayOf(provider,id)).use{q->
+                     buildList{
+@@ -125,9 +128,10 @@ internal object BlofyLegacySeries {
+                     }
+                 }
+             }
+-        }
++        }?:return
+         withContext(Dispatchers.Main){
+-            if(!valid(c,url,a)||PrivateCats.isPrivateId(loaded.id)||prefs(c).getBoolean(marker,false))return@withContext
++            if(!source.current()||!valid(c,url,a)||!BlofyLegacyLibrary.importable(stub)||
++                !BlofyLegacyLibrary.importable(loaded)||prefs(c).getBoolean(marker,false))return@withContext
+             if(EpProgress.count(c)>=EpProgress.capacity()&&EpProgress.of(c,loaded.id).isEmpty())return@withContext
+             val index=loaded.episodes.groupBy{it.season to it.num}
+             var restored=0
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+index c9ac368..0ccce72 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+@@ -38,6 +38,8 @@ internal object BlofyLibraryIndex {
+             trakt=tr.takeIf{it.isFinite()&&deadline(2)>now},rtCritics=c.takeIf{it.isFinite()&&deadline(3)>now},
+             rtAudience=a.takeIf{it.isFinite()&&deadline(4)>now})
+         fun valid(now:Long)=until-now in 1L..86_400_000L
++        // Only conflicting title/year identities have an intentionally empty row.
++        fun conflict()=tmdb==0&&mask==0&&i.isNaN()&&t.isNaN()&&tr.isNaN()&&c.isNaN()&&a.isNaN()
+         fun encodeDeadlines():ByteArray?=deadlines?.let{
+             val out=ByteBuffer.allocate(48)
+             for(time in it)out.putLong(time)
+@@ -75,6 +77,12 @@ internal object BlofyLibraryIndex {
+             if(!paid&&!values.complete())now+90_000L else 0L,
+             deadlines?.takeIf{times->times.any{it>0L&&it!=until}})
+     }
++    internal fun conflictMarker(previous:Fact?,incomingId:Int,now:Long):Fact?{
++        if(previous==null||!previous.valid(now))return null
++        if(previous.conflict())return previous
++        if(previous.tmdb<=0||incomingId<=0||previous.tmdb==incomingId)return null
++        return Fact(0,now+900_000L,0,Double.NaN,Double.NaN,Double.NaN,Double.NaN,Double.NaN)
++    }
+     internal fun localKey(kind:Kind,tmdb:Int,mk:String):Long{
+         val bit=if(kind==Kind.SERIES)1L else 0L
+         if(tmdb>0)return tmdb.toLong()*2+bit
+@@ -95,6 +103,7 @@ internal object BlofyLibraryIndex {
+         val entries=ConcurrentHashMap<Long,Fact>()
+         @Volatile var hasTitleKeys=false
+         val misses=ConcurrentHashMap<Long,Long>()
++        private var nextMissSweep=0L
+         val cursor=ConcurrentHashMap<Kind,Int>()
+         // Shortlists only, bounded by sort count. The UI rechecks visibility, age and score.
+         private val pool=HashMap<Pair<Kind,Int>,TopRatedLogic.Best<Item>>()
+@@ -131,21 +140,29 @@ internal object BlofyLibraryIndex {
+             return (f.tmdb>0||scores.hasRatings()||f.genres(now)!=0)&&BlofyRatingRecord.needsRefresh(scores)
+         }
+         fun save(list:List<Update>):Boolean{
+-            if(list.isEmpty()||!active())return false
++            if(!active())return false
+             val now=System.currentTimeMillis()
++            // Discard expired negative lookups even on a long one-way catalogue scan.
++            if(!paid&&now>=nextMissSweep){
++                nextMissSweep=now+60_000L
++                for((k,until) in misses)if(until<=now)misses.remove(k,until)
++            }
++            if(list.isEmpty())return false
+             val next=LinkedHashMap<Long,Fact>()
+             for(v in list){
+                 val row=v.item
+                 val key=key(row)
+                 if(!BlofyWorkReader.sourceAllowed(row)||row.kind==Kind.LIVE||v.ttl<=0)continue
+                 if(row.tmdb>0&&v.id>0&&row.tmdb!=v.id)continue
+-                if(!paid&&row.tmdb<=0&&entries[key]?.let{it.valid(now)&&it.tmdb>0&&v.id>0&&it.tmdb!=v.id}==true){
+-                    // Two different service matches for one weak title and year. Suppress it.
+-                    next[key]=Fact(0,now+900_000L,0,Double.NaN,Double.NaN,Double.NaN,Double.NaN,Double.NaN)
+-                    misses[key]=now+900_000L
++                val previous=next[key]?:entries[key]
++                // A second match in this same batch is just as ambiguous as a later one.
++                val marker=if(!paid&&row.tmdb<=0)conflictMarker(previous,v.id,now) else null
++                if(marker!=null){
++                    next[key]=marker
++                    misses[key]=marker.until
+                     continue
+                 }
+-                val prior=(next[key]?:entries[key])?.takeIf{v.id<=0||it.tmdb<=0||it.tmdb==v.id}
++                val prior=previous?.takeIf{v.id<=0||it.tmdb<=0||it.tmdb==v.id}
+                 val fact=mergedFact(prior,v.id,v.scores,v.genres,now,v.ttl,paid)
+                 if(fact==null){misses[key]=now+900_000L;continue}
+                 if(fact.mask!=0)genreBits[row.kind]=(genreBits[row.kind]?:0) or fact.mask
+@@ -218,12 +235,13 @@ internal object BlofyLibraryIndex {
+             gate.withLock{
+                 if(!owner.current())return@withLock
+                 val w=open()?:return@withLock
+-                if(!w.paid&&w.active()&&w.save(rows))BlofyCentralServices.accountChanged()
++                if(w.owner==owner&&!w.paid&&w.active()&&w.save(rows))BlofyCentralServices.accountChanged()
+             }
+         }
+     }
+     fun retain(rows:List<Update>){current()?.takeIf{it.paid}?.save(rows)}
+     fun externalReady()=current()?.paid==false
++    fun conflicted(i:Item)=i.tmdb<=0&&current()?.takeIf{!it.paid}?.fact(i)?.conflict()==true
+     fun cached(i:Item):PosterScores?{
+         val w=current()?:return null
+         if(w.paid&&!BlofyAccountRatings.boundForIndex(i))return null
+@@ -233,7 +251,7 @@ internal object BlofyLibraryIndex {
+     fun homeRows(kind:Kind,source:Int):List<Item>{
+         val w=current()?.takeIf{!it.paid}?:return emptyList()
+         val shown=PlaylistStore.shownFilter()
+-        return w.seeds(kind,source).filter{i->shown(i)&&BlofyPublicRatings.visible(i)&&w.fact(i)!=null}
++        return w.seeds(kind,source).filter{i->shown(i)&&BlofyPublicRatings.visible(i)&&w.fact(i)?.conflict()==false}
+     }
+     fun knownGenres(kind:Kind?):Int=if(current()==null||kind==null)0 else genreBits[kind]?:0
+     fun mask(i:Item):Int=current()?.fact(i)?.genres(System.currentTimeMillis())?:0
+@@ -257,7 +275,7 @@ internal object BlofyLibraryIndex {
+         val route=PlaylistStore.shownUrl?:return@withContext
+         if(!General.librarySync||BlofyPaidLibrary.reserved(route)||BlofyAccountRatings.selected()||!owner.current())return@withContext
+         val w=gate.withLock{open()}?:return@withContext
+-        if(w.paid||!owner.current())return@withContext
++        if(w.paid||w.owner!=owner||!owner.current())return@withContext
+         val visible=PlaylistStore.shownFilter()
+         fun allowed()=owner.current()&&w.active()&&General.librarySync&&!PlaylistStore.catalogBusy&&
+             !Mem.heapTight(.74)&&!BlofyProcessMemory.decision().critical
+@@ -289,7 +307,7 @@ internal object BlofyLibraryIndex {
+                         }
+                     }.distinctBy{key(it)}
+                     if(todo.isEmpty())return@withLock 0
+-                    val out=BlofyCentralServices.libraryBatch(todo)?:return@withLock -1
++                    val out=BlofyCentralServices.libraryBatch(todo,owner)?:return@withLock -1
+                     if(!allowed())return@withLock -2
+                     failures=0
+                     if(gate.withLock{w.save(out)})dirty=true
+@@ -313,12 +331,13 @@ internal object BlofyLibraryIndex {
+     }
+     suspend fun enrich(req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int=0,notify:suspend ()->Unit){
+         val owner=BlofyDetailOwner.capture()
+-        scans.withLock{if(owner.current())scan(req,refresh,genre,source,notify)}
++        scans.withLock{if(owner.current())scan(owner,req,refresh,genre,source,notify)}
+     }
+-    private suspend fun scan(req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
++    private suspend fun scan(owner:BlofyDetailOwner,req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
+         val kind=req.db?.kind?:req.items.firstOrNull()?.kind?:return@withContext
+         if(kind==Kind.LIVE||DemoMode.active)return@withContext
+         val w=gate.withLock{open()}?:return@withContext
++        if(w.owner!=owner||!owner.current())return@withContext
+         val shown=PlaylistStore.shownFilter()
+         var dirty=false
+         var last=0L
+@@ -353,7 +372,7 @@ internal object BlofyLibraryIndex {
+                 }
+                 for(batch in todo.chunked(12)){
+                     if(!permitted())break
+-                    val result=BlofyCentralServices.libraryBatch(batch)
++                    val result=BlofyCentralServices.libraryBatch(batch,owner)
+                     if(result==null){
+                         if(++misses>=2){publish(true);return@withContext}
+                         delay(2500L)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt b/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
+index a93ddc0..5a62185 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
+@@ -1,7 +1,33 @@
+ package com.ipvio.stream
++
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.first
++import java.util.concurrent.atomic.AtomicReference
++
+ /** A playback instance may exit or transfer control only once. */
+-internal class BlofyPlaybackHandoff{
+-    private val claimed=java.util.concurrent.atomic.AtomicBoolean(false)
+-    val taken:Boolean get()=claimed.get()
+-    fun take():Boolean=claimed.compareAndSet(false,true)
+-}
+\ No newline at end of file
++internal class BlofyPlaybackHandoff {
++    private enum class State { OPEN, RETURNING, TAKEN }
++    private val state=AtomicReference(State.OPEN)
++    val taken:Boolean get()=state.get()!=State.OPEN
++    fun take():Boolean=state.compareAndSet(State.OPEN,State.TAKEN)
++
++    // Requesting the native player closes the run loop. Only the cleanup
++    // continuation can finish this handoff after the old socket is released.
++    fun requestNative():Boolean=state.compareAndSet(State.OPEN,State.RETURNING)
++    fun finishNative():Boolean=state.compareAndSet(State.RETURNING,State.TAKEN)
++}
++
++/** A late result may arrive between Pause and Stop. Keep the original request
++ * suspended, then check that it still owns the screen before opening media. */
++internal suspend fun awaitPlaybackForeground(resumed:Flow<Boolean>,current:()->Boolean):Boolean {
++    if(!current())return false
++    resumed.first{it}
++    return current()
++}
++
++/** VLC reports an unknown length as 0 or -1. Neither is a seek target. */
++internal fun playbackSeekTarget(position:Long,duration:Long,delta:Long):Long? {
++    if(position<0L)return null
++    val target=(position+delta).coerceAtLeast(0L)
++    return if(duration>0L)target.coerceAtMost(duration) else target
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt b/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
+index 3426dfa..2e75263 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
+@@ -4,4 +4,16 @@ internal object BlofyPlayerDirections{
+     fun towardAudio(rtl:Boolean):Int=-towardSubtitles(rtl)
+     // Playback time never follows language direction.
+     fun seekDelta(right:Boolean):Int=if(right)1 else -1
++
++    enum class Center { CONTROLS, SEEK, NEXT, SKIP, RESUME, TOGGLE }
++
++    // A pending seek always owns OK, even if a skip/next prompt is underneath.
++    fun center(live:Boolean, target:Long, next:Boolean, skip:Boolean, sinceStep:Long):Center=when {
++        live -> Center.CONTROLS
++        target>=0L -> Center.SEEK
++        next -> Center.NEXT
++        skip -> Center.SKIP
++        sinceStep in 0L until 1500L -> Center.RESUME
++        else -> Center.TOGGLE
++    }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+index 51228b3..88d863b 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+@@ -166,12 +166,26 @@ internal object BlofyQuality {
+         Thread({
+             runCatching{
+                 val am=app.getSystemService(ActivityManager::class.java)?:return@runCatching
+-                val exits=am.getHistoricalProcessExitReasons(app.packageName,0,3)
+-                val hit=exits.firstOrNull()?:return@runCatching
++                val exits=am.getHistoricalProcessExitReasons(app.packageName,0,8)
++                val hit=exits.firstOrNull{it.processName==app.packageName}?:return@runCatching
+                 BlofyHealth.previousExit(hit.reason)
+                 Diag.note("BLOFY previous exit: reason="+hit.reason+" pssKiB="+hit.pss+" rssKiB="+hit.rss)
+                 // The health indicator uses only the newest exit; history is diagnostic only.
+-                for(record in exits){
++                val reason=when(hit.reason){
++                    android.app.ApplicationExitInfo.REASON_ANR->"ANR"
++                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY->"LOW_MEMORY"
++                    android.app.ApplicationExitInfo.REASON_CRASH->"JAVA_CRASH"
++                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE->"NATIVE_CRASH"
++                    else->null
++                }
++                if(reason!=null){
++                    val sp=app.getSharedPreferences("ipvio_crash",android.content.Context.MODE_PRIVATE)
++                    if(hit.timestamp>sp.getLong("exit_at",0L)){
++                        sp.edit().putLong("exit_at",hit.timestamp).apply()
++                        Diag.note("BLOFY previous process exit: "+reason)
++                    }
++                }
++                for(record in exits.take(3)){
+                     Diag.note("BLOFY exit history: reason="+record.reason+" pssKiB="+record.pss+" rssKiB="+record.rss+
+                         " timestampMs="+record.timestamp+" status="+record.status+" importance="+record.importance)
+                 }
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index 409274f..6ad6687 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -116,6 +116,16 @@ internal data class BrowseKey(val sort: Int, val minRi: Int, val year: String, v
+ /** Choices for the filters (genres, countries, years) – from the titles of the list. */
+ internal class Facets(val genres: List<String>, val countries: List<Pair<String, String>>, val years: List<String>)
+ 
++internal object BrowseResultFocus {
++    // A second result for the same query must not move an active D-pad selection
++    // back to the index saved before a partial page or a ratings refresh.
++    fun restore(previousSize:Int,size:Int,focused:Int):Int? = when{
++        size<=0 -> null
++        previousSize>0 && focused in 0 until size -> null
++        else -> focused.coerceIn(0,size-1)
++    }
++}
++
+ object BrowsePrefs {
+     var detail by mutableStateOf(false)
+     /** View settings preview of the grid tab: show the grid even if cinema is the saved view. */
+@@ -530,7 +540,7 @@ fun BrowseScreen(
+     val sideFocus = remember { FocusRequester() }
+     val filterFocus = remember { FocusRequester() }
+     val restoreFocus = remember { FocusRequester() }
+-var restoreIdx by remember { mutableIntStateOf(state.focused) }
++    var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     // Round 18: "New info · refresh" reloads the list and puts the focus on the first title (instead of into the sidebar)
+     var jumpFirst by remember { mutableStateOf(false) }
+     var jumpTick by remember { mutableIntStateOf(0) }
+@@ -715,10 +725,19 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     LaunchedEffect(paged, state.focused) { paged?.want(state.focused) }
+     LaunchedEffect(paged?.broken) { if (paged?.broken == true) { state.lastKey = null; state.lastList = null; dbRetry++ } }
+ 
+-    LaunchedEffect(ready,list.size) {
++    val previousSize=remember(BlofyReferenceKey(req),key){intArrayOf(0)}
++    LaunchedEffect(BlofyReferenceKey(req),key,ready,list.size) {
+         if(!ready)return@LaunchedEffect
+-        state.focused=state.focused.coerceIn(0,list.lastIndex.coerceAtLeast(0))
+-        restoreIdx=restoreIdx.coerceIn(0,list.lastIndex.coerceAtLeast(0))
++        val target=BrowseResultFocus.restore(previousSize[0],list.size,state.focused)
++        previousSize[0]=list.size
++        if(list.isEmpty()){
++            state.focused=0
++            restoreIdx=0
++            return@LaunchedEffect
++        }
++        if(target==null)return@LaunchedEffect
++        state.focused=target
++        restoreIdx=target
+         if (inFilters || inSidebar) return@LaunchedEffect
+         LastFocus.pending = null
+         if (BrowsePrefs.cinema) {
+@@ -980,11 +999,13 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                         val scanning=if(Lang.code()=="ar")"نبحث في مكتبتك…" else "Searching your library…"
+                         Text(if(scanPercent<0)scanning else scanning+" "+scanPercent+"%",color=Muted,fontSize=16.sp,raw=true)
+                     }
+-                } else if (BrowsePrefs.cinema) {
+-                    CinemaView(list, state, listState, restoreIdx, restoreFocus, all, onPlay, onPerson, onOpen, jumpTick,
+-                        // T-079: poster size is always computed as if the chip row were shown, so a new chip does not change the cover size
+-                        sizeSubtract = if (chips.isEmpty()) dpx(32) + 12.dp else 0.dp)
+-                } else {
++                } else if (list.isNotEmpty() && BrowsePrefs.cinema) {
++                    androidx.compose.runtime.key(BlofyReferenceKey(req),key.account,key.profile,key.generation,key.privacy,key.adultHidden){
++                        CinemaView(list, state, listState, restoreIdx, restoreFocus, all, onPlay, onPerson, onOpen, jumpTick,
++                            // T-079: poster size is always computed as if the chip row were shown, so a new chip does not change the cover size
++                            sizeSubtract = if (chips.isEmpty()) dpx(32) + 12.dp else 0.dp)
++                    }
++                } else if(list.isNotEmpty()){
+                     // Round 15: big covers as on the home screen, on longer highlight the card expands into a scene image with
+                     // info (over the neighbors; in the right columns to the left). Column count follows "View" above.
+                     val g = cardGrid(maxWidth, perRow = General.perRow)
+@@ -1068,13 +1089,22 @@ private fun CinemaView(
+         val scope = rememberCoroutineScope()
+         // Load the detail only after a short dwell (nothing is loaded while paging quickly)
+         var shown by remember { mutableStateOf<Item?>(null) }
+-        LaunchedEffect(cur, list) {
+-            if (!open) { delay(380); (if (list is BrowsePaged) list.at(cur) else list.getOrNull(cur))?.let { shown = it } }
++        // Observe the actual page entry. A skeleton gaining focus before its data
++        // arrives must not leave the previous work open indefinitely.
++        val selected=if(list is BrowsePaged)list.at(cur) else list.getOrNull(cur)
++        LaunchedEffect(list.size){
++            if(cur !in list.indices)cur=state.focused.coerceIn(0,list.lastIndex.coerceAtLeast(0))
++        }
++        LaunchedEffect(cur,selected?.let{BlofyReferenceKey(it)},open) {
++            if(open)return@LaunchedEffect
++            if(selected==null){shown=null;return@LaunchedEffect}
++            delay(380)
++            shown=selected
+         }
+         val posterReq = restoreFocus
+         BackHandler(enabled = open) { open = false; scope.launch { delay(60); runCatching { posterReq.requestFocus() } } }
+         shown?.let { it0 ->
+-            key(it0.id) {
++            key(it0.kind,it0.src,it0.id,it0.tmdb,it0.workImdb) {
+                 Box(Modifier.fillMaxSize().offset { androidx.compose.ui.unit.IntOffset(0, (peekY.toPx() * (1f - t)).toInt()) }
+                     .onFocusChanged { if (it.hasFocus && !open) open = true }) {
+                     DetailScreen(
+diff --git a/app/src/main/java/com/ipvio/stream/DriveSync.kt b/app/src/main/java/com/ipvio/stream/DriveSync.kt
+index 2cc11aa..d49e77f 100644
+--- a/app/src/main/java/com/ipvio/stream/DriveSync.kt
++++ b/app/src/main/java/com/ipvio/stream/DriveSync.kt
+@@ -168,12 +168,13 @@ object DriveSync {
+         return t
+     }
+ 
+-    private fun get(t: String, url: String): String = client.newCall(
++    private fun get(t: String, url: String, backup: Boolean = false): String = client.newCall(
+         Request.Builder().url(url).header("Authorization", "Bearer $t").build()
+     ).execute().use { r ->
+         if (r.code == 404) throw DriveException(Reason.NOT_FOUND)
+         if (!r.isSuccessful) throw DriveException(Reason.GOOGLE, r.code)
+-        r.body?.string().orEmpty()
++        if (backup) r.body?.byteStream()?.let { Backup.readLimited(it) } ?: throw DriveException(Reason.TOO_BIG)
++        else r.body?.string().orEmpty()
+     }
+ 
+     /** Id of the app's folder in Drive; with [create] it is made when missing, otherwise null = no backup yet. */
+@@ -315,7 +316,7 @@ object DriveSync {
+         runCatching {
+             net {
+                 if (r.size > 4L * 1024 * 1024) throw DriveException(Reason.TOO_BIG)
+-                val text = get(token(c), "$FILES/${URLEncoder.encode(r.id, "UTF-8")}?alt=media")
++                val text = get(token(c), "$FILES/${URLEncoder.encode(r.id, "UTF-8")}?alt=media", backup = true)
+                 if (text.length > 4 * 1024 * 1024) throw DriveException(Reason.TOO_BIG)
+                 text
+             }
+diff --git a/app/src/main/java/com/ipvio/stream/MainActivity.kt b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+index 154bb55..bc42cf4 100644
+--- a/app/src/main/java/com/ipvio/stream/MainActivity.kt
++++ b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.Density
+ import coil.Coil
+ 
+ class MainActivity : ComponentActivity() {
++    private var admitted=false
+     private val blofyCreatedAt=android.os.SystemClock.elapsedRealtime()
+     private var blofyLibraryReported=false
+     internal fun reportBlofyLibraryReady(){
+@@ -59,22 +60,15 @@ class MainActivity : ComponentActivity() {
+             )
+         }
+         BlofyRefreshAdmission.beginStartup()
+-        BlofyCentralServices.initializeRatingRetention(this)
+-        BlofyQuality.previousExit(this)
+-        BlofyAccountGate.install(this)
+         runCatching{BlofyLegacyProfilePlan.stage(this);BlofyLegacyProfilePlan.activateAdult(this)}
+-        if(packageName==BlofyAccountGate.ORIGINAL_PACKAGE){
+-            val app=applicationContext
+-            Thread({
+-                Diag.note("BLOFY legacy inventory: "+BlofyLegacyRecovery.inventory(app))
+-                Diag.note("BLOFY protected inventory: "+BlofyLegacyProtectedData.inventory(app))
+-            },"blofy-legacy-inventory").start()
+-        }
+         BlofyOriginalUpgradeGuard.reason(this)?.let{
+             Diag.note("BLOFY original upgrade blocked: "+it.name)
+             setContentView(BlofyOriginalUpgradeGuard.screen(this,it))
+             return
+         }
++        BlofyCentralServices.initializeRatingRetention(this)
++        BlofyQuality.previousExit(this)
++        BlofyAccountGate.install(this)
+         runCatching{BlofyLegacySettings.importEquivalent(this)}
+         // Legacy protected profile records remain preserved; no repetitive startup notification.
+         // Load settings early so colors and size are right in the very first frame.
+@@ -106,46 +100,20 @@ class MainActivity : ComponentActivity() {
+         val app = applicationContext
+         Thread({ runCatching { Updater.apply(app) } }, "updater-apply").start()
+         CrashLog.install(this)
+-        // Android records process deaths even when the Java crash handler cannot run.
+-        // Read only reason codes, never traces, descriptions, URLs or account data.
+-        if(android.os.Build.VERSION.SDK_INT>=30){
+-            val app=applicationContext
+-            Thread({
+-                runCatching{
+-                    val am=app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+-                    val last=am.getHistoricalProcessExitReasons(app.packageName,0,8)
+-                        .firstOrNull{it.processName==app.packageName}
+-                    if(last!=null){
+-                        val reason=when(last.reason){
+-                            android.app.ApplicationExitInfo.REASON_ANR->"ANR"
+-                            android.app.ApplicationExitInfo.REASON_LOW_MEMORY->"LOW_MEMORY"
+-                            android.app.ApplicationExitInfo.REASON_CRASH->"JAVA_CRASH"
+-                            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE->"NATIVE_CRASH"
+-                            else->null
+-                        }
+-                        if(reason!=null){
+-                            val sp=app.getSharedPreferences("ipvio_crash",android.content.Context.MODE_PRIVATE)
+-                            if(last.timestamp>sp.getLong("exit_at",0L)){
+-                                sp.edit().putLong("exit_at",last.timestamp).apply()
+-                                Diag.note("BLOFY previous process exit: "+reason)
+-                            }
+-                        }
+-                    }
+-                }
+-            },"blofy-exit-reason").apply{isDaemon=true}.start()
+-        }
+         // T-070: image cache size and decoder count follow "Device performance" (Automatic: the detected memory, as before)
+         DevicePerf.init(this)
+         Coil.setImageLoader(DevicePerf.imageLoader(applicationContext))
+         ScreenAwake.attach(this)
++        admitted=true
+         intent?.getStringExtra(Reminders.EXTRA_CH)?.let { AppNav.openChannel = it }
+         setContent { App(pick) }
+-        AutoTest.maybeStart(this, intent)   // T-110: test build only, started by the PC script (tools/device-test)
++        if(BuildConfig.DEBUG)AutoTest.maybeStart(this, intent)   // T-110: test build only, started by the PC script (tools/device-test)
+     }
+ 
+     /** T-049a: OK on a sports alert (goal, kick-off) jumps to a channel that shows the game; every other key as usual. */
+     @android.annotation.SuppressLint("RestrictedApi")
+     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
++        if(!admitted)return super.dispatchKeyEvent(event)
+         // T-096: background work waits while the viewer presses keys
+         if (event.action == android.view.KeyEvent.ACTION_DOWN) Calm.onKey()
+         val ok = event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == android.view.KeyEvent.KEYCODE_ENTER
+@@ -166,11 +134,13 @@ class MainActivity : ComponentActivity() {
+     /** Reminder tapped while the app is already running: open the channel. */
+     override fun onNewIntent(intent: android.content.Intent) {
+         super.onNewIntent(intent)
++        if(!admitted)return
+         intent.getStringExtra(Reminders.EXTRA_CH)?.let { AppNav.openChannel = it }
+     }
+ 
+     override fun onStart() {
+         super.onStart()
++        if(!admitted)return
+         BlofyRefreshAdmission.foreground=true
+         blofyQuality.start()
+         blofyAdaptive.start()
+@@ -180,6 +150,7 @@ class MainActivity : ComponentActivity() {
+     }
+ 
+     override fun onStop() {
++        if(!admitted){super.onStop();return}
+         BlofyRefreshAdmission.foreground=false
+         blofyAdaptive.stop()
+         blofyQuality.stop()
+@@ -192,23 +163,24 @@ class MainActivity : ComponentActivity() {
+     /** Home key (or app switch) by the user – not on the screensaver and not on trailer/external player. */
+     override fun onUserLeaveHint() {
+         super.onUserLeaveHint()
+-        AppNav.leftByUser = true
++        if(admitted)AppNav.leftByUser = true
+     }
+ 
+     /** Back in the app after the Home key: to the home screen (see AppContent). */
+     override fun onRestart() {
+         super.onRestart()
+-        if (AppNav.leftByUser) { AppNav.leftByUser = false; AppNav.homeSignal++ }
++        if (admitted && AppNav.leftByUser) { AppNav.leftByUser = false; AppNav.homeSignal++ }
+     }
+ 
+     override fun onResume() {
+         super.onResume()
++        if(!admitted)return
+         // After standby or app switch set the window flag again in case the system dropped it
+         ScreenAwake.apply()
+     }
+ 
+     override fun onDestroy() {
+-        ScreenAwake.detach(this)
++        if(admitted)ScreenAwake.detach(this)
+         super.onDestroy()
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index 1f60f54..8e1d88c 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -216,7 +216,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     var positionRejected by remember { mutableStateOf(false) }
+     val ownerProfile=remember{Profiles.active}
+     val ownerRoute=remember{PlaylistStore.shownUrl}
+-    var foreground by remember { mutableStateOf(true) }
++    val lifecycle = remember(ctx) { findActivity(ctx)?.lifecycle }
++    var foreground by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)!=false) }
+     KeepScreenOn("player", AwakeLogic.playerNeedsScreen(pWhenReady, pState, pError, foreground, sleepExpired))
+     var cur by remember { mutableStateOf(req) }
+     // W-005: the subtitle delay applies to one title only
+@@ -430,6 +431,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         progressWatch.reset()
+         digitBuf=""
+         scrubTarget=-1L
++        lastStepT=0L
+         turbo=0
+         cur=next
+         retryOpen++
+@@ -627,8 +629,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(p.first.mediaTrackGroup, p.second)).build()
+         if(cur.live&&cur.archive==null)player.seekToDefaultPosition() else player.seekTo(at)
++        // prepare() keeps the existing playback intent, including a user or lifecycle pause.
+         player.prepare()
+-        player.playWhenReady = true
+         pError = false
+         notice = "Diese Tonspur kann hier nicht abgespielt werden – andere Spur gewählt"
+         return true
+@@ -1262,23 +1264,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     }
+ 
+     // Pauses when the app goes to the background (Home key, other dialog) and continues afterwards.
+-    val lifecycle = remember(ctx) { findActivity(ctx)?.lifecycle }
+     DisposableEffect(lifecycle) {
+         var resumeAfter = false
+         val obs = LifecycleEventObserver { _, ev ->
+             when (ev) {
+-                Lifecycle.Event.ON_START -> foreground = true
+                 Lifecycle.Event.ON_STOP -> foreground = false
+                 Lifecycle.Event.ON_PAUSE -> {
+-                    resumeAfter = player.playWhenReady
++                    foreground=false
++                    resumeAfter = activeMedia() && player.playWhenReady
+                     blofyRecovery.cancelPending()
+                     player.pause()
+-                    saveProgress()
++                    runCatching { saveProgress() }.onFailure { Diag.note("BLOFY pause checkpoint unavailable") }
+                 }
+                 Lifecycle.Event.ON_RESUME -> {
+                     // Return from standby/other app: if the player hangs after an error, reconnect
+-                    if(resumeAfter&&activeMedia()){
+-                        resumeAfter=false
++                    foreground=true
++                    val resume=resumeAfter
++                    resumeAfter=false
++                    if(resume&&activeMedia()){
+                         val failure=player.playerError
+                         if(failure==null){
+                             if(cur.live)player.seekToDefaultPosition()
+@@ -1376,6 +1379,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         positionRejected=false
+         val openingRequest=cur
+         if(!sameOwner()){onBack();return@LaunchedEffect}
++        if(!foreground&&!awaitPlaybackForeground(snapshotFlow{foreground}){sameOwner()&&cur===openingRequest})return@LaunchedEffect
+         val trace=openingRequest.beginAttempt(BlofyDecoder.MEDIA3)
+         attempts.select(trace)
+         fun current()=cur===openingRequest&&attempts.current===trace&&sameOwner()&&!trace.closed
+@@ -1410,6 +1414,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             pError=true; msg = STALKER_NO_ADDRESS; buffering = false
+             return@LaunchedEffect
+         }
++        if(!foreground&&!awaitPlaybackForeground(snapshotFlow{foreground},::current))return@LaunchedEffect
+         resolvedUrl = playUrl
+         if(openingRequest.live)sources.bind(trace,true,network)
+         if(loaded!=playUrl&&player.trackSelectionParameters.overrides.keys.any{it.type==C.TRACK_TYPE_VIDEO}){
+@@ -1434,6 +1439,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     subtitle.await() to factory
+                 }
+                 if(!current())return@LaunchedEffect
++                if(!foreground&&!awaitPlaybackForeground(snapshotFlow{foreground},::current))return@LaunchedEffect
+                 sources.bind(trace,false,pair.second)
+                 pair.first
+             }
+@@ -1442,7 +1448,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             if (!openStream(player, playUrl, BlofyStartPolicy.initialPosition(openingRequest.live,openingRequest.archive!=null,openingRequest.startMs), media)) {
+                 trace.fail(BlofyFault.FORMAT)
+                 pError=true; msg = PlayerLogic.MSG_FORMAT; buffering = false
+-            }else if(!foreground)player.pause()
++            }
+         }
+     }
+     // T-105: a small still picture of a live channel now and then (home "Live TV" cards show the last picture seen).
+@@ -1672,7 +1678,12 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     !cur.live && !controls && panel == Panel.NONE && !showChannels && !showGuide && digitOf(k) >= 0 && player.duration > 0 -> {
+                         // Digit key jumps to 0–90 % of the movie
+                         val n = digitOf(k)
+-                        player.seekTo(player.duration * n / 10)
++                        // Cancel the pending 450 ms arrow-key seek before jumping.
++                        scrubTarget = -1L
++                        turbo = 0
++                        val target = player.duration * n / 10
++                        player.seekTo(target)
++                        pos = target
+                         flash = Flash(null, (n * 10).toString() + " %")
+                         ping()
+                         true
+@@ -1684,29 +1695,29 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                         Key.DirectionRight -> { if (cur.live) { controls = false; showGuide = true } else stepSeek(1); true }
+                         Key.DirectionCenter, Key.Enter -> {
+                             val seg = activeSeg
+-                            if (showNextCard) { playEpisode(epList[epIdx + 1]); true }
+-                            else if (seg != null && segVisible) { skipSeg(seg); true }
+-                            else if (cur.live) { controls = true; true }
+-                            // Like YouTube, Netflix & co.: during/shortly after seeking, OK confirms the target position and keeps playing
+-                            // instead of pausing (that happened because one wants to "confirm" the seek).
+-                            else if (scrubTarget >= 0) {
+-                                val t = scrubTarget
+-                                player.seekTo(t); pos = t
+-                                scrubTarget = -1L; turbo = 0
+-                                player.play()
+-                                true
+-                            }
+-                            else if (System.currentTimeMillis() - lastStepT < 1500L) {
+-                                if (!player.isPlaying) player.play()
+-                                true
+-                            }
+-                            else {
+-                                val was = player.isPlaying
+-                                togglePlay()
+-                                flash = Flash(if (was) PIcon.Pause else PIcon.Play, null)
+-                                if (was) { focusSeek = false; controls = true }
+-                                true
++                            val action = BlofyPlayerDirections.center(
++                                cur.live, scrubTarget, showNextCard, seg != null && segVisible,
++                                System.currentTimeMillis() - lastStepT
++                            )
++                            when (action) {
++                                BlofyPlayerDirections.Center.CONTROLS -> controls = true
++                                BlofyPlayerDirections.Center.SEEK -> {
++                                    val t = scrubTarget
++                                    player.seekTo(t); pos = t
++                                    scrubTarget = -1L; turbo = 0
++                                    player.play()
++                                }
++                                BlofyPlayerDirections.Center.NEXT -> playEpisode(epList[epIdx + 1])
++                                BlofyPlayerDirections.Center.SKIP -> if (seg != null) skipSeg(seg)
++                                BlofyPlayerDirections.Center.RESUME -> if (!player.isPlaying) player.play()
++                                BlofyPlayerDirections.Center.TOGGLE -> {
++                                    val was = player.isPlaying
++                                    togglePlay()
++                                    flash = Flash(if (was) PIcon.Pause else PIcon.Play, null)
++                                    if (was) { focusSeek = false; controls = true }
++                                }
+                             }
++                            true
+                         }
+                         Key.DirectionUp -> { if (cur.live) zap(LiveKeyLogic.zapStep(up = true, upIsNext = LiveSettings.upIsNext)) else { focusSeek = true; controls = true }; true }
+                         Key.DirectionDown -> { if (cur.live) zap(LiveKeyLogic.zapStep(up = false, upIsNext = LiveSettings.upIsNext)) else { focusSeek = false; controls = true }; true }
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistDiag.kt b/app/src/main/java/com/ipvio/stream/PlaylistDiag.kt
+index 6f340b2..2be2ee0 100644
+--- a/app/src/main/java/com/ipvio/stream/PlaylistDiag.kt
++++ b/app/src/main/java/com/ipvio/stream/PlaylistDiag.kt
+@@ -1,14 +1,14 @@
+ package com.ipvio.stream
+ 
+ /**
+- * Diagnostic output for loading playlists (logcat tag "IPVIO-PL"). Only numbers and category names:
+- * no addresses, no user names, no passwords.
++ * Playlist loading counts. The debug build can mirror this summary to logcat.
++ * Keep provider names, category labels, URLs and credentials out of the report.
+  * Read on the PC with: adb logcat -s IPVIO-PL
+  */
+ object PlaylistDiag {
+     const val TAG = "IPVIO-PL"
+ 
+-    /** Short summary of a list: entries per kind and the live categories (number, first and last in alphabetical order). */
++    /** Short summary of a list: entries per kind and the live categories (count only). */
+     fun summary(items: List<Item>): String {
+         var live = 0
+         var movies = 0
+@@ -19,13 +19,11 @@ object PlaylistDiag {
+             Kind.MOVIE -> movies++
+             Kind.SERIES -> series++
+         }
+-        val sorted = liveCats.sorted()
+-        return "live=$live movies=$movies series=$series liveCategories=${liveCats.size}" +
+-            " first=\"${sorted.firstOrNull().orEmpty()}\" last=\"${sorted.lastOrNull().orEmpty()}\""
++        return "live=$live movies=$movies series=$series liveCategories=${liveCats.size}"
+     }
+ 
+     fun log(step: String, msg: String) {
+-        runCatching { android.util.Log.i(TAG, "$step: $msg") }
++        if (BuildConfig.DEBUG) runCatching { android.util.Log.i(TAG, "$step: $msg") }
+         // T-083: also in Settings > Diagnostics > Log (the in-app log is what a user can read and send)
+         Diag.note("$step: $msg")
+     }
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+index e15cbe2..48b9368 100644
+--- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
++++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+@@ -1370,7 +1370,7 @@ object PlaylistStore {
+         val acct = XtreamLogic.fromUrl(u)
+         if (acct == null) {
+             // Shown on the Diagnostics page: a plain M3U address has movies and series only if the list itself has them
+-            Diag.note(hostOf(u) + ": M3U address (not an Xtream login), movies and series come only from the list")
++            Diag.note("M3U address (not an Xtream login), movies and series come only from the list")
+             return downloadList(c, u)
+         }
+         // T-109d: a choice made before the download: only the chosen categories come through the provider's API
+@@ -1378,16 +1378,16 @@ object PlaylistStore {
+             val cut = ContentChoiceStore.get(c, u)?.mapTo(HashSet()) { LoadLogic.normGroup(XtreamLogic.attr(it)) }
+             if (cut != null) {
+                 try {
+-                    Diag.note(hostOf(u) + ": Xtream, only the chosen categories through the provider's API (" + cut.size + " left out)")
++                    Diag.note("Xtream, only the chosen categories through the provider's API (" + cut.size + " left out)")
+                     return downloadApi(c, u, acct, cut)
+                 } catch (e: PlaylistError) {
+                     if (e.message?.startsWith("Zugang abgelehnt") == true) throw e
+-                    Diag.note(hostOf(u) + ": the API did not deliver the chosen categories (" + (e.message ?: "?").take(60) + "), loading the whole list")
++                    Diag.note("the API did not deliver the chosen categories (" + e.javaClass.simpleName + "), loading the whole list")
+                 }
+             }
+         }
+         // If get.php has already failed once for this login, use the API right away
+-        if (useApi(c, u)) { Diag.note(hostOf(u) + ": Xtream, loaded through the provider's API"); return apiOrList(c, u, acct) }
++        if (useApi(c, u)) { Diag.note("Xtream, loaded through the provider's API"); return apiOrList(c, u, acct) }
+         val got = try {
+             downloadList(c, u)
+         } catch (e: PlaylistError) {
+@@ -1415,7 +1415,6 @@ object PlaylistStore {
+      * login, like [apiInstead]). If the API fails, the get.php list is kept, so the live channels never get lost.
+      */
+     private fun vodViaApi(c: Context, u: String, acct: XtreamLogic.Acct, got: Pair<File, Charset>): Pair<File, Charset> {
+-        val host = hostOf(u)
+         val groups = runCatching { scanOf(got.first, got.second).vod }.getOrNull() ?: return got
+         if (cancelled()) throw CancellationException("abgebrochen")
+         val api = XtreamApi(client, uaFor(c, u))
+@@ -1428,14 +1427,14 @@ object PlaylistStore {
+             SpeedLog.since("S7", "provider categories asked", ta, vodApi.size + serApi.size, "categories")
+             val partial = LoadLogic.missingCategories(vodApi, groups.movies) || LoadLogic.missingCategories(serApi, groups.series)
+             PlaylistDiag.log("vod", "get.php movie categories ${groups.movies.size}/${vodApi.size}, series ${groups.series.size}/${serApi.size}, partial=$partial")
+-            if (!partial) { Diag.note("$host: Xtream list (get.php) with movies or series"); return got }
+-            Diag.note("$host: Xtream list (get.php) misses most movie or series categories (movies ${groups.movies.size} of ${vodApi.size}, series ${groups.series.size} of ${serApi.size}): loading through the API")
++            if (!partial) { Diag.note("Xtream list (get.php) with movies or series"); return got }
++            Diag.note("Xtream list (get.php) misses most movie or series categories (movies ${groups.movies.size} of ${vodApi.size}, series ${groups.series.size} of ${serApi.size}): loading through the API")
+         } else {
+             if (!runCatching { api.hasVodCategories(acct) }.getOrDefault(false)) {
+-                Diag.note("$host: Xtream list (get.php) without movies or series; the provider's API lists no movie or series categories either")
++                Diag.note("Xtream list (get.php) without movies or series; the provider's API lists no movie or series categories either")
+                 return got
+             }
+-            Diag.note("$host: Xtream list (get.php) without movies or series, the provider's API has them: loading through the API")
++            Diag.note("Xtream list (get.php) without movies or series, the provider's API has them: loading through the API")
+             PlaylistDiag.log("vod", "get.php has no movies or series, the provider lists them: API")
+         }
+         // downloadApi writes the same raw file: keep the get.php list aside until the API list is complete
+@@ -1447,14 +1446,14 @@ object PlaylistStore {
+             downloadApi(c, u, acct).also {
+                 prefs(c).edit().putBoolean(apiKey(u), true).apply()
+                 keep.delete()
+-                Diag.note("$host: loaded through the API")
++                Diag.note("loaded through the API")
+             }
+         } catch (e: CancellationException) {
+             keep.delete()
+             throw e
+         } catch (e: Exception) {
+             PlaylistDiag.log("vod", "API failed, keeping the get.php list: " + e.javaClass.simpleName)
+-            Diag.note("$host: API failed (" + e.javaClass.simpleName + "), the live channels of get.php are kept")
++            Diag.note("API failed (" + e.javaClass.simpleName + "), the live channels of get.php are kept")
+             got.first.delete()
+             keep.renameTo(got.first)
+             throw e
+@@ -1772,7 +1771,7 @@ object PlaylistStore {
+                 if (dbMarker(c, url) != 0L) throw e
+                 // T-108g (G2): a first load can still try the old path
+                 PlaylistDiag.log("database mode", "failed, old path")
+-                Diag.note("Database mode stopped (" + (e.message ?: "?") + "), old path")
++                Diag.note("Database mode stopped (" + e.javaClass.simpleName + "), old path")
+                 dbAllowed = false
+             } catch (e: Throwable) {
+                 // T-108f (F3): the shown languages did not fit after all (chosen languages are not counted first): parse again
+@@ -1789,7 +1788,7 @@ object PlaylistStore {
+                         buildOnce(c, url, src, gz, cs, ask = false, teeTo = teeTo, forceAsk = false, dbAllowed = true, dbNow = true, allLangs = false)
+                     }
+                 } catch (e2: DbFailed) {
+-                    Diag.note("Database mode stopped (" + (e2.message ?: "?") + "), old path")
++                    Diag.note("Database mode stopped (" + e2.javaClass.simpleName + "), old path")
+                     throw e   // the old path's result: "too big"
+                 }
+             }
+@@ -2816,7 +2815,7 @@ object PlaylistStore {
+                 val cached = takePreread(c, u, hidden) ?: readCache(c, u, hidden)
+                 val t1 = android.os.SystemClock.elapsedRealtime()
+                 if (cached != null && cached.counts.isNotEmpty()) {
+-                    PlaylistDiag.log("cache", PlaylistDiag.summary(cached.items) + " hidden=${hidden.sorted()}")
++                    PlaylistDiag.log("cache", PlaylistDiag.summary(cached.items) + " hiddenCount=${hidden.size}")
+                     val publishAt=android.os.SystemClock.elapsedRealtime()
+                     show(c, u, cached.items, cached.epg, cached.order, cached.counts, cached.bytes, hidden)
+                     BlofyHealth.cachePhases(t1-t0,android.os.SystemClock.elapsedRealtime()-publishAt)
+@@ -2881,7 +2880,7 @@ object PlaylistStore {
+             val b = build(c, u, gz, true, Charsets.UTF_8, ask, null, storedBytes = head?.bytes?.takeIf { dbMarker(c, u) != 0L },forceCompact=forceCompact)
+             val p = b.parsed
+             if (p.counts.isEmpty()) return Local.NONE
+-            PlaylistDiag.log("stored list", PlaylistDiag.summary(p.items) + " hidden=${b.hidden.sorted()}")
++            PlaylistDiag.log("stored list", PlaylistDiag.summary(p.items) + " hiddenCount=${b.hidden.size}")
+             val epg = head?.epg?.takeIf { it.isNotEmpty() } ?: epgFor(u, p.epgUrls)
+             val order = head?.order ?: emptyMap()
+             phase = "Playlist wird gespeichert …"; downloadDone = true
+@@ -3034,7 +3033,7 @@ object PlaylistStore {
+                 lastRecoveryIssue="CATALOG_PARSE"
+                 val b = build(c, u, src, false, cs, ask, gzTmp, forceAsk)
+                 val parsed = b.parsed
+-                PlaylistDiag.log("parsed", PlaylistDiag.summary(parsed.items) + " languages=${parsed.counts.size} hidden=${b.hidden.sorted()}")
++                PlaylistDiag.log("parsed", PlaylistDiag.summary(parsed.items) + " languages=${parsed.counts.size} hiddenCount=${b.hidden.size}")
+                 if (parsed.counts.isEmpty()) throw PlaylistError("Keine Sender in der Playlist gefunden.")
+                 downloadDone = true
+                 val urls = epgFor(u, parsed.epgUrls)
+@@ -3134,7 +3133,7 @@ object PlaylistStore {
+             var total = p.items.size
+             // T-108: database mode: the playlist's real counts ([p] holds only the window); the filter count is not known there
+             if (real != null) { live = real[0]; movies = real[1]; series = real[2]; total = real.sum(); shown = total }
+-            Diag.note(LoadReportLogic.line(hostOf(u), p.report, live, movies, series, shown, total, hidden.filterTo(HashSet()) { !LangTagLogic.isPseudo(it) }))
++            Diag.note(LoadReportLogic.line("Playlist", p.report, live, movies, series, shown, total, hidden.filterTo(HashSet()) { !LangTagLogic.isPseudo(it) }))
+             // #73: memory side of the size check (numbers only), so a "too large" report can be read from the log
+             Diag.note(LoadReportLogic.memoryLine(Runtime.getRuntime().maxMemory(), budget(), langBytes, hidden))
+         }
+@@ -3163,7 +3162,7 @@ object PlaylistStore {
+             phase = "Sprachauswahl wird angewendet …"; bytesRead = 0L; totalBytes = -1L; downloadDone = false
+             val prev = shownHidden
+             val t0 = SpeedLog.now()   // T-108b: S8
+-            PlaylistDiag.log("languages", "hidden=${LangFilter.hidden.sorted()}")
++            PlaylistDiag.log("languages", "hiddenCount=${LangFilter.hidden.size}")
+             // Little memory free: release the old list first, otherwise old and new list would be in memory at once
+             if (Mem.heapTight(0.45)) setItems(emptyList())
+             val r = withContext(Dispatchers.IO) { fromLocal(c, u, allowGz = true, ask = false) }
+diff --git a/app/src/main/java/com/ipvio/stream/SettingsHub.kt b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+index cbe69df..6f849b7 100644
+--- a/app/src/main/java/com/ipvio/stream/SettingsHub.kt
++++ b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+@@ -865,8 +865,8 @@ private fun StoragePage(ctx: Context) {
+         if (uri != null) scope.launch {
+             val n = withContext(Dispatchers.IO) {
+                 runCatching {
+-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching -1
+-                    if (bytes.size > 4 * 1024 * 1024) -1 else Backup.restoreText(ctx, String(bytes, Charsets.UTF_8))
++                    val text = ctx.contentResolver.openInputStream(uri)?.use { Backup.readLimited(it) } ?: return@runCatching -1
++                    Backup.restoreText(ctx, text)
+                 }.getOrDefault(-1)
+             }
+             if (n >= 0) Profiles.restart(ctx) else backupMsg = "Keine gültige Sicherung gefunden."
+diff --git a/app/src/release/java/com/ipvio/stream/AutoTest.kt b/app/src/release/java/com/ipvio/stream/AutoTest.kt
+new file mode 100644
+index 0000000..4d9655e
+--- /dev/null
++++ b/app/src/release/java/com/ipvio/stream/AutoTest.kt
+@@ -0,0 +1,7 @@
++package com.ipvio.stream
++
++/** The device test implementation exists only in the debug source set. */
++internal object AutoTest {
++    @Suppress("UNUSED_PARAMETER")
++    fun maybeStart(context:android.content.Context,intent:android.content.Intent?) = Unit
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyDetailRecoveryTest.kt b/app/src/test/java/com/ipvio/stream/BlofyDetailRecoveryTest.kt
+index 0f7fee0..20b3e21 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyDetailRecoveryTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyDetailRecoveryTest.kt
+@@ -14,8 +14,8 @@ import okhttp3.mockwebserver.MockResponse
+ 
+ class BlofyDetailRecoveryTest {
+     private fun owner(route: String = "private-route", profile: Int = 1, db: Int? = 42,
+-                      language: String = "ar", multi: Set<Int> = setOf(7)) =
+-        BlofyDetailOwner(route, profile, db, language, multi)
++                      language: String = "ar", multi: Set<Int> = setOf(7), generation: Long = 0L) =
++        BlofyDetailOwner(route, profile, db, language, multi, generation)
+ 
+     @Test fun lateResultsCannotCrossAccountOrProfileEvenIfTheNumericCatalogKeyIsReused() {
+         val opening = owner()
+@@ -28,6 +28,13 @@ class BlofyDetailRecoveryTest {
+         assertFalse(opening.toString().contains("private-route"))
+     }
+ 
++    @Test fun refreshingTheSameCatalogInvalidatesPendingPosterAndDetailRequests(){
++        val old=owner(generation=17L)
++        assertEquals(old,owner(generation=17L))
++        assertNotEquals(old,owner(generation=18L))
++        assertFalse(old.toString().contains("private-route"))
++    }
++
+     @Test fun episodeCacheRejectsReusedIdsAcrossWorksAndSources() {
+         val old = Item("42", Kind.SERIES, "Work", 2021, "", null, "Group", tmdb = 54)
+         assertTrue(BlofyDetailRecovery.sameSeries(old, old.copy(logo="new")))
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyFilterCancellationTest.kt b/app/src/test/java/com/ipvio/stream/BlofyFilterCancellationTest.kt
+index 055493d..ddab1ae 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyFilterCancellationTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyFilterCancellationTest.kt
+@@ -5,6 +5,15 @@ import org.junit.Test
+ import java.util.concurrent.CancellationException
+ 
+ class BlofyFilterCancellationTest {
++    @Test fun incomingRatingsDoNotStealRemoteFocusOrFocusEmptyResults(){
++        assertNull(BrowseResultFocus.restore(0,0,0))
++        assertNull(BrowseResultFocus.restore(128,0,75))
++        assertEquals(75,BrowseResultFocus.restore(0,128,75))
++        assertNull(BrowseResultFocus.restore(250,12_000,218))
++        assertNull(BrowseResultFocus.restore(128,81,75))
++        assertEquals(25,BrowseResultFocus.restore(128,26,75))
++        assertEquals(0,BrowseResultFocus.restore(0,1,-1))
++    }
+     @Test fun obsoleteLargeSortStopsWithinMergePass(){
+         val n=300001
+         val ids=IntArray(n){it+1}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt b/app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt
+index 4c54393..ea3f42f 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyLegacyProfileRecordTest.kt
+@@ -58,4 +58,14 @@ class BlofyLegacyProfileRecordTest {
+         assertEquals(1,BlofyLegacyProfilePlan.safeAdultRows(plan,null).size)
+         assertTrue(BlofyLegacyProfilePlan.safeAdultRows(plan,"b".repeat(64)).isEmpty())
+     }
++    @Test fun startupReusesOnlyAnIdenticalCompleteStagingRecord(){
++        val fields=mapOf("rows" to "a","active" to 0,"validated_child_count_v1" to 1,
++            "validated_pin_count_v1" to 2,"validated_global_pin_v1" to false)
++        fun reusable(record:Map<String,*>)=BlofyLegacyProfilePlan.stagedMatches(record,"a",0,1,2,false)
++        assertTrue(reusable(fields))
++        for(key in fields.keys)assertFalse(reusable(fields-key))
++        assertFalse(reusable(fields+("active" to 1)))
++        assertFalse(reusable(fields+("validated_global_pin_v1" to true)))
++        assertFalse(reusable(fields+("validated_pin_count_v1" to 0)))
++    }
+ }
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyPlaybackHandoffTest.kt b/app/src/test/java/com/ipvio/stream/BlofyPlaybackHandoffTest.kt
+index 4a19c66..2153426 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyPlaybackHandoffTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyPlaybackHandoffTest.kt
+@@ -1,6 +1,10 @@
+ package com.ipvio.stream
+ import org.junit.Assert.*
+ import org.junit.Test
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.async
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.runBlocking
+ class BlofyPlaybackHandoffTest{
+     @Test fun competingExitAndFallbackCannotBothWin(){
+         val gate=BlofyPlaybackHandoff()
+@@ -15,4 +19,55 @@ class BlofyPlaybackHandoffTest{
+         assertTrue(old.take())
+         assertTrue(BlofyPlaybackHandoff().take())
+     }
+-}
+\ No newline at end of file
++    @Test fun nativeReturnMustWaitForCleanupAndCannotBeRepeated(){
++        val gate=BlofyPlaybackHandoff()
++        assertFalse(gate.finishNative())
++        assertTrue(gate.requestNative())
++        assertTrue(gate.taken)
++        assertFalse(gate.take())
++        assertFalse(gate.requestNative())
++        assertTrue(gate.finishNative())
++        assertFalse(gate.finishNative())
++        assertFalse(gate.take())
++        assertFalse(gate.requestNative())
++    }
++
++    @Test fun aCompletedExitCannotStartAnotherDecoder(){
++        val gate=BlofyPlaybackHandoff()
++        assertTrue(gate.take())
++        assertFalse(gate.requestNative())
++        assertFalse(gate.finishNative())
++    }
++
++    @Test fun pendingOpenWaitsForResumeAndRechecksOwnership()=runBlocking{
++        val visible=MutableStateFlow(false)
++        var selected=true
++        val stale=async(start=CoroutineStart.UNDISPATCHED){awaitPlaybackForeground(visible){selected}}
++        val stillCurrent=async(start=CoroutineStart.UNDISPATCHED){awaitPlaybackForeground(visible){true}}
++        assertFalse(stale.isCompleted)
++        assertFalse(stillCurrent.isCompleted)
++        selected=false
++        visible.value=true
++        assertFalse(stale.await())
++        assertTrue(stillCurrent.await())
++    }
++
++    @Test fun leavingWhilePausedCancelsPendingOpen()=runBlocking{
++        val visible=MutableStateFlow(false)
++        var opened=false
++        val opening=async(start=CoroutineStart.UNDISPATCHED){opened=awaitPlaybackForeground(visible){true}}
++        opening.cancel()
++        visible.value=true
++        opening.join()
++        assertFalse(opened)
++        assertTrue(opening.isCancelled)
++    }
++
++    @Test fun unknownVlcDurationDoesNotResetForwardSeek(){
++        assertEquals(22000L,playbackSeekTarget(12000L,-1L,10000L))
++        assertEquals(22000L,playbackSeekTarget(12000L,0L,10000L))
++        assertEquals(18000L,playbackSeekTarget(12000L,18000L,10000L))
++        assertEquals(0L,playbackSeekTarget(2000L,18000L,-10000L))
++        assertNull(playbackSeekTarget(-1L,18000L,10000L))
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyPlayerDirectionsTest.kt b/app/src/test/java/com/ipvio/stream/BlofyPlayerDirectionsTest.kt
+index 2dce7c5..87c8aa9 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyPlayerDirectionsTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyPlayerDirectionsTest.kt
+@@ -1,6 +1,7 @@
+ package com.ipvio.stream
+ import org.junit.Assert.*
+ import org.junit.Test
++import com.ipvio.stream.BlofyPlayerDirections.Center
+ class BlofyPlayerDirectionsTest{
+     @Test fun chronologicalSeekNeverMirrors(){
+         assertEquals(-1,BlofyPlayerDirections.seekDelta(false))
+@@ -12,4 +13,15 @@ class BlofyPlayerDirectionsTest{
+         assertEquals(1,BlofyPlayerDirections.towardSubtitles(false))
+         assertEquals(-1,BlofyPlayerDirections.towardAudio(false))
+     }
++    @Test fun confirmSeekOverridesOutroAndIntroEvenForPositionZero(){
++        assertEquals(Center.SEEK,BlofyPlayerDirections.center(false,0L,true,true,100L))
++        assertEquals(Center.SEEK,BlofyPlayerDirections.center(false,40000L,false,true,50L))
++        assertEquals(Center.CONTROLS,BlofyPlayerDirections.center(true,0L,true,true,50L))
++    }
++    @Test fun confirmWithNoPendingSeekPreservesPromptsAndPause(){
++        assertEquals(Center.NEXT,BlofyPlayerDirections.center(false,-1L,true,true,100L))
++        assertEquals(Center.SKIP,BlofyPlayerDirections.center(false,-1L,false,true,100L))
++        assertEquals(Center.RESUME,BlofyPlayerDirections.center(false,-1L,false,false,1499L))
++        assertEquals(Center.TOGGLE,BlofyPlayerDirections.center(false,-1L,false,false,1500L))
++    }
+ }
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt b/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+index ddffe27..5a06234 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+@@ -230,6 +230,17 @@ class BlofyV61RatingsTest {
+         assertNull(aligned(indexed,org.json.JSONObject(movie).put("index",1).toString()))
+         assertEquals(first,BlofyPublicRatings.poster(checkNotNull(aligned(indexed,org.json.JSONObject(movie).put("index",0).toString())).first()))
+     }
++    @Test fun conflictingWeakMatchesStayHiddenUntilTheOriginalDeadline(){
++        val first=checkNotNull(BlofyLibraryIndex.mergedFact(null,51,PosterScores(7.7,8.2),0,1_000L,300_000L,false))
++        assertNull(BlofyLibraryIndex.conflictMarker(first,51,1_100L))
++        assertNull(BlofyLibraryIndex.conflictMarker(first,0,1_100L))
++        val conflict=checkNotNull(BlofyLibraryIndex.conflictMarker(first,52,1_100L))
++        assertTrue(conflict.conflict())
++        assertFalse(conflict.scores(1_101L).hasRatings())
++        assertSame(conflict,BlofyLibraryIndex.conflictMarker(conflict,51,2_000L))
++        assertNull(BlofyLibraryIndex.conflictMarker(conflict,52,conflict.until))
++        assertNull(BlofyLibraryIndex.conflictMarker(first,52,first.until))
++    }
+     @Test fun additionalFieldsJoinAValidatedPartialResult(){
+         val prior=PosterScores(8.1,7.8)
+         val row=org.json.JSONObject("""{"status":"hit","kind":"movie","tmdbId":81,"ratings":{"trakt":8.9,"rt_critics":77,"rt_audience":92}}""")
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyWatchlistMigrationCompletenessTest.kt b/app/src/test/java/com/ipvio/stream/BlofyWatchlistMigrationCompletenessTest.kt
+index b3fed18..d74264a 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyWatchlistMigrationCompletenessTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyWatchlistMigrationCompletenessTest.kt
+@@ -11,4 +11,39 @@ class BlofyWatchlistMigrationCompletenessTest{
+         assertEquals(listOf("one","two"),BlofyLegacyProfileLibrary.completeResolution(2,listOf("one","two")))
+         assertEquals(emptyList<String>(),BlofyLegacyProfileLibrary.completeResolution(0,emptyList()))
+     }
++    @Test fun missingSourceRowsCannotBeMarkedAsFullyMigrated(){
++        val keys=linkedSetOf("first","locked","last")
++        val available=mapOf("last" to 2,"first" to 1)
++        assertEquals(listOf(1,2),BlofyLegacyProfileLibrary.orderedRows(keys,available,setOf("locked")))
++        assertNull(BlofyLegacyProfileLibrary.orderedRows(keys,available,emptySet()))
++        assertNull(BlofyLegacyProfileLibrary.orderedRows(keys,available,setOf("other")))
++        assertNull(BlofyLegacyProfileLibrary.orderedRows(keys,available,setOf("last")))
++    }
++    @Test fun catalogueChangesInvalidateAnInflightImport(){
++        val rows=arrayListOf<Item>()
++        val source=BlofyLegacyLibrary.SourceWindow(rows,41,77L,2)
++        assertTrue(source.current(rows,41,77L,2,false))
++        assertFalse(source.current(arrayListOf(),41,77L,2,false))
++        assertFalse(source.current(rows,42,77L,2,false))
++        assertFalse(source.current(rows,41,78L,2,false))
++        assertFalse(source.current(rows,41,77L,3,false))
++        assertFalse(source.current(rows,41,77L,2,true))
++    }
++    @Test fun privateAndSecondaryEntriesStayOutEvenBeforeIdRefresh(){
++        val row=Item("id",Kind.MOVIE,"Example",2024,"",null,"Hidden")
++        val keys=setOf(PrivateLogic.key(row.kind,row.group))
++        assertFalse(BlofyLegacyLibrary.importable(row,keys,false,false))
++        assertFalse(BlofyLegacyLibrary.importable(row,emptySet(),false,true))
++        assertFalse(BlofyLegacyLibrary.importable(row.copy(src=1),emptySet(),false,false))
++        assertTrue(BlofyLegacyLibrary.importable(row,emptySet(),false,false))
++    }
++    @Test fun keepNewerResumeDataAndRejectPartialReads(){
++        val entries=listOf(Entry("a","Sample","",3L,9L,40L))
++        val raw="""[{"i":"a","p":3,"extra":"keep"}]"""
++        assertEquals("keep",BlofyLegacyLibrary.existingResume(raw,entries)!!.getJSONObject(0).getString("extra"))
++        assertNull(BlofyLegacyLibrary.existingResume(raw,emptyList()))
++        assertNull(BlofyLegacyLibrary.existingResume(raw,listOf(entries.first().copy(itemId="b"))))
++        assertNull(BlofyLegacyLibrary.existingResume("[",emptyList()))
++        assertEquals(0,BlofyLegacyLibrary.existingResume(null,emptyList())!!.length())
++    }
+ }
+diff --git a/app/src/test/java/com/ipvio/stream/SyncLogicTest.kt b/app/src/test/java/com/ipvio/stream/SyncLogicTest.kt
+index af329ca..e2f1155 100644
+--- a/app/src/test/java/com/ipvio/stream/SyncLogicTest.kt
++++ b/app/src/test/java/com/ipvio/stream/SyncLogicTest.kt
+@@ -65,4 +65,43 @@ class SyncLogicTest {
+         assertFalse(SyncLogic.shouldRestore("ipvio_hist", onlyFav))
+         assertFalse(SyncLogic.shouldRestore("ipvio_upd", SyncLogic.Category.values().toSet()))
+     }
++
++    @Test fun ordinaryBackupsPreserveRestorableFieldsAndOmitDeviceSecrets() {
++        val prefs = mapOf("lang" to "ar", "parental_hash" to "local", "parental_salt" to "local",
++            "parental_hide" to true, "parental_home_hide" to true, "seek" to 10)
++        for (suffix in listOf("", "_p2")) {
++            val name = "ipvio_general" + suffix
++            val data = checkNotNull(Backup.portablePreferences(name, prefs, false))
++            assertEquals(prefs.keys.filterNot { SyncLogic.deviceOnlyKey(name, it) }.toSet(), data.keys().asSequence().toSet())
++            assertEquals("ar", data.getJSONArray("lang").getString(1))
++            assertTrue(data.getJSONArray("parental_home_hide").getBoolean(1))
++            assertEquals(10, data.getJSONArray("seek").getInt(1))
++            assertNull(Backup.portablePreferences("ipvio_upd" + suffix, mapOf("url" to "local"), true))
++            val onlyPin = mapOf("parental_hash" to "local")
++            assertNull(Backup.portablePreferences(name, onlyPin, false))
++            assertEquals(0, checkNotNull(Backup.portablePreferences(name, onlyPin, true)).length())
++        }
++        for (name in listOf("ipvio_lib", "ipvio_watch_p1", "ipvio_hist_p1", "ipvio_profiles", "ipvio_privatecats_p1")) {
++            val values = mapOf("entry" to "saved")
++            val preserved = checkNotNull(Backup.portablePreferences(name, values, false))
++            assertEquals("saved", preserved.getJSONArray("entry").getString(1))
++        }
++    }
++
++    @Test fun backupReadsAreBoundedInBytesEvenWithoutDeclaredLength() {
++        val limit = 4 * 1024 * 1024
++        val over = java.io.ByteArrayInputStream(ByteArray(limit + 12))
++        assertNull(Backup.readLimited(over))
++        assertEquals(11, over.available())
++        val exact = java.io.ByteArrayInputStream(ByteArray(limit) { 65.toByte() })
++        assertEquals(limit, checkNotNull(Backup.readLimited(exact)).length)
++        val sample = """{"name":"مكتبتي"}"""
++        assertEquals(sample, Backup.readLimited(sample.byteInputStream()))
++    }
++
++    @Test fun playlistSummaryContainsOnlyCounts() {
++        val channel = Item("internal", Kind.LIVE, "Private", null, "https://example.invalid", null, "Hidden")
++        val items = listOf(channel, channel.copy(group = "Other"), channel.copy(kind = Kind.MOVIE))
++        assertEquals("live=2 movies=1 series=0 liveCategories=2", PlaylistDiag.summary(items))
++    }
+ }

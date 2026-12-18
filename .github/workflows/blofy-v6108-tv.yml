@@ -1,0 +1,252 @@
+name: BLOFY 61.0.8 isolated Android owner build
+on:
+  push:
+    branches: [dev/blofy-v61.0.8-clean]
+    paths:
+      - .github/workflows/blofy-v6108-tv.yml
+      - tools/blofy-ipvio/patches/v61.0.8-clean.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v6108-tv
+  cancel-in-progress: true
+jobs:
+  candidate:
+    environment: Production
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.8-clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+          grep -Fq 'versionCode = 2000190' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - name: Resolve the pinned Kotlin compiler on a clean Gradle cache
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          gradle --no-daemon --no-configuration-cache -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 help ||
+            gradle --no-daemon --no-configuration-cache -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 --refresh-dependencies help
+      - name: Build unsigned native candidate
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          test ! -f keystore.properties
+          gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:testDebugUnitTest
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          suites=[E.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          totals={key:sum(int(s.get(key,0)) for s in suites) for key in ['tests','failures','errors','skipped']}
+          print('V61_TESTS',len(suites),totals)
+          seen={suite.get("name","").split(".")[-1] for suite in suites if int(suite.get("tests",0))>int(suite.get("skipped",0))}
+          expected=set("BlofyWorkReaderTest AspectLogicTest PersonFilmoLogicTest BlofyDisplayFitTest Blofy6101Test BlofyV20RegressionTest BlofyV60LiveBufferTest BlofyOriginalPlayerTest BlofyPlaybackRecoveryTest BlofyFiveRatingsTest BlofyBrowseRatingTest BlofyGenreAliasesTest BrowseDbLogicTest BlofyPrimitiveFilterSortTest BlofyFilterCancellationTest BlofyPlaybackHandoffTest BlofyPlayerDirectionsTest BlofyCategoryDirectionsTest XtreamLogicTest LiveRecoverLogicTest BlofyXtreamRecoveryTest BlofyRatingRetentionTest BlofyRatingRestoreMergeTest BlofyAudioDecoderPolicyTest BlofyAudioRecoveryTest BlofyChildMediaBoundaryTest BlofyTuneAdmissionTest BlofyTuneIndexTest BlofyZapStepTest Media3ContractTest PlayerBufferTest DownloadLogicTest DownloadMoveLogicTest DownloadGroupLogicTest DoneListLogicTest HlsLogicTest BlofyLiveStabilityTest PlaybackLogicTest HostFailoverLogicTest BlofyFirstFrameGuardTest BlofyPremiumLogicTest BlofyUltimateBatchTest BlofyDetailIdentityTest BlofyAttemptTest BlofyCatalog61Test BlofyPrimitiveCatalogRanksTest CatalogModeLogicTest CatalogReviewFixesTest BlofyDetailRecoveryTest BlofyPosterPreviewContractTest BlofyCastMergeTest BlofyV61RatingsTest BlofyHome61Test BlofyHomeFirstRowsTest HomeDbLogicTest BlofyFieldPerformanceTest TopRatedLogicTest DownloadReliabilityTest BlofyOriginalContentLockTest BlofyLegacyProfileEligibilityTest BlofyDeferredChildGuardTest BlofyWatchlistMigrationCompletenessTest BlofyActivationFailureTest BlofyLegacyProfileRecordTest BlofyLegacyProfilePlanTest LoadProfileLogicTest BlofyOriginalUpgradeGuardTest BlofyAccessEpochTest BlofyMigrationIdentityTest BlofyLegacyProtectedDataTest".split())
+          assert not expected-seen, sorted(expected-seen)
+          cases={c.attrib['name'].split('(')[0] for t in suites for c in t.findall('testcase')}
+          assert {'fiveFeedFieldsSurviveBothStorageFormats','externalSourcePriorityAndRefresh','attributedScoresCanBeFoundAtTheEndOfALargePlaylist','feedFieldsNeverPromoteGenericScoresOrIds','publicMatchUsesKindAndTmdbWithoutDependingOnOrder','additionalFieldsJoinAValidatedPartialResult'} <= cases
+          assert len(suites)>=280
+          assert {"privateAndSecondaryEntriesStayOutEvenBeforeIdRefresh","ordinaryBackupsPreserveRestorableFieldsAndOmitDeviceSecrets","conflictingWeakMatchesStayHiddenUntilTheOriginalDeadline","pendingOpenWaitsForResumeAndRechecksOwnership","incomingRatingsDoNotStealRemoteFocusOrFocusEmptyResults"}<=cases
+          assert not totals['failures'] and not totals['errors']
+          PY
+      - name: Assemble optimized owner release
+        working-directory: ipvio
+        run: gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 assembleRelease
+      - name: Verify package and preserve source
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(ipvio/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          bt="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          mkdir delivery
+          out=delivery/BLOFY-STREAM-61.0.8-UNSIGNED.apk
+          "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$out"
+          "$bt/zipalign" -c -P 16 4 "$out"
+          "$bt/aapt" dump badging "$out" > delivery/BADGING.txt
+          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000190' versionName='61.0.8'" delivery/BADGING.txt
+          ! grep -q '^application-debuggable' delivery/BADGING.txt
+          if "$bt/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
+          python tools/blofy-ipvio/verify_arm_apk.py "$out"
+          cp "$out" "$RUNNER_TEMP/arm.apk"
+          zip -qd "$RUNNER_TEMP/arm.apk" 'lib/x86/*' 'lib/x86_64/*'
+          arm=delivery/BLOFY-STREAM-61.0.8-ARM-UNSIGNED.apk
+          "$bt/zipalign" -f -P 16 4 "$RUNNER_TEMP/arm.apk" "$arm"
+          "$bt/zipalign" -c -P 16 4 "$arm"
+          python tools/blofy-ipvio/verify_arm_apk.py "$arm"
+          python - "$out" "$arm" <<'PY'
+          import sys,zipfile
+          def data(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  return {f.filename:(f.CRC,f.file_size) for f in z.infolist()}
+          all_abis,arm=map(data,sys.argv[1:])
+          def abis(z):return {path.split('/')[1] for path in z if path.startswith('lib/') and path.endswith('.so')}
+          assert abis(all_abis)=={'armeabi-v7a','arm64-v8a','x86','x86_64'}
+          assert abis(arm)=={'armeabi-v7a','arm64-v8a'}
+          assert arm=={k:v for k,v in all_abis.items() if not k.startswith(('lib/x86/','lib/x86_64/'))}
+          PY
+          printf 'baseline_commit=%s\nsource_commit=%s\nsigned=false\nproduction_release=false\n' "$SOURCE_COMMIT" "$GITHUB_SHA" > delivery/BUILD-IDENTITY.txt
+          cp -R ipvio/app/build/test-results/testDebugUnitTest delivery/tests
+          rm -rf delivery/tests/binary
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
+          (cd delivery && sha256sum *.apk *.tar.gz > SHA256SUMS)
+      - name: Seal intermediate packages before transferring to the isolated signer
+        env:
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24
+          (cd delivery && 7z a -t7z -mhe=on -mx=1 -mmt=2 "-p$OWNER_ARCHIVE_PASSWORD" ../sealed.7z . >/dev/null)
+          7z t "-p$OWNER_ARCHIVE_PASSWORD" sealed.7z >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V61.0.8-SEALED-INTERMEDIATE
+          path: sealed.7z
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [UNIVERSAL]
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/blofy-v61.0.8-clean'
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 20
+    env:
+      EXPECTED_CERT: 'C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E'
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: BLOFY-V61.0.8-SEALED-INTERMEDIATE
+          path: staging
+      - name: Validate release candidate and delivery prerequisites
+        env:
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24
+          command -v 7z >/dev/null
+          7z x "-p$OWNER_ARCHIVE_PASSWORD" -ounsigned staging/sealed.7z >/dev/null
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          grep -Fxq "source_commit=$GITHUB_SHA" unsigned/BUILD-IDENTITY.txt
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          apk=unsigned/BLOFY-STREAM-61.0.8-${{ matrix.flavor == 'ARM' && 'ARM-' || '' }}UNSIGNED.apk
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -Fq "name='tv.blofy.player.v2.stream' versionCode='2000190' versionName='61.0.8'" "$RUNNER_TEMP/badging"
+          ! grep -Fq application-debuggable "$RUNNER_TEMP/badging"
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+      - name: Sign exact candidate with verified original certificate and encrypt owner delivery
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BLOFY_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.BLOFY_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BLOFY_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.BLOFY_ANDROID_KEY_PASSWORD }}
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          for required in KEYSTORE_BASE64 STORE_PASS KEY_ALIAS KEY_PASS OWNER_ARCHIVE_PASSWORD; do
+            test -n "${!required:-}" || { echo "::error::Missing required signing or delivery configuration: $required"; exit 1; }
+          done
+          work="$(mktemp -d "$RUNNER_TEMP/blofy-native-sign.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$work/original.jks"
+          actual="$(keytool -exportcert -keystore "$work/original.jks" -storepass:env STORE_PASS -alias "$KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          test "$actual" = "$EXPECTED_CERT" || { echo "::error::Original certificate mismatch"; exit 1; }
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          name=BLOFY-STREAM-61.0.8-${{ matrix.flavor }}-OWNER-QA.apk
+          "$tools/apksigner" sign --ks "$work/original.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$work/$name" unsigned/BLOFY-STREAM-61.0.8-${{ matrix.flavor == 'ARM' && 'ARM-' || '' }}UNSIGNED.apk
+          "$tools/apksigner" verify --verbose --print-certs "$work/$name" > "$work/SIGNATURE.txt"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$work/SIGNATURE.txt" | head -n1 | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]:-')"
+          test "$actual" = "$EXPECTED_CERT"
+          "$tools/zipalign" -c -P 16 4 "$work/$name"
+          printf '%s\n' 'OWNER RELEASE CANDIDATE - PRIVATE' 'Check the accompanying test report before deployment. Keep this archive private. Only the APK is intended for device installation.' > "$work/READ-ME-FIRST.txt"
+          printf 'source_commit=%s\npackage=tv.blofy.player.v2.stream\nversion_code=2000190\nsigned=true\nflavor=${{ matrix.flavor }}\nproduction_release=false\nruntime_certified=false\n' "$GITHUB_SHA" > "$work/BUILD-IDENTITY.txt"
+          (cd "$work" && sha256sum "$name" > SHA256SUMS)
+          if [[ "${{ matrix.flavor }}" = UNIVERSAL ]]; then
+            cp unsigned/BLOFY-STREAM-corresponding-source.tar.gz "$work/"
+            (cd "$work" && sha256sum BLOFY-STREAM-corresponding-source.tar.gz >> SHA256SUMS)
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/encrypted-delivery"
+          extras=()
+          if [[ "${{ matrix.flavor }}" = UNIVERSAL ]]; then extras+=(BLOFY-STREAM-corresponding-source.tar.gz); fi
+          (cd "$work" && 7z a -t7z -mhe=on -mx=3 -mmt=2 "-p$OWNER_ARCHIVE_PASSWORD" "$GITHUB_WORKSPACE/encrypted-delivery/BLOFY-V61.0.8-${{ matrix.flavor }}-OWNER-QA.7z" "$name" SIGNATURE.txt SHA256SUMS BUILD-IDENTITY.txt READ-ME-FIRST.txt "${extras[@]}" >/dev/null)
+          7z t "-p$OWNER_ARCHIVE_PASSWORD" encrypted-delivery/BLOFY-V61.0.8-${{ matrix.flavor }}-OWNER-QA.7z >/dev/null
+          echo "SIGNED_APK_SHA256=$(sha256sum "$work/$name" | cut -d' ' -f1)"
+          stat -c 'SIGNED_APK_BYTES=%s' "$work/$name"
+          sha256sum encrypted-delivery/*.7z
+          echo ORIGINAL_CERTIFICATE_VERIFIED=YES
+          echo OWNER_DELIVERY_ENCRYPTED=YES
+          echo PRODUCTION_RELEASE=NO
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLOFY-V61.0.8-${{ matrix.flavor }}-SIGNED-ENCRYPTED-OWNER-QA
+          path: encrypted-delivery/BLOFY-V61.0.8-${{ matrix.flavor }}-OWNER-QA.7z
+          if-no-files-found: error
+          retention-days: 7

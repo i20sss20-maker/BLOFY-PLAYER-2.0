@@ -1,0 +1,224 @@
+name: BLOFY 61.0.8 TV complete library filters and video
+on:
+  push:
+    branches: [dev/blofy-v61.0.8-clean]
+    paths:
+      - .github/workflows/blofy-v6108-tv-video.yml
+      - tools/blofy-ipvio/patches/v61.0.8-clean.patch
+      - tools/blofy-ipvio/V6108Screens.kt
+      - tools/blofy-ipvio/qa-public-sample08.py
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-6108-tv-video
+  cancel-in-progress: true
+jobs:
+  emulator:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.8-clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+          grep -Fq 'versionCode = 2000190' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.8-clean.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build the disposable debug app with fixed local test inputs
+        run: |
+          set -euo pipefail
+          test ! -e ipvio/keystore.properties
+          test ! -e ipvio/secrets.properties
+          dir=ipvio/app/src/debug/java/com/ipvio/stream
+          mkdir -p "$dir"
+          cp tools/blofy-ipvio/V6108Screens.kt "$dir/"
+          mkdir -p ipvio/app/src/debug/assets
+          base64 -d tools/blofy-ipvio/qa6102.b64 > ipvio/app/src/debug/assets/offline-test.mp4
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("ipvio/app/src/main/java/com/ipvio/stream")
+          def insert(file,before,after):
+              p=root/(file+".kt")
+              code=p.read_text()
+              assert code.count(before)==1,before
+              p.write_text(code.replace(before,after))
+          tag="    fun showDemo(items:"
+          insert("PlaylistStore",tag,'    fun qaExternal(items:List<Item>){primaryUrl="https://example.invalid/list/secret";setItems(items)}'+chr(10)+tag)
+          insert("PlaylistStore",tag,'    fun qaDb(c:Context,items:List<Item>){appCtx=c.applicationContext;dbKey=610600;setItems(items)}'+chr(10)+tag)
+          insert("BrowseDb","    private suspend fun runPass(","    internal suspend fun runPass(")
+          insert("BrowseScreen","private fun passOf(","internal fun passOf(")
+          insert("XtreamApi","private fun flat(","internal fun flat(")
+          insert("BlofyLibraryIndex","    private val scans=Mutex()","    fun qaUnload(){live=null}"+chr(10)+"    private val scans=Mutex()")
+          tag="private val metadataClient=client.newBuilder()"
+          insert("BlofyCentralServices",tag,tag+".addInterceptor(QaPublicService)")
+          tag="private val cinemaClient by lazy {"+chr(10)+"    okhttp3.OkHttpClient.Builder()"
+          insert("LivePreview",tag,tag+".addInterceptor(QaPublicService)")
+          insert("LivePreview","if(valid())shown=true","if(valid()){shown=true;QaPublicService.rendered=true}")
+          screen=Path("ipvio/app/src/debug/java/com/ipvio/stream/V6108Screens.kt")
+          screen.write_text(screen.read_text().replace('if(c.window.decorView.isHardwareAccelerated){','check(c.window.decorView.isHardwareAccelerated); run{'))
+          p=root/"HomeScreen.kt"
+          marker="    val isVod = tab == 1 || tab == 2"
+          assert p.read_text().count(marker)==1
+          p.write_text(p.read_text().replace(marker,"    SideEffect{ HomeProbe6101.observe(topM,topS,ready,pendingM,pendingS) }"+chr(10)+marker))
+          p=root/"MainActivity.kt"
+          source=p.read_text()
+          marker="AppContent(); SportAlertHost(); AppToastHost()"
+          assert source.count(marker)==1
+          p.write_text(source.replace(marker,"V6101Screens(checkNotNull(generateSequence(c as android.content.Context){(it as? android.content.ContextWrapper)?.baseContext}.filterIsInstance<MainActivity>().firstOrNull()))").replace("App(pick) }","App(false) }"))
+          PY
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug)
+          test -f ipvio/app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify Android TV on synthetic media in an isolated network
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          image='system-images;android-34;android-tv;x86'
+          for api in 31 30 33; do
+            if grep -Fq "system-images;android-$api;android-tv;x86 " "$RUNNER_TEMP/images"; then
+                image="system-images;android-$api;android-tv;x86"
+                break
+            fi
+          done
+          echo "TV_IMAGE=$image"
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n blofy61 -p "$ANDROID_AVD_HOME/blofy61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/blofy61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/blofy61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/blofy61.ini"
+          cfg="$ANDROID_AVD_HOME/blofy61.avd/config.ini"
+          sed -i -E '/^(hw.lcd.(width|height|density)|skin.(name|path|dynamic))[[:space:]]*=/d' "$cfg"
+          printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=160\nskin.name=1280x720\nskin.path=1280x720\nskin.dynamic=yes\n' >> "$cfg"
+          emulator -list-avds | grep -Fx blofy61
+          sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          python3 tools/blofy-ipvio/qa-public-sample08.py "$RUNNER_TEMP/r17.json"
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            ulimit -c 0
+            adb() { timeout 45s adb "$@"; }
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+          emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          sleep 5
+          timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
+          timeout 90 bash -c 'until adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null && adb shell service check window | grep -q "window: found"; do sleep 2; done'
+          adb shell wm dismiss-keyguard || true
+          adb shell pm list features | grep -F 'feature:android.software.leanback'
+          adb shell settings put secure screensaver_enabled 0
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm size 1280x720
+          adb shell wm density 160
+          adb shell wm density
+          adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
+          package=tv.blofy.player.v2.stream.test
+          adb shell run-as "$package" mkdir -p files
+          adb shell -T "run-as $package sh -c 'cat > files/r17.json'" < "$RUNNER_TEMP/r17.json"
+          adb shell run-as "$package" test -s files/r17.json
+          mkdir -p captures
+          adb shell am start -W -n "$package/com.ipvio.stream.MainActivity" >/dev/null
+          for screen in library home trakt check detail movieAction movieBest seriesAction seriesBest DONE; do
+            for n in {1..640}; do
+              if ! kill -0 "$pid" 2>/dev/null; then echo "TV emulator exited before $screen"; exit 1; fi
+              current=$(adb shell run-as "$package" cat files/qa_screen 2>/dev/null | tr -d '\r\n' || true)
+              if [[ "$current" == "$screen" ]]; then break; fi
+              if [[ "$current" == FAILED_* ]]; then echo "$current"; adb exec-out screencap -p > "captures/failed.png"; exit 1; fi
+              sleep .5
+            done
+            if [[ "$current" != "$screen" ]]; then
+              timeout 10s adb logcat -d -v raw -s AndroidRuntime:E '*:S' | grep -E 'Exception|Error|com.ipvio.stream' | head -20 || true
+              echo "TIMEOUT $screen"; exit 1
+            fi
+            if [[ "$screen" != DONE ]]; then
+              adb exec-out screencap -p > "captures/$screen.png"
+              adb shell run-as "$package" touch files/qa_next
+            fi
+            echo "SCREEN_OK $screen"
+          done
+          if adb shell run-as "$package" test -s files/qa_intro.png; then
+            adb exec-out run-as "$package" cat files/qa_intro.png > captures/intro.png
+          fi
+          adb shell run-as "$package" cat files/qa_pass | grep -F "FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1 PUBLIC_KIND_ID_PASS=1 PARTIAL_RESTORED_PASS=1" | grep -F firstFrame=true
+          echo ' EXTERNAL_RERANK_PASS PRIVACY_PASS SETTINGS_PASS DIAGNOSTICS_PASS'
+          test "$(ip -o link show | wc -l)" = 1
+          adb kill-server
+          }
+          run_offline_check </dev/null
+          OFFLINE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-6108-video-synthetic-ui
+          path: captures/*.png
+          retention-days: 2
+          if-no-files-found: warn
