@@ -24,9 +24,23 @@ jobs:
       SOURCE_ARTIFACT: '17178354506'
       SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Read required build inputs at this exact revision via the repository API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in tools/blofy-ipvio/V6108Screens.kt tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/qa-public-sample08.py tools/blofy-ipvio/qa6102.b64; do
+            mkdir -p "$(dirname "$file")"
+            for wait in 0 4 8 12; do
+              sleep "$wait"
+              if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file.tmp" && test -s "$file.tmp"; then
+                mv "$file.tmp" "$file"
+                break
+              fi
+            done
+            test -s "$file"
+          done
       - name: Recover exact V60.0.21 native source
         env:
           GH_TOKEN: ${{ github.token }}

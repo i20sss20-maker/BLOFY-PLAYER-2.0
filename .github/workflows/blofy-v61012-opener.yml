@@ -12,10 +12,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: tools/blofy-ipvio/qa-opener-12
+      - name: Read required build inputs at this exact revision via the repository API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in tools/blofy-ipvio/qa-opener-12/launcher.cmd.txt tools/blofy-ipvio/qa-opener-12/template.ps1.txt; do
+            mkdir -p "$(dirname "$file")"
+            for wait in 0 4 8 12; do
+              sleep "$wait"
+              if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file.tmp" && test -s "$file.tmp"; then
+                mv "$file.tmp" "$file"
+                break
+              fi
+            done
+            test -s "$file"
+          done
       - name: Test 7-Zip and the Windows PowerShell 5.1 wrapper using temporary fixture data only
         shell: powershell
         run: |
