@@ -67,7 +67,7 @@ jobs:
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           base64 -d tools/blofy-ipvio/playback13.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner13.patch"
-          echo "12026e5e2c0d35bdc39fcd1b93327a56f3ab41efa3a1d130c87b7127b67f759c  $RUNNER_TEMP/owner13.patch" | sha256sum -c -
+          echo "056b056c3b9756d6dbafbe95da23bc233a582f2fcd0425153bb7157d2579db0f  $RUNNER_TEMP/owner13.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/owner13.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/owner13.patch"
           git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner13.patch"
@@ -97,7 +97,7 @@ jobs:
           5e1722115dc2c5e8180898ca7ed435b647e85073c723aac72c2c759a1fec7dd7  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
           f56c818b00a2edbea39878d5b73665430be2438e1afa8c80ef4c2a08585e9e81  ipvio/app/src/main/java/com/ipvio/stream/Mem.kt
           c6fee9ff24d664e55e672236796f0b1114153a629187262d90af721488b3107a  ipvio/app/src/main/java/com/ipvio/stream/PlayerNet.kt
-          fbbe2da35d677ccce6a5b2cbb5615526944b41b238441d21d28927082035740b  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          5d206354ca7e657a4c61f7fd51acc1eb08eb64088e52a63ecb178515c9df0797  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
           5b4eba7f94ee0e1cdf5e2bcc383ebfcb62592d1663012720370162d898409562  ipvio/app/src/main/java/com/ipvio/stream/PlayerSync.kt
           0937d23292fee0217de1ca04d8b3ec87a787877f15df1975bdf2222ab37ad9d0  ipvio/app/src/main/java/com/ipvio/stream/SoftAudio.kt
           5f217921407b208218774a8f5109b934a1965aa658f61b915dc585d6506086ce  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
