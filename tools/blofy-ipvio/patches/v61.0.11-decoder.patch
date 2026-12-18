@@ -1,0 +1,681 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 9bf2a58..8795871 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000192
+-        versionName = "61.0.10"
++        versionCode = 2000193
++        versionName = "61.0.11"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt b/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt
+index af8c474..3bbeced 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt
+@@ -30,6 +30,10 @@ internal class BlofyAttempt(
+     private var errorCode=0
+     private var status=0
+     private var errorAt=-1L
++    private var decodeInfo=""
++    @Synchronized fun decoderFailure(track:BlofyDecoderRecovery.Track,codec:String){
++        if(!closed)decodeInfo=" decoderTrack="+track.name+" codec="+codec
++    }
+     private var afterFrame=false
+     private var state=0
+     private var recovery=0
+@@ -68,7 +72,7 @@ internal class BlofyAttempt(
+     }
+     @Synchronized fun report()="id=$id $kind $engine tapMs=0 openMs=$open responseMs=$connected byteMs=$firstByte frameMs=$frame playingMs=$playing"+
+         " stallMs=$stallAt cause=$fault errorMs=$errorAt code=$errorCode http=$status state=$state afterFrame=$afterFrame retries=$recovery"+
+-        " closeMs=$releaseStart releasedMs=$releaseEnd"
++        " closeMs=$releaseStart releasedMs=$releaseEnd"+decodeInfo
+ }
+ 
+ /** Selection and admission run on the player looper. Background readers only
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyDecoderRecovery.kt b/app/src/main/java/com/ipvio/stream/BlofyDecoderRecovery.kt
+new file mode 100644
+index 0000000..d6759f6
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyDecoderRecovery.kt
+@@ -0,0 +1,72 @@
++package com.ipvio.stream
++
++/** Decoder choice is local to one playback. No URL, access token or codec metadata is persisted. */
++internal object BlofyDecoderRecovery {
++    enum class Track { NORMAL, VIDEO, AUDIO, UNKNOWN, SYNC_ONLY }
++    enum class Next { NONE, MEDIA3, VLC_SOFTWARE, VLC_AUTO }
++
++    fun isDecoder(code:Int):Boolean = code in 4001..4005 || code==5001 || code==5002
++
++    fun track(mime:String?,code:Int):Track = when {
++        code==5001 || code==5002 || mime?.startsWith("audio/")==true -> Track.AUDIO
++        mime?.startsWith("video/")==true -> Track.VIDEO
++        else -> Track.UNKNOWN
++    }
++
++    // Do not use a format label, stream URL or arbitrary server-supplied text in error dialogs.
++    fun codec(mime:String?):String = when(mime) {
++        "video/avc" -> "H.264"
++        "video/hevc" -> "HEVC"
++        "video/dolby-vision" -> "Dolby Vision"
++        "video/av01" -> "AV1"
++        "video/x-vnd.on2.vp9" -> "VP9"
++        "video/x-vnd.on2.vp8" -> "VP8"
++        "video/mpeg2" -> "MPEG-2"
++        "video/mp4v-es" -> "MPEG-4"
++        "audio/mp4a-latm" -> "AAC"
++        "audio/ac3" -> "AC-3"
++        "audio/eac3","audio/eac3-joc" -> "E-AC-3"
++        "audio/vnd.dts","audio/vnd.dts.hd" -> "DTS"
++        "audio/true-hd" -> "TrueHD"
++        "audio/opus" -> "Opus"
++        else -> ""
++    }
++
++    fun message(track:Track,mime:String?,code:Int,ar:Boolean):String {
++        val label=listOf(codec(mime),code.toString()).filter{it.isNotEmpty()}.joinToString(" · ")
++        val text=when {
++            code==5001||code==5002 -> if(ar)"تعذّر إخراج الصوت. جرّب مسارًا صوتيًا آخر." else "Audio output failed. Try another audio track."
++            track==Track.AUDIO -> if(ar)"تعذّر فك ترميز الصوت. جرّب مسارًا صوتيًا آخر." else "Audio decoding failed. Try another audio track."
++            track==Track.VIDEO -> if(ar)"تعذّر فك ترميز الصورة. جرّب جودة أخرى." else "Video decoding failed. Try another quality."
++            else -> if(ar)"تعذّر فك ترميز الملف. جرّب مصدرًا آخر." else "Decoding failed. Try another source."
++        }
++        return text+" (\u2066"+label+"\u2069)"
++    }
++
++    // Never force 4K or high frame rate software playback in response to an error.
++    // A known size is more reliable than the title or a missing quality badge.
++    fun softwareSafe(width:Int,height:Int,fps:Float,rank:Int,tier:Int,tight:Boolean):Boolean {
++        if(tight||fps>60f)return false
++        val longer=maxOf(width,height)
++        val shorter=minOf(width,height)
++        if(shorter<=0)return longer<=1920&&rank<=3&&(tier>=1||rank<=2)
++        if(longer>1920||shorter>1088)return false
++        return tier>=1||longer<=1280&&shorter<=720
++    }
++
++    fun next(track:Track,nativeTried:Boolean,vlcTried:Boolean,externalAllowed:Boolean,
++             softwareSafe:Boolean,mayRetry:Boolean):Next {
++        if(!mayRetry||track==Track.NORMAL||vlcTried)return Next.NONE
++        // Keep the original video renderer if just the audio failed. A guarded
++        // source always stays on the same authenticated Media3 data source.
++        if(!nativeTried && (track==Track.AUDIO || !externalAllowed || !softwareSafe))return Next.MEDIA3
++        if(!externalAllowed)return Next.NONE
++        return if(softwareSafe) Next.VLC_SOFTWARE else Next.VLC_AUTO
++    }
++
++    fun preferSoftware(track:Track,mime:String,secure:Boolean,tunneled:Boolean):Boolean {
++        if(secure||tunneled)return false
++        return (mime.startsWith("video/")&&(track==Track.VIDEO||track==Track.UNKNOWN))||
++            (mime.startsWith("audio/")&&(track==Track.AUDIO||track==Track.UNKNOWN))
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+index 730dfbe..53d9e3c 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+@@ -197,6 +197,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+     var duration by remember{mutableLongStateOf(0L)}
+     val focus=remember{FocusRequester()}
+     val handoff=remember(req,software){BlofyPlaybackHandoff()}
++    val output=remember(req,software){BlofyVlcOutputWatch(if(req.live)8_000L else 10_000L)}
+     val ownerProfile=remember(req,software){Profiles.active}
+     val ownerPlaylist=remember(req,software){PlaylistStore.shownUrl}
+     fun sameOwner()=Profiles.active==ownerProfile&&PlaylistStore.shownUrl==ownerPlaylist
+@@ -214,6 +215,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             when(event){
+                 Lifecycle.Event.ON_PAUSE->{
+                     foreground=false
++                    output.suspendTimer()
+                     if(p!=null&&!cleaning)runCatching{p.pause()}
+                 }
+                 Lifecycle.Event.ON_RESUME->{
+@@ -237,8 +239,9 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+         val handler=Handler(Looper.getMainLooper())
+         var resumePending=!req.live&&req.startMs>0L
+         var observed=false
++        var buffering=false
+         fun save(){
+-            if(!req.live&&observed&&position>0L&&sameOwner()){
++            if(!req.live&&observed&&!output.awaitingOutput&&position>0L&&sameOwner()){
+                 EpProgress.put(ctx,req.itemId,req.season,req.episode,position,duration)
+                 WatchStore.save(ctx,Entry(req.itemId,req.title,req.url,position,duration,System.currentTimeMillis(),req.season,req.episode))
+             }
+@@ -256,7 +259,15 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             p.attachViews(layout,null,true,false)
+             p.setEventListener{event->
+                 val type=event.type
+-                handler.post{if(alive&&!handoff.taken&&sameOwner())when(type){
++                // Copy values while the native event still belongs to this callback.
++                val vouts=if(type==MediaPlayer.Event.Vout)event.voutCount else 0
++                val loading=type==MediaPlayer.Event.Buffering&&event.buffering<100f
++                handler.post{if(alive&&!failed&&!handoff.taken&&sameOwner())when(type){
++                    MediaPlayer.Event.Vout->output.outputChanged(vouts)
++                    MediaPlayer.Event.Buffering->{
++                        buffering=loading
++                        if(loading)output.suspendTimer()
++                    }
+                     MediaPlayer.Event.Playing->{
+                         if(!foreground||!wantsPlayback){
+                             if(p.isPlaying)runCatching{p.pause()}
+@@ -271,7 +282,7 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+                             if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","engine="+(if(software)"VLC_SW" else "VLC_HW_AUTO")+" playingEventMs="+elapsed)
+                         }
+                     }
+-                    MediaPlayer.Event.Paused->playing=false
++                    MediaPlayer.Event.Paused->{playing=false;output.suspendTimer()}
+                     MediaPlayer.Event.EncounteredError->{trace.fail(BlofyFault.PLAYER);Diag.note("BLOFY VLC playback error");failed=true;playing=false}
+                     MediaPlayer.Event.EndReached->{playing=false;if(req.live){failed=true}else leave()}
+                 }}
+@@ -286,19 +297,31 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             val progress=BlofyProgressWatch()
+             while(!failed&&!handoff.taken){
+                 delay(500)
+-                if(handoff.taken)break
++                if(failed||handoff.taken)break
+                 if(!sameOwner()){leave();break}
+                 if(!foreground||!wantsPlayback){
+                     // Standby and deliberate pauses must never trigger recovery.
+                     start=android.os.SystemClock.elapsedRealtime()
+                     progress.reset()
++                    output.suspendTimer()
+                     continue
+                 }
+                 if(resumePending&&p.isSeekable&&ready){p.time=req.startMs;resumePending=false}
+                 val sample=p.time
+-                if(!resumePending&&ready&&sample>=0L){position=sample;observed=true}
+-                duration=p.length.coerceAtLeast(0L)
+                 val now=android.os.SystemClock.elapsedRealtime()
++                if(output.missing(now,ready&&playing,buffering){
++                    // LibVLC may include a synthetic "disable" entry (id -1).
++                    p.videoTracks?.any{it.id>=0}==true
++                }){
++                    trace.fail(BlofyFault.FRAME)
++                    Diag.note("BLOFY VLC video track without output")
++                    failed=true
++                    playing=false
++                    break
++                }
++                // Do not skip the invisible part of a movie on decoder handoff.
++                if(!resumePending&&ready&&!output.awaitingOutput&&sample>=0L){position=sample;observed=true}
++                duration=p.length.coerceAtLeast(0L)
+                 if(now-lastSave>=5000L){save();lastSave=now}
+                 if(!ready&&now-start>=(if(req.live)12_000L else 18_000L)){trace.fail(BlofyFault.PLAYER_TIMEOUT);Diag.note("BLOFY VLC start timeout");failed=true}
+                 // Some live inputs have no advancing media clock. Only check a
+@@ -332,8 +355,12 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             if(sameOwner())onNative(req.copy(startMs=position)) else onBack()
+         }
+     }
+-    LaunchedEffect(failed,active,autoReturnToNative,cleaning){
+-        if(failed&&!cleaning&&active==null&&!handoff.taken&&sameOwner()){
++    LaunchedEffect(failed,active,autoReturnToNative,cleaning,foreground){
++        if(failed&&foreground&&!cleaning&&active==null&&!handoff.taken){
++            if(!sameOwner()||!BlofyEnginePrefs.vlcAllowed(req)||!BlofyOriginalContentLock.routeAllowed(ctx,req.url)){
++                leave()
++                return@LaunchedEffect
++            }
+             if(!software&&onHardwareFailure!=null){
+                 Diag.note("BLOFY compatibility hardware failed; bounded software retry")
+                 if(handoff.take())onHardwareFailure(req.copy(startMs=position))
+@@ -346,26 +373,29 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+     Box(Modifier.fillMaxSize().background(Color.Black)){
+         AndroidView(factory={c->VLCVideoLayout(c).also{view=it}},modifier=Modifier.fillMaxSize())
+         if(!ready&&!failed)Spinner(Accent2,Modifier.align(Alignment.Center).size(48.dp))
+-        if(failed&&!cleaning&&active==null&&!autoReturnToNative&&(software||onHardwareFailure==null))
++        val retryNative=failed&&!cleaning&&active==null&&!autoReturnToNative&&(software||onHardwareFailure==null)
++        if(retryNative)
+             Text(bt("تعذر تشغيل المصدر على هذا الجهاز","Could not play this source"),modifier=Modifier.align(Alignment.Center),color=Color.White,fontSize=20.sp,raw=true)
+         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.84f)).padding(16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+             Text(if(software)"VLC · SW" else "VLC · Auto",color=Accent2,fontSize=15.sp,raw=true)
+-            FocusButton(if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){
+-                if(foreground&&!cleaning&&!failed&&!handoff.taken&&sameOwner())active?.let{p->
++            FocusButton(if(retryNative)bt("إعادة المحاولة بالأساسي","Retry with Media3")else if(playing)bt("إيقاف مؤقت","Pause")else bt("تشغيل","Play"),Modifier.focusRequester(focus),primary=true){
++                if(retryNative&&foreground&&sameOwner()&&BlofyEnginePrefs.vlcAllowed(req)&&BlofyOriginalContentLock.routeAllowed(ctx,req.url)){
++                    if(handoff.take())onNative(req.copy(startMs=position))
++                }else if(foreground&&!cleaning&&!failed&&!handoff.taken&&sameOwner())active?.let{p->
+                     wantsPlayback=!p.isPlaying
+-                    if(wantsPlayback)p.play() else p.pause()
++                    if(wantsPlayback)p.play() else {output.suspendTimer();p.pause()}
+                 }
+             }
+             fun seek(delta:Long){
+                 if(foreground&&!cleaning&&!failed&&!handoff.taken&&sameOwner())active?.let{p->
+-                    if(p.isSeekable)playbackSeekTarget(p.time,p.length,delta)?.let{p.time=it}
++                    if(p.isSeekable)playbackSeekTarget(p.time,p.length,delta)?.let{output.suspendTimer();p.time=it}
+                 }
+             }
+-            FocusButton("−10s"){seek(-10_000L)}
+-            FocusButton("+10s"){seek(10_000L)}
++            if(!retryNative)FocusButton("−10s"){seek(-10_000L)}
++            if(!retryNative)FocusButton("+10s"){seek(10_000L)}
+             Text((position/1000).toString()+" / "+(duration/1000)+" s",color=Muted,fontSize=14.sp,raw=true)
+-            FocusButton("Media3"){
+-                if(!cleaning&&sameOwner()){
++            if(!retryNative)FocusButton("Media3"){
++                if(foreground&&!failed&&!cleaning&&sameOwner()){
+                     if(active!=null)handoff.requestNative()
+                     else if(handoff.take())onNative(req.copy(startMs=position))
+                 }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyVlcOutputWatch.kt b/app/src/main/java/com/ipvio/stream/BlofyVlcOutputWatch.kt
+new file mode 100644
+index 0000000..d4ed35b
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyVlcOutputWatch.kt
+@@ -0,0 +1,43 @@
++package com.ipvio.stream
++
++/**
++ * LibVLC's Playing also fires for audio alone. Only a real video track with
++ * no video output during sustained playback is a reason to change decoders.
++ * A Vout is evidence of output setup, not proof a frame reached the display.
++ */
++internal class BlofyVlcOutputWatch(private val timeoutMs:Long) {
++    private var outputSeen=false
++    private var hasVideo=false
++    private var nextCheck=0L
++    private var since=-1L
++    private var expired=false
++    val awaitingOutput:Boolean get()=hasVideo&&!outputSeen
++
++    fun outputChanged(count:Int){
++        if(count>0)outputSeen=true
++    }
++
++    fun suspendTimer(){since=-1L}
++
++    fun missing(now:Long,playing:Boolean,buffering:Boolean,videoTrackAvailable:()->Boolean):Boolean {
++        if(outputSeen||expired)return false
++        if(!playing){
++            suspendTimer()
++            return false
++        }
++        // Check sparsely during discovery (including radio), and recheck at
++        // the deadline in case a playlist switched to an audio-only program.
++        val due=since>=0L&&now-since>=timeoutMs
++        if(now>=nextCheck||due){
++            hasVideo=videoTrackAvailable()
++            nextCheck=now+if(hasVideo)2_000L else 5_000L
++        }
++        if(!hasVideo||buffering){
++            suspendTimer()
++            return false
++        }
++        if(since<0L||now<since)since=now
++        expired=now-since>=timeoutMs
++        return expired
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index 24c78fd..0eadf80 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -160,28 +160,63 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
+     var usedVlc by remember(req){mutableStateOf(fallback!=null)}
+     var software by remember(req){mutableStateOf(mode==3)}
+     var softwareTried by remember(req){mutableStateOf(mode==3)}
++    var profile by remember(req){mutableStateOf(BlofyDecoderRecovery.Track.NORMAL)}
++    var allowSoftware by remember(req){mutableStateOf(true)}
+     val vlc=fallback
+     if(vlc!=null){
+         val rank=QualityLogic.rank(vlc.alts.firstOrNull{it.url==vlc.url}?.quality)
+-        val canTrySoftware=mode==0&&!softwareTried&&rank in 1..3&&Mem.tier(ctx)>1&&!Mem.heapTight(.70)
++        val canTrySoftware=mode==0&&allowSoftware&&!softwareTried&&rank in 1..3&&Mem.tier(ctx)>1&&!Mem.heapTight(.70)
+         androidx.compose.runtime.key(vlc,software){
+-            BlofyVlcScreen(vlc,software,{at->native=at;fallback=null},onBack,autoReturnToNative=mode>=2,
++            BlofyVlcScreen(vlc,software,{at->native=at;profile=BlofyDecoderRecovery.Track.NORMAL;fallback=null},onBack,autoReturnToNative=mode>=2,
+                 onHardwareFailure=if(canTrySoftware){{at->softwareTried=true;software=true;fallback=at}}else null)
+         }
+     }else{
+-        androidx.compose.runtime.key(native){
++        androidx.compose.runtime.key(native,profile){
+             BlofyMedia3Screen(native,zapList,liveAll,seriesItem,onXrayPerson,{candidate->
+                 if(mode==0&&!usedVlc&&BlofyEnginePrefs.vlcAllowed(candidate)&&BlofyOriginalContentLock.routeAllowed(ctx,candidate.url)){
+                     usedVlc=true;fallback=candidate;true
+                 }else false
+-            },onBack)
++            },onBack,profile,{candidate,track,mayUseSoftware,clear->
++                val external=clear&&mode==0&&BlofyEnginePrefs.vlcAllowed(candidate)&&
++                    BlofyOriginalContentLock.routeAllowed(ctx,candidate.url)
++                val action=BlofyDecoderRecovery.next(track,profile!=BlofyDecoderRecovery.Track.NORMAL,
++                    usedVlc,external,mayUseSoftware,candidate.archive==null&&fallback==null)
++                when(action){
++                    BlofyDecoderRecovery.Next.NONE -> false
++                    BlofyDecoderRecovery.Next.MEDIA3 -> {
++                        native=candidate
++                        profile=if(!mayUseSoftware&&track!=BlofyDecoderRecovery.Track.AUDIO)
++                            BlofyDecoderRecovery.Track.SYNC_ONLY else track
++                        true
++                    }
++                    BlofyDecoderRecovery.Next.VLC_AUTO,BlofyDecoderRecovery.Next.VLC_SOFTWARE -> {
++                        allowSoftware=mayUseSoftware
++                        software=action==BlofyDecoderRecovery.Next.VLC_SOFTWARE
++                        softwareTried=software
++                        usedVlc=true
++                        fallback=candidate
++                        true
++                    }
++                }
++            },{next->
++                // A different title, episode or channel must get its own decoder choice.
++                native=next
++                profile=BlofyDecoderRecovery.Track.NORMAL
++                usedVlc=false
++                software=false
++                softwareTried=false
++                allowSoftware=true
++            })
+         }
+     }
+ }
+ 
+ @OptIn(ExperimentalComposeUiApi::class)
+ @Composable
+-private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>,seriesItem:Item?,onXrayPerson:(PersonRef)->Unit,onCompatibility:(PlayReq)->Boolean,onBack:()->Unit) {
++private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>,seriesItem:Item?,onXrayPerson:(PersonRef)->Unit,onCompatibility:(PlayReq)->Boolean,onBack:()->Unit,
++    decodeProfile:BlofyDecoderRecovery.Track,
++    onDecodeFailure:(PlayReq,BlofyDecoderRecovery.Track,Boolean,Boolean)->Boolean,
++    onNewItem:(PlayReq)->Unit) {
+     val ctx = LocalContext.current
+     CatFavs.init(ctx)
+     // Own HTTP settings: follows redirects even from http to https (many IPTV servers do that)
+@@ -196,7 +231,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         LivePreviewHub.stopNow()
+         Diag.note("BLOFY playback device ABI="+android.os.Build.SUPPORTED_ABIS.joinToString(",")+" API="+android.os.Build.VERSION.SDK_INT+" tier="+Mem.tier(ctx))
+         // W-005/W-007: renderers wrapped for the subtitle and audio delay (no change while both are 0)
+-        ExoPlayer.Builder(ctx, PlayerSync.wrap(SoftAudio.factory(ctx)))
++        ExoPlayer.Builder(ctx, PlayerSync.wrap(SoftAudio.factory(ctx,decodeProfile)))
+             .setLoadControl(Mem.loadControl(ctx, live=req.live))
+             .setWakeMode(C.WAKE_MODE_NETWORK)
+             .setMediaSourceFactory(sources)
+@@ -436,6 +471,12 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         scrubTarget=-1L
+         lastStepT=0L
+         turbo=0
++        if(decodeProfile!=BlofyDecoderRecovery.Track.NORMAL&&
++            (next.itemId!=cur.itemId||next.season!=cur.season||next.episode!=cur.episode||next.live!=cur.live)){
++            runCatching{player.stop();player.clearMediaItems()}.also{old?.released(it.isFailure)}
++            onNewItem(next)
++            return
++        }
+         cur=next
+         retryOpen++
+         buffering=true
+@@ -547,7 +588,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+ 
+     /** #146: tunneled playback for Live TV when the user switched it on (the player falls back by itself if the device cannot). */
+     fun applyTunneling() {
+-        val want = TunnelingLogic.wanted(PlaybackPrefs.tunneling, cur.live, second != null)
++        val want = decodeProfile==BlofyDecoderRecovery.Track.NORMAL&&TunnelingLogic.wanted(PlaybackPrefs.tunneling, cur.live, second != null)
+         (player.trackSelectionParameters as? androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters)?.let {
+             if (it.tunnelingEnabled != want) player.trackSelectionParameters = it.buildUpon().setTunnelingEnabled(want).build()
+         }
+@@ -609,8 +650,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+      * Error comes from the audio decoder: choose another playable audio track (preferably the second language, otherwise any) and
+      * restart. Returns true if playback continues this way.
+      */
+-    fun audioFallback(): Boolean {
+-        val e0 = player.playerError as? androidx.media3.exoplayer.ExoPlaybackException ?: return false
++    fun audioFallback(error:PlaybackException): Boolean {
++        val e0 = error as? androidx.media3.exoplayer.ExoPlaybackException ?: return false
+         val rf = e0.rendererFormat
+         if(rf==null||rf.sampleMimeType?.startsWith("audio/")!=true)return false
+         if(audioFallbacks>=3)return false
+@@ -635,7 +676,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         // prepare() keeps the existing playback intent, including a user or lifecycle pause.
+         player.prepare()
+         pError = false
+-        notice = "Diese Tonspur kann hier nicht abgespielt werden – andere Spur gewählt"
++        notice = if(Lang.code()=="ar")"انتقل المشغّل إلى مسار صوتي آخر" else "Switched to a compatible audio track"
+         return true
+     }
+ 
+@@ -1056,10 +1097,9 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])>0
+                 Diag.report("Playback: " + e.errorCodeName + (if (status > 0) " (HTTP $status)" else ""))
+                 android.util.Log.w("BLOFYPlayback", "error=" + e.errorCodeName + " http=" + status + " cause=" + (e.cause?.javaClass?.simpleName ?: "unknown"))
+-                val decoder = e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+-                    e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+-                    e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+-                    e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
++                val decoder = BlofyDecoderRecovery.isDecoder(e.errorCode)
++                val rendererFormat=(e as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
++                val track=BlofyDecoderRecovery.track(rendererFormat?.sampleMimeType,e.errorCode)
+                 val fault=playbackFault(e,e.errorCode,status,decoder)
+                 attempts.current?.fail(fault,e.errorCode,status,pState)
+                 val operationTimeout=fault==BlofyFault.SURFACE||fault==BlofyFault.RELEASE||
+@@ -1067,11 +1107,27 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 // Chosen audio track cannot be decoded on this device/output: do not give up, switch the track
+                 // and keep playing (picture and position stay). Never discard the whole source just because the audio fails.
+                 if(decoder){
+-                    val format=(e as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
+-                    val mime=format?.sampleMimeType?.takeIf{it.matches(Regex("[a-zA-Z0-9/._+-]{1,80}"))}?:"unknown"
++                    val format=rendererFormat
++                    val mime=BlofyDecoderRecovery.codec(format?.sampleMimeType).ifEmpty{"unknown"}
++                    attempts.current?.decoderFailure(track,mime)
+                     Diag.report("BLOFY decoder: "+e.errorCodeName+" mime="+mime+" width="+(format?.width?:-1)+" height="+(format?.height?:-1)+" fps="+(format?.frameRate?:-1f))
+                 }
+-                if (decoder && status<=0 && !BlofyStartPolicy.tlsFailure(e) && audioFallback()) return
++                if(fault==BlofyFault.DECODER && status<=0 && foreground && cur.archive==null){
++                    if(track==BlofyDecoderRecovery.Track.AUDIO && audioFallback(e))return
++                    val video=if(track==BlofyDecoderRecovery.Track.VIDEO)rendererFormat else player.videoFormat
++                    val rank=QualityLogic.rank(currentAlts().firstOrNull{it.url==cur.url}?.quality)
++                    val safe=BlofyDecoderRecovery.softwareSafe(video?.width?:-1,video?.height?:-1,video?.frameRate?:-1f,
++                        rank,Mem.tier(ctx),Mem.heapTight(.85))
++                    val clear=rendererFormat?.drmInitData==null&&player.videoFormat?.drmInitData==null&&
++                        player.audioFormat?.drmInitData==null&&player.currentMediaItem?.localConfiguration?.drmConfiguration==null
++                    val at=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
++                    if(onDecodeFailure(cur.copy(startMs=at),track,safe,clear)){
++                        attempts.current?.retry()
++                        runCatching{saveProgress()}
++                        runCatching{player.stop()}
++                        return
++                    }
++                }
+                 val unrecognized=e.errorCode==PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED||
+                     e.errorCode==PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                 // Some external playlists use an extensionless HLS address or a
+@@ -1119,17 +1175,19 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     // Finally failed: remember the link (only if the link is the cause) and try another source
+                     if (cur.archive == null && DeadLinkLogic.permanent(status) && !decoder) DeadLinks.fail(ctx, cur.url, DeadLinkLogic.permanent(status))
+                     if (!stop && switchSource(if (decoder) "Format nicht abspielbar" else "Quelle gestört")) { pError = false; msg = null }
+-                    else if(!stop&&(decoder||unrecognized)&&status<=0&&foreground&&onCompatibility(cur.copy(startMs=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))) { saveProgress(); player.stop(); return }
++                    else if(!stop&&unrecognized&&status<=0&&foreground&&onCompatibility(cur.copy(startMs=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])))) { saveProgress(); player.stop(); return }
+                     else if (cur.archive != null) msg = "Diese Sendung ist im Archiv des Anbieters nicht abrufbar.  Zurück = Live-Sender."
+                     else {
+-                        val reason=if(Lang.code()!="ar")null else when{
++                        val reason=if(Lang.code()!="ar"){
++                            if(fault==BlofyFault.DECODER)BlofyDecoderRecovery.message(track,rendererFormat?.sampleMimeType,e.errorCode,false) else null
++                        }else when{
+                             operationTimeout -> "انتهت مهلة المشغّل على الجهاز. اضغط OK للمحاولة."
+                             positionRejected -> "المصدر رفض موضع الاستئناف المحفوظ."
+                             status==401||status==403 -> "رفض المصدر صلاحية التشغيل (HTTP $status). راجع حالة الاشتراك."
+                             status==429 -> "طلب المصدر تقليل عدد الطلبات (HTTP 429). انتظر قليلًا."
+                             status in 500..599 -> "خطأ من خادم التشغيل (HTTP $status)."
+                             status>=400 -> "رفض المصدر طلب التشغيل (HTTP $status)."
+-                            decoder -> "تعذر فك ترميز الفيديو أو الصوت على الجهاز. جرّب جودة أخرى."
++                            fault==BlofyFault.DECODER -> BlofyDecoderRecovery.message(track,rendererFormat?.sampleMimeType,e.errorCode,true)
+                             causes.any{it is java.net.UnknownHostException} -> "لم يتمكن الجهاز من العثور على عنوان الخادم (DNS)."
+                             secureFailure ->
+                                 "تعذر إنشاء اتصال آمن (TLS). تحقّق من تاريخ الجهاز ووقته."
+diff --git a/app/src/main/java/com/ipvio/stream/SoftAudio.kt b/app/src/main/java/com/ipvio/stream/SoftAudio.kt
+index cc5e64a..f187e75 100644
+--- a/app/src/main/java/com/ipvio/stream/SoftAudio.kt
++++ b/app/src/main/java/com/ipvio/stream/SoftAudio.kt
+@@ -31,12 +31,28 @@ object SoftAudio {
+         return ok
+     }
+ 
+-    fun factory(ctx: Context): DefaultRenderersFactory {
++    fun factory(ctx: Context): DefaultRenderersFactory = factory(ctx,BlofyDecoderRecovery.Track.NORMAL)
++
++    internal fun factory(ctx:Context,recovery:BlofyDecoderRecovery.Track):DefaultRenderersFactory {
+         AudioLevel.init(ctx)
+-        val choice=BlofyEnginePrefs.audio(ctx)
+-        return LevelledRenderersFactory(ctx)
++        val selected=BlofyEnginePrefs.audio(ctx)
++        val audioRetry=recovery==BlofyDecoderRecovery.Track.AUDIO||recovery==BlofyDecoderRecovery.Track.UNKNOWN
++        val choice=if(audioRetry&&selected==0)2 else selected
++        val renderers=LevelledRenderersFactory(ctx)
+             .setExtensionRendererMode(BlofyAudioDecoderPolicy.extensionMode(choice,choice!=1&&available(ctx)))
+             .setEnableDecoderFallback(true)
++        if(recovery!=BlofyDecoderRecovery.Track.NORMAL){
++            // Only recreate a failed engine. Retain DRM selection and all eligible decoders.
++            renderers.forceDisableMediaCodecAsynchronousQueueing()
++            renderers.setMediaCodecSelector { mime,secure,tunneled ->
++                val all=androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
++                    .getDecoderInfos(mime,secure,tunneled)
++                if(BlofyDecoderRecovery.preferSoftware(recovery,mime,secure,tunneled))
++                    all.sortedByDescending { it.softwareOnly }.toMutableList()
++                else all
++            }
++        }
++        return renderers
+     }
+ 
+     /**
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyDecoderRecoveryTest.kt b/app/src/test/java/com/ipvio/stream/BlofyDecoderRecoveryTest.kt
+new file mode 100644
+index 0000000..e893c46
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyDecoderRecoveryTest.kt
+@@ -0,0 +1,72 @@
++package com.ipvio.stream
++
++import com.ipvio.stream.BlofyDecoderRecovery.Next
++import com.ipvio.stream.BlofyDecoderRecovery.Track
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyDecoderRecoveryTest {
++    private val policy=BlofyDecoderRecovery
++    @Test fun codecCodesExcludeNetworkAndDrm(){
++        for(code in listOf(4001,4002,4003,4004,4005,5001,5002))assertTrue(policy.isDecoder(code))
++        for(code in listOf(1003,2001,2002,2004,3001,6001,6003))assertFalse(policy.isDecoder(code))
++    }
++    @Test fun classifyWithoutGuessingUnknownFormat(){
++        assertEquals(Track.AUDIO,policy.track("audio/eac3",4003))
++        assertEquals(Track.AUDIO,policy.track(null,5002))
++        assertEquals(Track.VIDEO,policy.track("video/dolby-vision",4004))
++        assertEquals(Track.UNKNOWN,policy.track(null,4005))
++    }
++    @Test fun normalStartAndRevokedAccessDoNotSwitch(){
++        assertEquals(Next.NONE,policy.next(Track.NORMAL,false,false,true,true,true))
++        for(track in Track.values())assertEquals(Next.NONE,policy.next(track,false,false,true,true,false))
++    }
++    @Test fun externalDecodeFailureMaySkipFailingHardwareOnce(){
++        for(track in listOf(Track.UNKNOWN,Track.VIDEO)){
++            assertEquals(Next.VLC_SOFTWARE,policy.next(track,false,false,true,true,true))
++            assertEquals(Next.NONE,policy.next(track,false,true,true,true,true))
++        }
++    }
++    @Test fun secureContentNeverOpensOutsideMedia3(){
++        for(track in listOf(Track.UNKNOWN,Track.VIDEO,Track.AUDIO)){
++            assertEquals(Next.MEDIA3,policy.next(track,false,false,false,true,true))
++            assertEquals(Next.NONE,policy.next(track,true,false,false,true,true))
++        }
++    }
++    @Test fun audioRetryPreservesVideoFirst(){
++        assertEquals(Next.MEDIA3,policy.next(Track.AUDIO,false,false,true,true,true))
++        assertFalse(policy.preferSoftware(Track.AUDIO,"video/avc",false,false))
++        assertTrue(policy.preferSoftware(Track.AUDIO,"audio/ac3",false,false))
++        assertEquals(Next.VLC_SOFTWARE,policy.next(Track.AUDIO,true,false,true,true,true))
++    }
++    @Test fun leaveNativeSecureAndTunnelledListsIntact(){
++        for(track in Track.values()){
++            assertFalse(policy.preferSoftware(track,"video/avc",true,false))
++            assertFalse(policy.preferSoftware(track,"audio/ac3",false,true))
++        }
++        assertFalse(policy.preferSoftware(Track.NORMAL,"video/avc",false,false))
++        assertFalse(policy.preferSoftware(Track.VIDEO,"audio/ac3",false,false))
++        assertTrue(policy.preferSoftware(Track.VIDEO,"video/avc",false,false))
++    }
++    @Test fun noForcedSoftwareUhdEvenWithoutMetadata(){
++        assertFalse(policy.softwareSafe(3840,2160,24f,1,2,false))
++        assertFalse(policy.softwareSafe(2160,3840,24f,1,2,false))
++        assertFalse(policy.softwareSafe(-1,-1,-1f,4,2,false))
++        assertEquals(Next.MEDIA3,policy.next(Track.VIDEO,false,false,true,false,true))
++        assertEquals(Next.VLC_AUTO,policy.next(Track.VIDEO,true,false,true,false,true))
++    }
++    @Test fun smallVideoWorksWithoutLargeHeapRequirement(){
++        assertTrue(policy.softwareSafe(320,180,24f,1,0,false))
++        assertTrue(policy.softwareSafe(1280,720,30f,2,0,false))
++        assertFalse(policy.softwareSafe(1920,1080,60f,3,0,false))
++        assertTrue(policy.softwareSafe(1920,1080,60f,3,1,false))
++        assertFalse(policy.softwareSafe(640,360,24f,1,2,true))
++        assertFalse(policy.softwareSafe(640,360,120f,1,2,false))
++    }
++    @Test fun errorOutputIsAllowlisted(){
++        val label=policy.message(Track.VIDEO,"video/hevc",4005,true)
++        assertTrue(label.contains("الصورة")&&label.contains("HEVC")&&label.contains("4005"))
++        assertFalse(policy.message(Track.AUDIO,"audio/canary?private",4003,true).contains("canary"))
++        assertTrue(policy.message(Track.AUDIO,"audio/ac3",5002,true).contains("إخراج الصوت"))
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyVlcOutputWatchTest.kt b/app/src/test/java/com/ipvio/stream/BlofyVlcOutputWatchTest.kt
+new file mode 100644
+index 0000000..aa0412a
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyVlcOutputWatchTest.kt
+@@ -0,0 +1,57 @@
++package com.ipvio.stream
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class BlofyVlcOutputWatchTest {
++    @Test fun playingWithoutVideoOutputTimesOutExactlyOnce(){
++        val watch=BlofyVlcOutputWatch(8_000)
++        assertFalse(watch.missing(0,true,false){true})
++        assertTrue(watch.awaitingOutput)
++        watch.outputChanged(0)
++        assertFalse(watch.missing(7_999,true,false){true})
++        assertTrue(watch.missing(8_000,true,false){true})
++        assertFalse(watch.missing(20_000,true,false){true})
++    }
++
++    @Test fun radioOrUndiscoveredTracksDoNotTriggerRecovery(){
++        val watch=BlofyVlcOutputWatch(8_000)
++        repeat(25){assertFalse(watch.missing(it*5_000L,true,false){false})}
++        assertFalse(watch.awaitingOutput)
++        assertFalse(watch.missing(125_000,true,false){true})
++        assertTrue(watch.missing(133_000,true,false){true})
++    }
++
++    @Test fun pauseStandbyAndBufferingDoNotConsumeTheGracePeriod(){
++        val watch=BlofyVlcOutputWatch(10_000)
++        assertFalse(watch.missing(0,false,false){true})
++        assertFalse(watch.missing(30_000,true,true){true})
++        assertFalse(watch.missing(100_000,true,false){true})
++        watch.suspendTimer()
++        assertFalse(watch.missing(200_000,true,false){true})
++        assertFalse(watch.missing(209_000,false,false){true})
++        assertFalse(watch.missing(230_000,true,false){true})
++        assertFalse(watch.missing(239_000,true,true){true})
++        assertFalse(watch.missing(250_000,true,false){true})
++        assertFalse(watch.missing(259_999,true,false){true})
++        assertTrue(watch.missing(260_000,true,false){true})
++    }
++
++    @Test fun aRealVoutRetiresTheStartupProbeEvenAcrossSurfaceChanges(){
++        val watch=BlofyVlcOutputWatch(10_000)
++        assertFalse(watch.missing(0,true,false){true})
++        watch.outputChanged(1)
++        watch.outputChanged(0)
++        assertFalse(watch.awaitingOutput)
++        assertFalse(watch.missing(40_000,true,false){error("unexpected track query")})
++    }
++
++    @Test fun videoTrackMustStillExistAtTheDeadline(){
++        val watch=BlofyVlcOutputWatch(8_000)
++        assertFalse(watch.missing(0,true,false){true})
++        assertFalse(watch.missing(7_999,true,false){true})
++        assertFalse(watch.missing(8_000,true,false){false})
++        assertFalse(watch.awaitingOutput)
++    }
++}
