@@ -1,0 +1,82 @@
+name: BLOFY 61.0.17 verified Windows PowerShell 5.1 opener
+on:
+  push:
+    branches: [dev/blofy-v61.0.17-hevc]
+    paths:
+      - .github/workflows/blofy-v61017-opener.yml
+      - tools/blofy-ipvio/qa-opener-17/*
+permissions:
+  contents: read
+jobs:
+  opening:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - name: Read required build inputs at this exact revision via the repository API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in tools/blofy-ipvio/qa-opener-17/launcher.cmd.txt tools/blofy-ipvio/qa-opener-17/template.ps1.txt; do
+            mkdir -p "$(dirname "$file")"
+            for wait in 0 4 8 12; do
+              sleep "$wait"
+              if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file.tmp" && test -s "$file.tmp"; then
+                mv "$file.tmp" "$file"
+                break
+              fi
+            done
+            test -s "$file"
+          done
+      - name: Test 7-Zip and the Windows PowerShell 5.1 wrapper using temporary fixture data only
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Wrong PowerShell" }
+          $src=Join-Path $env:GITHUB_WORKSPACE 'tools\blofy-ipvio\qa-opener-17'
+          $package = "BLOFY-V61.0.17-UNIVERSAL-OWNER-QA.7z"
+          $apk = "BLOFY-STREAM-61.0.17-UNIVERSAL-OWNER-QA.apk"
+          $app = "BLOFY-OPEN-61017.ps1"
+          $root=Join-Path $env:RUNNER_TEMP "BLOFY اختبار (1)"
+          $env:USERPROFILE = Join-Path $root "mock profile"
+          $out = Join-Path $root 'fixture'
+          $null=New-Item -ItemType Directory -Path $env:USERPROFILE,$out -Force
+          $seven=Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          $password=[guid]::NewGuid().ToString("N")
+          ConvertTo-SecureString -String $password -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath (Join-Path $env:USERPROFILE "BLOFY-QA-PASSWORD.secure")
+          Set-Location $out
+          Set-Content -LiteralPath $apk -Value "Synthetic test bytes. No executable." -Encoding ascii
+          $expected=(Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
+          Set-Content -LiteralPath 'SHA256SUMS' -Value "$expected  $apk" -Encoding ascii
+          $sha='b'*40
+          Set-Content -LiteralPath 'BUILD-IDENTITY.txt' -Value @("source_commit=$sha","package=tv.blofy.player.v2.stream","version_code=2000199","signed=true","flavor=UNIVERSAL") -Encoding ascii
+          & $seven a -t7z -mhe=on "-p$password" "..\$package" "$apk" SHA256SUMS BUILD-IDENTITY.txt | Out-Null
+          if ($LASTEXITCODE -ne 0) {throw "fixture compression failed"}
+          Set-Location $root
+          $hash=(Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+          $length=(Get-Item -LiteralPath $package).Length
+          $script=(Get-Content -LiteralPath (Join-Path $src 'template.ps1.txt') -Encoding UTF8 -Raw) -replace "\r?\n","`r`n"
+          $script=$script.Replace("Kind='UNIVERSAL'; Bytes=59; Digest='ee5fa0b8d29dcf4ac94a96af077e92d59d920f99ee7c8116ab11e3d0885e826a'","Kind='UNIVERSAL'; Bytes=$length; Digest='$hash'")
+          [IO.File]::WriteAllText((Join-Path $root $app),$script,[Text.Encoding]::UTF8)
+          $launcher=(Get-Content -LiteralPath (Join-Path $src 'launcher.cmd.txt') -Encoding ASCII -Raw) -replace "\r?\n","`r`n"
+          [IO.File]::WriteAllText((Join-Path $root 'OPEN-BLOFY.cmd'),$launcher,[Text.Encoding]::ASCII)
+          $fixture=[IO.File]::ReadAllBytes((Join-Path $root $package))
+          foreach($test in @("partial","modified","complete")) {
+            $file=Join-Path $root $package
+            if ($test -eq "partial") { [IO.File]::WriteAllBytes($file,$fixture[0..34]) }
+            if ($test -eq "modified") { $bad=$fixture.Clone(); $bad[31]=$bad[31] -bxor 1; [IO.File]::WriteAllBytes($file,$bad) }
+            if ($test -eq "complete") { [IO.File]::WriteAllBytes($file,$fixture) }
+            $lines = cmd.exe /d /c ".\OPEN-BLOFY.cmd <nul 2>&1"
+            $code = $LASTEXITCODE
+            if ($test -ne "complete") {
+              if ($code -eq 0 -or ($lines -match 'ARCHIVE_VERIFIED=PASS|APK_VERIFIED=PASS')) { throw "Bad archive accepted" }
+              Write-Output "WRAPPER_REJECTED=$test"
+            } else {
+              if ($code -ne 0 -or !($lines -match 'APK_VERIFIED=PASS')) { $lines; throw "Test extraction failed" }
+              $newFiles=@(Get-ChildItem -LiteralPath $root -Recurse -Filter $apk | Where-Object {$_.DirectoryName -ne $out})
+              if ($newFiles.Count -ne 1 -or ((Get-FileHash -LiteralPath $newFiles[0].FullName).Hash -ne $expected)) {throw "Mismatch"}
+              Write-Output 'WRAPPER_COMPLETE_VERIFIED=PASS'
+            }
+          }
+          exit 0
