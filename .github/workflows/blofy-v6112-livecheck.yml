@@ -27,11 +27,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git init -q
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
           for file in tools/blofy-ipvio/patches/v61.0.4-reader.patch tools/blofy-ipvio/patches/v61.0.5-account.patch tools/blofy-ipvio/patches/v61.0.6-xtream.patch tools/blofy-ipvio/patches/v61.0.7-public.patch tools/blofy-ipvio/V6110Livecheck.kt tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/qa6102.b64; do
             mkdir -p "$(dirname "$file")"
+            blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
             for wait in 0 4 8 12; do
               sleep "$wait"
-              if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file.tmp" && test -s "$file.tmp"; then
+              if gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 -d > "$file.tmp" && test "$(git hash-object "$file.tmp")" = "$blob"; then
                 mv "$file.tmp" "$file"
                 break
               fi
@@ -52,21 +55,31 @@ jobs:
           tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
           test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
           grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          echo APPLY=v61.0.0-rebuild.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          echo APPLY=v61.0.3-tv.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           cp -r ipvio/app/src/main/java/com/ipvio/stream "$RUNNER_TEMP/morning"
+          echo APPLY=v61.0.4-reader.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          echo APPLY=v61.0.5-account.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          echo "4b959fb151ad22b6c5e87f3284a33d352d898e455c80b809bb6915b5cbc8b23c  tools/blofy-ipvio/patches/v61.0.6-xtream.patch" | sha256sum -c -
+          echo "da32479ec0e02a45f508bd2502d4c170c2bdec27b947012e874b50fd83c70a1c  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt" | sha256sum -c -
+          echo APPLY=v61.0.6-xtream.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          echo "a3cfacdbb9a33dba4da0ffc9fbad0cd12a32f8981253259f6d4e773cb26685a7  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt" | sha256sum -c -
+          echo APPLY=v61.0.7-public.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
           echo "2eff60c42f93cc7ca9ca37a51c0d2af1cc69d311b60c00b6c3f83b858d533572  tools/blofy-ipvio/patches/v61.0.12-restore.patch" | sha256sum -c -
+          echo APPLY=v61.0.12-restore.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.12-restore.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.12-restore.patch
           grep -Fq 'versionCode = 2000194' ipvio/app/build.gradle.kts
