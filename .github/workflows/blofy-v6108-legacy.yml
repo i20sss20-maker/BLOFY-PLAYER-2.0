@@ -540,7 +540,7 @@ jobs:
               # MainActivity only calls importEquivalent after passing the upgrade guard.
               require(prop(prefs("blofy_native_migration"), "settings_v1", "boolean") == "true", "guard-blocked")
               require(prop(prefs("ipvio_general"), "aspect", "int") == "1" and
-                      prop(prefs("ipvio_settings"), "auto_next", "int") == "1", "player-settings")
+                      prop(prefs("ipvio_settings"), "auto_next", "boolean") == "true", "player-settings")
 
 
           def picker():
