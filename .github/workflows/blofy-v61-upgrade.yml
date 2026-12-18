@@ -1,0 +1,137 @@
+name: BLOFY 60.0.21 to 61.0.0 offline debug upgrade
+on:
+  push:
+    branches: [dev/blofy-v61.0.0-rebuild]
+    paths:
+      - .github/workflows/blofy-v61-upgrade.yml
+      - tools/blofy-ipvio/V61Upgrade.kt
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v61-upgrade
+  cancel-in-progress: true
+jobs:
+  upgrade:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.0-rebuild'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          cp -a ipvio baseline
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          grep -Fq 'versionCode = 2000182' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build both offline debug APKs using the same runner key
+        run: |
+          set -euo pipefail
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          for root in baseline ipvio; do
+            test ! -e "$root/keystore.properties"
+            test ! -e "$root/secrets.properties"
+            debug="$root/app/src/debug"
+            test ! -e "$debug/AndroidManifest.xml"
+            mkdir -p "$debug/java/com/ipvio/stream"
+            cp tools/blofy-ipvio/V61Upgrade.kt "$debug/java/com/ipvio/stream/"
+            cat > "$debug/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+            <application>
+              <activity android:name="com.ipvio.stream.V61Upgrade" android:exported="true" />
+            </application>
+          </manifest>
+          XML
+            (cd "$root" && gradle --no-daemon --max-workers=2 :app:assembleDebug)
+            apk="$root/app/build/outputs/apk/debug/app-debug.apk"
+            "$bt/aapt" dump permissions "$apk" > "$RUNNER_TEMP/$root.permissions"
+            if grep -Fq android.permission.INTERNET "$RUNNER_TEMP/$root.permissions"; then exit 1; fi
+            "$bt/apksigner" verify --print-certs "$apk" |
+              sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$RUNNER_TEMP/$root.signer"
+            test -s "$RUNNER_TEMP/$root.signer"
+            cp "$apk" "$RUNNER_TEMP/$root.apk"
+          done
+          cmp -s "$RUNNER_TEMP/baseline.signer" "$RUNNER_TEMP/ipvio.signer"
+      - name: Seed, cold-read and upgrade in place with networking blocked
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          image='system-images;android-30;default;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n upgrade61 -k "$image" --force
+          sudo chown "$USER" /dev/kvm
+          emulator -avd upgrade61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb root
+          timeout 45 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell svc wifi disable
+          adb shell svc data disable
+          for firewall in iptables ip6tables; do
+            adb shell "$firewall -I OUTPUT 1 ! -o lo -j REJECT"
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          app=tv.blofy.player.v2.stream.test
+          check_isolation() {
+            for firewall in iptables ip6tables; do
+              adb shell "$firewall -C OUTPUT ! -o lo -j REJECT"
+            done
+          }
+          check_storage() {
+            check_isolation
+            adb shell am force-stop "$app"
+            adb shell run-as "$app" rm -f files/qa_status
+            adb shell am start -W -n "$app/com.ipvio.stream.V61Upgrade" >/dev/null
+            for attempt in {1..60}; do
+              state="$(adb shell run-as "$app" cat files/qa_status 2>/dev/null | tr -d '\r\n' || true)"
+              if [[ "$state" == "$1" ]]; then echo "UPGRADE_$1=PASS"; return 0; fi
+              if [[ "$state" == FAILED ]]; then break; fi
+              sleep 1
+            done
+            echo "UPGRADE_$1=FAIL"
+            exit 1
+          }
+          check_isolation
+          adb install -t "$RUNNER_TEMP/baseline.apk" >/dev/null
+          check_storage SEEDED
+          check_storage BASELINE
+          adb shell am force-stop "$app"
+          check_isolation
+          adb install -r -t "$RUNNER_TEMP/ipvio.apk" >/dev/null
+          check_storage PRESERVED
+          check_isolation
