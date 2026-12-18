@@ -1106,10 +1106,10 @@ index 01578b1..54641de 100644
      fun playing(value:Boolean,now:Long){if(value){if(playingSince==null)playingSince=now}else playingSince=null}
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt b/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
 new file mode 100644
-index 0000000..4cb0a16
+index 0000000..f3767de
 --- /dev/null
 +++ b/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +package com.ipvio.stream
 +
 +import android.content.Context
@@ -1147,8 +1147,9 @@ index 0000000..4cb0a16
 +    }
 +    // Called from the existing IO section that reads a VOD subtitle. Never touch the
 +    // download index on a live request or take its lock from the application looper.
-+    fun vod(req:PlayReq,network:DataSource.Factory):DataSource.Factory {
++    suspend fun vod(req:PlayReq,network:DataSource.Factory):DataSource.Factory {
 +        val media=try{DownloadStore.playbackFactory(context,network,req)}
++            catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
 +            catch(_:Exception){Diag.note("Download cache unavailable, using streaming");network}
 +        return BlofyScopedPlayback.guard(context,media)
 +    }
@@ -2712,7 +2713,7 @@ index 0000000..79b2c03
 +    }
 +}
 diff --git a/app/src/main/java/com/ipvio/stream/DownloadStore.kt b/app/src/main/java/com/ipvio/stream/DownloadStore.kt
-index cbac2da..dbb2e60 100644
+index cbac2da..eb6c760 100644
 --- a/app/src/main/java/com/ipvio/stream/DownloadStore.kt
 +++ b/app/src/main/java/com/ipvio/stream/DownloadStore.kt
 @@ -21,10 +21,12 @@ import androidx.media3.datasource.DefaultDataSource
@@ -3083,7 +3084,33 @@ index cbac2da..dbb2e60 100644
          val c0 = c.applicationContext
          val rec = doneList(c0).firstOrNull { it.id == id }
          if (rec != null) {
-@@ -601,6 +701,8 @@ object DownloadStore {
+@@ -578,7 +678,7 @@ object DownloadStore {
+      * Data source factory for playback (T-052a): a finished download is read from the cache, every other address goes to
+      * [upstream] exactly as before. The cache is read only, so streaming never fills it.
+      */
+-    fun playbackFactory(c: Context, upstream: DataSource.Factory, request:PlayReq): DataSource.Factory {
++    suspend fun playbackFactory(c: Context, upstream: DataSource.Factory, request:PlayReq): DataSource.Factory {
+         if(manager==null){
+             val index=prefs(c).getString(doneKey(),null)
+             if(index.isNullOrBlank())return upstream
+@@ -589,10 +689,13 @@ object DownloadStore {
+                 if(!BlofyStartPolicy.shouldUseSavedCache(index,addresses))return upstream
+             }
+         }
+-        manager(c)
+-        appContext = c.applicationContext
++        val cache=if(manager!=null)store else withContext(Dispatchers.Main.immediate){
++            manager(c)
++            store
++        }
++        if(cache==null)return upstream
+         val cacheFactory = CacheDataSource.Factory()
+-            .setCache(store!!)
++            .setCache(cache)
+             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+             .setUpstreamDataSourceFactory(upstream)
+             .setCacheWriteDataSinkFactory(null)
+@@ -601,6 +704,8 @@ object DownloadStore {
  
      /** Read from the cache: a finished download, or a segment or playlist that the cache already holds (HLS). */
      private fun isLocal(u: Uri): Boolean {
@@ -4356,7 +4383,7 @@ index 0603054..54effa7 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
-index 55f0ad4..80fd3d2 100644
+index 55f0ad4..a1f6ab3 100644
 --- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
 +++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
 @@ -104,7 +104,8 @@ data class PlayReq(
@@ -4405,7 +4432,7 @@ index 55f0ad4..80fd3d2 100644
              .build()
              .also {
                  BlofyQuality.observePlayback(it)
-@@ -429,10 +417,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -429,10 +417,27 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          if (now - lastStepT >= gap) stepSeek(d, turboStepMs(lvl, step, player.duration))
      }
  
@@ -4417,6 +4444,9 @@ index 55f0ad4..80fd3d2 100644
 +        blofyRecovery.cancelPending()
 +        val old=attempts.invalidate()
 +        progressWatch.reset()
++        digitBuf=""
++        scrubTarget=-1L
++        turbo=0
 +        cur=next
 +        retryOpen++
 +        buffering=true
@@ -4431,7 +4461,7 @@ index 55f0ad4..80fd3d2 100644
          pickedList=true
          zapSrc = src
          showChannels = false
-@@ -527,7 +529,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -527,7 +532,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          switchedSource=true
          val t = alts[ni]
          stalls = emptyList()
@@ -4440,16 +4470,36 @@ index 55f0ad4..80fd3d2 100644
          Diag.note("Playback switched equivalent source: "+reason)
          return true
      }
-@@ -656,7 +658,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -618,8 +623,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
+         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(p.first.mediaTrackGroup, p.second)).build()
++        if(cur.live&&cur.archive==null)player.seekToDefaultPosition() else player.seekTo(at)
+         player.prepare()
+-        player.seekTo(at)
+         player.playWhenReady = true
+         pError = false
+         notice = "Diese Tonspur kann hier nicht abgespielt werden – andere Spur gewählt"
+@@ -655,8 +660,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         player.trackSelectionParameters = p.build()
      }
  
++    fun saveTracksLater(ms:Long){
++        val selected=attempts.current?:return
++        h.postDelayed({
++            if(selected===attempts.current&&activeMedia()){
++                if(ms>400L)tracksVer++
++                rememberTracks()
++            }
++        },ms)
++    }
      fun saveProgress() {
 -        if (cur.live || cur.archive != null) return
 +        if (!activeMedia() || cur.live || cur.archive != null) return
          // Duration unknown (some provider streams report none): remember the position anyway, otherwise "Continue watching" would stay on the old episode
          val d = player.duration.coerceAtLeast(0L)
          val p=player.currentPosition
-@@ -690,7 +692,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -690,7 +704,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          History.add(ctx, si.id)
          scrubTarget = -1L
          switchedSource=false
@@ -4458,7 +4508,7 @@ index 55f0ad4..80fd3d2 100644
          // The request effect opens this episode once, with its own subtitle key.
          ping()
      }
-@@ -713,7 +715,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -713,7 +727,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          if (url == null) { flash = Flash(null, "Nicht im Archiv verfügbar"); return }
          if (cur.live && cur.itemId != ch.id) lastChId = cur.itemId
          scrubTarget = -1L
@@ -4467,7 +4517,19 @@ index 55f0ad4..80fd3d2 100644
          showGuide = false
          showChannels = false
          showCats = false
-@@ -786,20 +788,23 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -728,9 +742,11 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+      */
+     fun rewindLive() {
+         val ch = curItem ?: return
++        val selected=attempts.current?:return
+         scope.launch {
+             val now = System.currentTimeMillis() / 1000
+             val pick = CatchupSeekLogic.pick(EpgFull.get(ch), CatchupSeekLogic.target(now, step / 1000))
++            if(selected!==attempts.current||!activeMedia())return@launch
+             if (pick == null || !Catchup.canPlay(ch, pick.show, now)) flash = Flash(null, "Nicht im Archiv verfügbar")
+             else playArchive(ch, pick.show, pick.offsetSec * 1000L)
+         }
+@@ -786,20 +802,23 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          BlofyXray(cur, xItem, { blofyXrayOpen = false }) { person -> blofyXrayOpen = false; onXrayPerson(person) }
      }
  
@@ -4501,7 +4563,7 @@ index 55f0ad4..80fd3d2 100644
      }
  
      // Phone search shows what is playing now (also after switching / next episode)
-@@ -821,6 +826,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -821,6 +840,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                      watchedRequest=cur
                      bufSince=0L
                  }
@@ -4519,7 +4581,7 @@ index 55f0ad4..80fd3d2 100644
                  val monotonic=android.os.SystemClock.elapsedRealtime()
                  if(monotonic-lastSave>=5000L){
                      lastSave=monotonic
-@@ -832,6 +848,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -832,17 +862,16 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                      player.playbackState==Player.STATE_READY && player.isPlaying && videoExpected &&
                      !blofyRecovery.pending && nowT-lastSeekT>4000
                  if(firstFrameGuard.observe(cur.url,android.os.SystemClock.elapsedRealtime(),eligible,cur.live)) {
@@ -4527,7 +4589,43 @@ index 55f0ad4..80fd3d2 100644
                      // Keep the native fallback and resume position. Never mark the URL dead
                      // solely because the decoder has not rendered a first frame.
                      if(cur.live){
-@@ -883,10 +900,31 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+-                        if(!frameRetry[0]&&recoverLater(150L,true){
+-                            if(!firstFrameGuard.hasFrame(cur.url)){
+-                                firstFrameGuard.resetObservation()
+-                                player.stop()
+-                                LiveTimeshift.reconnect(player)
+-                            }
+-                        }){
++                        if(!frameRetry[0]&&recoverLater(150L,true,{!firstFrameGuard.hasFrame(cur.url)}){
+                             frameRetry[0]=true
++                            firstFrameGuard.resetObservation()
++                            player.stop()
++                            LiveTimeshift.reconnect(player)
++                        }){
+                             Diag.note("Live waiting for first decoded picture")
+                         }else if(onCompatibility(cur.copy(startMs=0L))){
+                             runCatching{player.stop()};return
+@@ -859,9 +888,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                             runCatching{player.stop()}
+                             return
+                         }
+-                        if(!frameRetry[0]&&recoverLater(150L,false){
+-                            // A late render must never be discarded by the pending reopen.
+-                            if(firstFrameGuard.hasFrame(cur.url))return@recoverLater
++                        if(!frameRetry[0]&&recoverLater(150L,false,{!firstFrameGuard.hasFrame(cur.url)}){
++                            frameRetry[0]=true
+                             firstFrameGuard.resetObservation()
+                             runCatching{
+                                 player.stop()
+@@ -873,7 +901,6 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                                 msg=if(Lang.code()=="ar")"تعذر عرض الصورة. جرّب جودة أخرى." else "Cannot render video. Try another quality."
+                             }
+                         }){
+-                            frameRetry[0]=true
+                             Diag.note("Retry first frame")
+                         }else if(!blofyRecovery.pending){
+                             pError=true
+@@ -883,10 +910,31 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                          }
                      }
                  }
@@ -4560,7 +4658,7 @@ index 55f0ad4..80fd3d2 100644
                      val liveNow=cur.live&&cur.archive==null
                      val limit=BlofyPlaybackTiming.stall(liveNow,readyOnce)
                      // A segment can be arriving before the extractor reports any playable time.
-@@ -903,6 +941,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -903,6 +951,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                      }
                      if(!blofyRecovery.pending&&(bufferNow-bufSince>=limit||bufferNow-bufferWindowStart>=limit*2)){
                          val input=received>bytesAtStart
@@ -4568,7 +4666,7 @@ index 55f0ad4..80fd3d2 100644
                          Diag.note("BLOFY buffering live="+liveNow+" data="+input+" ready="+readyOnce+" retry="+wdTries)
                          if(input&&!readyOnce&&cur.archive==null){
                              val at=if(cur.live)0L else PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
-@@ -917,9 +956,11 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -917,9 +966,11 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                              h.postDelayed(this,1000L)
                              return
                          }
@@ -4583,7 +4681,7 @@ index 55f0ad4..80fd3d2 100644
                              if(liveNow){
                                  originalLiveClock.reset()
                                  LiveTimeshift.reconnect(player)
-@@ -931,8 +972,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -931,8 +982,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                                  player.prepare()
                              }
                          }){
@@ -4593,23 +4691,33 @@ index 55f0ad4..80fd3d2 100644
                          }else if(!blofyRecovery.pending){
                              pError=true
                              buffering=false
-@@ -987,12 +1027,15 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -985,14 +1035,23 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             if (af != null && af.channelCount > 2) b.add(channelLabel(af.channelCount))
+             badges = b
          }
-         val l = object : Player.Listener {
-             override fun onRenderedFirstFrame(){
-+                if(!activeMedia())return
+-        val l = object : Player.Listener {
+-            override fun onRenderedFirstFrame(){
++        val rendered = object:androidx.media3.exoplayer.analytics.AnalyticsListener {
++            override fun onRenderedFirstFrame(eventTime:androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
++                                               output:Any,renderTimeMs:Long){
++                val timeline=eventTime.timeline
++                if(!activeMedia()||eventTime.windowIndex !in 0 until timeline.windowCount)return
++                val window=timeline.getWindow(eventTime.windowIndex,androidx.media3.common.Timeline.Window())
++                if(!attempts.accepts(window.mediaItem.mediaId))return
 +                attempts.current?.frame()
                  firstFrameGuard.rendered(cur.url)
                  val size=player.videoSize
                  if(size.width>0&&size.height>0)
                      android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
              }
++        }
++        val l = object : Player.Listener {
              override fun onPlayerError(e: PlaybackException) {
 +                if(!activeMedia()||player.playerError!==e)return
                  // A real player error supersedes a pending watchdog action. Otherwise
                  // STATE_IDLE makes the scheduled BUFFERING callback a silent no-op.
                  if(blofyRecovery.pending)blofyRecovery.cancelPending()
-@@ -1007,6 +1050,10 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1007,6 +1066,10 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                      e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
                      e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                      e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
@@ -4620,7 +4728,7 @@ index 55f0ad4..80fd3d2 100644
                  // Chosen audio track cannot be decoded on this device/output: do not give up, switch the track
                  // and keep playing (picture and position stay). Never discard the whole source just because the audio fails.
                  if(decoder){
-@@ -1037,10 +1084,12 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1037,16 +1100,18 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  val now=android.os.SystemClock.elapsedRealtime()
                  val (window,failures)=PlaybackRecoveryPolicy.failureWindowCount(now,originalErrorWindow[0],originalErrorWindow[1].toInt())
                  originalErrorWindow[0]=window;originalErrorWindow[1]=failures.toLong()
@@ -4634,8 +4742,16 @@ index 55f0ad4..80fd3d2 100644
 +                val stop=operationTimeout||BlofyStartPolicy.terminal(status,secureFailure)||positionRejected
                  if(retryDelay!=null&&!decoder&&!stop&&BlofyStartPolicy.mayReopen(readyOnce,retries,wdTries)&&
                      foreground&&player.playWhenReady&&blofyRecovery.available(liveNow)&&ownerProfile==Profiles.active&&ownerRoute==PlaylistStore.shownUrl){
-                     retries++
-@@ -1064,6 +1113,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+-                    retries++
+                     msg=null
+                     buffering=true
+-                    recoverLater(retryDelay,liveNow){
++                    recoverLater(retryDelay,liveNow,{player.playerError===e}){
++                        retries++
+                         if(liveNow){
+                             originalLiveClock.reset()
+                             LiveTimeshift.reconnect(player)
+@@ -1064,6 +1129,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                      else if (cur.archive != null) msg = "Diese Sendung ist im Archiv des Anbieters nicht abrufbar.  Zurück = Live-Sender."
                      else {
                          val reason=if(Lang.code()!="ar")null else when{
@@ -4643,7 +4759,7 @@ index 55f0ad4..80fd3d2 100644
                              positionRejected -> "المصدر رفض موضع الاستئناف المحفوظ."
                              status==401||status==403 -> "رفض المصدر صلاحية التشغيل (HTTP $status). راجع حالة الاشتراك."
                              status==429 -> "طلب المصدر تقليل عدد الطلبات (HTTP 429). انتظر قليلًا."
-@@ -1086,6 +1136,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1086,6 +1152,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  }
              }
              override fun onPlaybackStateChanged(state: Int) {
@@ -4651,7 +4767,7 @@ index 55f0ad4..80fd3d2 100644
                  pState = state
                  if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) pError = false
                  buffering = state == Player.STATE_BUFFERING || (state==Player.STATE_IDLE && blofyRecovery.pending)
-@@ -1114,6 +1165,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1114,6 +1181,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  if (state == Player.STATE_ENDED) {
                      // Live stream ended by the server (common with IPTV): reconnect immediately instead of stalling.
                      if(cur.live&&cur.archive==null){
@@ -4659,7 +4775,7 @@ index 55f0ad4..80fd3d2 100644
                          val plan=LiveCleanEndRecoveryPolicy.next(originalLiveClock.elapsed(android.os.SystemClock.elapsedRealtime()),originalQuickEnds[0])
                          if(plan!=null){
                              originalQuickEnds[0]=plan.quickEnds
-@@ -1132,19 +1184,23 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1132,19 +1200,23 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  }
              }
              override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -4684,7 +4800,7 @@ index 55f0ad4..80fd3d2 100644
                  tracksVer++
                  ensureAudio()
                  autoSubs()
-@@ -1152,6 +1208,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1152,14 +1224,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  if (vf != null) showInfo(vf.width, vf.height)
              }
              override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -4692,7 +4808,9 @@ index 55f0ad4..80fd3d2 100644
                  if (videoSize.width > 0 && videoSize.height > 0) videoAr = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                  showInfo(videoSize.width, videoSize.height)
              }
-@@ -1160,6 +1217,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         }
++        player.addAnalyticsListener(rendered)
+         player.addListener(l)
          applyTrackPrefs()
          h.postDelayed(tick, 1000L)
          AppNav.playing = true
@@ -4700,12 +4818,13 @@ index 55f0ad4..80fd3d2 100644
          RemoteHub.player = player
          onDispose {
              AppNav.playing = false
-@@ -1170,11 +1228,12 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1170,11 +1245,13 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
              if (!cur.live && cur.archive == null) DetailReturn.set(cur.itemId, cur.season, cur.episode)
              try{saveProgress()}catch(_:Exception){Diag.note("BLOFY playback progress save failed")}
              blofyRecovery.cancelPending()
 +            val ending=attempts.invalidate()
              h.removeCallbacksAndMessages(null)
++            runCatching{player.removeAnalyticsListener(rendered)}
              runCatching{player.removeListener(l)}
              // Stop first: the sound ends at once, even if the release takes a moment (T-051)
              runCatching { player.stop() }
@@ -4714,7 +4833,7 @@ index 55f0ad4..80fd3d2 100644
              // Release the buffer (a running recording keeps holding it)
              LiveTimeshift.stop()
          }
-@@ -1196,7 +1255,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1196,7 +1273,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                  }
                  Lifecycle.Event.ON_RESUME -> {
                      // Return from standby/other app: if the player hangs after an error, reconnect
@@ -4723,7 +4842,7 @@ index 55f0ad4..80fd3d2 100644
                          resumeAfter=false
                          val failure=player.playerError
                          if(failure==null){
-@@ -1245,7 +1304,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1245,7 +1322,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
              override fun onAvailable(network: Network) {
                  if(!networkActive.get())return
                  h.post {
@@ -4732,7 +4851,15 @@ index 55f0ad4..80fd3d2 100644
                      val failure=player.playerError
                      if(failure!=null&&foreground&&player.playWhenReady&&!BlofyStartPolicy.tlsFailure(failure)&&
                          PlaybackRecoveryPolicy.delayForSameUrlRetry(failure.errorCode,
-@@ -1287,14 +1346,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1278,6 +1355,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         if (ScreenAwake.unavailable) { awakeWarn = true; delay(8000); awakeWarn = false }
+     }
+ 
++    val retryKey=remember{booleanArrayOf(false)}
+     fun retryFromMessage(){
+         if(!pError||msg==null||!foreground||blofyRecovery.pending||cur.archive!=null||
+             Profiles.active!=ownerProfile||PlaylistStore.shownUrl!=ownerRoute)return
+@@ -1287,14 +1365,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          controls=false
          buffering=true
          blofyRecovery.cancelPending()
@@ -4753,7 +4880,7 @@ index 55f0ad4..80fd3d2 100644
          triedFormat[0]=false
          frameRetry[0]=false
          firstFrameGuard.newRequest()
-@@ -1318,13 +1380,15 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1318,13 +1399,15 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
          // Stalker portal: fetch the real address from the portal only now (it is valid only briefly)
          val resolveAt=android.os.SystemClock.elapsedRealtime()
          val playUrl=if(StalkerLogic.isItem(openingRequest.url)) StalkerApi.resolve(ctx,openingRequest.url) else openingRequest.url
@@ -4770,7 +4897,7 @@ index 55f0ad4..80fd3d2 100644
          if(loaded!=playUrl&&player.trackSelectionParameters.overrides.keys.any{it.type==C.TRACK_TYPE_VIDEO}){
              // A manual track override belongs to the previous manifest, never to a new channel/source.
              player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
-@@ -1334,19 +1398,26 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1334,19 +1417,26 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
              if (!LiveTimeshift.start(ctx, player, playUrl)) {
                  LiveTimeshift.stop()
                  notice = "Zu wenig freier Speicher für den Live-Puffer"
@@ -4803,7 +4930,7 @@ index 55f0ad4..80fd3d2 100644
          }
      }
      // T-105: a small still picture of a live channel now and then (home "Live TV" cards show the last picture seen).
-@@ -1363,7 +1434,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1363,7 +1453,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
      }
      LaunchedEffect(Unit) {
          while (true) {
@@ -4812,7 +4939,72 @@ index 55f0ad4..80fd3d2 100644
                  pos = player.currentPosition
                  dur = player.duration.coerceAtLeast(0)
                  buffered = player.bufferedPosition
-@@ -2206,7 +2277,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1511,6 +1601,19 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             .focusRequester(rootFocus)
+             .onPreviewKeyEvent { e ->
+                 interact = System.currentTimeMillis()
++                if(e.key==Key.DirectionCenter||e.key==Key.Enter||e.key==Key.MediaPlay){
++                    if(retryKey[0]&&e.type==KeyEventType.KeyUp){
++                        retryKey[0]=false
++                        return@onPreviewKeyEvent true
++                    }
++                    if(e.type==KeyEventType.KeyDown&&e.nativeKeyEvent.repeatCount==0&&
++                        pError&&msg!=null&&cur.archive==null&&panel==Panel.NONE&&!showChannels&&!showGuide&&!showCats){
++                        retryKey[0]=true
++                        retryFromMessage()
++                        return@onPreviewKeyEvent true
++                    }
++                    if(retryKey[0]&&e.nativeKeyEvent.repeatCount>0)return@onPreviewKeyEvent true
++                }
+                 // Handle back ourselves: otherwise Compose first only removes the focus and the menu stays open
+                 if (e.key == Key.Back) {
+                     if (e.type == KeyEventType.KeyUp) handleBack()
+@@ -1536,8 +1639,6 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     return@onKeyEvent true
+                 }
+                 when {
+-                    pError&&msg!=null&&cur.archive==null&&!controls&&panel==Panel.NONE&&!showChannels&&!showGuide&&
+-                        (k==Key.DirectionCenter||k==Key.Enter||k==Key.MediaPlay) -> { retryFromMessage();true }
+                     k == Key.MediaPlayPause || k == Key.Spacebar -> { togglePlay(); true }
+                     k == Key.MediaPlay -> { blofyXrayOpen=false; player.play(); true }
+                     k == Key.MediaPause -> { player.pause(); if(!cur.live&&cur.archive==null&&BlofyUiAudio.autoXray)blofyXrayOpen=true; true }
+@@ -1676,7 +1777,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                     onTap = {
+                         interact = System.currentTimeMillis()
+                         if (!Boomer.enabled && panel == Panel.NONE && !showChannels && !showGuide) {
+-                            if(pError&&msg!=null&&cur.archive==null&&!controls)retryFromMessage() else controls=!controls
++                            if(pError&&msg!=null&&cur.archive==null)retryFromMessage() else controls=!controls
+                         }
+                     },
+                     onDoubleTap = { o ->
+@@ -1707,7 +1808,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             ) {
+                 Column {
+                     Text(m, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+-                    if(pError&&cur.archive==null&&!controls&&!showChannels&&panel==Panel.NONE&&foreground&&
++                    if(pError&&cur.archive==null&&!showCats&&!showChannels&&panel==Panel.NONE&&foreground&&
+                         !blofyRecovery.pending&&ownerProfile==Profiles.active&&ownerRoute==PlaylistStore.shownUrl){
+                         val retryLabel=when{
+                             positionRejected&&Lang.code()=="ar" -> "اضغط OK للتشغيل من البداية"
+@@ -2147,7 +2248,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             val back = if (panelParent != Panel.NONE) "Links = zurück" else "Zurück schließt das Menü"
+             when (panel) {
+                 Panel.TRACKS -> TracksPanel(
+-                    player, tracksVer, { tracksVer++; h.postDelayed({ rememberTracks() }, 400) }, panelFocus, subsFocus,
++                    player, tracksVer, { tracksVer++; saveTracksLater(400L) }, panelFocus, subsFocus,
+                     { closePanel() }, { openPanel(Panel.SUBSTYLE, Panel.TRACKS) },
+                     if (cur.live) null else ({ openPanel(Panel.SUBSEARCH, Panel.TRACKS) })
+                 )
+@@ -2158,7 +2259,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 ) { s ->
+                     notice = Lang.tr("Untertitel geladen") + ": " + s.label
+                     // Remember the choice like a subtitle picked by hand (on again next time)
+-                    h.postDelayed({ tracksVer++; rememberTracks() }, 1500)
++                    saveTracksLater(1500L)
+                     panelParent = Panel.NONE; panel = Panel.NONE
+                 }
+ 
+@@ -2206,7 +2307,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
                                      val at = player.currentPosition.coerceAtLeast(0L)
                                      stalls = emptyList()
                                      switchedSource=false
