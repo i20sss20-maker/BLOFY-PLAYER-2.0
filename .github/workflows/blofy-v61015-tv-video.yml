@@ -181,6 +181,17 @@ jobs:
           insert("LivePreview",tag,tag+".addInterceptor(QaPublicService)")
           insert("LivePreview","if(valid())shown=true","if(valid()){shown=true;QaPublicService.rendered=true}")
           screen=Path("ipvio/app/src/debug/java/com/ipvio/stream/V6108Screens.kt")
+          # The morning screen displays the completed list. Exercise the original
+          # three-argument runPass and verify the first, second and last matching rows.
+          src=screen.read_text()
+          a=src.index("                    var first=-1L",src.index('phase="large_db"'))
+          b=src.index("                    val elapsed=",a)
+          src=src[:a]+"                    val start=android.os.SystemClock.elapsedRealtime()"+chr(10)+"                    val all=BrowseDb.runPass(db,ids,pass)"+chr(10)+src[b:]
+          src=src.replace('check(published==1&&first>=0&&first<=elapsed)','check(all.last()==offset+total-2)')
+          src=src.replace('.append("_FIRST_MS=").append(first)','')
+          assert 'check(all.size==total/2&&all[0]==total+offset&&all[1]==offset+2)' in src
+          assert 'check(all.last()==offset+total-2)' in src and 'preview.at' not in src
+          screen.write_text(src)
           screen.write_text(screen.read_text().replace('if(c.window.decorView.isHardwareAccelerated){','check(c.window.decorView.isHardwareAccelerated); run{'))
           p=root/"HomeScreen.kt"
           marker="    val isVod = tab == 1 || tab == 2"
