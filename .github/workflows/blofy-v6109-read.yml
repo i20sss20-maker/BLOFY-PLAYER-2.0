@@ -1,0 +1,44 @@
+name: STREAM public client checks
+on:
+  push:
+    branches: [dev/blofy-v61.0.9-recovery]
+    paths: [.github/workflows/blofy-v6109-read.yml]
+permissions: {}
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: One ordinary public movie detail, one poster batch, and current application version
+        run: |
+          python3 - <<'PY'
+          import urllib.request as url,urllib.error,json,time,re
+          def read(tag,path,payload=None):
+              t=time.monotonic()
+              req=url.Request(path,headers={'Accept':'application/json','Cache-Control':'no-store','Content-Type':'application/json'},data=json.dumps(payload).encode() if payload else None)
+              try:
+                  with url.urlopen(req,timeout=13) as r:
+                      body=r.read(300000)
+                      print('PUBLIC_READ',tag,r.status,len(body),round((time.monotonic()-t)*1000))
+                      if tag=='IMAGE': return {}
+                      return json.loads(body)
+              except Exception as e:
+                  print('PUBLIC_FAILURE',tag,type(e).__name__,getattr(e,'code',0),round((time.monotonic()-t)*1000))
+                  if getattr(e,'code',0)==429: raise SystemExit()
+                  return {}
+          info=read('UPDATE','https://updates.blofyplayer.com/stream/release.json')
+          print('STREAM_VERSION',info.get('release',{}).get('app',{}).get('versionCode'))
+          base='https://api.blofyplayer.com/api/metadata/v1/'
+          cfg=read('CONFIG',base+'config')
+          print('CONFIG_OK',cfg.get('enabled'),cfg.get('providers',{}).get('tmdb')==True,cfg.get('providers',{}).get('imdb')==True)
+          if not cfg.get('enabled'):raise SystemExit()
+          m=dict(kind='movie',title='The Prestige',tmdbId=1124,locale='ar',year=2006)
+          tv=dict(kind='series',title='Breaking Bad',tmdbId=1396,locale='ar',year=2008)
+          p=read('POSTERS',base+'resolve',dict(action='poster_batch',items=[m,tv]))
+          for a in p.get('items',[]):print('ART_COUNT',a.get('status')=='hit',len(a.get('artwork',[])))
+          time.sleep(1)
+          d=read('DETAIL',base+'resolve',m)
+          print('MATCH_OK',d.get('status')=='matched')
+          imgs=[s for a in p.get('items',[]) for s in a.get('artwork',[]) if re.fullmatch('https://image[.]tmdb[.]org/t/p/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+',s)]
+          if imgs:read('IMAGE',imgs[0])
+          PY
