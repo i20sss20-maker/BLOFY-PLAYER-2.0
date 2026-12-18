@@ -1,4 +1,4 @@
-name: BLOFY offline TV and page-size checks 61.0.7
+name: BLOFY signed APK offline upgrade
 on:
   push:
     branches: [dev/blofy-v61.0.8-clean]
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [pages]
+        api: [26, 30, 34, tv, pages]
     steps:
       - name: Download only the verified sealed owner packages
         env:
@@ -39,7 +39,7 @@ jobs:
             echo "$inner  $label.7z" | sha256sum -c -
           }
           read_package old 61.0.7 50350955279 17251114835 47e3a0a5ca8a31265db5497238f53e72074ab930 c90bab818bc1282069c658d52f9772c034ca8723369a19b3a20481404e9d97b2 fa0fb4b8059cbe7793ff994f64ac9a98503cd8f70e10479c8cb726afbd03a3e5
-          cp old.7z new.7z
+          read_package new 61.0.8 50357850496 17255038036 bf4bcccb8673b501ddf62d1d545331b8971be156 e761c191b77b904738545137622daee54055c668f3c20e2deb73fa2b37ba9b7b b4d6b06d06402f8a3fad1b2dc5b4ab17812faea6adedd696ce3d394cb8bb545e
       - name: Open both packages in private temporary storage
         shell: bash
         env:
@@ -75,20 +75,8 @@ jobs:
             sha256sum "$apk"
           }
           verify old.apk 2000189 61.0.7
-          python3 - <<'LIBS'
-          import struct,zipfile
-          with zipfile.ZipFile('old.apk') as package:
-              for fname in sorted(package.namelist()):
-                  if not fname.startswith(("lib/arm64-v8a/","lib/x86_64/")) or not fname.endswith(".so"):continue
-                  elf=package.read(fname)
-                  pos=struct.unpack_from('<Q',elf,32)[0]
-                  size,number=struct.unpack_from('<HH',elf,54)
-                  segments=[struct.unpack_from('<IIQQQQQQ',elf,pos+i*size) for i in range(number)]
-                  alignments=[seg[7] for seg in segments if seg[0]==1]
-                  assert alignments
-                  print('LIBRARY_MIN_ALIGNMENT',fname,min(alignments))
-          LIBS
-          verify new.apk 2000189 61.0.7
+          verify new.apk 2000190 61.0.8
+          echo "45e90dfcf5caeacd0d024485f71b822bd2e9d076eebe19ec11972b030571b017  new.apk" | sha256sum -c -
       - name: Verify the installed owner app on a disposable offline AOSP emulator
         timeout-minutes: 15
         run: |
@@ -197,7 +185,7 @@ jobs:
               print("INSTALL_STAGE",i,"SDK",sdk)
               assert "Success" in bridge('install',*(['-r'] if i else []),sys.argv[1+i])
               info=bridge('shell','dumpsys','package',package)
-              assert 'versionCode='+['2000189','2000189'][i] in info
+              assert 'versionCode='+['2000189','2000190'][i] in info
               start=launch()
               pid=bridge('shell','pidof',package)
               current=bridge('shell','ps','-A','-o','UID,PID,NAME')
@@ -222,7 +210,7 @@ jobs:
               assert package not in bridge('shell','logcat','-b','events','-d','-v','brief','-s','am_crash:I','am_anr:I')
               print("BLOFY_LAUNCH",i,"sdk",sdk,"ms",start)
               bridge('shell','am','force-stop',package)
-          print("BLOFY_DEVICE_SELFTEST PASS same_uid=1 starts=3 dpad=4 crash_anr_events=0")
+          print("BLOFY_DEVICE PASS same_uid=1 starts=3 dpad=4 crash_anr_events=0")
           PUBLIC
           else
           adb root >/dev/null
@@ -293,7 +281,7 @@ jobs:
               args = ["install"] + (["-r"] if upgrade else []) + [os.path.abspath(path)]
               require("Success" in adb(*args, timeout=180).splitlines(), "install")
               info = shell("dumpsys package " + PKG)
-              version, code = ("61.0.7", 2000189) if upgrade else ("61.0.7", 2000189)
+              version, code = ("61.0.8", 2000190) if upgrade else ("61.0.7", 2000189)
               require(re.search(r"\bversionName=" + re.escape(version) + r"\s", info + "\n"), "version-name")
               require(re.search(r"\bversionCode=" + str(code) + r"\b", info), "version-code")
               uid = shell("stat -c %u " + BASE)
@@ -505,7 +493,7 @@ jobs:
               smoke(1, True)
               verify(expected, 1, encrypted)
               events()
-              print("BLOFY_HARNESS PASS profiles=2 catalogs=2 checkpoints=2 cold_starts=3 warm_returns=1 dpad=4 crash_anr_events=0", flush=True)
+              print("BLOFY_UPGRADE PASS profiles=2 catalogs=2 checkpoints=2 cold_starts=3 warm_returns=1 dpad=4 crash_anr_events=0", flush=True)
 
 
           if __name__ == "__main__":
@@ -513,7 +501,7 @@ jobs:
                   main()
               except Exception as exc:
                   # Never include subprocess output, raw exceptions, UI contents or XML.
-                  print("BLOFY_HARNESS FAIL", phase, str(exc) if isinstance(exc, Failure) else type(exc).__name__, flush=True)
+                  print("BLOFY_UPGRADE FAIL", phase, str(exc) if isinstance(exc, Failure) else type(exc).__name__, flush=True)
                   sys.exit(1)
           FIXTURE
           fi
