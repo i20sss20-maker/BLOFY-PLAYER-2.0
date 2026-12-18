@@ -123,11 +123,13 @@ jobs:
           ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
           set -euo pipefail
           run_offline_check() {
+            ulimit -c 0
+            adb() { timeout 45s adb "$@"; }
             test "$(ip -o link show | wc -l)" = 1
             test -z "$(ip -4 route show default)"
             test -z "$(ip -6 route show default)"
             adb start-server
-          emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           export EMU_PID=$pid
@@ -147,13 +149,14 @@ jobs:
           adb shell am start -W -n "$package/com.ipvio.stream.MainActivity" >/dev/null
           for screen in entry loading action all downloads home settings DONE; do
             for n in {1..140}; do
+              if ! kill -0 "$pid" 2>/dev/null; then echo "TV emulator exited before $screen"; exit 1; fi
               current=$(adb shell run-as "$package" cat files/qa_screen 2>/dev/null | tr -d '\r\n' || true)
               if [[ "$current" == "$screen" ]]; then break; fi
               if [[ "$current" == FAILED_* ]]; then echo "$current"; exit 1; fi
               sleep .5
             done
             if [[ "$current" != "$screen" ]]; then
-              adb logcat -d -v raw -s AndroidRuntime:E '*:S' | grep -E 'Exception|Error|com.ipvio.stream' | head -20 || true
+              timeout 10s adb logcat -d -v raw -s AndroidRuntime:E '*:S' | grep -E 'Exception|Error|com.ipvio.stream' | head -20 || true
               echo "TIMEOUT $screen"; exit 1
             fi
             if [[ "$screen" != DONE ]]; then
