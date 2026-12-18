@@ -360,7 +360,7 @@ index a2409e2..adccd33 100644
                  if(visibleChanged)posterChanged()
              }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
-index 38ae95f..3a42c97 100644
+index 38ae95f..840ae4c 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
 @@ -124,9 +124,10 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier,h
@@ -452,8 +452,8 @@ index 38ae95f..3a42c97 100644
 +    val url=remember(primary,small){BlofyArtworkRecovery.poster(primary,small)?:primary?.takeIf{it.isNotBlank()}}
 +    key(owner,item.id,item.kind,item.src,item.title,item.year,item.tmdb,item.logo,url){
 +        var attempts by remember{mutableStateOf(BlofyArtworkRecovery.Attempts())}
-+        val candidate=if(attempts.available(url))url else {
-+            if(!canRecoverPoster(item))return@key
++        val canTryOther=!attempts.available(url)&&canRecoverPoster(item)
++        val candidate=if(attempts.available(url))url else if(!canTryOther)null else {
 +            // A public poster in the playlist can be displayed while MetaRepo
 +            // is still looking up the title, or after a different cover failed.
 +            val provider=remember(item.logo,small){BlofyArtworkRecovery.provider(item.logo,small)}
@@ -473,7 +473,7 @@ index 38ae95f..3a42c97 100644
 +                        if(owner.current())attempts=attempts.miss(candidate,state.result.throwable)
 +                    })
 +            }
-+        }else if(attempts.retry!=null){
++        }else if(canTryOther&&attempts.retry!=null){
 +            // A later batch hit or leaving this card cancels the pending retry.
 +            LaunchedEffect(attempts){
 +                delay(BlofyArtworkRecovery.staggerMs(item.id))
