@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for file in tools/blofy-ipvio/V6110Livecheck.kt tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/qa6102.b64; do
+          for file in tools/blofy-ipvio/patches/v61.0.4-reader.patch tools/blofy-ipvio/patches/v61.0.5-account.patch tools/blofy-ipvio/patches/v61.0.6-xtream.patch tools/blofy-ipvio/patches/v61.0.7-public.patch tools/blofy-ipvio/V6110Livecheck.kt tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/qa6102.b64; do
             mkdir -p "$(dirname "$file")"
             for wait in 0 4 8 12; do
               sleep "$wait"
@@ -58,6 +58,15 @@ jobs:
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           cp -r ipvio/app/src/main/java/com/ipvio/stream "$RUNNER_TEMP/morning"
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          echo "2eff60c42f93cc7ca9ca37a51c0d2af1cc69d311b60c00b6c3f83b858d533572  tools/blofy-ipvio/patches/v61.0.12-restore.patch" | sha256sum -c -
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.12-restore.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.12-restore.patch
           grep -Fq 'versionCode = 2000194' ipvio/app/build.gradle.kts
@@ -73,7 +82,8 @@ jobs:
           for name, digest in matched.items():
               base=(morning/name).read_bytes()
               actual=(selected/name).read_text().replace('if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA"', 'android.util.Log.i("BLOFY-QA"').replace('if(BuildConfig.DEBUG)AutoTest.maybeStart(this, intent)','AutoTest.maybeStart(this, intent)')
-              assert base==actual.encode() and hashlib.sha256(base).hexdigest()==digest,name
+              assert base==actual.encode(),name
+              assert hashlib.sha256(base).hexdigest()==digest,'Unexpected reference '+name
           assert not (selected/"BlofyDecoderRecovery.kt").exists() and not (selected/"BlofyBufferWatch.kt").exists()
           print('MORNING_PLAYBACK_MATCH=21 RATING_FEATURES=5 BASE=61.0.3')
           PARITY
