@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/blofy-v61012-tv.yml
       - tools/blofy-ipvio/ratings12.patch.gz.b64
+      - tools/blofy-ipvio/trailembed12.patch.gz.b64
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +33,7 @@ jobs:
           set -euo pipefail
           git init -q
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
-          for file in tools/blofy-ipvio/ratings12.patch.gz.b64 tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/verify_arm_apk.py; do
+          for file in tools/blofy-ipvio/trailembed12.patch.gz.b64 tools/blofy-ipvio/ratings12.patch.gz.b64 tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch tools/blofy-ipvio/verify_arm_apk.py; do
             mkdir -p "$(dirname "$file")"
             blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
             for wait in 0 4 8 12; do
@@ -73,6 +74,11 @@ jobs:
           grep -Fq 'versionCode = 2000194' ipvio/app/build.gradle.kts
           grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
           git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.12-restore.patch
+          base64 -d tools/blofy-ipvio/trailembed12.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/embed.patch"
+          echo "9073f4389f8e7da67604bfd22380d5f66ded358ced9896812f240fffefd99f20  $RUNNER_TEMP/embed.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/embed.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/embed.patch"
+          echo "de59d717589f91b4f8dee22aa524f255201f86850653f0ef0002d409a4f86318  ipvio/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt" | sha256sum -c -
           python3 - <<'PARITY'
           from pathlib import Path
           import hashlib, os, json
