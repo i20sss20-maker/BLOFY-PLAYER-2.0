@@ -1,0 +1,97 @@
+name: BLOFY reference 60.0.21 on the same Android 11 test inputs
+on:
+  push:
+    branches: [dev/blofy-v61.0.0-rebuild]
+    paths:
+      - .github/workflows/blofy-v61-reference.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v61-reference
+  cancel-in-progress: true
+jobs:
+  emulator:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.0-rebuild'
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          grep -Fq 'versionName = "60.0.21"' ipvio/app/build.gradle.kts
+          echo 'Reference run, no 61.0.0 application patches'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build the disposable debug app with fixed local test inputs
+        run: |
+          set -euo pipefail
+          test ! -e ipvio/keystore.properties
+          test ! -e ipvio/secrets.properties
+          python3 tools/blofy-ipvio/v61-emulator.py prepare
+          (cd ipvio && gradle --no-daemon --max-workers=2 :app:assembleDebug)
+          test -f ipvio/app/build/outputs/apk/debug/app-debug.apk
+      - name: Run the actual player on a firewalled x86_64 emulator
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3 tools/blofy-ipvio/v61-emulator.py fixtures
+          image='system-images;android-30;default;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n blofy61 -k "$image" --force
+          sudo chown "$USER" /dev/kvm
+          emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          adb root
+          timeout 45 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell svc wifi disable
+          adb shell svc data disable
+          # Refuse to install or launch the app unless both outbound families block non-loopback traffic.
+          for firewall in iptables ip6tables; do
+            adb shell "$firewall -I OUTPUT 1 ! -o lo -j REJECT"
+            adb shell "$firewall -C OUTPUT ! -o lo -j REJECT"
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell wm size 960x540
+          adb shell wm density 160
+          adb reverse tcp:18761 tcp:18761
+          adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
+          python3 -u tools/blofy-ipvio/v61-emulator.py run
+          for firewall in iptables ip6tables; do
+            adb shell "$firewall -C OUTPUT ! -o lo -j REJECT"
+          done
