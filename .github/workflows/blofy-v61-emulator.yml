@@ -60,7 +60,18 @@ jobs:
           test ! -e ipvio/keystore.properties
           test ! -e ipvio/secrets.properties
           python3 tools/blofy-ipvio/v61-emulator.py prepare
-          (cd ipvio && gradle --no-daemon --max-workers=2 :app:assembleDebug)
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug)
           test -f ipvio/app/build/outputs/apk/debug/app-debug.apk
       - name: Run the actual player on a firewalled x86_64 emulator
         timeout-minutes: 15
@@ -85,23 +96,25 @@ jobs:
           printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/blofy61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/blofy61.ini"
           emulator -list-avds | grep -Fx blofy61
           sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
           emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           export EMU_PID=$pid
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          adb root
-          sleep 3
-          timeout 45 adb wait-for-device
-          test "$(adb shell id -u | tr -d '\r')" = 0
-          adb shell svc wifi disable
-          adb shell svc data disable
           sleep 5
-          # Refuse to install or launch the app unless both outbound families block non-loopback traffic.
-          for firewall in iptables ip6tables; do
-            adb shell "$firewall -w 20 -I OUTPUT 1 ! -o lo -j REJECT"
-            adb shell "$firewall -w 20 -C OUTPUT ! -o lo -j REJECT"
-          done
+          timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard || true
           adb shell wm size 960x540
@@ -112,6 +125,8 @@ jobs:
             adb logcat -d -v raw -s AndroidRuntime:E BLOFY61-TEST:I BLOFYPlayback:W '*:S' | tail -60
             exit 1
           }
-          for firewall in iptables ip6tables; do
-            adb shell "$firewall -w 20 -C OUTPUT ! -o lo -j REJECT"
-          done
+            test "$(ip -o link show | wc -l)" = 1
+            adb kill-server
+          }
+          run_offline_check </dev/null
+          OFFLINE

@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.delay
@@ -80,11 +81,19 @@ internal fun V61LocalPlayer() {
             }
             player.addListener(listener)
             try {
+                // ExoPlayer currentPosition is relative to a sliding HLS window.
+                val window = Timeline.Window()
+                fun positionMs():Long {
+                    val relative = player.currentPosition
+                    val timeline = player.currentTimeline
+                    if (kind != "live" || timeline.isEmpty) return relative
+                    return relative + timeline.getWindow(player.currentMediaItemIndex, window).positionInFirstPeriodMs
+                }
                 var baseline = -1L
                 while (elapsedRealtime() - start < 20_000L && !failed && RemoteHub.player === player) {
                     if (frame >= 0 && player.isPlaying) {
-                        if (baseline < 0) baseline = player.currentPosition
-                        if (player.currentPosition - baseline >= 350L) break
+                        if (baseline < 0) baseline = positionMs()
+                        if (positionMs() - baseline >= 350L) break
                     }
                     delay(40)
                 }
@@ -93,10 +102,11 @@ internal fun V61LocalPlayer() {
                     failed && status == 403 && frame < 0
                 } else {
                     !failed && frame >= 0 && baseline >= request.startMs - 100L && baseline >= 0 &&
-                        player.isPlaying && player.currentPosition - baseline >= 350L
+                        player.isPlaying && positionMs() - baseline >= 350L
                 }
                 if (!ok || RemoteHub.player !== player) {
-                    Log.e(tag, "FAIL id=$id kind=$kind frame=$frame status=$status baseline=$baseline")
+                    Log.e(tag, "MISS id=$id kind=$kind frame=$frame status=$status baseline=$baseline now=${positionMs()} relative=${player.currentPosition} state=${player.playbackState} ready=${player.playWhenReady} playing=${player.isPlaying} suppress=${player.playbackSuppressionReason}")
+                    exiting = true
                     return@LaunchedEffect
                 }
                 ready = true

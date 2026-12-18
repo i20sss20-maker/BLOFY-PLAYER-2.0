@@ -4,6 +4,8 @@ on:
     branches: [dev/blofy-v61.0.0-rebuild]
     paths:
       - .github/workflows/blofy-v61-reference.yml
+      - tools/blofy-ipvio/V61LocalPlayer.kt
+      - tools/blofy-ipvio/v61-emulator.py
   workflow_dispatch:
 permissions:
   contents: read

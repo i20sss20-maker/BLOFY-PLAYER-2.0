@@ -137,7 +137,7 @@ def run():
             if log != last:
                 print(log.removeprefix(last).strip())
                 last = log
-            if "FAIL " in log or not adb("shell", "pidof", PACKAGE):
+            if "FAIL " in log or log.count("MISS ") >= 3 or not adb("shell", "pidof", PACKAGE):
                 raise RuntimeError("Player instrumentation failed")
             if "DONE" in log:
                 verify(log)
