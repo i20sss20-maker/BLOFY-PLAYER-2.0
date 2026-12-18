@@ -87,6 +87,22 @@ index 5ed0315..691d197 100644
      /** Size of the video area inside a [w] × [h] screen, centered by the caller. */
      fun box(mode: Int, ar: Float, w: Int, h: Int): Pair<Int, Int> {
          if (ar <= 0f || w <= 0 || h <= 0 || mode == 2) return w to h
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt
+index 3da2bbe..b0e5f39 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt
+@@ -106,7 +106,10 @@ internal fun BlofyCentralActivationDialog(onCode:(String)->Unit,onClose:()->Unit
+         Column(Modifier.widthIn(max=580.dp).fillMaxWidth(.9f).heightIn(max=620.dp)
+             .background(Surf,RoundedCornerShape(DS.RadiusPanel)).verticalScroll(rememberScrollState()).padding(20.dp),
+             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
+-            Text("BLOFY CONNECT",color=Color.White,fontSize=DS.TextSection,raw=true)
++            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
++                BrandReveal(32.dp,true)
++                Text("BLOFY CONNECT",color=Color.White,fontSize=DS.TextSection,raw=true)
++            }
+             session?.let{s->
+                 if(!approved){
+                     QrImage(s.qr,180.dp)
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt b/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt
 index 7c7e4c5..5979b33 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt
@@ -168,6 +184,22 @@ index 0bd0c88..216845f 100644
                  session?.let{s->
                      if(!approved){
                          QrImage(s.qr,180.dp)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt b/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+index bb1c1dc..4bc2650 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+@@ -134,7 +134,10 @@ private fun BlofyNativeDialog(title: String, onClose: () -> Unit, body: @Composa
+                 .verticalScroll(rememberScrollState()).padding(24.dp),
+             verticalArrangement = Arrangement.spacedBy(12.dp)
+         ) {
+-            Text(title, color = Color.White, fontSize = DS.TextSection, fontWeight = FontWeight.Bold, raw = true)
++            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
++                BrandReveal(32.dp,true)
++                Text(title, color = Color.White, fontSize = DS.TextSection, fontWeight = FontWeight.Bold, raw = true)
++            }
+             body()
+         }
+     }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt b/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
 index c9c7ed1..3f426e5 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyPaidCatalog.kt
@@ -249,7 +281,7 @@ index 6863cdc..46cb9bc 100644
          val out = scaled.copyOf()
          // Automatic live only: keep the learned recovery threshold and
 diff --git a/app/src/main/java/com/ipvio/stream/Brand.kt b/app/src/main/java/com/ipvio/stream/Brand.kt
-index f8eadac..0f8f8cc 100644
+index f8eadac..5de0abf 100644
 --- a/app/src/main/java/com/ipvio/stream/Brand.kt
 +++ b/app/src/main/java/com/ipvio/stream/Brand.kt
 @@ -1,49 +1,122 @@
@@ -350,8 +382,8 @@ index f8eadac..0f8f8cc 100644
 +@Composable
 +internal fun BlofyIntro(){
 +    val first=remember{BlofyLaunch.claim()}
-+    if(!first || BlofyLaunch.dismissed || Look.motion<=0 || AppNav.playing || AppNav.openChannel!=null)return
-+    val light=DevicePerf.reduceVisuals
++    if(!first || BlofyLaunch.dismissed || Look.motionChoice<=0 || AppNav.playing || AppNav.openChannel!=null)return
++    val light=DevicePerf.reduceVisuals || Look.motionChoice==1
 +    val clock=remember{Animatable(0f)}
 +    LaunchedEffect(Unit){
 +        try{clock.animateTo(1f,tween(if(light)800 else 1750,easing=LinearEasing))}
@@ -363,7 +395,7 @@ index f8eadac..0f8f8cc 100644
 +        val radius=size.minDimension.coerceAtLeast(1f)
 +        val haze=Brush.radialGradient(listOf(Color(0xff341552),Color(0xff171139),Color(0xff050411)),
 +            center=Offset(size.width*.56f,size.height*.45f),radius=radius*.94f)
-+        val stars=List(if(light)0 else 72){i->
++        val stars=List(if(light)0 else if(DevicePerf.lightNavigation)24 else 72){i->
 +            Offset(((i*83+17)%193)/193f*size.width,((i*i*13+47*i+21)%241)/241f*size.height)
 +        }
 +        onDrawBehind{
@@ -391,7 +423,7 @@ index f8eadac..0f8f8cc 100644
 +                    scaleX=.78f+.22f*alpha
 +                })
 +        }
-+        if(!light){
++        Box(Modifier.size(unit),contentAlignment=Alignment.Center){
 +            val trail=remember{listOf(Color.Transparent,Color(0x558f42ed),Color(0xfffeeaff),Color(0x558f42ed),Color.Transparent)}
 +            Box(Modifier.offset(y=unit*(-.09f)).width(unit*.49f).height(unit*.13f)
 +                .graphicsLayer{
@@ -902,10 +934,10 @@ index 2139496..7527065 100644
          }
          Sidebar(tab, onTab, Modifier.align(SidebarPrefs.align()), sideFocus) { }
 diff --git a/app/src/main/java/com/ipvio/stream/Dropdown.kt b/app/src/main/java/com/ipvio/stream/Dropdown.kt
-index 32d632b..fc1aa68 100644
+index 32d632b..677e6b2 100644
 --- a/app/src/main/java/com/ipvio/stream/Dropdown.kt
 +++ b/app/src/main/java/com/ipvio/stream/Dropdown.kt
-@@ -74,29 +74,52 @@ fun FilterPill(text: String, active: Boolean, modifier: Modifier = Modifier, ico
+@@ -74,29 +74,53 @@ fun FilterPill(text: String, active: Boolean, modifier: Modifier = Modifier, ico
   * T-079: filter tile for the Movies and Series header: icon, value in bold, small setting name below (instead of the round pill).
   * Same focus and click behaviour as [FilterPill]; only used where the tile look is wanted.
   */
@@ -934,6 +966,7 @@ index 32d632b..fc1aa68 100644
 +
  @Composable
  fun FilterTile(value: String, label: String?, active: Boolean, modifier: Modifier = Modifier, icon: FIcon? = null, caret: Boolean = false, onClick: () -> Unit) {
++    val touch=currentSizeClass()!=SizeClass.TV
      var f by remember { mutableStateOf(false) }
 -    val s by animateFloatAsState(if (f) focusScale(1.05f) else 1f, focusTween(), label = "ft")
 +    val s by animateFloatAsState(if (f) focusScale(1.025f) else 1f, focusTween(), label = "ft")
@@ -942,7 +975,7 @@ index 32d632b..fc1aa68 100644
      Row(
          modifier.graphicsLayer { scaleX = s; scaleY = s }
 -            .widthIn(min = dpx(150)).height(dpx(54))
-+            .fillMaxWidth().heightIn(min=40.dp)
++            .fillMaxWidth().heightIn(min=if(touch)50.dp else 40.dp)
              .clip(shape)
              .background(if (f) DS.FocusFill else if (active) Color.White.copy(alpha = 0.3f) else DS.Overlay2)
              .border(1.dp, if (f) DS.FocusFill else if (active) Accent2.copy(alpha = 0.85f) else DS.Overlay3, shape)
@@ -1011,10 +1044,27 @@ index 1f17d1c..ef4d175 100644
  const val CARD_POSTER = 0
  const val CARD_LAND = 1
 diff --git a/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt b/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt
-index 62c7ed4..570e932 100644
+index 62c7ed4..50f49a0 100644
 --- a/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt
 +++ b/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt
-@@ -59,9 +59,8 @@ import java.util.Locale
+@@ -31,7 +31,6 @@ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.draw.clip
+-import androidx.compose.ui.draw.rotate
+ import androidx.compose.ui.focus.FocusRequester
+ import androidx.compose.ui.focus.focusRequester
+ import androidx.compose.ui.focus.onFocusChanged
+@@ -49,7 +48,7 @@ import java.util.Locale
+ 
+ /**
+  * Loading screen when adding a playlist – deliberately kept calm:
+- * dark background, the emblem fades in and turns very slowly (T-137), beside it the wordmark, below them the
++ * dark background, the restored emblem and wordmark fade in together, below them the
+  * counts of channels, movies and series and a fine progress line.
+  * If the server knows the size, the line shows the exact state, otherwise a soft light streak glides slowly through.
+  * With "Motion: off" everything stays still. If it takes very long: a hint (from 15 min). The quotes (from 5 min) and the sayings
+@@ -59,9 +58,8 @@ import java.util.Locale
  fun PlaylistLoadingOverlay() {
      PlaylistStore.langAsk?.let { LangPicker(it); return }
      PlaylistStore.contentAsk?.let { ContentPicker(it); return }
@@ -1025,7 +1075,7 @@ index 62c7ed4..570e932 100644
      val sweep=t?.animateFloat(-0.3f,1.05f,infiniteRepeatable(tween(2400,easing=LinearEasing)),label="sweep")
      val enter = remember { Animatable(0f) }
      LaunchedEffect(Unit) { enter.animateTo(1f, tween(if (moving) 700 else 0)) }
-@@ -110,11 +109,7 @@ fun PlaylistLoadingOverlay() {
+@@ -110,11 +108,7 @@ fun PlaylistLoadingOverlay() {
              Modifier.alpha(enter.value).widthIn(max = 760.dp).padding(horizontal = DS.PageX),
              horizontalAlignment = Alignment.CenterHorizontally
          ) {
@@ -1038,7 +1088,7 @@ index 62c7ed4..570e932 100644
              Spacer(Modifier.height(40.dp))
              Text("Playlist wird geladen", color = Color.White.copy(alpha = 0.92f), fontSize = DS.TextSection, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp)
              Spacer(Modifier.height(8.dp))
-@@ -227,7 +222,7 @@ private fun LangIntro(ask: PlaylistStore.LangAsk, onSelect: () -> Unit) {
+@@ -227,7 +221,7 @@ private fun LangIntro(ask: PlaylistStore.LangAsk, onSelect: () -> Unit) {
          Modifier.widthIn(max = 760.dp).padding(horizontal = DS.PageX),
          verticalArrangement = Arrangement.spacedBy(14.dp)
      ) {
@@ -1371,7 +1421,7 @@ index a23fafb..e338a8f 100644
  <div id="tabs"><button data-k="m" class="on">${h(t("Filme", "Movies"))}</button><button data-k="s">${h(t("Serien", "Series"))}</button><button data-k="l">Live TV</button><button data-k="sp">Sport</button><button data-k="p">${h(t("TV-Programm", "TV guide"))}</button></div></header>
  <main id="list"></main>
 diff --git a/app/src/main/java/com/ipvio/stream/RemoteUi.kt b/app/src/main/java/com/ipvio/stream/RemoteUi.kt
-index c1586ab..c3fabf6 100644
+index c1586ab..8642d2c 100644
 --- a/app/src/main/java/com/ipvio/stream/RemoteUi.kt
 +++ b/app/src/main/java/com/ipvio/stream/RemoteUi.kt
 @@ -71,12 +71,15 @@ fun RemoteOverlay(modifier: Modifier = Modifier) {
@@ -1388,7 +1438,7 @@ index c1586ab..c3fabf6 100644
              else {
                  val addr = "http://$ip:${server.port}/r?code=${server.code}"
 -                QrImage(addr, 280.dp)
-+                QrImage(addr, 214.dp)
++                QrImage(addr, 230.dp)
                  Text(if(Lang.code()=="ar")"الرمز صالح لمدة تصل إلى 30 دقيقة." else "Code valid for up to 30 minutes.",color=Muted,fontSize=14.sp)
                  Text(if(Lang.code()=="ar")"امسح الباركود بكاميرا الجوال" else "Scan with your phone camera", color = Muted, fontSize = 16.sp)
                  Text("http://$ip:${server.port}/r", color = Accent2, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, raw = true)
