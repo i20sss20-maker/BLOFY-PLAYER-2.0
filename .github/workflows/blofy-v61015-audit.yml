@@ -10,7 +10,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: blofy-16k-v61015-audit-once
+  group: blofy-16k-v61015-audit-origins
   cancel-in-progress: true
 jobs:
   candidate:
@@ -140,6 +140,46 @@ jobs:
           VERIFY15
           sha256sum -c "$RUNNER_TEMP/verified15.txt" >/dev/null
           echo "MORNING_RATINGS=VERIFIED BASE=61.0.3"
+          # The original test asserts an obsolete package and a removed third attempt.
+          # Restore the matching two-host check only under src/test. No APK inputs change.
+          cat > "$RUNNER_TEMP/origins15.patch" <<'ORIGINS15'
+          --- a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+          +++ b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+          @@ -51,14 +51,21 @@
+               }
+           
+               @Test
+          -    fun attempts_useDifferentOrigins_andRejectBadInput() {
+          -        val a0 = TrailerLogic.attempt(0, "dQw4w9WgXcQ")!!
+          -        val a1 = TrailerLogic.attempt(1, "dQw4w9WgXcQ")!!
+          -        val a2 = TrailerLogic.attempt(2, "dQw4w9WgXcQ")!!
+          -        assertTrue(a0.baseUrl == "https://www.youtube-nocookie.com")
+          -        assertTrue(a1.baseUrl == "https://com.ipvio.stream" && a1.html.contains("origin=https://com.ipvio.stream"))
+          -        assertTrue(a1.html.contains("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?"))
+          -        assertTrue(a2.html.contains("https://www.youtube.com/embed/dQw4w9WgXcQ?"))
+          +    fun attempts_useTheInstalledPackageForBothHosts_andRejectBadInput() {
+          +        val origin = "https://tv.blofy.player.v2.stream"
+          +        val hosts = listOf("https://www.youtube-nocookie.com", "https://www.youtube.com")
+          +        assertEquals(hosts.size, TrailerLogic.ATTEMPTS)
+          +        for ((index, host) in hosts.withIndex()) {
+          +            for (preview in listOf(false, true)) {
+          +                val attempt = requireNotNull(TrailerLogic.attempt(index, "dQw4w9WgXcQ", preview))
+          +                assertEquals("$origin/", attempt.baseUrl)
+          +                assertTrue(attempt.html.contains("src=\"$host/embed/dQw4w9WgXcQ?"))
+          +                assertTrue(attempt.html.contains("&origin=$origin\""))
+          +                assertFalse(attempt.html.contains("https://com.ipvio.stream"))
+          +                assertNull(TrailerLogic.attempt(index, "bad id!", preview))
+          +                assertNull(TrailerLogic.attempt(index, null, preview))
+          +            }
+          +        }
+                   assertNull(TrailerLogic.attempt(TrailerLogic.ATTEMPTS, "dQw4w9WgXcQ"))
+                   assertNull(TrailerLogic.attempt(-1, "dQw4w9WgXcQ"))
+                   assertNull(TrailerLogic.attempt(0, "bad id!"))
+          ORIGINS15
+          git apply --check --directory=ipvio "$RUNNER_TEMP/origins15.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/origins15.patch"
+          echo "de59d717589f91b4f8dee22aa524f255201f86850653f0ef0002d409a4f86318  ipvio/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt" | sha256sum -c -
+          echo "1d35ae4ea78bfb7d62785a526781a8dde097da323ebfd64099675388c487f812  ipvio/app/src/main/java/com/ipvio/stream/TrailerLogic.kt" | sha256sum -c -
 
       - uses: actions/setup-java@v4
         with:
