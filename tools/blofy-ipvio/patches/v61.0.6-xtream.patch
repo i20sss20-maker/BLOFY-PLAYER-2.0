@@ -1,0 +1,749 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index c2078a6..d7b2a7f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000187
+-        versionName = "61.0.5"
++        versionCode = 2000188
++        versionName = "61.0.6"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+index 567ff3a..bdccb61 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -470,7 +470,7 @@ internal object BlofyAccountRatings {
+      * filter. R6 supports server thresholds only for IMDb and TMDB. */
+     suspend fun fill(req:BrowseReq,source:Int,refresh:Boolean,genre:Boolean=false,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
+         BlofyLibraryIndex.restore()
+-        val w=window()?:return@withContext BlofyLibraryIndex.enrich(req,refresh,genre,notify)
++        val w=window()?:return@withContext BlofyLibraryIndex.enrich(req,refresh,genre,source,notify)
+         val kind=req.db?.kind?:req.items.firstOrNull()?.kind?:return@withContext
+         if(kind==Kind.LIVE||account(w)==null)return@withContext
+         val category=req.db?.category?:req.category
+@@ -522,6 +522,6 @@ internal object BlofyAccountRatings {
+             }
+             if(dirty)notify()
+         }
+-        if(w.current()&&(cat!=null||genre))BlofyLibraryIndex.enrich(req,false,genre,notify)
++        if(w.current()&&(cat!=null||genre))BlofyLibraryIndex.enrich(req,false,genre,source,notify)
+     }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index 21ae562..a9f0f09 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -286,10 +286,25 @@ internal object BlofyCentralServices {
+         // ranking scan when the authoritative field already exists.
+         if(a!=null&&forSort!=0&&BlofyRatingRecord.score(a,if(forSort==2)9 else forSort)!=null)return a
+         val local=localPosterScores(item,m,forSort in 11..13)
+-        if(a!=null)return a.plusMissing(local).plusMissing(MetaRepo.providerScores(item))
+-        val provider=MetaRepo.providerScores(item)
++        val provider=externalScores(item)
++        if(a!=null)return a.plusMissing(local).plusMissing(provider)
+         return local?.plusMissing(provider)?:provider
+     }
++    internal fun externalScores(i:Item):PosterScores?{
++        val info=MetaRepo.providerScores(i)
++        if(i.feedScores==0L||i.kind==Kind.LIVE||BlofyAccountRatings.selected()||
++            !BlofyWorkReader.sourceAllowed(i))return info
++        val feed=BlofyFeedScores.scores(i.feedScores)
++        return info?.plusMissing(feed)?:feed
++    }
++    // Every accepted external poster/detail update is also written to the
++    // profile's fact index. A catalogue pass must not rebuild poster identities
++    // and SHA-256 keys on each of hundreds of thousands of cache misses.
++    internal fun scanScores(i:Item):PosterScores?{
++        val indexed=BlofyLibraryIndex.cached(i)
++        val feed=externalScores(i)
++        return indexed?.plusMissing(feed)?:feed
++    }
+     private fun localPosterScores(item:Item,m:Meta?,extrasOnly:Boolean):PosterScores? {
+         if(synchronized(posterLock){posterCache.isEmpty()}&&
+             !BlofyRatingRetention.hasEntries())return null
+@@ -398,6 +413,11 @@ internal object BlofyCentralServices {
+             .mapNotNull{i->posterIdentity(i,MetaRepo.cached(i),owner)?.let{i to it}}
+             .filter{it.second.paidScope!=null&&BlofyPublicRatings.safe(it.second.name)}.distinctBy{it.second}.take(12).toList()
+         val ids=checked.map{it.second}
++        val source=when{
++            XtreamLogic.fromUrl(route)!=null->"Xtream"
++            StalkerLogic.parse(route)!=null->"Stalker"
++            else->"M3U"
++        }
+         val updates=ArrayList<BlofyLibraryIndex.Update>()
+         if(ids.isEmpty())return tr("لا توجد أعمال ظاهرة بسنة أو معرّف صالح للفحص.","No visible works with a year or public ID.")
+         val count=posterBatchCount(ids.map{it.body().toString().toByteArray().size},12)
+@@ -416,13 +436,20 @@ internal object BlofyCentralServices {
+                 else->" · HTTP "+code}
+         }
+         val counts=IntArray(5)
++        var received=0
++        var matched=0
++        var imported=0
+         var hits=0
+         for(index in 0 until count){
+             val identity=ids[index]
+             val row=results.getJSONObject(index)
++            val feed=BlofyFeedScores.scores(checked[index].first.feedScores)
++            if(feed!=null&&(feed.trakt!=null||feed.rtCritics!=null||feed.rtAudience!=null))imported++
++            received+=BlofyPublicRatings.sentExtras(row)
+             if(!owner.current()||!identity.accepts(row))continue
+             val ttl=row.optLong("ttlMs").coerceIn(0L,86_400_000L)
+             if(ttl<=0)continue
++            matched++
+             val v=BlofyPublicRatings.poster(row)
+             if(!v.hasRatings())continue
+             hits++
+@@ -439,11 +466,16 @@ internal object BlofyCentralServices {
+         if(hits>0){BlofyLibraryIndex.rememberExternal(owner,updates);HomeDb.clear();accountChanged()}
+         val extended=counts[2]+counts[3]+counts[4]
+         val note=when{
++            received>extended->tr("وصلت حقول إضافية لم تجتز التحقق من العمل أو القيمة أو الصلاحية.","Some extra fields failed identity, value or expiry checks.")
++            matched==0->tr("لا توجد مطابقة صالحة في هذه العينة.","No valid matches in this sample.")
++            received==0->tr("لم تُرسل خدمة البوسترات درجات Trakt أو RT في هذه العينة.","The poster service sent no Trakt or RT scores for this sample.")
+             hits==0->tr("لم تصل تقييمات لهذه العينة حتى الآن.","This sample returned no scores yet.")
+             extended==0->tr("وصلت تقييمات أساسية فقط لهذه العينة. لم تصل قيم Trakt أو RT.","This sample returned base ratings only. No Trakt or RT values.")
+             else->tr("وصلت تقييمات إضافية من خدمة BLOFY.","BLOFY returned extended scores.")
+         }
+-        return tr("قائمة خارجية · ردّ خدمة البوسترات","External playlist · poster response")+" · "+hits+"/"+count+
++        return source+" · "+tr("مطابقات الخدمة","Service matches")+" "+matched+"/"+count+
++            "\n"+tr("حقول إضافية من الخدمة","Service extra fields")+" "+received+" · "+tr("المقبول","Accepted")+" "+extended+
++            "\n"+tr("أعمال بدرجات إضافية من ملف القائمة","Works with additional feed scores")+" "+imported+"/"+count+
+             "\nIMDb "+counts[0]+"    TMDB "+counts[1]+"    Trakt "+counts[2]+
+             "\n"+tr("RT النقّاد ","RT critics ")+counts[3]+"    "+tr("RT الجمهور ","RT audience ")+counts[4]+"\n"+note
+     }
+@@ -748,7 +780,8 @@ internal object BlofyCentralServices {
+                 val ttl=root.optLong("ttlMs",45_000L).coerceIn(0L,45_000L)
+                 if(ttl>0)posterIdentity(item,native,owner)?.takeIf{it.paidScope!=null}?.let{
+                     BlofyRatingRetention.putAll(it.ratingKey,detailScores,ttl)
+-                    if(BlofyLibraryIndex.cached(item)==null&&detailScores.hasRatings()){
++                    val prior=BlofyLibraryIndex.cached(item)
++                    if(detailScores.hasRatings()&&(prior==null||prior.plusMissing(detailScores.copy(artwork=emptyList()))!=prior)){
+                         val flags=BlofyGenreAliases.knownMask(item,result.meta)
+                         BlofyLibraryIndex.rememberExternal(owner,listOf(BlofyLibraryIndex.Update(item,id,detailScores,flags,ttl)))
+                     }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyFeedScores.kt b/app/src/main/java/com/ipvio/stream/BlofyFeedScores.kt
+new file mode 100644
+index 0000000..565924c
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyFeedScores.kt
+@@ -0,0 +1,51 @@
++package com.ipvio.stream
++
++import kotlin.math.roundToInt
++import com.ipvio.stream.BlofyCentralServices.PosterScores
++
++/** Optional named values supplied by an external catalogue. Keep these local to
++ * the row, below central and verified detail values. Never infer a source from
++ * the generic rating, rating_5based, vote count, or an unqualified service ID.
++ * Each 10-bit slot holds 1..1001. Zero denotes a missing field. */
++internal object BlofyFeedScores {
++    private val keys=arrayOf(
++        arrayOf("ratings.imdb","imdb_rating","imdbRating","imdb_score"),
++        arrayOf("ratings.tmdb","tmdb_rating","tmdbRating","tmdb_score"),
++        arrayOf("ratings.trakt","trakt_rating","traktRating","trakt_score"),
++        arrayOf("ratings.rt_critics","rt_critics","rtCritics","tomatometer","rotten_tomatoes_critics"),
++        arrayOf("ratings.rt_audience","rt_audience","rtAudience","popcornmeter","rotten_tomatoes_audience"))
++    fun pack(fields:Map<String,String>):Long{
++        var bits=0L
++        for(n in keys.indices){
++            var field=0
++            for(k in keys[n]){
++                val s=fields[k]?.trim()?:continue
++                if(s.length !in 1..16)continue
++                val pct=s.endsWith("%")
++                if(pct&&n<2)continue
++                val v=s.removeSuffix("%").trim().replace(',','.').toDoubleOrNull()?:continue
++                val scale=if(n>=3||pct)100.0 else 10.0
++                if(!v.isFinite()||v !in 0.0..scale)continue
++                val value=(v*(1000.0/scale)).roundToInt()+1
++                if(field!=0&&value!=field){field=0;break}
++                field=value
++            }
++            bits=bits or (field.toLong() shl (n*10))
++        }
++        return bits
++    }
++    fun parse(raw:String?):Long{
++        val v=raw?.takeIf{it.length in 1..16}?.toLongOrNull()?:return 0
++        if(v<=0L||v ushr 50!=0L)return 0
++        for(n in 0..4)if(((v ushr (n*10)) and 1023L)>1001L)return 0
++        return v
++    }
++    fun scores(v:Long):PosterScores?{
++        if(v<=0L)return null
++        fun read(n:Int):Double?{
++            val field=((v ushr (10*n)) and 1023L).toInt()
++            return if(field in 1..1001)(field-1)/(if(n>=3)10.0 else 100.0) else null
++        }
++        return PosterScores(read(0),read(1),trakt=read(2),rtCritics=read(3),rtAudience=read(4))
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+index de37852..2517d9a 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+@@ -44,6 +44,7 @@ internal object BlofyLibraryIndex {
+ 
+     private class Window(val owner:BlofyDetailOwner,val stamp:Long,val scope:String,val paid:Boolean){
+         val entries=ConcurrentHashMap<Long,Fact>()
++        @Volatile var hasTitleKeys=false
+         val misses=ConcurrentHashMap<Long,Long>()
+         val cursor=ConcurrentHashMap<Kind,Int>()
+         // Shortlists only, bounded by sort count. The UI rechecks visibility, age and score.
+@@ -64,7 +65,8 @@ internal object BlofyLibraryIndex {
+         fun valid()=owner.current()&&stamp==PlaylistStore.studioDbStamp&&!DemoMode.active
+         fun active()=valid()&&!AppNav.playing&&!PlaylistStore.loading
+         fun fact(i:Item):Fact?{
+-            if(i.kind==Kind.LIVE||!BlofyWorkReader.sourceAllowed(i)||!valid())return null
++            if(entries.isEmpty()||i.kind==Kind.LIVE||!BlofyWorkReader.sourceAllowed(i)||!valid())return null
++            if(i.tmdb<=0&&i.workImdb==null&&!hasTitleKeys)return null
+             val f=entries[key(i)]?:return null
+             return f.takeIf{it.valid(System.currentTimeMillis())&&(i.tmdb<=0||it.tmdb<=0||it.tmdb==i.tmdb)}
+         }
+@@ -94,6 +96,7 @@ internal object BlofyLibraryIndex {
+                     values.trakt?:Double.NaN,values.rtCritics?:Double.NaN,values.rtAudience?:Double.NaN)
+             }
+             if(next.isEmpty()||!active())return false
++            if(next.keys.any{it<0L})hasTitleKeys=true
+             entries.putAll(next)
+             if(!paid)for(v in list)if(next.containsKey(key(v.item)))offer(v.item)
+             runCatching{
+@@ -136,6 +139,7 @@ internal object BlofyLibraryIndex {
+                         val kind=if((c.getLong(0) and 1L)==1L)Kind.SERIES else Kind.MOVIE
+                         genreBits[kind]=(genreBits[kind]?:0) or c.getInt(3)
+                     }
++                    if(c.getLong(0)<0L)w.hasTitleKeys=true
+                     w.entries[c.getLong(0)]=Fact(c.getInt(1),c.getLong(2),c.getInt(3),number(4),number(5),number(6),number(7),number(8))
+                 }
+             }
+@@ -157,6 +161,7 @@ internal object BlofyLibraryIndex {
+         }
+     }
+     fun retain(rows:List<Update>){current()?.takeIf{it.paid}?.save(rows)}
++    fun externalReady()=current()?.paid==false
+     fun cached(i:Item):PosterScores?{
+         val w=current()?:return null
+         if(w.paid&&!BlofyAccountRatings.boundForIndex(i))return null
+@@ -244,11 +249,11 @@ internal object BlofyLibraryIndex {
+         }
+         if(dirty&&w.active()){BlofyCentralServices.accountChanged();changed()}
+     }
+-    suspend fun enrich(req:BrowseReq,refresh:Boolean,genre:Boolean,notify:suspend ()->Unit){
++    suspend fun enrich(req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int=0,notify:suspend ()->Unit){
+         val owner=BlofyDetailOwner.capture()
+-        scans.withLock{if(owner.current())scan(req,refresh,genre,notify)}
++        scans.withLock{if(owner.current())scan(req,refresh,genre,source,notify)}
+     }
+-    private suspend fun scan(req:BrowseReq,refresh:Boolean,genre:Boolean,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
++    private suspend fun scan(req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int,notify:suspend ()->Unit)=withContext(Dispatchers.IO){
+         val kind=req.db?.kind?:req.items.firstOrNull()?.kind?:return@withContext
+         if(kind==Kind.LIVE||DemoMode.active)return@withContext
+         val w=gate.withLock{open()}?:return@withContext
+@@ -277,8 +282,16 @@ internal object BlofyLibraryIndex {
+             for(chunk in parts(req,kind)){
+                 if(!permitted())break
+                 val now=System.currentTimeMillis()
+-                val todo=chunk.filter{i->eligible(i)&&visited.add(key(i))&&
+-                    (refresh||(w.fact(i)==null&&(w.misses[key(i)]?:0L)<=now))}
++                val todo=chunk.filter{i->
++                    if(!eligible(i))return@filter false
++                    val id=key(i)
++                    if(!visited.add(id))return@filter false
++                    if(refresh)return@filter true
++                    if((w.misses[id]?:0L)>now)return@filter false
++                    val known=w.fact(i)
++                    known==null||((known.tmdb>0||known.scores().hasRatings()||known.mask!=0)&&
++                        BlofyRatingRecord.needsAccountField(known.scores(),source))
++                }
+                 for(batch in todo.chunked(12)){
+                     if(!permitted())break
+                     val result=BlofyCentralServices.libraryBatch(batch)
+@@ -289,6 +302,12 @@ internal object BlofyLibraryIndex {
+                     }
+                     misses=0
+                     if(gate.withLock{w.save(result)})dirty=true
++                    if(source in 1..5){
++                        val until=System.currentTimeMillis()+90_000L
++                        for(i in batch)if(BlofyRatingRecord.needsAccountField(w.fact(i)?.scores(),source)){
++                            w.misses.merge(key(i),until){a,b->maxOf(a,b)}
++                        }
++                    }
+                     publish()
+                     delay(if(result.isEmpty())80L else 850L)
+                 }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt
+index 28d96db..294bc93 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt
+@@ -16,6 +16,10 @@ internal object BlofyPublicRatings {
+         JSONObject().put("kind",kind).put("title",title).put("year",year)
+             .put("locale",locale).put("tmdbId",tmdbId).put("imdbId",imdbId)
+ 
++    fun sentExtras(row:JSONObject):Int{
++        val nested=row.optJSONObject("ratings")
++        return listOf("trakt","rt_critics","rt_audience").count{!row.isNull(it)||nested?.isNull(it)==false}
++    }
+     fun poster(row:JSONObject):PosterScores{
+         val nested=row.optJSONObject("ratings")?.let(BlofyAccountWire::scores)
+         return nested?.plusMissing(BlofyAccountWire.scores(row))?:BlofyAccountWire.scores(row)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt b/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
+index 8c2bd24..5983c66 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
+@@ -14,10 +14,21 @@ internal object BlofyWorkReader {
+     fun imdb(f:Map<String,String>):String?=imdb(f["imdb_id"])?:imdb(f["imdbId"])?:imdb(f["imdb"])
+     // VOD doesn't use the live EPG slot. Encode the validated ID in storage only.
+     private const val MARK="blofy:imdb:"
+-    fun encode(i:Item):String?=if(i.kind==Kind.LIVE||i.workImdb==null)i.tvgId else imdb(i.workImdb)?.let{MARK+it}?:i.tvgId
+-    fun decode(kind:Kind,value:String?):String?=if(kind!=Kind.LIVE&&value!=null&&value.startsWith(MARK))
+-        imdb(value.substring(MARK.length)) else null
+-    fun epg(kind:Kind,value:String?)=value.takeIf{decode(kind,it)==null}
++    private const val VOD="blofy:vod6:"
++    fun encode(i:Item):String?=when{
++        i.kind==Kind.LIVE->i.tvgId
++        i.feedScores>0L->VOD+i.feedScores+":"+imdb(i.workImdb).orEmpty()
++        else->imdb(i.workImdb)?.let{MARK+it}?:i.tvgId
++    }
++    fun feed(kind:Kind,value:String?):Long=if(kind!=Kind.LIVE&&value!=null&&value.startsWith(VOD))
++        BlofyFeedScores.parse(value.substring(VOD.length).substringBefore(':')) else 0L
++    fun decode(kind:Kind,value:String?):String?=when{
++        kind==Kind.LIVE||value==null->null
++        value.startsWith(MARK)->imdb(value.substring(MARK.length))
++        value.startsWith(VOD)->imdb(value.substringAfterLast(':'))
++        else->null
++    }
++    fun epg(kind:Kind,value:String?)=value.takeIf{kind==Kind.LIVE||(decode(kind,it)==null&&feed(kind,it)==0L)}
+ 
+     fun sourceAllowed(i:Item):Boolean=i.src==0||i.src>0&&i.src<PlaylistStore.sourceNames.size&&
+         PlaylistStore.multi.isNotEmpty()&&!BlofyAccountRatings.selected()&&
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDb.kt b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+index 72a5490..55d5125 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDb.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+@@ -134,7 +134,8 @@ internal object BrowseDb {
+      */
+     suspend fun open(
+         c: Context, db: BrowseDbReq?, sort: Int, want: BrowseDbLogic.Want, focus: Int, oldIds: () -> List<String>,
+-        pass: (() -> Pass)? = null, lang: String? = null
++        pass: (() -> Pass)? = null, lang: String? = null,
++        progress:(suspend (Int,Int,BrowsePaged?)->Unit)?=null
+     ): BrowsePaged? {
+         if (db == null) return null
+         val dbMode = PlaylistStore.dbKey != null
+@@ -169,7 +170,9 @@ internal object BrowseDb {
+                 if (dbMode && langId != null) ids = BrowseDbLogic.onlyLang(rows, ids, langId)
+             }
+             // E14: filters and TMDB sorts in one pass over the cards (database mode only)
+-            if (dbMode && BrowseDbLogic.needsPass(want) && pass != null) ids = runPass(cat, ids, pass())
++            if (dbMode && BrowseDbLogic.needsPass(want) && pass != null){
++                ids=runPass(cat,ids,pass(),db.kind,focus,progress)
++            }
+             val paged = BrowsePaged(cat, ids, placeholderOf(db.kind))
+             val t1 = SpeedLog.now()
+             val constrained=DevicePerf.reduceVisuals||!DevicePerf.automaticPreviewAllowed||Mem.heapTight(.65)
+@@ -205,7 +208,10 @@ internal object BrowseDb {
+     private fun placeholderOf(kind: Kind) = Item("\u0000browse", kind, "", null, "", null, "")
+ 
+     /** E14: reads the cards of [ids] in chunks (no episodes), keeps those [pass] keeps, then sorts by its key. */
+-    private suspend fun runPass(cat: Catalog, ids: IntArray, pass: Pass): IntArray {
++    private suspend fun runPass(cat: Catalog, ids: IntArray, pass: Pass,kind:Kind,focus:Int,
++        progress:(suspend (Int,Int,BrowsePaged?)->Unit)?): IntArray {
++        var presented=false
++        var lastUpdate=0L
+         val t0 = SpeedLog.now()
+         val kept = IntArray(ids.size)
+         val works=if(pass.uniqueWorks)HashMap<String,Int>() else null
+@@ -248,6 +254,25 @@ internal object BrowseDb {
+                 kept[n++] = r.toInt()
+             }
+             from = to
++            // Only publish a partial, filtered page once. Never cache it as the
++            // final answer or interrupt the full scan when a rating arrives.
++            if(progress!=null&&ids.size>2000&&from<ids.size){
++                val now=android.os.SystemClock.elapsedRealtime()
++                val show=!presented&&n>0&&focus<n&&
++                    (n>=BrowseDbLogic.PAGE||from>=2000)
++                if(show||lastUpdate==0L||now-lastUpdate>=350L){
++                    var page:BrowsePaged?=null
++                    if(show){
++                        val selected=kept.copyOf(n)
++                        val preview=if(keys==null)selected else BrowseDbLogic.sortByKeys(selected,keys,pass.desc)
++                        page=BrowsePaged(cat,preview,placeholderOf(kind))
++                        page.loadNow(focus.coerceAtLeast(0)/BrowseDbLogic.PAGE)
++                        presented=true
++                    }
++                    progress(from,ids.size,page)
++                    lastUpdate=now
++                }
++            }
+         }
+         kotlinx.coroutines.currentCoroutineContext().ensureActive()
+         val out = if(n==kept.size)kept else kept.copyOf(n)
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index e214bb5..5b7c6bc 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -139,11 +139,12 @@ private fun blofySortLabels():List<String> = when(Lang.code()){
+     "en" -> listOf("Recently added","Most votes · TMDB","Highest rated","Lowest rated","Newest release","Oldest release","A–Z","Z–A","Playlist order","Highest IMDb","Highest TMDB","Highest Trakt","Highest RT Critics","Highest RT Audience")
+     else -> SORTS
+ }
+-internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i),namedOnly:Boolean=false):Double? {
+-    val poster=BlofyCentralServices.cachedPosterScores(i,m,forSort=sort)
++internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i),namedOnly:Boolean=false,scan:Boolean=false):Double? {
++    val indexed=scan&&BlofyLibraryIndex.externalReady()
++    val poster=if(indexed)BlofyCentralServices.scanScores(i) else BlofyCentralServices.cachedPosterScores(i,m,forSort=sort)
+     if(sort in 11..13)return BlofyRatingRecord.score(poster,sort)
+     val needsDetail=when(sort){10->poster?.tmdb==null;else->poster?.imdb==null}
+-    val detail=if(needsDetail)BlofyCentralServices.cachedDetail(i,m)?.meta else null
++    val detail=if(!needsDetail)null else if(indexed)BlofyCentralServices.facetMeta(i) else BlofyCentralServices.cachedDetail(i,m)?.meta
+     val score=BlofyRatingRecord.score(BlofyRatingRecord.resolve(i,m,poster,detail),sort)
+     // Provider scores are never attributed to a named rating service.
+     return score?:if(!namedOnly&&sort==2&&m!=null&&m.checked&&m.tmdbId==0&&m.isTv==(i.kind==Kind.SERIES))
+@@ -428,10 +429,11 @@ private fun keepOf(k: BrowseKey, rated:(Item)->Boolean): (Item) -> Boolean {
+     val from=k.year.substringBefore('-').toIntOrNull()?:0
+     val to=k.year.substringAfter('-').toIntOrNull()?:0
+     return { i ->
+-        val m=if(k.genre!=null||k.country!=null)blofyFacetMeta(i)else null
++        val imported=k.genre!=null&&BlofyGenreAliases.contains(i.genreMask,k.genre)
++        val m=if(k.country!=null||k.genre!=null&&!imported)blofyFacetMeta(i)else null
+         BlofyFilterRules.addedWithin(i.added,k.addedDays,k.addedAsOf) &&
+             (from==0&&to==0||BlofyFilterRules.within(yearOf(i),from,to)) &&
+-            (k.genre==null||BlofyGenreAliases.matches(k.genre,i,m)||
++            (k.genre==null||imported||BlofyGenreAliases.matches(k.genre,i,m)||
+                 BlofyGenreAliases.contains(BlofyLibraryIndex.mask(i),k.genre)) &&
+             (k.country == null || (m != null && m.countries.any{BlofyFilterRules.country(it)==k.country})) &&
+             (k.lang == null || i.lang == k.lang) && rated(i)
+@@ -442,7 +444,8 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+     // T-099: lists show one language version per title; a language filter takes the version in that language
+     val minimum=RATING_VALUES[k.minRi]
+     val sort=k.scoreSort()
+-    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(blofySourceScore(it,sort,namedOnly=k.rankedHome),minimum) }
++    val useIndex=items.size>2000
++    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(blofySourceScore(it,sort,namedOnly=k.rankedHome,scan=useIndex),minimum) }
+     // T-108e (E16): a category placeholder of the database mode is never a card
+     val shown=PlaylistStore.shownFilter()
+     var scanned=0
+@@ -452,7 +455,7 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+             (category==null||it.group==category)&&keep(it)
+     }
+     if(k.byScore()){
+-        val ranked=BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){blofySourceScore(it,sort,namedOnly=k.rankedHome)}
++        val ranked=BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){blofySourceScore(it,sort,namedOnly=k.rankedHome,scan=useIndex)}
+         return if(k.rankedHome)ranked.distinctBy{BlofyHome61.identity(it,MetaRepo.cached(it))} else ranked
+     }
+     return when (k.sort) {
+@@ -478,7 +481,7 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+     var last:Item?=null
+     var score:Double?=null
+     fun read(i:Item):Double?{
+-        if(i!==last){score=blofySourceScore(i,sort,namedOnly=k.rankedHome);last=i}
++        if(i!==last){score=blofySourceScore(i,sort,namedOnly=k.rankedHome,scan=true);last=i}
+         return score
+     }
+     val keep = keepOf(k){minimum==0.0||BlofyBrowseRating.matchesMinimum(read(it),minimum)}
+@@ -606,7 +609,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     val needGenre=key.genre!=null
+     val whole=req.db?.category==null&&req.category==null&&req.db!=null
+     val wantLibrary=whole||needsRatings||needGenre
+-    val accountSource=if(BlofyAccountRatings.selected())selectedSource else 0
++    val accountSource=selectedSource
+     val handledReload=remember(BlofyReferenceKey(req),key.account,key.profile,key.generation){intArrayOf(0)}
+     LaunchedEffect(BlofyReferenceKey(req),key.account,key.profile,key.generation,wantLibrary,needGenre,accountSource,reloadRatings,PlaylistStore.loading,AppNav.playing){
+         if(!wantLibrary||PlaylistStore.loading||AppNav.playing)return@LaunchedEffect
+@@ -632,6 +635,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     var listOrNull by remember(BlofyReferenceKey(req),key,dbRetry){
+         mutableStateOf(state.lastList?.takeIf{state.lastKey==key&&state.lastReq===req},referentialEqualityPolicy())
+     }
++    var scanPercent by remember(BlofyReferenceKey(req),key,dbRetry){mutableIntStateOf(-1)}
+     LaunchedEffect(BlofyReferenceKey(req),key,dbRetry){
+         // Never cancel a long local scan just because a new ratings batch
+         // arrived. Finish it, then consume only the latest waiting revision.
+@@ -640,22 +644,43 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+             if(dbRetry==0&&state.appliedRatingRevision==revision&&state.lastKey==key&&
+                 state.lastReq===req&&state.lastList!=null&&(state.lastList as? BrowsePaged)?.broken!=true)
+                 return@collect
+-            delay(150)
++            delay(100)
++            val initial=listOrNull==null
++            val startFocus=state.focused
++            val report:suspend (Int,Int,List<Item>?)->Unit={done,total,preview->
++                withContext(Dispatchers.Main.immediate){
++                    if(state.req===req&&key.profile==Profiles.active&&key.account==PlaylistStore.shownUrl&&
++                        key.catalog==PlaylistStore.dbKey&&key.generation==PlaylistStore.studioDbStamp&&
++                        key.privacy==PrivateCats.version&&key.adultHidden==Parental.hideAdult){
++                        scanPercent=(done*100L/total.coerceAtLeast(1)).toInt().coerceIn(0,99)
++                        if(!preview.isNullOrEmpty()&&listOrNull==null)listOrNull=preview
++                    }
++                }
++            }
+             val result = withContext(Dispatchers.Default) {
++                if((key.byScore()||key.minRi>0||key.genre!=null)&&!BlofyAccountRatings.selected())
++                    BlofyLibraryIndex.restore()
+                 val job=kotlinx.coroutines.currentCoroutineContext()
+                 fun fromMemory()=filterAndSort(req.items,key,
+                     req.db?.category?.takeIf{g->req.items.firstOrNull()?.group==g}){job.ensureActive()}
+                 val paged=if(BrowseDbLogic.openFromDb(dbRetry,PlaylistStore.dbKey!=null))
+-                    BrowseDb.open(ctx,req.db,key.sort,browseWant(ctx,req,key),state.focused,
+-                        {fromMemory().map{it.id}},pass={passOf(key,req.db?.category==null||req.studioShelf)},lang=key.lang)
++                    BrowseDb.open(ctx,req.db,key.sort,browseWant(ctx,req,key),startFocus,
++                        {fromMemory().map{it.id}},pass={passOf(key,req.db?.category==null||req.studioShelf)},lang=key.lang,
++                        progress=if(initial)report else null)
+                     else null
+                 paged?:run{
+                     val t0=SpeedLog.now()
++                    if(initial&&req.items.size>2000&&startFocus==0&&key.lang==null){
++                        val preview=filterAndSort(req.items.take(400),key,
++                            req.db?.category?.takeIf{g->req.items.firstOrNull()?.group==g}){job.ensureActive()}
++                        report(400,req.items.size,preview)
++                    }
+                     fromMemory().also{SpeedLog.since("S2","category list filtered and sorted",t0,it.size)}
+                 }
+             }
+             if(state.req!==req||key.profile!=Profiles.active||key.account!=PlaylistStore.shownUrl||
+                 key.generation!=PlaylistStore.studioDbStamp)return@collect
++            scanPercent=-1
+             state.appliedRatingRevision=revision
+             state.lastKey=key
+             state.lastList=result
+@@ -762,7 +787,13 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                 }else if(needsRatings&&(selectedSource>=3||!BlofyAccountRatings.selected()))
+                     (if(Lang.code()=="ar")" · حسب التقييمات المتاحة" else " · available ratings") else ""
+                 val genreNote=if(state.genre==null||ratingBusy)"" else if(Lang.code()=="ar")" · حسب التصنيفات المتاحة" else " · available genres"
+-                Text(if(ready) "${list.size} "+countLabel+available+genreNote else if(Lang.code()=="ar")"جاري تطبيق الفلاتر…" else "Applying filters…",color=Muted,fontSize=16.sp,raw=true,maxLines=1)
++                val summary=when{
++                    scanPercent>=0->if(Lang.code()=="ar")"نتائج أولية · فحص المكتبة "+scanPercent+"%" else "Preliminary · Library scan "+scanPercent+"%"
++                    ready->list.size.toString()+" "+countLabel+available+genreNote
++                    Lang.code()=="ar"->"جاري تطبيق الفلاتر…"
++                    else->"Applying filters…"
++                }
++                Text(summary,color=Muted,fontSize=16.sp,raw=true,maxLines=1)
+                 // New info from the genre detection: re-sort only on request so nothing shifts under the cursor
+                 if (newer && ready) SmallPill("Neue Infos · aktualisieren") {
+                     state.ver = Classifier.version; state.focused = 0; restoreIdx = 0; jumpTick++; jumpFirst = true
+@@ -926,7 +957,8 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+                             if(Look.motion>0 && !DevicePerf.reduceVisuals)Spinner(Accent2,Modifier.size(60.dp))
+                             BrandReveal(36.dp,true)
+                         }
+-                        Text(if(Lang.code()=="ar")"نبحث في مكتبتك…" else "Searching your library…",color=Muted,fontSize=16.sp,raw=true)
++                        val scanning=if(Lang.code()=="ar")"نبحث في مكتبتك…" else "Searching your library…"
++                        Text(if(scanPercent<0)scanning else scanning+" "+scanPercent+"%",color=Muted,fontSize=16.sp,raw=true)
+                     }
+                 } else if (BrowsePrefs.cinema) {
+                     CinemaView(list, state, listState, restoreIdx, restoreFocus, all, onPlay, onPerson, onOpen, jumpTick,
+diff --git a/app/src/main/java/com/ipvio/stream/CatalogLogic.kt b/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
+index d6aade9..0b97191 100644
+--- a/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
+@@ -344,7 +344,7 @@ object CatalogLogic {
+         val logo = if (r.logoSuf == null) null else join(lp, r.logoSuf)
+         return Item(
+             id = r.id, kind = kind, title = r.title, year = r.year, url = join(up, r.urlSuf), logo = logo, group = g,
+-            episodes = episodes, quality = r.quality, tvgId = BlofyWorkReader.epg(kind,r.tvgId), workImdb = BlofyWorkReader.decode(kind,r.tvgId), lang = r.lang, src = r.src, added = r.added, tmdb = r.tmdb
++            episodes = episodes, quality = r.quality, tvgId = BlofyWorkReader.epg(kind,r.tvgId), workImdb = BlofyWorkReader.decode(kind,r.tvgId), feedScores = BlofyWorkReader.feed(kind,r.tvgId), lang = r.lang, src = r.src, added = r.added, tmdb = r.tmdb
+         )
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/Models.kt b/app/src/main/java/com/ipvio/stream/Models.kt
+index bc34c44..ef247ed 100644
+--- a/app/src/main/java/com/ipvio/stream/Models.kt
++++ b/app/src/main/java/com/ipvio/stream/Models.kt
+@@ -156,7 +156,8 @@ data class Item(
+     /** T-076: TMDB id the provider sends with the title (Xtream "tmdb"); 0 = unknown, e.g. older caches or M3U. */
+     val tmdb: Int = 0,
+     val genreMask:Int=0,
+-    val workImdb:String?=null
++    val workImdb:String?=null,
++    val feedScores:Long=0L
+ ) {
+     // Key for the metadata cache: computed once per title instead of anew on every sort comparison.
+     // Own field instead of "by lazy": saves two helper objects per title with 100,000+ titles.
+@@ -602,6 +603,8 @@ object M3uParser {
+         var split = false
+         var providerYear:Int?=null
+         var providerTmdb=0
++        var feed=0L
++        var feedConflict=false
+         var providerImdb:String?=null
+         var providerAdded=0L
+         var identityConflict=false
+@@ -775,6 +778,13 @@ object M3uParser {
+                     }
+                     if (acc.done) return@entries
+                     if(acc.genreMask==0)acc.genreMask=genreBits(e.info)
++                    if(ph){
++                        val scores=BlofyFeedScores.parse(attr(e.info,"blofy-scores"))
++                        if(scores!=0L){
++                            if(acc.feed!=0L&&acc.feed!=scores)acc.feedConflict=true
++                            acc.feed=scores
++                        }
++                    }
+                     if(ph)acc.metadata(attr(e.info,"blofy-year")?.toIntOrNull()?.takeIf{it in 1888..2100},
+                         workTmdb(e.info),attr(e.info,"added")?.toLongOrNull()?.takeIf{it>0}?:0L,
+                         workImdb(e.info,true)?:workImdb(e.info))
+@@ -795,6 +805,7 @@ object M3uParser {
+                     emit(Item(e.url.hashCode().toString(), Kind.MOVIE, TitleText.title(clean(e.name)), year, e.url,
+                         attr(e.info, "tvg-logo")?.ifBlank { null }, group, quality = q, lang = kd.lang,
+                         added = attr(e.info, "added")?.toLongOrNull() ?: 0L,
++                        feedScores=BlofyFeedScores.parse(attr(e.info,"blofy-scores")),
+                         genreMask=genreBits(e.info),tmdb=workTmdb(e.info),workImdb=workImdb(e.info)))
+                 }
+                 Kind.LIVE -> {
+@@ -842,7 +853,7 @@ object M3uParser {
+             val verifiedYear=year?:acc.providerYear?.takeUnless{acc.identityConflict}
+             emit(Item("s_$key",Kind.SERIES,title,verifiedYear,"",acc.logo,acc.group,EpisodeTable.of(eps,pool),acc.q,
+                 lang=acc.lang,added=acc.providerAdded,genreMask=if(acc.identityConflict)0 else acc.genreMask,tmdb=acc.providerTmdb.takeUnless{acc.identityConflict}?:0,
+-                workImdb=acc.providerImdb.takeUnless{acc.identityConflict}))
++                workImdb=acc.providerImdb.takeUnless{acc.identityConflict},feedScores=if(acc.identityConflict||acc.feedConflict)0L else acc.feed))
+         }
+         out.trimToSize()
+         return ParsedPlaylist(out, epgFromHeader(header), st.counts(), st.bytes, catchup, ParseReport(nEntries, nSep, nLang, nMode, nEp), cross?.sets())
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt b/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt
+index 077284e..ff0fb96 100644
+--- a/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt
++++ b/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt
+@@ -205,7 +205,7 @@ object PlaylistCacheIO {
+         }
+         return Item(
+             id = id, kind = kind, title = title, year = if (y < 0) null else y, url = url, logo = logo,
+-            group = group, episodes = EpisodeTable.of(eps, pool), quality = quality, tvgId = BlofyWorkReader.epg(kind,tvg), workImdb = BlofyWorkReader.decode(kind,tvg), lang = lang, added = added, tmdb = tmdb, genreMask=genreMask
++            group = group, episodes = EpisodeTable.of(eps, pool), quality = quality, tvgId = BlofyWorkReader.epg(kind,tvg), workImdb = BlofyWorkReader.decode(kind,tvg), feedScores = BlofyWorkReader.feed(kind,tvg), lang = lang, added = added, tmdb = tmdb, genreMask=genreMask
+         )
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/SettingsHub.kt b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+index 68e1d76..cbe69df 100644
+--- a/app/src/main/java/com/ipvio/stream/SettingsHub.kt
++++ b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+@@ -2137,7 +2137,7 @@ private fun BlofyMetadataSettings(){
+                 else "Match films and shows in batches while Home is idle. You can still apply filters when off.",
+             General.librarySync){General.setLibrarySync(ctx,it)}
+     }
+-    if(!BlofyAccountRatings.selected())Hint(if(ar)"تفحص القائمة الخارجية حتى ١٢ عملًا من خدمة البوسترات العامة بالعنوان والسنة ومعرّفات العمل المتاحة فقط. لا يُرسل رابط القائمة أو بيانات الدخول. الأرقام تخص هذا الرد وحده، وقد يوفر المزوّد تقييمات إضافية."
++    if(!BlofyAccountRatings.selected())Hint(if(ar)"يفحص حتى ١٢ عملًا من القائمة الخارجية ويعرض ما وصل من خدمة البوسترات وما جاء من ملف القائمة بشكل منفصل. يرسل عنوان العمل والسنة والمعرّفات العامة المتاحة فقط. لا يرسل رابط الاشتراك أو بيانات الدخول."
+         else "Checks up to 12 visible works using public title, year and work IDs. No playlist links or credentials. Counts reflect this response only, excluding extra provider data.")
+     else Hint(if(ar)"يفحص أعلى ١٠٠ حسب IMDb وTMDB وعينة مستقلة من فئة ظاهرة لكل نوع. الأعداد تخص العينات فقط. RT-C للنقّاد وRT-A للجمهور."
+         else "Checks the top 100 by IMDb and TMDB plus a separate visible category per type. Sample counts only. RT-C is critics and RT-A is audience.")
+diff --git a/app/src/main/java/com/ipvio/stream/XtreamApi.kt b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+index f9cc5bb..6e75dda 100644
+--- a/app/src/main/java/com/ipvio/stream/XtreamApi.kt
++++ b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+@@ -107,6 +107,22 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+             when (r.peek()) {
+                 JsonToken.STRING, JsonToken.NUMBER -> f[n] = r.nextString()
+                 JsonToken.BOOLEAN -> f[n] = r.nextBoolean().toString()
++                JsonToken.BEGIN_OBJECT -> {
++                    if(n!="ratings"){r.skipValue();continue}
++                    r.beginObject()
++                    while(r.hasNext()){
++                        val key=r.nextName()
++                        when(key){
++                            "imdb","tmdb","trakt","rt_critics","rt_audience" ->
++                                if(r.peek()==JsonToken.STRING||r.peek()==JsonToken.NUMBER){
++                                    val v=r.nextString()
++                                    if(v.length<=16)f["ratings."+key]=v
++                                }else r.skipValue()
++                            else->r.skipValue()
++                        }
++                    }
++                    r.endObject()
++                }
+                 JsonToken.BEGIN_ARRAY -> {
+                     if(n=="genre_ids"||n=="genre"||n=="genres"){
+                         val values=ArrayList<String>()
+diff --git a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt b/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+index 1927fa0..df8e3fa 100644
+--- a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+@@ -97,6 +97,8 @@ object XtreamLogic {
+         // #22: the provider's "added" date (Unix seconds) for "Neu hinzugefügt"; only digits are written
+         BlofyFilterRules.added(f)?.let { sb.append(" added=\"").append(it).append('"') }
+         // T-076: the provider's TMDB id (digits only) so that the same film from several entries can be shown once
++        val feed=BlofyFeedScores.pack(f)
++        if(feed>0L)sb.append(" blofy-scores=\"").append(feed).append('"')
+         val mask=BlofyGenreAliases.imported(f)
+         if(mask!=0)sb.append(" blofy-genres=\"").append(mask).append('"')
+         BlofyWorkReader.imdb(f)?.let{sb.append(" imdb-id=\"").append(it).append('"')}
+@@ -105,13 +107,13 @@ object XtreamLogic {
+     }
+ 
+     /** A series from get_series (only what is needed for the episode list). */
+-    data class Series(val id: String, val name: String, val cover: String?, val group: String,val year:Int?=null,val tmdb:Int=0,val added:Long=0L,val genreMask:Int=0,val workImdb:String?=null)
++    data class Series(val id: String, val name: String, val cover: String?, val group: String,val year:Int?=null,val tmdb:Int=0,val added:Long=0L,val genreMask:Int=0,val workImdb:String?=null,val feed:Long=0L)
+ 
+     fun seriesOf(f: Map<String, String>, cats: Map<String, String>): Series? {
+         val id = idOf(f, "series_id") ?: return null
+         val n = name(f["name"]).ifEmpty { return null }
+         return Series(id,n,attr(f["cover"]).takeIf{it.startsWith("http")},group(f,cats),
+-            BlofyFilterRules.year(f),BlofyFilterRules.tmdb(f)?:0,BlofyFilterRules.added(f)?:0L,BlofyGenreAliases.imported(f),BlofyWorkReader.imdb(f))
++            BlofyFilterRules.year(f),BlofyFilterRules.tmdb(f)?:0,BlofyFilterRules.added(f)?:0L,BlofyGenreAliases.imported(f),BlofyWorkReader.imdb(f),BlofyFeedScores.pack(f))
+     }
+ 
+     /** Ending of the placeholder address of a series whose episodes are only loaded on opening. */
+@@ -128,6 +130,7 @@ object XtreamLogic {
+         s.cover?.let { sb.append(" tvg-logo=\"").append(it).append('"') }
+         sb.append(" group-title=\"").append(attr(s.group)).append('"')
+         s.year?.let{sb.append(" blofy-year=\"").append(it).append('"')}
++        if(s.feed>0L)sb.append(" blofy-scores=\"").append(s.feed).append('"')
+         if(s.genreMask!=0)sb.append(" blofy-genres=\"").append(s.genreMask).append('"')
+         s.workImdb?.let{BlofyWorkReader.imdb(it)}?.let{sb.append(" series-imdb-id=\"").append(it).append('"')}
+         if(s.tmdb>0)sb.append(" tmdb=\"").append(s.tmdb).append('"')
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt b/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+index d60d851..e88cc31 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+@@ -163,4 +163,49 @@ class BlofyV61RatingsTest {
+         assertEquals(1,s.sentExtras)
+         assertEquals(0,s.acceptedExtras)
+     }
++
++    @Test fun feedFieldsNeverPromoteGenericScoresOrIds(){
++        assertEquals(0L,BlofyFeedScores.pack(mapOf("rating" to "8.1","rating_5based" to "4","imdb" to "tt1234567",
++            "tmdb" to "5","trakt" to "4","vote_count" to "7")))
++        assertEquals(0L,BlofyFeedScores.pack(mapOf("ratings.imdb" to "99","tmdb_rating" to "NaN",
++            "rt_critics" to "-1","trakt_score" to "88","rt_audience" to "101")))
++        assertEquals(0L,BlofyFeedScores.pack(mapOf("ratings.imdb" to "7.1","imdbRating" to "8.0")))
++        assertEquals(0L,BlofyFeedScores.parse("1023"))
++        assertEquals(0L,BlofyFeedScores.parse("1125899906842624"))
++    }
++    @Test fun fiveFeedFieldsSurviveBothStorageFormats(){
++        val bits=BlofyFeedScores.pack(mapOf("ratings.imdb" to "8,9","tmdb_rating" to "7.5","trakt_score" to "85%",
++            "rt_critics" to "0%","ratings.rt_audience" to "100"))
++        val row=film.copy(workImdb="tt1234567",feedScores=bits)
++        val value=BlofyWorkReader.encode(row)
++        assertEquals("tt1234567",BlofyWorkReader.decode(row.kind,value))
++        assertEquals(bits,BlofyWorkReader.feed(row.kind,value))
++        assertEquals(PosterScores(8.9,7.5,trakt=8.5,rtCritics=0.0,rtAudience=100.0),BlofyFeedScores.scores(bits))
++        assertEquals("tt1234567",BlofyWorkReader.decode(Kind.MOVIE,"blofy:imdb:tt1234567"))
++        assertEquals(0L,BlofyWorkReader.feed(Kind.LIVE,value))
++        assertEquals(value,BlofyWorkReader.epg(Kind.LIVE,value))
++        assertNull(BlofyWorkReader.epg(Kind.MOVIE,value))
++    }
++    @Test fun externalSourcePriorityAndRefresh(){
++        val base=PosterScores(8.4,7.0,trakt=9.2)
++        val fresh=PosterScores(null,null,trakt=7.7,rtCritics=0.0,rtAudience=91.0)
++        val merged=base.plusMissing(fresh)
++        assertEquals(PosterScores(8.4,7.0,trakt=9.2,rtCritics=0.0,rtAudience=91.0),merged)
++        assertTrue(BlofyRatingRecord.needsAccountField(base,4))
++        assertFalse(BlofyRatingRecord.needsAccountField(merged,4))
++        val row=org.json.JSONObject("""{"ratings":{"trakt":12,"rt_critics":0,"rt_audience":null},"rt_critics":14}""")
++        assertEquals(2,BlofyPublicRatings.sentExtras(row))
++        assertNull(BlofyPublicRatings.poster(row).trakt)
++        assertEquals(0.0,BlofyPublicRatings.poster(row).rtCritics)
++    }
++    @Test fun attributedScoresCanBeFoundAtTheEndOfALargePlaylist(){
++        val count=200000
++        val ids=IntArray(count){it+1}
++        val keys=DoubleArray(count){if(it==count-1)9.7 else 6.5}
++        val sorted=BrowseDbLogic.sortByKeys(ids,keys,true){}
++        assertEquals(count,sorted[0])
++        assertEquals(1,sorted[1])
++        assertEquals(count-1,sorted.last())
++        assertEquals(1,ids.first())
++    }
+ }
