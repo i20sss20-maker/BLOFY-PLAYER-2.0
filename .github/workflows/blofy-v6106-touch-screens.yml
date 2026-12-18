@@ -188,7 +188,7 @@ jobs:
           if adb shell run-as "$package" test -s files/qa_intro.png; then
             adb exec-out run-as "$package" cat files/qa_intro.png > captures/intro.png
           fi
-          adb shell run-as "$package" cat files/qa_pass
+          adb shell run-as "$package" cat files/qa_pass | grep -F "FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1"
           echo ' EXTERNAL_RERANK_PASS PRIVACY_PASS SETTINGS_PASS DIAGNOSTICS_PASS'
           test "$(ip -o link show | wc -l)" = 1
           adb kill-server

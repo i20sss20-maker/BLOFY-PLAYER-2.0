@@ -1,4 +1,4 @@
-name: BLOFY 61.0.6 Windows opening smoke test
+name: BLOFY 61.0.6 verified Windows PowerShell 5.1 opener
 on:
   push:
     branches: [dev/blofy-v61.0.6-xtream]
