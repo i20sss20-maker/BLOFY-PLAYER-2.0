@@ -52,6 +52,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
+          cache-disabled: true
       - name: Instrument the disposable debug copy only
         run: |
           set -euo pipefail
@@ -72,7 +73,18 @@ jobs:
           instrument("HomeParts", "val fr = Modifier.focusRequester(anchors[i])",
               "val fr = Modifier.monitorHomeCard(it.kind, i, anchors[i]).focusRequester(anchors[i])")
           PYTHON
-          (cd ipvio && gradle --build-cache --max-workers=2 :app:assembleDebug)
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug)
           test -s ipvio/app/build/outputs/apk/debug/app-debug.apk
       - name: Measure 20 warm process cache reads, card draws and RTL focus round trips
         timeout-minutes: 15
@@ -92,28 +104,32 @@ jobs:
           printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
           emulator -list-avds | grep -Fx home61
           sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
           emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           export EMU_PID=$pid
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
-          adb root
-          sleep 3
-          timeout 45 adb wait-for-device
-          test "$(adb shell id -u | tr -d '\r')" = 0
-          adb shell svc wifi disable
-          adb shell svc data disable
-          sleep 5
-          for firewall in iptables ip6tables; do
-            adb shell "$firewall -w 20 -I OUTPUT 1 ! -o lo -j REJECT"
-          done
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard || true
           app=tv.blofy.player.v2.stream.test
           check_isolation() {
-            for firewall in iptables ip6tables; do
-              adb shell "$firewall -w 20 -C OUTPUT ! -o lo -j REJECT"
-            done
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
           }
           check_isolation
           adb shell wm size 960x540
@@ -151,3 +167,8 @@ jobs:
           print("RTL_ROUND_TRIPS=%d/20" % count)
           assert count == 20, "One or more focus transitions failed"
           PYTHON
+            test "$(ip -o link show | wc -l)" = 1
+            adb kill-server
+          }
+          run_offline_check </dev/null
+          OFFLINE
