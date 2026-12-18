@@ -65,7 +65,14 @@ jobs:
           cp tools/blofy-ipvio/V6101Screens.kt "$dir/"
           python3 - <<'PY'
           from pathlib import Path
-          p=Path("ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt")
+          root=Path("ipvio/app/src/main/java/com/ipvio/stream")
+          p=root/"Meta.kt"
+          p.write_text(p.read_text().replace("private fun memPut(", "internal fun memPut("))
+          p=root/"HomeScreen.kt"
+          marker="    val isVod = tab == 1 || tab == 2"
+          assert p.read_text().count(marker)==1
+          p.write_text(p.read_text().replace(marker,"    SideEffect{ HomeProbe6101.observe(topM,topS,ready) }"+chr(10)+marker))
+          p=root/"MainActivity.kt"
           source=p.read_text()
           marker="AppContent(); SportAlertHost(); AppToastHost()"
           assert source.count(marker)==1
@@ -121,7 +128,7 @@ jobs:
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
           sleep 5
           timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
-          adb shell input keyevent KEYCODE_WAKEUP
+          timeout 90 bash -c 'until adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null && adb shell service check window | grep -q "window: found"; do sleep 2; done'
           adb shell wm dismiss-keyguard || true
           adb shell pm list features | grep -F 'feature:android.software.leanback'
           adb shell settings put secure screensaver_enabled 0
@@ -132,7 +139,7 @@ jobs:
           package=tv.blofy.player.v2.stream.test
           mkdir -p captures
           adb shell am start -W -n "$package/com.ipvio.stream.MainActivity" >/dev/null
-          for screen in entry loading action all downloads DONE; do
+          for screen in entry loading action all downloads home DONE; do
             for n in {1..140}; do
               current=$(adb shell run-as "$package" cat files/qa_screen 2>/dev/null | tr -d '\r\n' || true)
               if [[ "$current" == "$screen" ]]; then break; fi
@@ -152,7 +159,7 @@ jobs:
           if adb shell run-as "$package" test -s files/qa_intro.png; then
             adb exec-out run-as "$package" cat files/qa_intro.png > captures/intro.png
           fi
-          echo 'CATALOG=120 FILTERED_ACTION=80 RESET=120'
+          echo 'CATALOG=120 FILTERED_ACTION=80 RESET=120 SETTINGS_ROUNDTRIP_OK HOME_AUTO_9 IMDB_6 IMDB9_3 TMDB8_9 RESTORED_9 BANNER_UNIQUE'
           test "$(ip -o link show | wc -l)" = 1
           adb kill-server
           }

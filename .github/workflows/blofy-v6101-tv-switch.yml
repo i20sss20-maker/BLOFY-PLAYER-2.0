@@ -117,7 +117,7 @@ jobs:
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
           sleep 5
           timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
-          adb shell input keyevent KEYCODE_WAKEUP
+          timeout 90 bash -c 'until adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null && adb shell service check window | grep -q "window: found"; do sleep 2; done'
           adb shell wm dismiss-keyguard || true
           adb shell pm list features | grep -F 'feature:android.software.leanback'
           adb shell settings put secure screensaver_enabled 0

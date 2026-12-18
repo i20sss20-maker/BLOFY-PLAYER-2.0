@@ -87,6 +87,59 @@ index 5ed0315..691d197 100644
      /** Size of the video area inside a [w] × [h] screen, centered by the caller. */
      fun box(mode: Int, ar: Float, w: Int, h: Int): Pair<Int, Int> {
          if (ar <= 0f || w <= 0 || h <= 0 || mode == 2) return w to h
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+index 22b8e24..2821ff0 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+@@ -155,7 +155,7 @@ internal object BlofyAccountRatings {
+             if(!positive.matches(id)||(wanted!=null&&id !in wanted))continue
+             val tmdb=row.optString("tmdb_id").toIntOrNull()?.takeIf{it>0}?:continue
+             val r=row.optJSONObject("ratings")?:continue
+-            fun num(s:String)=(r.opt(s) as? Number)?.toDouble()
++            fun num(s:String)=r.optString(s).trim().toDoubleOrNull()?.takeIf{it.isFinite()}
+             val scores=BlofyCentralServices.PosterScores(BlofyExtendedRatings.ten(num("imdb")),
+                 BlofyExtendedRatings.ten(num("tmdb")),trakt=BlofyExtendedRatings.ten(num("trakt")),
+                 rtCritics=BlofyExtendedRatings.percent(num("rt_critics")),rtAudience=BlofyExtendedRatings.percent(num("rt_audience")))
+@@ -209,17 +209,33 @@ internal object BlofyAccountRatings {
+         if(!w.current())return@withLock emptyList()
+         val byTmdb=if(kind==Kind.SERIES)w.seriesByTmdb else w.moviesByTmdb
+         val until=ids.fold(clock+300_000L){limit,id->minOf(limit,byTmdb.get(id)?.until?:limit)}
+-        w.ranked[k]=until to ids
++        if(ids.isNotEmpty())w.ranked[k]=until to ids else w.ranked.remove(k)
+         ids
+     }
+-    fun needsHome():Boolean{
++    fun needsHome(source:Int=0):Boolean{
+         val w=window()?:return false
+-        return listOf(Kind.MOVIE,Kind.SERIES).any{(w.ranked[it.name+"imdb"]?.first?:0L)<=clock}
++        val key=if(source==2)"tmdb" else "imdb"
++        return listOf(Kind.MOVIE,Kind.SERIES).any{(w.ranked[it.name+key]?.first?:0L)<=clock}
+     }
+-    suspend fun home(kind:Kind):List<Int> = withContext(Dispatchers.IO){
++    suspend fun home(kind:Kind,source:Int=0,refresh:Boolean=false):List<Int> = withContext(Dispatchers.IO){
+         val w=window()?:return@withContext emptyList()
+-        try{top(w,kind,"imdb").ifEmpty{top(w,kind,"tmdb")}}
+-        catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
++        try{
++            val ids=top(w,kind,if(source==2)"tmdb" else "imdb",refresh)
++            if(source==0&&ids.distinct().size<BlofyHome61.LIMIT&&w.current()&&!AppNav.playing)
++                (ids+top(w,kind,"tmdb",refresh)).distinct() else ids
++        }catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
++    }
++    suspend fun homeSample(rows:List<Item>,source:Int)=withContext(Dispatchers.IO){
++        if(rows.isEmpty()||DemoMode.active||PlaylistStore.loading||AppNav.playing)return@withContext
++        val w=window()
++        val visible=PlaylistStore.shownFilter()
++        val safe=rows.take(24).filter{visible(it)&&it.kind!=Kind.LIVE&&
++            !PrivateCats.isPrivateId(it.id)&&!PrivateCats.isPrivate(it.kind,it.group)&&!CatPlaceholder.isPlaceholder(it)}
++        if(w!=null){
++            val group=safe.firstOrNull()?.group?:return@withContext
++            lookup(safe.filter{it.group==group},owner=w)
++        }else if(!selected())externalPage(BrowseReq("",safe),source){}
++        Unit
+     }
+     // One small batch from the open external category. Never send provider ids
+     // to the account endpoint, or request a full external catalogue refresh.
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt
 index 3da2bbe..b0e5f39 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyCentralActivationDialog.kt
@@ -103,6 +156,67 @@ index 3da2bbe..b0e5f39 100644
              session?.let{s->
                  if(!approved){
                      QrImage(s.qr,180.dp)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index c87ee9a..8c7291a 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -112,9 +112,9 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier){
+ @Composable
+ internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+     val ctx=LocalContext.current
+-    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.loading) {
++    val resolved by key(item.id,item.kind,item.url,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.trailerKey,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.detailBlocked) {
+         produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base) {
+-            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.loading){
++            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.detailBlocked){
+                 val initial=BlofyCentralServices.cachedDetail(item,base)
+                 if(initial!=null){value=initial.meta;return@produceState}
+                 delay(120)
+@@ -128,8 +128,8 @@ internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+                 if(identity!=null&&value==null)value=identity
+                 for(attempt in 0..1){
+                     if(attempt>0)delay(2500L)
+-                    if(AppNav.playing||PlaylistStore.loading||Mem.heapTight(.72))break
+-                    val detail=try{BlofyCentralServices.detail(item,identity)}
++                    if(AppNav.playing||PlaylistStore.detailBlocked||Mem.heapTight(.72))break
++                    val detail=try{BlofyCentralServices.detail(item,identity,foregroundDetail=true)}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){null}
+                     if(detail!=null){value=detail.meta;break}
+@@ -536,23 +536,27 @@ internal fun rememberBlofyProviderVideo(item:Item,enabled:Boolean):String?{
+ internal fun rememberBlofyOfficialPreviewKey(item:Item,meta:Meta?,active:Boolean):String?{
+     val direct=meta?.takeIf{it.isTv==(item.kind==Kind.SERIES)&&(item.tmdb<=0||item.tmdb==it.tmdbId)}?.trailerKey?.takeIf{TrailerLogic.validKey(it)}
+     val providerVideo=rememberBlofyProviderVideo(item,active&&direct==null&&DevicePerf.cinematicPreviewAllowed)
+-    val resolved by key(item.id,item.kind,item.title,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
+-        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.loading,DevicePerf.cinematicPreviewAllowed){
++    val resolved by key(item.id,item.kind,item.url,item.title,item.tmdb,item.year,meta?.tmdbId,meta?.checked,meta?.isTv,direct,active,
++        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.detailBlocked,DevicePerf.cinematicPreviewAllowed){
+         produceState<String?>(direct){
+             if(!active||direct!=null||item.kind==Kind.LIVE||DemoMode.active)return@produceState
+             fun valid(candidate:Meta?):Boolean=candidate!=null&&candidate.checked&&
+                 BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,candidate.isTv,candidate.tmdbId)
+-            delay(750L)
++            delay(250L)
+             // Re-read local identity while enrichment is arriving. Do not
+             // issue provider requests before identity verification, or retry
+             // an actual network lookup within this focus visit.
+             for(attempt in 0..3){
+                 if(AppNav.playing)return@produceState
+-                if(!PlaylistStore.loading&&DevicePerf.cinematicPreviewAllowed){
++                if(!PlaylistStore.detailBlocked&&DevicePerf.cinematicPreviewAllowed){
+                     val cached=BlofyCentralServices.cachedDetail(item,meta)?.meta
+-                    val verified=if(valid(meta))meta else cached?.takeIf{valid(it)}
++                    val local=MetaRepo.cached(item)?.takeIf{valid(it)}
++                    val verified=if(valid(meta))meta else cached?.takeIf{valid(it)}?:local
+                     if(verified!=null){
+-                        value=BlofyCentralServices.officialPreviewKey(verified,foreground=false)
++                        val loaded=listOfNotNull(cached,local).firstOrNull{
++                            valid(it)&&it.tmdbId==verified.tmdbId&&TrailerLogic.validKey(it.trailerKey)
++                        }
++                        value=loaded?.trailerKey?:BlofyCentralServices.officialPreviewKey(verified,foreground=true)
+                         if(value!=null)return@produceState
+                         break
+                     }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt b/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt
 index 7c7e4c5..5979b33 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyDisplayFit.kt
@@ -168,6 +282,28 @@ index 854abb1..119a2f2 100644
      private val separators=Regex("[,،/;|]+")
      internal fun tags(value:String)=value.split(separators).flatMap(::canonical).distinct()
      fun categories(m:Meta):List<String> = buildList<String>{
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyHome61.kt b/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
+index d7be9df..5c34b5b 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
+@@ -5,6 +5,17 @@ internal object BlofyHome61 {
+     const val LIMIT = 30
+     const val FIRST_PASS = 120
+ 
++    fun minimum(index:Int) = 4.0 + index.coerceIn(1,5)
++    fun accepts(score:Double?,index:Int)=BlofyBrowseRating.matchesMinimum(score, minimum(index))
++    private val variant=Regex("""(?i)(?:\s+(?:[-|·]\s*)?[\[(]?(?:2160p|1080p|720p|4k|8k|uhd|fhd|hd|dubbed|multi|مدبلج|مترجم)[\])]?\s*)+$""")
++    fun identity(item:Item,meta:Meta?=null):String{
++        val tv=item.kind==Kind.SERIES
++        val verified=meta?.takeIf{it.checked&&it.isTv==tv}
++        TopRatedLogic.keyOf(item.tmdb,verified?.tmdbId?:0,tv)?.let{return it}
++        val text=BlofyCinemaTitle.display(item).replace(variant,"").trim().lowercase()
++        return item.kind.name+"|"+text.ifBlank{item.id}+"|"+(item.year?:0)
++    }
++
+     fun focusId(shelf: String, item: Item): String = "$shelf|${item.kind}|${item.src}|${item.id}"
+ 
+     // A ranked title keeps its Compose slot and focus as new scores arrive. Shared rows
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyInternetRemote.kt b/app/src/main/java/com/ipvio/stream/BlofyInternetRemote.kt
 index 0bd0c88..216845f 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyInternetRemote.kt
@@ -267,6 +403,22 @@ index 0000000..9658969
 +    const val style=""".blofyMark{object-fit:contain;align-self:center;vertical-align:middle;flex:none}
 +@media(prefers-reduced-motion:no-preference){.blofyMark{animation:blofyReveal .5s ease-out both}@keyframes blofyReveal{from{opacity:.45;transform:scale(.84)}to{opacity:1;transform:scale(1)}}}"""
 +}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPreviewDwell.kt b/app/src/main/java/com/ipvio/stream/BlofyPreviewDwell.kt
+index 401b852..07d72a1 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPreviewDwell.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPreviewDwell.kt
+@@ -1,8 +1,9 @@
+ package com.ipvio.stream
+ internal object BlofyPreviewDwell {
+     fun millis(preview:Boolean,configured:Long,eligible:Boolean=false):Long=when{
+-        preview->maxOf(35_000L,configured)
+-        eligible->maxOf(20_000L,configured)
++        configured<=0L->0L
++        preview->maxOf(12_000L,configured)
++        eligible->configured
+         else->configured
+     }
+ }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
 index 6863cdc..46cb9bc 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
@@ -482,9 +634,44 @@ index c098c63..76e6929 100644
  }
  
 diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
-index 42e7e53..5abc41c 100644
+index 42e7e53..b00b3f5 100644
 --- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
 +++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -77,7 +77,7 @@ class BrowseState(req0: BrowseReq) {
+     internal val blofyStudioMemory = BlofyStudioMemory()
+     /** Titles of the view; grows when a Stalker category is loaded further on opening ([StalkerMore]). */
+     var req by mutableStateOf(req0)
+-    var sort by mutableIntStateOf(if(req0.homeRatingSource in 1..5)2 else defaultSort(req.sort))
++    var sort by mutableIntStateOf(if(req0.homeMinRating>0||req0.homeRatingSource in 1..5)2 else defaultSort(req.sort))
+     var minRi by mutableIntStateOf(req0.homeMinRating.coerceIn(0,5))
+     var ratingSource by mutableIntStateOf(req0.homeRatingSource.coerceIn(0,5))
+     /** Year range: from/to, 0 = no limit ("Alle"). #27 UX: "Ab" and "Bis" pills; "2025 – 2025" = only 2025. */
+@@ -110,7 +110,7 @@ class BrowseState(req0: BrowseReq) {
+     internal var lastLangs: Pair<List<Item>, List<String>>? = null
+ }
+ 
+-internal data class BrowseKey(val sort: Int, val minRi: Int, val year: String, val genre: String?, val country: String?, val ver: Int, val source: Int = -1, val lang: String? = null, val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false,val account:String?=null,val generation:Long=0L,val guards:List<Any?> = emptyList(),val addedDays:Int=0,val addedAsOf:Long=0L)
++internal data class BrowseKey(val sort: Int, val minRi: Int, val year: String, val genre: String?, val country: String?, val ver: Int, val source: Int = -1, val lang: String? = null, val ratingSource:Int=0,val profile:Int=0,val catalog:Int?=null,val privacy:Int=0,val adultHidden:Boolean=false,val account:String?=null,val generation:Long=0L,val guards:List<Any?> = emptyList(),val addedDays:Int=0,val addedAsOf:Long=0L,val rankedHome:Boolean=false)
+ 
+ /** Choices for the filters (genres, countries, years) – from the titles of the list. */
+ internal class Facets(val genres: List<String>, val countries: List<Pair<String, String>>, val years: List<String>)
+@@ -139,14 +139,14 @@ private fun blofySortLabels():List<String> = when(Lang.code()){
+     "en" -> listOf("Recently added","Most votes · TMDB","Highest rated","Lowest rated","Newest release","Oldest release","A–Z","Z–A","Playlist order","Highest IMDb","Highest TMDB","Highest Trakt","Highest RT Critics","Highest RT Audience")
+     else -> SORTS
+ }
+-internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i)):Double? {
++internal fun blofySourceScore(i:Item,sort:Int,m:Meta?=MetaRepo.cached(i),namedOnly:Boolean=false):Double? {
+     val poster=BlofyCentralServices.cachedPosterScores(i,m,forSort=sort)
+     if(sort in 11..13)return BlofyRatingRecord.score(poster,sort)
+     val needsDetail=when(sort){10->poster?.tmdb==null;else->poster?.imdb==null}
+     val detail=if(needsDetail)BlofyCentralServices.cachedDetail(i,m)?.meta else null
+     val score=BlofyRatingRecord.score(BlofyRatingRecord.resolve(i,m,poster,detail),sort)
+     // Provider scores are never attributed to a named rating service.
+-    return score?:if(sort==2&&m!=null&&m.checked&&m.tmdbId==0&&m.isTv==(i.kind==Kind.SERIES))
++    return score?:if(!namedOnly&&sort==2&&m!=null&&m.checked&&m.tmdbId==0&&m.isTv==(i.kind==Kind.SERIES))
+         BlofyBrowseRating.valid(m.rating) else null
+ }
+ 
 @@ -198,7 +198,8 @@ private suspend fun facetsOf(items: List<Item>): Facets {
          if(index%128==0)kotlinx.coroutines.yield()
          if(CatPlaceholder.isPlaceholder(i)||PrivateCats.isPrivateId(i.id)||!visible(i))continue
@@ -504,7 +691,37 @@ index 42e7e53..5abc41c 100644
              (k.country == null || (m != null && m.countries.any{BlofyFilterRules.country(it)==k.country})) &&
              (k.lang == null || i.lang == k.lang) && rated(i)
      }
-@@ -488,8 +489,8 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+@@ -440,7 +441,7 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+     // T-099: lists show one language version per title; a language filter takes the version in that language
+     val minimum=RATING_VALUES[k.minRi]
+     val sort=k.scoreSort()
+-    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(blofySourceScore(it,sort),minimum) }
++    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(blofySourceScore(it,sort,namedOnly=k.rankedHome),minimum) }
+     // T-108e (E16): a category placeholder of the database mode is never a card
+     val shown=PlaylistStore.shownFilter()
+     var scanned=0
+@@ -449,7 +450,10 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+         !CatPlaceholder.isPlaceholder(it)&&shown(it)&&(k.source<0||PlaylistStore.inSource(it,k.source))&&
+             (category==null||it.group==category)&&keep(it)
+     }
+-    if(k.byScore())return BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){blofySourceScore(it,sort)}
++    if(k.byScore()){
++        val ranked=BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){blofySourceScore(it,sort,namedOnly=k.rankedHome)}
++        return if(k.rankedHome)ranked.distinctBy{BlofyHome61.identity(it,MetaRepo.cached(it))} else ranked
++    }
+     return when (k.sort) {
+         0 -> RecentSortLogic.newestFirst(f) { it.added }   // #22: provider's added date, playlist order without dates
+         1 -> f.sortedByCached(true) { MetaRepo.cached(it)?.votes ?: -1 }
+@@ -473,7 +477,7 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+     var last:Item?=null
+     var score:Double?=null
+     fun read(i:Item):Double?{
+-        if(i!==last){score=blofySourceScore(i,sort);last=i}
++        if(i!==last){score=blofySourceScore(i,sort,namedOnly=k.rankedHome);last=i}
+         return score
+     }
+     val keep = keepOf(k){minimum==0.0||BlofyBrowseRating.matchesMinimum(read(it),minimum)}
+@@ -488,8 +492,8 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
          5 -> BrowseDb.Pass(all, { (if (yearOf(it) == 0) 9999 else yearOf(it)).toDouble() }, false)
          else -> BrowseDb.Pass(all, null, false)
      }
@@ -515,7 +732,7 @@ index 42e7e53..5abc41c 100644
  }
  
  @Composable
-@@ -518,8 +519,6 @@ fun BrowseScreen(
+@@ -518,8 +522,6 @@ fun BrowseScreen(
      val ver = state.ver
      // T-096: derived, so the whole screen is recomposed once when new info exists, not at every genre detection step
      val newer by remember(ver) { derivedStateOf { Classifier.version != ver } }
@@ -524,7 +741,7 @@ index 42e7e53..5abc41c 100644
      val sideFocus = remember { FocusRequester() }
      val filterFocus = remember { FocusRequester() }
      val restoreFocus = remember { FocusRequester() }
-@@ -541,14 +540,14 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -541,14 +543,14 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
      val facetHit=state.lastFacets?.takeIf{it.first==ver&&state.facetReq===req&&state.facetScope==facetScope}?.second
      val facets by androidx.compose.runtime.key(BlofyReferenceKey(req),ver,facetScope){produceState(facetHit,BlofyReferenceKey(req),ver,facetScope){
          if(facetHit!=null)return@produceState
@@ -541,7 +758,16 @@ index 42e7e53..5abc41c 100644
                      (first.countries+second.countries).distinctBy{it.first}.sortedBy{it.second.lowercase()},
                      (first.years.mapNotNull{it.toIntOrNull()}+second.years.mapNotNull{it.toIntOrNull()}+db.years)
                          .distinct().sortedDescending().map{it.toString()})
-@@ -710,7 +709,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -592,7 +594,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+     val addedLabels=if(Lang.code()=="ar")listOf("الكل","آخر 24 ساعة","آخر 7 أيام","آخر 30 يومًا","آخر 90 يومًا")
+         else listOf("All","Last 24 hours","Last 7 days","Last 30 days","Last 90 days")
+     val addedIndex=ADDED_DAYS.indexOf(state.addedDays).coerceAtLeast(0)
+-    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,facetScope,state.addedDays,addedAsOf)
++    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,facetScope,state.addedDays,addedAsOf,state.req.homeMinRating>0)
+     // T-108e: a database page could not be read (playlist reloaded meanwhile): compute the list on the old path again
+     var dbRetry by remember(BlofyReferenceKey(req),key.catalog,key.generation) { mutableIntStateOf(0) }
+     var reloadRatings by remember(BlofyReferenceKey(req)) {mutableIntStateOf(0)}
+@@ -710,7 +712,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                  if (e.type == KeyEventType.KeyDown && e.key == Key.Menu) { runCatching { filterFocus.requestFocus() }; true } else false
              }
      ) {
@@ -550,7 +776,7 @@ index 42e7e53..5abc41c 100644
              // T-079: chips for the active filters (OK removes one), "Zurücksetzen" removes all; only shown while a filter is on
              val chips = buildList<Triple<String, String, () -> Unit>> {
                  if (state.sort != req.sort) add(Triple("sort", blofySortLabels().getOrElse(state.sort){blofySortLabels().first()}) { state.sort = defaultSort(req.sort) })
-@@ -733,25 +732,26 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -733,25 +735,26 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
              // T-071: title, counter and filters in one card (title next to the filters, no extra title line above)
              Column(
                  Modifier.fillMaxWidth().clip(RoundedCornerShape(DS.RadiusCard)).background(Surf2.copy(alpha = 0.55f))
@@ -581,7 +807,7 @@ index 42e7e53..5abc41c 100644
                      Text("Zurück = Filter", color = Muted, fontSize = 15.sp)
                      FocusCounter(state, list.size)
                  }
-@@ -760,12 +760,8 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -760,12 +763,8 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
              }
              Spacer(Modifier.height(2.dp))
              Box(Modifier.onFocusChanged { inFilters = it.hasFocus }) {
@@ -596,7 +822,7 @@ index 42e7e53..5abc41c 100644
                          val sortLabels=blofySortLabels()
                          DropdownTile(if(Lang.code()=="ar")"الترتيب" else "Sortierung", sortLabels.getOrElse(state.sort){sortLabels.first()}, sortLabels, state.sort.coerceIn(sortLabels.indices),
                              active = state.sort != req.sort, modifier = Modifier.focusRequester(filterFocus), icon = FIcon.Sort) {
-@@ -775,16 +771,16 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -775,16 +774,16 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                              else if(previous in 9..13&&state.minRi==0)state.ratingSource=0
                          }
                      }
@@ -617,7 +843,7 @@ index 42e7e53..5abc41c 100644
                              if(ready&&needsRatings&&!ratingBusy){
                                  reloadRatings++
                                  state.ver=Classifier.version
-@@ -798,17 +794,17 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -798,17 +797,17 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                              }
                          }
                      }
@@ -638,7 +864,7 @@ index 42e7e53..5abc41c 100644
                          val allGenre=if(Lang.code()=="ar")"كل التصنيفات" else "All genres"
                          val go=listOf(allGenre)+genres
                          DropdownTile(if(Lang.code()=="ar")"التصنيف" else "Genre", state.genre ?: allGenre, go, go.indexOf(state.genre).coerceAtLeast(0), active = state.genre != null, icon = FIcon.Genre) {
-@@ -816,9 +812,9 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -816,9 +815,9 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                          }
                      }
                      // #27: opened from a category: this pill shows the category and picking another one replaces the list
@@ -650,7 +876,7 @@ index 42e7e53..5abc41c 100644
                              if(names[i]!=req.category){
                                  val next=sibs[i].second
                                  val nextKind=req.db?.kind?:next.firstOrNull()?.kind
-@@ -831,7 +827,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -831,7 +830,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                              }
                          }
                      } }
@@ -659,7 +885,7 @@ index 42e7e53..5abc41c 100644
                          val co = listOf("Alle") + countries.map { it.second }
                          val idx = countries.indexOfFirst { it.first == state.country } + 1
                          DropdownTile("Land", countries.firstOrNull { it.first == state.country }?.second ?: "Alle", co, idx, active = state.country != null, icon = FIcon.Country) {
-@@ -839,7 +835,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -839,7 +838,7 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                          }
                      }
                      // Language of the titles (saved per type)
@@ -668,7 +894,7 @@ index 42e7e53..5abc41c 100644
                          val lo = listOf("Alle") + langOptions.map { if (it == LangTagLogic.UNKNOWN) Lang.tr("Ohne Kennung") else LangTagLogic.name(it) }
                          DropdownTile("Sprache", lo.getOrElse(langOptions.indexOf(state.lang) + 1) { "Alle" }, lo, langOptions.indexOf(state.lang) + 1,
                              active = state.lang != null, icon = FIcon.Language) {
-@@ -849,22 +845,22 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -849,22 +848,22 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                      }
                      // Several playlists at once: filter by source
                      val srcNames = PlaylistStore.sourceNames
@@ -695,7 +921,7 @@ index 42e7e53..5abc41c 100644
                          // Titles per row: applies only here (grid and cinema) and in the categories list, not on the home screen
                          // Grid and cinema each have their own setting (cinema: covers always stay fully visible, at most smaller)
                          val kino = BrowsePrefs.cinema
-@@ -892,12 +888,6 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -892,12 +891,6 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                              remove()
                          }
                      }
@@ -708,7 +934,7 @@ index 42e7e53..5abc41c 100644
                  }
              }
              }
-@@ -912,17 +902,13 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
+@@ -912,17 +905,13 @@ var restoreIdx by remember { mutableIntStateOf(state.focused) }
                      }
                  }
                  if (!ready) {
@@ -918,9 +1144,18 @@ index eb6c760..6a76922 100644
                  val addresses=listOf(request.url)+request.alts.map{it.url}
                  if(!BlofyStartPolicy.shouldUseSavedCache(index,addresses))return upstream
 diff --git a/app/src/main/java/com/ipvio/stream/DownloadUi.kt b/app/src/main/java/com/ipvio/stream/DownloadUi.kt
-index 2139496..7527065 100644
+index 2139496..b5cf373 100644
 --- a/app/src/main/java/com/ipvio/stream/DownloadUi.kt
 +++ b/app/src/main/java/com/ipvio/stream/DownloadUi.kt
+@@ -314,7 +314,7 @@ fun DownloadList(ctx: Context, onPlay: ((DownloadStore.Entry) -> Unit)? = null)
+     val previousCount=BlofyLegacyDownloads(ctx,onPlay)
+     if(rows.isEmpty()){
+         if(previousCount>0)return
+-        if(!failed)Text(if(!loaded) (if(Lang.code()=="ar")"جاري تحميل التنزيلات…" else "Loading downloads…") else Lang.tr("Keine Downloads."),color=Muted,fontSize=16.sp,raw=true)
++        if(!failed)Text(if(!loaded) (if(Lang.code()=="ar")"جاري تحميل التنزيلات…" else "Loading downloads…") else if(Lang.code()=="ar")"ما عندك تنزيلات حتى الآن" else Lang.tr("Keine Downloads."),color=Muted,fontSize=16.sp,raw=true)
+         return
+     }
+     Text("Gesamt: " + SettingsLogic.fmtBytes(rows.sumOf { it.bytes }), color = Accent2, fontSize = 15.sp)
 @@ -428,7 +428,10 @@ fun DownloadsTab(tab: Int, onTab: (Int) -> Unit, onPlay: (DownloadStore.Entry) -
              Modifier.fillMaxSize().sidebarPad().padding(start = 48.dp, end = DS.PageX, top = 28.dp).verticalScroll(rememberScrollState()),
              verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1001,7 +1236,7 @@ index 32d632b..677e6b2 100644
  }
  
 diff --git a/app/src/main/java/com/ipvio/stream/General.kt b/app/src/main/java/com/ipvio/stream/General.kt
-index 01992fd..57e0b28 100644
+index 01992fd..d49b9cf 100644
 --- a/app/src/main/java/com/ipvio/stream/General.kt
 +++ b/app/src/main/java/com/ipvio/stream/General.kt
 @@ -55,6 +55,8 @@ object General {
@@ -1013,15 +1248,39 @@ index 01992fd..57e0b28 100644
      var defaultAspect by mutableIntStateOf(0)
      /**
       * Aspect ratios (round 14). Order must match the `when` in PlayerScreen: 0 = fit, 1 = zoom (crop to fill the
-@@ -164,6 +166,7 @@ object General {
+@@ -75,6 +77,10 @@ object General {
+     var cardArt by mutableIntStateOf(0)
+     /** Switch time of the start banner in seconds, 0 = do not switch automatically */
+     var heroSec by mutableIntStateOf(9)
++    var homeSource by mutableIntStateOf(0)
++        private set
++    var homeMin by mutableIntStateOf(3)
++        private set
+     /** Clock next to the profile icon (default: on). */
+     var showClock by mutableStateOf(true)
+     /** Sports: show real results (unofficial ESPN source). When off, the sports area uses only playlist and TV guide. */
+@@ -134,8 +140,7 @@ object General {
+         confirmExit = p.getBoolean("confirm_exit", true)
+         keepAwakeBrowse = p.getBoolean("keep_awake_browse", false)
+         trailerPreview = p.getBoolean("trailer_preview", true)
+-        // T-103: on unless switched off (before: off unless switched on). A stored choice stays; "Weak device" has no
+-        // big preview at all, so no trailer there either
++        // A focused trailer is still subject to the device's current memory and lifecycle guards.
+         trailerHome = p.getBoolean("trailer_home", true)
+         homeClassic = p.getBoolean("home_classic", false)
+         vodCats = p.getBoolean("vod_cats", false)
+@@ -164,7 +169,10 @@ object General {
          fontIdx = if (p.contains("font2")) p.getInt("font2", 0).coerceIn(0, FONTS.lastIndex)
              else p.getInt("font", 0).let { old -> if (old in 1..4) old + 2 else 0 }
          textScaleIdx = p.getInt("text_scale", 1).coerceIn(0, TEXT_SCALES.lastIndex)
 +        autoFitVod = !p.contains("aspect")
          defaultAspect = p.getInt("aspect", 0).coerceIn(0, ASPECT_NAMES.lastIndex)
++        homeSource = p.getInt("home_source",0).coerceIn(0,2)
++        homeMin = p.getInt("home_min",3).coerceIn(1,5)
          heroSec = p.getInt("hero_sec", 9).coerceIn(0, 60)
          showClock = p.getBoolean("show_clock", true)
-@@ -205,7 +208,7 @@ object General {
+         sportLive = p.getBoolean("sport_live", false)
+@@ -205,7 +213,7 @@ object General {
      fun setTimeFmt(c: Context, v: Int) { timeFmt = v.coerceIn(0, 2); prefs(c).edit().putInt("time_fmt", timeFmt).apply() }
      fun setFont(c: Context, v: Int) { fontIdx = v.coerceIn(0, FONTS.lastIndex); prefs(c).edit().putInt("font2", fontIdx).apply() }
      fun setTextScale(c: Context, v: Int) { textScaleIdx = v.coerceIn(0, TEXT_SCALES.lastIndex); prefs(c).edit().putInt("text_scale", textScaleIdx).apply() }
@@ -1030,6 +1289,44 @@ index 01992fd..57e0b28 100644
      fun setKinoPerRow(c: Context, v: Int) { kinoPerRow = if (v == 0) 0 else v.coerceIn(3, 14); prefs(c).edit().putInt("kino_per_row", kinoPerRow).apply() }
      fun setPerRow(c: Context, v: Int) { perRow = if (v == 0) 0 else v.coerceIn(3, 14); prefs(c).edit().putInt("per_row", perRow).apply() }
      fun setCardView(c: Context, size: Int, art: Int) {
+@@ -219,6 +227,14 @@ object General {
+         fitX = x.coerceIn(0, 10); fitY = y.coerceIn(0, 10)
+         prefs(c).edit().putInt("fit_x", fitX).putInt("fit_y", fitY).apply()
+     }
++    fun setHomeSource(c:Context,v:Int){
++        homeSource=v.coerceIn(0,2)
++        prefs(c).edit().putInt("home_source",homeSource).apply()
++    }
++    fun setHomeMin(c:Context,v:Int){
++        homeMin=v.coerceIn(1,5)
++        prefs(c).edit().putInt("home_min",homeMin).apply()
++    }
+     fun setHeroSec(c: Context, v: Int) { heroSec = v.coerceIn(0, 60); prefs(c).edit().putInt("hero_sec", heroSec).apply() }
+     fun markRefreshed(c: Context) { lastRefresh = System.currentTimeMillis(); prefs(c).edit().putLong("last_refresh", lastRefresh).apply() }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+index 9ffa1c5..c93deb7 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeDb.kt
+@@ -61,14 +61,17 @@ internal object HomeDb {
+     class Lists(val topM: List<Item>, val topS: List<Item>, val trend: List<Item>)
+ 
+     private class Cache(key: Any, val stamp: Long, val until: Long, val lists: Lists) {
++        val source=General.homeSource
++        val minimum=General.homeMin
+         val reference = java.lang.ref.WeakReference(key)
+     }
+     @Volatile private var last: Cache? = null
+ 
+     /** Keep only completed, current rankings. Do not retain a whole HomeData graph. */
+-    fun cached(key: Any): Lists? = last?.takeIf { it.reference.get() === key &&
++    fun cached(key: Any): Lists? = last?.takeIf { it.reference.get() === key && it.source==General.homeSource && it.minimum==General.homeMin &&
+         it.stamp == PlaylistStore.studioDbStamp && it.until > android.os.SystemClock.elapsedRealtime() }?.lists
+     fun store(key: Any, lists: Lists) {
++        if(lists.topM.isEmpty()&&lists.topS.isEmpty()){last=null;return}
+         last = Cache(key, PlaylistStore.studioDbStamp, android.os.SystemClock.elapsedRealtime() + 300_000L, lists)
+     }
+     fun clear(){last=null}
 diff --git a/app/src/main/java/com/ipvio/stream/HomeParts.kt b/app/src/main/java/com/ipvio/stream/HomeParts.kt
 index 1f17d1c..ef4d175 100644
 --- a/app/src/main/java/com/ipvio/stream/HomeParts.kt
@@ -1043,6 +1340,417 @@ index 1f17d1c..ef4d175 100644
  
  const val CARD_POSTER = 0
  const val CARD_LAND = 1
+diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+index 7b28e0e..a0ebd37 100644
+--- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+@@ -301,14 +301,16 @@ private val EMPTY_HOME = HomeData(
+ private fun topRated(
+     list: List<Item>, seed: List<Item> = emptyList(), firstPass: Boolean = false,
+     checkpoint: () -> Unit = {}
+-): List<Item> = BlofyHome61.ranked(list, seed, firstPass, checkpoint) { item ->
+-    if (item.kind == Kind.LIVE || CatPlaceholder.isPlaceholder(item)) return@ranked null
+-    val meta = MetaRepo.cached(item)
+-    val score = blofySourceScore(item, SORT_RATING, meta) ?: return@ranked null
+-    val verified = meta?.takeIf { it.checked && it.isTv == (item.kind == Kind.SERIES) }
+-    val key = TopRatedLogic.keyOf(item.tmdb, verified?.tmdbId ?: 0, item.kind == Kind.SERIES)
+-        ?: item.mk
+-    score to key
++): List<Item> {
++    val sort=BlofyBrowseRating.sortForSource(General.homeSource)
++    val minimum=General.homeMin
++    return BlofyHome61.ranked(list,seed,firstPass,checkpoint){item->
++        if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return@ranked null
++        val meta=MetaRepo.cached(item)
++        val score=blofySourceScore(item,sort,meta,namedOnly=true)?:return@ranked null
++        if(!BlofyHome61.accepts(score,minimum))return@ranked null
++        score to BlofyHome61.identity(item,meta)
++    }
+ }
+ 
+ // Serialized by the producer mutex. Evaluating the cached scores and
+@@ -420,12 +422,8 @@ fun HomeScreen(
+     }
+     // T-093: the stored metadata index is read right after the start: take it over at once, not at the next 45 s step
+     LaunchedEffect(MetaRepo.indexReady) { if (MetaRepo.indexReady && ver != Classifier.version) { ver = Classifier.version; HomeVer.value = ver } }
+-    var trend by remember { mutableStateOf(HomeVer.trend) }
+-    LaunchedEffect(all.isNotEmpty()) { if(all.isNotEmpty()){
+-        try{val fresh=Trending.titles();if(fresh!=trend){trend=fresh;HomeVer.trend=fresh}}
+-        catch(e:kotlinx.coroutines.CancellationException){throw e}
+-        catch(_:Exception){Diag.note("BLOFY trending unavailable; retaining previous data")}
+-    }}
++    // The three home shelves never consume trending results.
++    val trend = emptySet<String>()
+     val wantIpvio = AppSettings.ipvioFilter
+     val noAdult = Parental.adultOffHome
+     // Private categories (T-028) change the rows too: their version is part of the cache key
+@@ -529,14 +527,21 @@ fun HomeScreen(
+     }
+     // Keep the first visible shelves while a fuller view of this same snapshot
+     // becomes available. A different profile, database, or source starts clean.
+-    val dbLists by key(Profiles.active, dbScope, shownAccount, PlaylistStore.studioDbStamp,
++    val homeSource=General.homeSource
++    val homeMin=General.homeMin
++    var rankRetry by remember(Profiles.active,shownAccount,homeSource,homeMin){mutableIntStateOf(0)}
++    var ranking by remember(homeInput,homeSource,homeMin,rankRetry){mutableStateOf(false)}
++    val dbLists by key(homeSource,homeMin,rankRetry,Profiles.active, dbScope, shownAccount, PlaylistStore.studioDbStamp,
+         PrivateCats.version, Parental.version, IgnoredGroups.version, DeadLinks.version, noAdult, homeInput) {
+         produceState(HomeDb.cached(data), tab, hidden, refreshActive, BlofyReferenceKey(data)) {
+             if (hidden || tab != 0 || AppNav.playing || data.byId.isEmpty()) return@produceState
+             val account = PlaylistStore.shownUrl
+             val profile = Profiles.active
+             val stamp = PlaylistStore.studioDbStamp
+-            fun currentRanking() = profile == Profiles.active && account == PlaylistStore.shownUrl &&
++            val retry=rankRetry
++            ranking=true
++            fun currentRanking() = homeSource==General.homeSource && homeMin==General.homeMin && retry==rankRetry &&
++                profile == Profiles.active && account == PlaylistStore.shownUrl &&
+                 stamp == PlaylistStore.studioDbStamp && dbScope == PlaylistStore.dbKey && !AppNav.playing
+             try {
+                 val saved = HomeDb.cached(data)
+@@ -555,7 +560,7 @@ fun HomeScreen(
+                     " movie=" + window.topM.size + " series=" + window.topS.size)
+                 value = window
+                 if (data.provisional || refreshActive || PlaylistStore.loading) return@produceState
+-                if (saved != null && !BlofyAccountRatings.needsHome()) return@produceState
++                if (saved != null && !BlofyAccountRatings.needsHome(homeSource)) return@produceState
+ 
+                 coroutineScope {
+                     val gate = kotlinx.coroutines.sync.Mutex()
+@@ -566,54 +571,73 @@ fun HomeScreen(
+                             value = merged
+                         }
+                     }
+-                    val moviesJob = async { BlofyAccountRatings.home(Kind.MOVIE) }
+-                    val seriesJob = async { BlofyAccountRatings.home(Kind.SERIES) }
+-                    // A slow or unreachable remote must not block local ranking. Only small
+-                    // immutable top-30 results are merged on completion, never whole lists.
+-                    var localComplete = false
+-                    val local = launch {
+-                        if (!BlofyRefreshAdmission.awaitHeavy() || !currentRanking()) return@launch
+-                        val full = withContext(BgWork.index) {
+-                            val job = kotlinx.coroutines.currentCoroutineContext()
+-                            fun checkpoint() {
+-                                job.ensureActive()
+-                                check(currentRanking() && !PlaylistStore.catalogBusy && !Mem.heapTight(.78))
++                    // Each shelf can publish as soon as its own data arrives.
++                    // A missing network answer or a deferred scan cannot cancel the other shelf.
++                    suspend fun optional(block:suspend ()->Unit){
++                        try{block()}
++                        catch(e:kotlinx.coroutines.CancellationException){throw e}
++                        catch(_:Exception){Diag.note("Home ranking pass deferred")}
++                    }
++                    fun loadShelf(kind:Kind,rows:List<Item>)=launch{
++                        optional{
++                            if(!currentRanking()||DemoMode.active)return@optional
++                            val ids=BlofyAccountRatings.home(kind,homeSource,retry>0)
++                            if(!currentRanking()||PlaylistStore.loading)return@optional
++                            val full=withContext(BgWork.index){
++                                val job=kotlinx.coroutines.currentCoroutineContext()
++                                val matches=HomeDb.accountRows(kind,ids,noAdult)
++                                val localRows=if(dbScope==null&&ids.isNotEmpty())rows else rows.take(BlofyHome61.FIRST_PASS)
++                                topRated(localRows,matches){
++                                    job.ensureActive()
++                                    check(currentRanking()&&!PlaylistStore.loading)
++                                }
++                            }
++                            suspend fun send(ranked:List<Item>){
++                                if(ranked.isNotEmpty()&&currentRanking())publish(HomeDb.Lists(
++                                    if(kind==Kind.MOVIE)ranked else emptyList(),
++                                    if(kind==Kind.SERIES)ranked else emptyList(),emptyList()))
++                            }
++                            send(full)
++                            // If no top ID can be joined locally, try a single small on-screen group.
++                            if(full.isEmpty()&&rows.isNotEmpty()&&currentRanking()&&!PlaylistStore.loading&&
++                                !Mem.heapTight(.75)){
++                                val sample=rows.take(24)
++                                BlofyAccountRatings.homeSample(sample,homeSource)
++                                if(currentRanking())send(withContext(Dispatchers.Default){topRated(sample)})
+                             }
+-                            HomeDb.Lists(topRated(data.rowMovies, checkpoint = ::checkpoint),
+-                                topRated(data.rowSeries, checkpoint = ::checkpoint), data.trendItems)
+                         }
+-                        if (currentRanking()) { publish(full); localComplete = true }
+                     }
+-                    val remoteMovies = moviesJob.await()
+-                    val remoteSeries = seriesJob.await()
+-                    if (!currentRanking()) return@coroutineScope
+-                    if (remoteMovies.isNotEmpty() || remoteSeries.isNotEmpty()) {
+-                        val remote = withContext(BgWork.index) {
+-                            val job = kotlinx.coroutines.currentCoroutineContext()
+-                            fun ranked(kind: Kind, ids: List<Int>, rows: List<Item>): List<Item> {
+-                                if (ids.isEmpty()) return emptyList()
+-                                val matches = HomeDb.accountRows(kind, ids, noAdult)
+-                                val wanted = ids.toHashSet()
+-                                val fallback = if (dbScope == null) rows.filterIndexed { index, item ->
+-                                    if (index % 128 == 0) {
+-                                        job.ensureActive()
+-                                        check(currentRanking() && !PlaylistStore.loading)
+-                                    }
+-                                    item.tmdb in wanted
+-                                } else rows.take(BlofyHome61.FIRST_PASS)
+-                                return topRated(fallback, matches) { job.ensureActive() }
++                    val moviesJob=loadShelf(Kind.MOVIE,data.rowMovies)
++                    val seriesJob=loadShelf(Kind.SERIES,data.rowSeries)
++                    var localComplete=false
++                    val local=launch{
++                        optional{
++                            delay(220)
++                            if(!currentRanking()||PlaylistStore.catalogBusy||Mem.heapTight(.78))return@optional
++                            val full=withContext(Dispatchers.Default){
++                                val job=kotlinx.coroutines.currentCoroutineContext()
++                                fun checkpoint(){
++                                    job.ensureActive()
++                                    check(currentRanking()&&!PlaylistStore.catalogBusy&&!Mem.heapTight(.78))
++                                }
++                                // Under memory pressure keep the scan small. Never materialize the complete database.
++                                val bound=if(BlofyProcessMemory.constrained())600 else Int.MAX_VALUE
++                                fun scan(rows:List<Item>)=topRated(if(rows.size<=bound)rows else rows.take(bound),checkpoint=::checkpoint)
++                                HomeDb.Lists(scan(data.rowMovies),scan(data.rowSeries),emptyList())
+                             }
+-                            HomeDb.Lists(ranked(Kind.MOVIE, remoteMovies, data.rowMovies),
+-                                ranked(Kind.SERIES, remoteSeries, data.rowSeries), data.trendItems)
++                            if(currentRanking()){publish(full);localComplete=true}
+                         }
+-                        if (!currentRanking()) return@coroutineScope
+-                        publish(remote)
+                     }
+                     local.join()
++                    moviesJob.join()
++                    seriesJob.join()
++                    ranking=false
+                     if (!localComplete || !currentRanking()) return@coroutineScope
+                     if (dbScope == null) {
+                         HomeDb.store(data, window)
+-                    } else if (BlofyRefreshAdmission.canRunHeavy()) {
++                    } else if (BlofyRefreshAdmission.canRunHeavy() ||
++                        ((window.topM.size<BlofyHome61.LIMIT||window.topS.size<BlofyHome61.LIMIT)&&
++                            BlofyRefreshAdmission.awaitHeavy()&&currentRanking())) {
+                         val next = withContext(BgWork.index) {
+                             val job = kotlinx.coroutines.currentCoroutineContext()
+                             HomeDb.lists(trend, noAdult, seed = window) { rows ->
+@@ -631,11 +655,24 @@ fun HomeScreen(
+                 if (value == null) value = HomeDb.Lists(emptyList(), emptyList(), data.trendItems)
+                 Diag.note("BLOFY optional home enrichment unavailable")
+             } catch (_: OutOfMemoryError) { Diag.note("BLOFY optional home enrichment stopped for memory") }
++            finally{ranking=false}
+         }
+     }
+-    val topM = dbLists?.topM ?: data.topM
+-    val topS = dbLists?.topS ?: data.topS
+     val byId = data.byId
++    val resumeList by remember(BlofyReferenceKey(byId), noAdult, PrivateCats.version, Profiles.active) {
++        derivedStateOf {
++            WatchStore.entries.mapNotNull { entry ->
++                byId[entry.itemId]?.takeIf { it.kind != Kind.LIVE &&
++                    !PrivateCats.isPrivate(it.kind, it.group) && !PrivateCats.isPrivateId(it.id) &&
++                    (!(noAdult || PrivateCats.parental) || !ParentalLogic.isAdult(it.group, it.title))
++                }?.let { entry to it }
++            }.distinctBy { BlofyHome61.identity(it.second,MetaRepo.cached(it.second)) }
++        }
++    }
++    val resumed=remember(resumeList){resumeList.mapTo(HashSet()){BlofyHome61.identity(it.second,MetaRepo.cached(it.second))}}
++    fun available(rows:List<Item>)=if(resumed.isEmpty())rows else rows.filterNot{BlofyHome61.identity(it,MetaRepo.cached(it)) in resumed}
++    val topM=remember(dbLists,data.topM,resumed){available(dbLists?.topM?:data.topM)}
++    val topS=remember(dbLists,data.topS,resumed){available(dbLists?.topS?:data.topS)}
+     val cardW = AppSettings.cardW
+     // Adult titles never show up in the history rows (home, movie/series tab, history page), independent of the parental switch
+     // derivedStateOf: the lists are rebuilt only when history / favorites / My list really change, not on every
+@@ -669,11 +706,8 @@ fun HomeScreen(
+     var picker by remember { mutableStateOf(false) }
+     // A previous account can have the same IDs but different sources. Derive hero
+     // content directly from the current snapshot, with no cross-account Item cache.
+-    val ready = remember(tab, BlofyReferenceKey(data), BlofyReferenceKey(trendItems)) {
+-        if (tab != 0) emptyList() else blofyCinemaFeatured(
+-            trendItems.filter { it.kind == Kind.MOVIE } + rowMovies.takeLast(30).reversed(),
+-            trendItems.filter { it.kind == Kind.SERIES } + rowSeries.takeLast(30).reversed()
+-        ).filterNot { CatPlaceholder.isPlaceholder(it) }.distinctBy { it.id }.take(6)
++    val ready = remember(tab,topM,topS) {
++        if(tab!=0)emptyList() else blofyCinemaFeatured(topM,topS)
+     }
+     // Movies/series: tabs at the top next to the search (instead of the big buttons under the picture)
+     val isVod = tab == 1 || tab == 2
+@@ -869,21 +903,11 @@ fun HomeScreen(
+         else { lastBack = now; AppToast.show(ctx, Lang.tr("Noch einmal Zurück drücken zum Beenden")) }
+     }
+ 
+-    val resumeList by remember(BlofyReferenceKey(byId), noAdult, PrivateCats.version, Profiles.active) {
+-        derivedStateOf {
+-            WatchStore.entries.mapNotNull { entry ->
+-                byId[entry.itemId]?.takeIf { it.kind != Kind.LIVE &&
+-                    !PrivateCats.isPrivate(it.kind, it.group) && !PrivateCats.isPrivateId(it.id) &&
+-                    (!(noAdult || PrivateCats.parental) || !ParentalLogic.isAdult(it.group, it.title))
+-                }?.let { entry to it }
+-            }.distinctBy { it.first.itemId }
+-        }
+-    }
+     val reload: () -> Unit = { PlaylistStore.savedUrl(ctx)?.let { u -> scope.launch { PlaylistStore.load(ctx, u, false) } } }
+ 
+     // Round 17b (Cinematic Remake): background and info follow the selected title once the big picture has scrolled away
+     // T-070: "Weak device" without the background picture: Home, Movies and Series then scroll like Favorites and My list
+-    val bbTab = tab==0 && !DevicePerf.reduceVisuals
++    val bbTab = tab==0 && (!DevicePerf.reduceVisuals||General.trailerHome)
+     val bbState = states[tab.coerceIn(0, states.lastIndex)]
+     // Round 18: even when the big picture is still partly visible (e.g. first row "Popular series"), the background shows
+     // the info of the selected title – and the big picture (slideshow) pauses.
+@@ -1103,7 +1127,7 @@ fun HomeScreen(
+                 }, state = states[tab], contentPadding = PaddingValues(bottom = dpx(420))) {
+                     when (tab) {
+                         0 -> {
+-                            if (ready.isNotEmpty()) item(key = "hero") { Hero(ready, heroH, true, onOpen, onPlayNow, header, { heroScroll(states[0]) }, !hidden && !inSidebar && !inHeader) { scope.launch { states[0].animateScrollToItem(0) } } }
++                            if (ready.isNotEmpty()) item(key = "hero") { Hero(ready, heroH, true, onOpen, onPlayNow, header, { heroScroll(states[0]) }, !hidden && !inSidebar && states[0].firstVisibleItemIndex==0) { scope.launch { states[0].animateScrollToItem(0) } } }
+                             else item(key = "top") { header(Modifier) }
+                             val ar=Lang.code()=="ar"
+                             val titleM=if(ar)"أعلى تقييم أفلام" else "Top rated movies"
+@@ -1112,18 +1136,18 @@ fun HomeScreen(
+                             val dbKey=PlaylistStore.dbKey
+                             item(key="topm"){
+                                 if(topM.isNotEmpty())ItemsRow(titleM,topM,cardW,onOpen,homeShelf="topm"){
+-                                    onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))
++                                    onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeSource,homeMinRating=homeMin))
+                                 }else Column{
+-                                    RowTitle(titleM,null,null,onAll={onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=0,homeMinRating=0))})
+-                                    EmptyHint(if((dbLists==null||data.provisional||refreshActive)&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet"))
++                                    RowTitle(titleM,null,null,onAll={onBrowse(BrowseReq(titleM,movies,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.MOVIE,null)else null,homeRatingSource=homeSource,homeMinRating=homeMin))})
++                                    EmptyHint(if((dbLists==null||ranking||data.provisional||refreshActive)&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد عناوين مطابقة بتقييم "+(homeMin+4)+" أو أعلى" else "No matching titles rated "+(homeMin+4)+" or above"))
+                                 }
+                             }
+                             item(key="tops"){
+                                 if(topS.isNotEmpty())ItemsRow(titleS,topS,cardW,onOpen,homeShelf="tops"){
+-                                    onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))
++                                    onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeSource,homeMinRating=homeMin))
+                                 }else Column{
+-                                    RowTitle(titleS,null,null,onAll={onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=0,homeMinRating=0))})
+-                                    EmptyHint(if((dbLists==null||data.provisional||refreshActive)&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد تقييمات متاحة حاليًا" else "No ratings available yet"))
++                                    RowTitle(titleS,null,null,onAll={onBrowse(BrowseReq(titleS,series,SORT_RATING,db=if(dbKey!=null)BrowseDbReq(Kind.SERIES,null)else null,homeRatingSource=homeSource,homeMinRating=homeMin))})
++                                    EmptyHint(if((dbLists==null||ranking||data.provisional||refreshActive)&&data.byId.isNotEmpty()) (if(ar)"جاري تجهيز التقييمات" else "Preparing ratings") else (if(ar)"لا توجد عناوين مطابقة بتقييم "+(homeMin+4)+" أو أعلى" else "No matching titles rated "+(homeMin+4)+" or above"))
+                                 }
+                             }
+                             item(key="resume"){
+@@ -1133,6 +1157,13 @@ fun HomeScreen(
+                                     EmptyHint(if(ar)"لم تبدأ مشاهدة أي عمل بعد" else "Nothing to resume yet")
+                                 }
+                             }
++                            if(!ranking&&!refreshActive&&!data.provisional&&data.byId.isNotEmpty()&&
++                                (topM.isEmpty()||topS.isEmpty()))item(key="rating-retry"){
++                                PillButton(if(ar)"تحديث التقييمات" else "Retry ratings",modifier=Modifier.padding(start=RowPadX,top=12.dp),light=true){
++                                    HomeDb.clear()
++                                    rankRetry++
++                                }
++                            }
+                             if(homeFailed&&data.provisional)item(key="blofy_home_retry_partial"){
+                                 PillButton(if(ar)"إعادة تجهيز المكتبة كاملة" else "Retry full library view",modifier=Modifier.padding(start=RowPadX,top=12.dp),light=true){homeRetry++}
+                             }
+@@ -1431,19 +1462,28 @@ private fun Hero(
+     var idx by remember { mutableIntStateOf(0) }
+     var heroActionsFocused by remember { mutableStateOf(false) }
+ 
+-    val item = featured[idx.coerceIn(0, featured.lastIndex)]
+-    val previewAllowed=allowTrailer&&!Billboard.active&&!Billboard.cardFocus&&General.trailerHome&&!DemoMode.active&&!AppNav.playing&&!PlaylistStore.loading&&scrollY()<48
+-    val previewMeta=rememberBlofyHeroMeta(item,rememberMeta(item),allowTrailer&&!Billboard.active)
+-    var stopped by remember(item.id,heroActionsFocused){mutableStateOf(false)}
++    val current=idx.coerceIn(0, featured.lastIndex)
++    val item=featured[current]
++    var dialogKey by remember(Profiles.active,PlaylistStore.shownUrl){mutableStateOf<String?>(null)}
++    val visible=allowTrailer&&!Billboard.active&&!DemoMode.active&&!AppNav.playing&&!PlaylistStore.detailBlocked&&scrollY()<48
++    val previewAllowed=visible&&General.trailerHome&&dialogKey==null
++    val previewMeta=key(Profiles.active,PlaylistStore.shownUrl,item.kind,item.id,item.url){
++        rememberBlofyHeroMeta(item,rememberFullMeta(item,rememberMeta(item),visible),visible)
++    }
++    var stopped by remember(item.id,item.url,General.trailerHome){mutableStateOf(false)}
+     val previewKey=rememberBlofyOfficialPreviewKey(item,previewMeta,previewAllowed&&!stopped)
+     val mainPreview=previewAllowed&&!stopped&&TrailerLogic.validKey(previewKey)
+     val mainVideo=mainPreview&&TrailerHole.rect!=null
+-    LaunchedEffect(item.id,featured.size,General.heroSec,mainPreview,mainVideo,heroActionsFocused,previewAllowed,stopped){
+-        if(featured.size<=1||General.heroSec<=0||mainVideo)return@LaunchedEffect
+-        val dwell=BlofyPreviewDwell.millis(mainPreview,General.heroSec*1000L,previewAllowed&&!stopped)
++    val dwell=BlofyPreviewDwell.millis(mainPreview,General.heroSec*1000L,previewAllowed&&!stopped)
++    val rotate=featured.size>1&&General.heroSec>0&&allowTrailer&&!mainVideo&&dialogKey==null&&!Billboard.active
++    LaunchedEffect(item.id,item.url,featured.size,dwell,rotate,heroActionsFocused){
++        if(!rotate)return@LaunchedEffect
+         delay(dwell)
+-        while(Billboard.active||TrailerHole.rect!=null||!Calm.isCalm(if(heroActionsFocused)5000L else 1000L))delay(500)
+-        idx=(idx+1)%featured.size
++        while(Billboard.active||TrailerHole.rect!=null||!Calm.isCalm(if(heroActionsFocused)1800L else 600L))delay(250)
++        idx=(current+1)%featured.size
++    }
++    dialogKey?.let { movieKey->
++        TrailerDialog(movieKey,onClose={dialogKey=null},onOpenExternal={openTrailer(ctx,movieKey,item.title)})
+     }
+     androidx.activity.compose.BackHandler(enabled=mainVideo){stopped=true}
+ 
+@@ -1453,7 +1493,7 @@ private fun Hero(
+     // Hidden while a home screen trailer plays under the page (it would cover the video)
+     Box(Modifier.fillMaxWidth().height(heroH).graphicsLayer { alpha=if(Billboard.active&&TrailerHole.rect!=null)0f else 1f }.holeBackground(Bg).clipToBounds().onFocusChanged { if (it.hasFocus) Billboard.cardFocus = false }) {
+         Crossfade(item, animationSpec = tween(if(Look.motion==0)0 else 380), label = "heroBg") { c ->
+-            val m = rememberBlofyHeroMeta(c,rememberMeta(c),true)
++            val m = if(c.id==item.id&&c.kind==item.kind&&c.url==item.url)previewMeta else rememberMeta(c)
+             // 17c: calm picture (no constant zoom any more, which made the Fire TV redraw constantly); only slight parallax while scrolling
+             Box(Modifier.fillMaxSize().graphicsLayer {
+                 translationY = if (Look.motion == 0) 0f else scrollY() * 0.4f
+@@ -1482,16 +1522,16 @@ private fun Hero(
+         ) {
+             Crossfade(item, animationSpec = tween(if(Look.motion==0)0 else 220), label = "heroText") { c ->
+                 // with IMDb and Rotten Tomatoes rating (fetched the first time, then remembered on the device)
+-                val m = rememberBlofyHeroMeta(c,rememberFullMeta(c, rememberMeta(c)),true)
++                val m = if(c.id==item.id&&c.kind==item.kind&&c.url==item.url)previewMeta else rememberMeta(c)
+                 Column(verticalArrangement = Arrangement.spacedBy(dpx(if (home) 10 else 8))) {
+                     BlofyHeroBrand(c)
+                     // T-107: the home slideshow uses the size of the big preview (one line), Classic keeps 80
+                     val big = home && !General.homeClassic
+-                    val hsz=if(big)BillboardLogic.titleSp(BlofyCinemaTitle.display(c).length).coerceAtMost(72) else if(home)76 else 68
++                    val hsz=if(big)BillboardLogic.titleSp(BlofyCinemaTitle.display(c).length).coerceAtMost(60) else if(home)64 else 60
+                     BlofyArtworkTitle(c,m,hsz)
+                     HeroMetaLine(c, m, dots = !home)
+                     m?.overview?.takeIf { it.isNotBlank() }?.let {
+-                        Text(raw = true, text = TitleText.short(it, 250), color = Tok.TextMid, fontSize = spx(19), lineHeight = spx(27), maxLines = 3)
++                        Text(raw = true, text = TitleText.short(it, 175), color = Tok.TextMid, fontSize = spx(20), lineHeight = spx(28), maxLines = 2, overflow=TextOverflow.Ellipsis)
+                     }
+                 }
+             }
+@@ -1507,6 +1547,12 @@ private fun Hero(
+                     val inList = Library.isWatch(item.id)
+                     HeroButton(if (inList) "In Meiner Liste" else "Zur Liste", if (inList) AIcon.Check else AIcon.Plus, false, Modifier.focusRequester(HeroFocus.second), h = h) { Library.toggleWatch(ctx, item.id) }
+                 }
++                if(TrailerLogic.validKey(previewKey)&&currentSizeClass()==SizeClass.TV){
++                    HeroButton(if(Lang.code()=="ar")"الإعلان" else "Trailer",AIcon.Play,false,h=h){
++                        stopped=true
++                        dialogKey=previewKey
++                    }
++                }
+             }
+         }
+         if (featured.size > 1) Row(
+@@ -1514,15 +1560,15 @@ private fun Hero(
+             horizontalArrangement = Arrangement.spacedBy(dpx(12)), verticalAlignment = Alignment.CenterVertically
+         ) {
+             // Active dot fills up until the next change (shows when the picture changes)
+-            val prog = remember(idx) { androidx.compose.animation.core.Animatable(0f) }
++            val prog = remember(item.id,item.url,dwell,rotate) { androidx.compose.animation.core.Animatable(0f) }
+             // T-070: "Weak device": the bar does not run (it was redrawn on every frame while the home screen is open)
+-            val runBar = General.heroSec > 0 && !DevicePerf.reduceVisuals
+-            LaunchedEffect(idx, General.heroSec, runBar) {
+-                if (runBar) prog.animateTo(1f, tween(General.heroSec * 1000, easing = androidx.compose.animation.core.LinearEasing))
++            val runBar = rotate && Look.motion!=0 && !DevicePerf.reduceVisuals
++            LaunchedEffect(prog,runBar,heroActionsFocused) {
++                if (runBar) prog.animateTo(1f, tween(dwell.toInt(), easing = androidx.compose.animation.core.LinearEasing))
+             }
+             featured.indices.forEach { i ->
+                 // 17c: progress only drawn (no rebuild on every frame)
+-                if (i == idx) Box(Modifier.width(dpx(40)).height(dpx(7)).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(Color.White.copy(alpha = .3f))) {
++                if (i == current) Box(Modifier.width(dpx(40)).height(dpx(7)).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(Color.White.copy(alpha = .3f))) {
+                     Box(Modifier.fillMaxSize().graphicsLayer {
+                         scaleX = if (runBar) prog.value.coerceIn(0.08f, 1f) else 1f
+                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+@@ -1560,7 +1606,7 @@ private fun BillboardLayer(fade: () -> Float, calm: () -> Float, item: State<Ite
+     // Trailer only while the picture is fully there (not while it fades in or out)
+     val full by remember { derivedStateOf { fade() > 0.95f } }
+     // T-104: the muted live preview only while the picture is fully there and the home screen is not hidden under a page
+-    BillboardBackdrop(bi, Modifier.fillMaxSize().graphicsLayer { alpha = fade() }, trailerOn = General.trailerHome && full && !hidden && Billboard.active && Billboard.cardFocus && bi === Billboard.focused && !HomeEdit.active && !AppNav.playing && !Billboard.trailerStopped, liveOn = full&&!hidden&&!HomeEdit.active&&!AppNav.playing&&!DemoMode.active&&
++    BillboardBackdrop(bi, Modifier.fillMaxSize().graphicsLayer { alpha = fade() }, trailerOn = General.trailerHome && full && !hidden && Billboard.active && Billboard.cardFocus && bi!=null && Billboard.focused?.let{it.id==bi.id&&it.kind==bi.kind&&it.src==bi.src&&it.url==bi.url}==true && !HomeEdit.active && !AppNav.playing && !Billboard.trailerStopped, liveOn = full&&!hidden&&!HomeEdit.active&&!AppNav.playing&&!DemoMode.active&&
+         bi?.kind==Kind.LIVE&&bi.id==Billboard.focused?.id&&bi.url==Billboard.focused?.url&&PlaylistStore.shownFilter()(bi)&&!PrivateCats.isPrivate(bi.kind,bi.group)&&!PrivateCats.isPrivateId(bi.id), calmFade = calm, cinema = !General.homeClassic)
+     bi?.let { BillboardInfo(it, infoMod.graphicsLayer { alpha = fade() * (1f - calm()); translationY = (1f - fade()) * 20.dp.toPx() }) }
+ }
 diff --git a/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt b/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt
 index 62c7ed4..50f49a0 100644
 --- a/app/src/main/java/com/ipvio/stream/LoadingOverlay.kt
@@ -1442,6 +2150,55 @@ index c1586ab..8642d2c 100644
                  Text(if(Lang.code()=="ar")"الرمز صالح لمدة تصل إلى 30 دقيقة." else "Code valid for up to 30 minutes.",color=Muted,fontSize=14.sp)
                  Text(if(Lang.code()=="ar")"امسح الباركود بكاميرا الجوال" else "Scan with your phone camera", color = Muted, fontSize = 16.sp)
                  Text("http://$ip:${server.port}/r", color = Accent2, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, raw = true)
+diff --git a/app/src/main/java/com/ipvio/stream/SettingsHub.kt b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+index ea75251..49ebfb4 100644
+--- a/app/src/main/java/com/ipvio/stream/SettingsHub.kt
++++ b/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+@@ -749,9 +749,9 @@ private fun GeneralPage(ctx: Context) {
+         if (DevicePerfLogic.switchesToGrid(was, it)) { BrowsePrefs.init(ctx); BrowsePrefs.set(ctx, false) }
+     }
+     Hint(if(Lang.code()=="ar")"تلقائي: يوازن الأداء والجمال بحسب ذاكرة الجهاز. اقتصادي: يقلل الحركة والمعاينات والعمليات الخلفية. سينمائي كامل: يفعّل المؤثرات وقد يزيد استهلاك الذاكرة." else "Auto balances memory and visuals. Economy reduces animation, previews and background work. Full cinema enables effects and may increase memory use.")
+-    ToggleRow(if(Lang.code()=="ar")"المعاينة السينمائية التلقائية" else "Automatic cinematic preview",if(Lang.code()=="ar")"تشغيل الإعلان الرسمي المتاح في الخلفية" else "Plays an available official trailer in the background",General.trailerPreview){General.setTrailerPreview(ctx,it)}
+-    ToggleRow(if(Lang.code()=="ar")"صوت المعاينة السينمائية" else "Cinematic preview audio",null,BlofyUiAudio.trailerSound){BlofyUiAudio.setTrailerSound(ctx,it)}
+-    ToggleRow("Trailer auf der Startseite", "Plays an available official trailer on the home screen.", General.trailerHome) { General.setTrailerHome(ctx, it) }
++    ToggleRow(if(Lang.code()=="ar")"معاينة صفحة التفاصيل" else "Auto-preview in details",if(Lang.code()=="ar")"تشغيل الإعلان الرسمي المتاح في الخلفية" else "Plays an available official trailer in the background",General.trailerPreview){General.setTrailerPreview(ctx,it)}
++    ToggleRow(if(Lang.code()=="ar")"صوت المعاينة السينمائية" else "Cinematic preview audio",if(Lang.code()=="ar")"للرئيسية والتفاصيل فقط" else "Home and details only",BlofyUiAudio.trailerSound){BlofyUiAudio.setTrailerSound(ctx,it)}
++    ToggleRow(if(Lang.code()=="ar")"معاينة الرئيسية" else "Home auto-preview", if(Lang.code()=="ar")"تشغيل الإعلان المتوفر للبانر والعمل المحدد" else "Play available trailers for featured and focused titles.", General.trailerHome) { General.setTrailerHome(ctx, it) }
+     // Phone/tablet: landscape (the UI is built for the TV)
+     if (MobilePrefs.isMobile(ctx)) {
+         val act = generateSequence<Context>(ctx) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull()
+diff --git a/app/src/main/java/com/ipvio/stream/SettingsReset.kt b/app/src/main/java/com/ipvio/stream/SettingsReset.kt
+index ea11bd7..7b1515e 100644
+--- a/app/src/main/java/com/ipvio/stream/SettingsReset.kt
++++ b/app/src/main/java/com/ipvio/stream/SettingsReset.kt
+@@ -20,7 +20,10 @@ object SettingsReset {
+         General.resetKeys(ctx, SettingsResetLogic.generalKeys(page))
+         // Settings of this tab that live in their own stores
+         when (page) {
+-            SettingsResetLogic.GENERAL -> resetPhoneOrientation(ctx)
++            SettingsResetLogic.GENERAL -> {
++                resetPhoneOrientation(ctx)
++                BlofyUiAudio.setTrailerSound(ctx,true)
++            }
+             SettingsResetLogic.VIEW -> {
+                 SidebarPrefs.set(ctx, SidebarPrefs.LEFT, false)
+                 BrowsePrefs.set(ctx, true)
+diff --git a/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt b/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt
+index 92c88c5..1a86207 100644
+--- a/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt
+@@ -46,9 +46,9 @@ object SettingsResetLogic {
+ 
+     /** Keys in the preference file `ipvio_general` (object `General`), per tab. */
+     private val generalKeyMap: Map<Int, Set<String>> = mapOf(
+-        GENERAL to setOf("auto_start", "start_tab", "resume_live", "resume_vod", "confirm_exit"),
++        GENERAL to setOf("auto_start", "start_tab", "resume_live", "resume_vod", "confirm_exit", "trailer_preview", "trailer_home"),
+         REGION to setOf("lang", "tz_id", "time_fmt"),
+-        VIEW to setOf("card_size", "card_art", "preview_style", "hero_sec", "per_row", "kino_per_row"),
++        VIEW to setOf("card_size", "card_art", "preview_style", "hero_sec", "home_min", "home_source", "home_classic", "per_row", "kino_per_row"),
+         // "font" is the key of the old font list; init() reads it as long as "font2" is missing
+         DESIGN to setOf("font2", "font", "text_scale", "show_clock", "fit_x", "fit_y"),
+         PLAYER to setOf("aspect"),
 diff --git a/app/src/main/java/com/ipvio/stream/Sidebar.kt b/app/src/main/java/com/ipvio/stream/Sidebar.kt
 index 27bb05d..0809188 100644
 --- a/app/src/main/java/com/ipvio/stream/Sidebar.kt
@@ -1477,11 +2234,58 @@ index 05897a6..1117cc5 100644
      fun categoriesOf(m: Meta): List<String> {
          val out = ArrayList<String>()
          val animation = 16 in m.genreIds
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+index ec6a154..99f5db3 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+@@ -33,7 +33,7 @@ object TrailerLogic {
+     }
+ 
+     /** Delay before the trailer starts behind the detail page header, like Prime Video. */
+-    const val PREVIEW_DELAY_MS = 850L
++    const val PREVIEW_DELAY_MS = 480L
+ 
+     /**
+      * Page for the WebView, or null if the id is not valid. Default: the privacy-enhanced embed host (way 0).
+@@ -69,7 +69,12 @@ object TrailerLogic {
+     fun embedHtml(key: String?, host: String = NOCOOKIE, origin: String = APP_ORIGIN, preview: Boolean = false, lang: String = "", sound:Boolean=true): String? {
+         if (!validKey(key)) return null
+         val extra = (if (preview) "&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1&mute=1" else "") + lang
+-        val script=if(preview) DIAG_SCRIPT.replace("func:'unMute'","func:'"+(if(sound)"unMute" else "mute")+"'").replace("args:[100]","args:[45]") else DIAG_SCRIPT
++        val script=if(preview) DIAG_SCRIPT
++            .replace("var state=null;", "if(d.event==='onReady')requestStart();var state=null;")
++            .replace("register();", "register();setTimeout(requestStart,1350);")
++            .replace("function register()", "var requested=false;function requestStart(){if(requested||started||last.failed)return;requested=true;s({event:'command',func:'playVideo',args:[],id:1,channel:'widget'})}function register()")
++            .replace("if(!d)return;", "if(!d)return;if(d.event==='onError')last.failed=true;")
++            .replace("func:'unMute'","func:'"+(if(sound)"unMute" else "mute")+"'").replace("args:[100]","args:[45]") else DIAG_SCRIPT
+         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+             "<style>html,body{margin:0;height:100%;background:#000}iframe{border:0;width:100%;height:100%}</style></head>" +
+             "<body><iframe referrerpolicy=\"strict-origin-when-cross-origin\" id=\"yt\" src=\"$host/embed/$key?autoplay=1&playsinline=1&rel=0$extra" +
 diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
-index d4d7886..3bcd247 100644
+index d4d7886..aaac887 100644
 --- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
 +++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
-@@ -219,8 +219,10 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
+@@ -125,8 +125,17 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
+         lifecycle?.addObserver(obs)
+         onDispose { lifecycle?.removeObserver(obs) }
+     }
+-    val blocked=if(detailPage)PlaylistStore.detailBlocked else PlaylistStore.loading
+-    val run = active && resumed && windowFocused && !blocked && !AppNav.playing && DevicePerf.cinematicPreviewAllowed
++    val blocked=PlaylistStore.detailBlocked
++    val eligible=active&&resumed&&windowFocused&&!blocked&&!AppNav.playing
++    var retryAdmission by remember(key,eligible){mutableStateOf(0)}
++    val allowed=DevicePerf.cinematicPreviewAllowed
++    LaunchedEffect(key,eligible,allowed,retryAdmission){
++        if(eligible&&!allowed&&retryAdmission<4){
++            delay(900L)
++            if(owner.current())retryAdmission++
++        }
++    }
++    val run=eligible&&allowed
+     LaunchedEffect(active,resumed,windowFocused,blocked,AppNav.playing,run){
+         if(active)Diag.note("BLOFY cinematic preview admission="+when{
+             !resumed->"LIFECYCLE"
+@@ -219,8 +228,10 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
                  val b = lc.boundsInWindow()
                  val loc = IntArray(2).also { content.getLocationInWindow(it) }
                  val extra = (b.height * EXTRA_HEIGHT).toInt()
@@ -1494,7 +2298,7 @@ index d4d7886..3bcd247 100644
                  }
                  if(b.width<1f||b.height<1f)return@onGloballyPositioned
                  val w = holder[0] ?: kotlin.run{
-@@ -290,7 +292,7 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
+@@ -290,7 +301,7 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
                      }
                  }
                  val old = w.layoutParams as? FrameLayout.LayoutParams
@@ -1503,6 +2307,36 @@ index d4d7886..3bcd247 100644
              })
              // Read in composition (not only inside SideEffect), so a change of "shown" or of the place recomposes and the hole follows
              val hole = if (shown) box else null
+diff --git a/app/src/main/java/com/ipvio/stream/ViewSettings.kt b/app/src/main/java/com/ipvio/stream/ViewSettings.kt
+index 0644915..87af829 100644
+--- a/app/src/main/java/com/ipvio/stream/ViewSettings.kt
++++ b/app/src/main/java/com/ipvio/stream/ViewSettings.kt
+@@ -319,6 +319,9 @@ private fun GridTab(ctx: Context) {
+ 
+ @Composable
+ private fun HomeTab(ctx: Context) {
++    val ar = Lang.code()=="ar"
++    val sourceFocus = remember { mutableStateOf<Int?>(null) }
++    val minFocus = remember { mutableStateOf<Int?>(null) }
+     val heroOpts = listOf(0, 6, 9, 15)
+     val hHero = remember { mutableStateOf<Int?>(null) }
+     val sec = hHero.value?.let { heroOpts[it] } ?: General.heroSec
+@@ -362,8 +365,13 @@ private fun HomeTab(ctx: Context) {
+         Text("Startseite", color = Muted, fontSize = 15.sp)
+         Chips(listOf("Große Vorschau", "Klassisch"), if (General.homeClassic) 1 else 0, hHome) { General.setHomeClassic(ctx, it == 1) }
+         Hint("Große Vorschau: oben das große Bild des markierten Titels oder Senders, auch bei Live TV mit stummer Sender-Vorschau und Standbildern auf den Live-Karten. Klassisch: die Startseite wie bisher, mit größeren Titeln und ohne Live-Vorschau.")
+-        Text("Banner wechselt", color = Muted, fontSize = 15.sp)
+-        Chips(heroOpts.map { if (it == 0) "nie" else "alle $it s" }, heroOpts.indexOf(General.heroSec).coerceAtLeast(0), hHero) { General.setHeroSec(ctx, heroOpts[it]) }
++        Text(if(ar)"مصدر تقييم الرئيسية" else "Home rating source",color=Muted,fontSize=15.sp)
++        Chips(listOf(if(ar)"تلقائي" else "Auto","IMDb","TMDB"),General.homeSource,sourceFocus){General.setHomeSource(ctx,it)}
++        Hint(if(ar)"تلقائي يستخدم IMDb، وإذا ما توفر يستخدم TMDB. تنطبق اختياراتك على البانر وصفوف الأعلى تقييمًا وعرض الكل." else "Auto uses IMDb, falling back to TMDB. Applies to featured titles, top rows and See all.")
++        Text(if(ar)"الحد الأدنى للتقييم" else "Minimum rating",color=Muted,fontSize=15.sp)
++        Chips((5..9).map{"$it+"},General.homeMin-1,minFocus){General.setHomeMin(ctx,it+1)}
++        Text(if(ar)"تبديل صور البانر" else "Banner wechselt", color = Muted, fontSize = 15.sp)
++        Chips(heroOpts.map { if(ar){if(it==0)"إيقاف" else "$it ث"}else if (it == 0) "nie" else "alle $it s" }, heroOpts.indexOf(General.heroSec).coerceAtLeast(0), hHero) { General.setHeroSec(ctx, heroOpts[it]) }
+         StepRow("Kartengröße (Reihen)", AppSettings.cardW.toString(),
+             { AppSettings.setCardW(ctx, AppSettings.cardW - 10) },
+             { AppSettings.setCardW(ctx, AppSettings.cardW + 10) })
 diff --git a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt b/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
 index d5a8918..4bc51b0 100644
 --- a/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
@@ -7704,10 +8538,10 @@ rHZMgJ5hJ2L_)`H<|NK{qYH{!H{qsK}Dn!};7M0@abAWlz@yKlnN!J2g
 
 diff --git a/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt b/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
 new file mode 100644
-index 0000000..48dfe24
+index 0000000..d8e92b7
 --- /dev/null
 +++ b/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,107 @@
 +package com.ipvio.stream
 +
 +import org.junit.Assert.*
@@ -7717,6 +8551,37 @@ index 0000000..48dfe24
 +class Blofy6101Test {
 +    private fun movie(id:String="1",group:String="")=Item(id,Kind.MOVIE,"Northern Lake",2026,"https://example.invalid/$id.mp4",null,group)
 +
++    @Test fun rankedHomeFollowsNamedScoresAndMinimum(){
++        val imdb=BlofyCentralServices.PosterScores(6.9,9.7)
++        assertFalse(BlofyHome61.accepts(BlofyRatingRecord.score(imdb,2),3))
++        assertTrue(BlofyHome61.accepts(BlofyRatingRecord.score(imdb,10),3))
++        val fallback=BlofyCentralServices.PosterScores(null,7.0)
++        assertTrue(BlofyHome61.accepts(BlofyRatingRecord.score(fallback,2),3))
++        assertFalse(BlofyHome61.accepts(BlofyRatingRecord.score(fallback,9),3))
++        assertFalse(BlofyHome61.accepts(Double.NaN,1))
++        assertFalse(BlofyHome61.accepts(7.99,4))
++        assertEquals(listOf(5.0,6.0,7.0,8.0,9.0),(1..5).map{BlofyHome61.minimum(it)})
++    }
++    @Test fun filmVariantsCollapseWhileRemakesAndSeriesRemain(){
++        val a=movie()
++        val b=a.copy(id="different",title="AR - Northern Lake [4K]")
++        assertEquals(BlofyHome61.identity(a),BlofyHome61.identity(b))
++        assertNotEquals(BlofyHome61.identity(a),BlofyHome61.identity(a.copy(year=1987)))
++        assertNotEquals(BlofyHome61.identity(a.copy(tmdb=4)),BlofyHome61.identity(a.copy(tmdb=4,kind=Kind.SERIES)))
++        val ranks=BlofyHome61.ranked(listOf(a,b,a.copy(year=1987))){8.0 to BlofyHome61.identity(it)}
++        assertEquals(2,ranks.size)
++    }
++    @Test fun settingsAndPreviewAreIndependent(){
++        assertTrue(SettingsResetLogic.generalKeys(SettingsResetLogic.GENERAL).containsAll(listOf("trailer_home","trailer_preview")))
++        assertTrue(SettingsResetLogic.generalKeys(SettingsResetLogic.VIEW).containsAll(listOf("home_min","home_source","home_classic","hero_sec")))
++        assertEquals(6000L,BlofyPreviewDwell.millis(false,6000L,true))
++        assertEquals(0L,BlofyPreviewDwell.millis(true,0L,true))
++        val silent=TrailerLogic.embedHtml("abcdefghijk",preview=true,sound=false)!!
++        assertTrue(silent.contains("func:'mute'")&&silent.contains("func:'playVideo'"))
++        assertFalse(silent.contains("func:'unMute'"))
++        assertTrue(silent.contains("e.source!==f.contentWindow"))
++        assertFalse(TrailerLogic.embedHtml("abcdefghijk")!!.contains("func:'playVideo'"))
++    }
 +    @Test fun genreKeysWorkBeforeOpeningDetails(){
 +        for(text in listOf("أكشن","اكشن","حركة","28","[28, 12]","Action & Adventure","10759"))
 +            assertTrue(text, "Action" in BlofyGenreAliases.decode(BlofyGenreAliases.mask(text)))
@@ -7797,3 +8662,33 @@ index cc79dee..ff0f945 100644
          assertEquals(0,BlofyDisplayFit.defaultMargin(true))
      }
  }
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt b/app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt
+index 83f05fe..450d44a 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyPreviewDwellTest.kt
+@@ -3,10 +3,10 @@ import org.junit.Assert.*
+ import org.junit.Test
+ class BlofyPreviewDwellTest {
+     @Test fun previewStartupHasTimeWithoutChangingStillRotation(){
+-        assertEquals(35000L,BlofyPreviewDwell.millis(true,5000L))
++        assertEquals(12000L,BlofyPreviewDwell.millis(true,5000L))
+         assertEquals(45000L,BlofyPreviewDwell.millis(true,45000L))
+         assertEquals(5000L,BlofyPreviewDwell.millis(false,5000L))
+-        assertEquals(20000L,BlofyPreviewDwell.millis(false,5000L,true))
++        assertEquals(5000L,BlofyPreviewDwell.millis(false,5000L,true))
+         assertEquals(45000L,BlofyPreviewDwell.millis(false,45000L,true))
+     }
+ }
+diff --git a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+index 0b3c74d..0947ce8 100644
+--- a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
++++ b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+@@ -117,7 +117,7 @@ class TrailerLogicTest {
+         assertTrue(TrailerLogic.isEnded("IPVIO_TRAILER_STATE 0"))
+         assertFalse(TrailerLogic.isEnded("IPVIO_TRAILER_STATE 1"))
+         assertFalse(TrailerLogic.isEnded(null))
+-        assertTrue(TrailerLogic.PREVIEW_DELAY_MS == 1_200L)
++        assertTrue(TrailerLogic.PREVIEW_DELAY_MS == 480L)
+     }
+ 
+ 

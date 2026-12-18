@@ -5,6 +5,17 @@ import androidx.compose.runtime.*
 import java.io.File
 import kotlinx.coroutines.*
 
+internal object HomeProbe6101{
+    var movies=emptyList<Int>()
+    var series=emptyList<Int>()
+    var banner=emptyList<Int>()
+    fun observe(m:List<Item>,s:List<Item>,b:List<Item>){
+        movies=m.map{it.tmdb}
+        series=s.map{it.tmdb}
+        banner=b.map{it.tmdb}
+    }
+}
+
 /** CI debug only. No customer data, links, credentials or network fixtures. */
 @Composable
 internal fun V6101Screens(c: MainActivity){
@@ -27,6 +38,7 @@ internal fun V6101Screens(c: MainActivity){
         2 -> PlaylistLoadingOverlay()
         3 -> library?.let{ BrowseScreen(it,rememberLazyGridState(),2,{},{},{},all=it.req.items) }
         4 -> DownloadsTab(7,{},{})
+        5 -> HomeScreen(0,{},remember{List(11){androidx.compose.foundation.lazy.LazyListState()}},{},{},{_,_->},{},{},{})
     }
     LaunchedEffect(Unit){
         var phase="entry"
@@ -50,6 +62,27 @@ internal fun V6101Screens(c: MainActivity){
                 },android.os.Handler(android.os.Looper.getMainLooper()))
             }
             withTimeout(15_000L){while(!BlofyLaunch.dismissed)delay(100)}
+            phase="settings"
+            General.setHomeMin(c,4)
+            General.setHomeSource(c,2)
+            General.setHeroSec(c,6)
+            General.setHomeClassic(c,true)
+            General.setTrailerHome(c,false)
+            General.setTrailerPreview(c,false)
+            BlofyUiAudio.setTrailerSound(c,false)
+            BlofyUiAudio.setPreviewAudio(c,false)
+            General.init(c)
+            BlofyUiAudio.init(c)
+            check(General.homeMin==4&&General.homeSource==2&&General.heroSec==6&&General.homeClassic)
+            check(!General.trailerHome&&!General.trailerPreview&&!BlofyUiAudio.trailerSound)
+            SettingsReset.page(c,SettingsResetLogic.VIEW)
+            check(General.homeMin==3&&General.homeSource==0&&General.heroSec==9&&!General.homeClassic)
+            check(!General.trailerHome&&!General.trailerPreview&&!BlofyUiAudio.trailerSound)
+            General.setHomeMin(c,5)
+            SettingsReset.page(c.applicationContext,SettingsResetLogic.GENERAL)
+            check(General.trailerHome&&General.trailerPreview&&BlofyUiAudio.trailerSound)
+            check(General.homeMin==5&&!BlofyUiAudio.previewAudio)
+            General.setHomeMin(c,3)
             page=1
             delay(1900)
             ready("entry")
@@ -95,6 +128,46 @@ internal fun V6101Screens(c: MainActivity){
             page=4
             delay(1500)
             ready("downloads")
+            phase="ranks"
+            val ranked=buildList<Item>{
+                for(kind in listOf(Kind.MOVIE,Kind.SERIES))for(n in 0..12){
+                    val number=n%12
+                    val code=(if(kind==Kind.MOVIE)1000 else 2000)+number
+                    val name=(if(kind==Kind.MOVIE)"فيلم تجريبي" else "مسلسل تجريبي")+" "+number+(if(n==12)" 4K" else "")
+                    val row=Item("test-$kind-$n",kind,name,2026,"",null,"Group",tmdb=code)
+                    val imdb=when(number%4){0->"8.1";1->"6.2";2->null;else->"9.2"}
+                    MetaRepo.memPut(row.mk,Meta(code,kind==Kind.SERIES,null,null,"نموذج لاختبار ترتيب الأعمال وتبديل مصدر التقييم",if(number%4==2)7.5 else 8.5,"2026",imdbRating=imdb,checked=true,uiLang="ar"))
+                    add(row)
+                }
+            }
+            clearHomeCache()
+            PlaylistStore.showDemo(ranked)
+            HomeFlags.heroDone=true
+            page=5
+            suspend fun verify(name:String,classes:Set<Int>){
+                phase=name
+                val movies=(1000..1011).filter{it%4 in classes}
+                val series=(2000..2011).filter{it%4 in classes}
+                withTimeout(20_000L){
+                    while(HomeProbe6101.movies.sorted()!=movies||HomeProbe6101.series.sorted()!=series)delay(100)
+                }
+                check(HomeProbe6101.banner.size==6&&HomeProbe6101.banner.distinct().size==6)
+                check(HomeProbe6101.banner.all{it in movies||it in series})
+                val grid=BrowseState(BrowseReq("test",ranked,2,homeRatingSource=General.homeSource,homeMinRating=General.homeMin))
+                check(grid.minRi==General.homeMin&&grid.ratingSource==General.homeSource&&grid.sort==2)
+            }
+            verify("auto",setOf(0,2,3))
+            delay(1450)
+            ready("home")
+            General.setHomeSource(c,1)
+            verify("imdb",setOf(0,3))
+            General.setHomeMin(c,5)
+            verify("nine",setOf(3))
+            General.setHomeSource(c,2)
+            General.setHomeMin(c,4)
+            verify("tmdb",setOf(0,1,3))
+            SettingsReset.page(c,SettingsResetLogic.VIEW)
+            verify("default",setOf(0,2,3))
             out.writeText("DONE")
         }catch(e:Exception){
             out.writeText("FAILED_"+phase)
