@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           git init -q
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
-          for file in tools/blofy-ipvio/patches/v61.0.4-reader.patch tools/blofy-ipvio/patches/v61.0.5-account.patch tools/blofy-ipvio/patches/v61.0.6-xtream.patch tools/blofy-ipvio/patches/v61.0.7-public.patch tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch; do
+          for file in tools/blofy-ipvio/patches/v61.0.4-reader.patch tools/blofy-ipvio/patches/v61.0.5-account.patch tools/blofy-ipvio/ratings6.patch.gz.b64 tools/blofy-ipvio/patches/v61.0.7-public.patch tools/blofy-ipvio/parity12.json tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.12-restore.patch tools/blofy-ipvio/patches/v61.0.3-tv.patch; do
             mkdir -p "$(dirname "$file")"
             blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
             for wait in 0 4 8 12; do
@@ -71,6 +71,7 @@ jobs:
           echo APPLY=v61.0.5-account.patch
           git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          base64 -d tools/blofy-ipvio/ratings6.patch.gz.b64 | gzip -dc > tools/blofy-ipvio/patches/v61.0.6-xtream.patch
           echo "4b959fb151ad22b6c5e87f3284a33d352d898e455c80b809bb6915b5cbc8b23c  tools/blofy-ipvio/patches/v61.0.6-xtream.patch" | sha256sum -c -
           echo "da32479ec0e02a45f508bd2502d4c170c2bdec27b947012e874b50fd83c70a1c  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt" | sha256sum -c -
           echo APPLY=v61.0.6-xtream.patch
