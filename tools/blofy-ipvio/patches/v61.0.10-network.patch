@@ -1,0 +1,3270 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 5a91583..9bf2a58 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000191
+-        versionName = "61.0.9"
++        versionCode = 2000192
++        versionName = "61.0.10"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/AppDns.kt b/app/src/main/java/com/ipvio/stream/AppDns.kt
+index 6373593..27c2f85 100644
+--- a/app/src/main/java/com/ipvio/stream/AppDns.kt
++++ b/app/src/main/java/com/ipvio/stream/AppDns.kt
+@@ -24,7 +24,16 @@ object AppDns : Dns {
+     @Volatile private var raw = ""
+     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+     /** For the HTTPS servers: a client with the system DNS (it must not resolve through itself). */
+-    private val doh: OkHttpClient by lazy { OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build() }
++    private val custom = BlofyLookupPool<DnsLogic.Answer?>(3,8)
++    private val epoch = java.util.concurrent.atomic.AtomicLong()
++    private val doh by lazy { OkHttpClient.Builder().dns(BlofySystemDns).callTimeout(1500,TimeUnit.MILLISECONDS)
++        .connectTimeout(1, TimeUnit.SECONDS).readTimeout(1, TimeUnit.SECONDS).build() }
++    fun networkChanged() {
++        epoch.incrementAndGet()
++        custom.reset()
++        cache.clear()
++        if (servers.isNotEmpty()) doh.connectionPool.evictAll()
++    }
+     private var nextId = (System.nanoTime() and 0x7FFF).toInt()
+ 
+     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("ipvio_dns", Context.MODE_PRIVATE)
+@@ -39,27 +48,44 @@ object AppDns : Dns {
+         apply(text.trim())
+     }
+ 
+-    private fun apply(text: String) { raw = text; servers = DnsLogic.parseServers(text); cache.clear() }
++    private fun apply(text: String) { raw = text; servers = DnsLogic.parseServers(text); epoch.incrementAndGet(); cache.clear() }
+ 
+     override fun lookup(hostname: String): List<InetAddress> {
++        val token = epoch.get()
+         val list = servers
+-        if (list.isEmpty() || DnsLogic.isIpLiteral(hostname) || hostname.equals("localhost", ignoreCase = true)) return Dns.SYSTEM.lookup(hostname)
+-        val now = System.currentTimeMillis()
+-        cache[hostname]?.let { if (it.first > now) return it.second }
+-        for (s in list) {
+-            val r = try { query(s, hostname) } catch (e: Exception) { null } ?: continue
+-            cache[hostname] = (now + r.ttlSec * 1000L) to r.addresses
+-            return r.addresses
++        if (list.isEmpty() || DnsLogic.isIpLiteral(hostname) || hostname.equals("localhost", ignoreCase = true))
++            return BlofySystemDns.lookup(hostname)
++        val key = "$token:$hostname"
++        val now = System.nanoTime() / 1_000_000L
++        cache[key]?.let { if (it.first > now) return BlofySystemDns.order(hostname,it.second) }
++        // One overall budget for the configured resolvers, not one long wait
++        // per server, family and image. The system fallback is unchanged.
++        val result = try {
++            custom.resolve(key,3000L) {
++                var answer: DnsLogic.Answer? = null
++                for (server in list) {
++                    if (epoch.get()!=token || System.nanoTime()/1_000_000L-now>=2900L) break
++                    answer = try { query(server,hostname) } catch (_:Exception) { null }
++                    if (answer!=null) break
++                }
++                answer
++            }
++        } catch (_: java.net.UnknownHostException) { null }
++        if (result!=null && epoch.get()==token) {
++            if (cache.size>=256) cache.clear()
++            cache[key]=(now+result.ttlSec*1000L) to result.addresses
++            return BlofySystemDns.order(hostname,result.addresses)
+         }
+-        return Dns.SYSTEM.lookup(hostname)   // the chosen server did not answer: never break the connection
++        BlofySystemDns.customFallback()
++        return BlofySystemDns.lookup(hostname)
+     }
+ 
+     /** Looks [host] up through [server] only (used by the test button); null = no answer. */
+     fun test(server: String, host: String): List<InetAddress>? = try { query(server, host)?.addresses } catch (e: Exception) { null }
+ 
+     private fun query(server: String, host: String): DnsLogic.Answer? {
+-        val a = ask(server, host, DnsLogic.TYPE_A)
+-        val aaaa = ask(server, host, DnsLogic.TYPE_AAAA)
++        val a = try { ask(server, host, DnsLogic.TYPE_A) } catch (_:Exception) { null }
++        val aaaa = try { ask(server, host, DnsLogic.TYPE_AAAA) } catch (_:Exception) { null }
+         val all = (a?.addresses.orEmpty() + aaaa?.addresses.orEmpty())
+         if (all.isEmpty()) return null
+         return DnsLogic.Answer(all, minOf(a?.ttlSec ?: Int.MAX_VALUE, aaaa?.ttlSec ?: Int.MAX_VALUE).coerceIn(30, 3600))
+@@ -73,11 +99,12 @@ object AppDns : Dns {
+         val data: ByteArray? = if (DnsLogic.isDoh(server)) {
+             val req = Request.Builder().url(server).header("Accept", "application/dns-message")
+                 .post(q.toRequestBody("application/dns-message".toMediaType())).build()
+-            doh.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
++            doh.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.source()?.let { if (it.request(65_536L)) null else it.readByteArray() } else null }
+         } else {
+             DatagramSocket().use { s ->
+-                s.soTimeout = 3000
+-                s.send(DatagramPacket(q, q.size, InetAddress.getByName(server), 53))
++                s.soTimeout = 900
++                s.connect(InetAddress.getByName(server),53)
++                s.send(DatagramPacket(q, q.size))
+                 val buf = ByteArray(1232)
+                 val p = DatagramPacket(buf, buf.size)
+                 s.receive(p)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyArtworkPipeline.kt b/app/src/main/java/com/ipvio/stream/BlofyArtworkPipeline.kt
+new file mode 100644
+index 0000000..0b068e8
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyArtworkPipeline.kt
+@@ -0,0 +1,79 @@
++package com.ipvio.stream
++
++import coil.intercept.Interceptor
++import coil.memory.MemoryCache
++import coil.request.ErrorResult
++import coil.request.ImageResult
++import java.net.SocketTimeoutException
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withLock
++import kotlinx.coroutines.sync.withPermit
++import kotlinx.coroutines.withTimeoutOrNull
++
++/**
++ * OkHttp's async call timeout starts when a worker accepts a call. Grid rows
++ * can otherwise sit in its dispatcher for several full timeout intervals.
++ * Include queue time and body consumption in one cancellable image budget.
++ * Local resources and already decoded images do not wait for network work.
++ */
++internal class BlofyArtworkPipeline(
++    constrained:Boolean,
++    private val deadlineMs:Long=15_000L,
++    private val settleMs:Long=if(constrained)100L else 60L
++){
++    // Reserve one slot for large title art even during a long grid scroll.
++    private val total=Semaphore(if(constrained)4 else 6)
++    private val tiles=Semaphore(if(constrained)3 else 5)
++    private class Slot {val mutex=Mutex();var refs=0}
++    private val active=HashMap<String,Slot>()
++    internal fun tracked()=synchronized(active){active.size}
++
++    private suspend fun <T> serialize(key:String?,work:suspend ()->T):T{
++        if(key==null)return work()
++        // Only public TMDB URLs can be keys. No account, query, or provider
++        // address is retained. A waiter re-enters Coil to use its own size,
++        // transformations and cache policy, never another tile's drawable.
++        val slot=synchronized(active){active.getOrPut(key){Slot()}.also{it.refs++}}
++        return try{slot.mutex.withLock{work()}}
++        finally{synchronized(active){if(--slot.refs==0)active.remove(key)}}
++    }
++    suspend fun <T:Any> load(raw:String,cached:()->Boolean,work:suspend ()->T):T?{
++        val publicKey=BlofyArtworkRecovery.publicImageKey(raw)
++        val hero=publicKey!=null&&(publicKey.startsWith("https://image.tmdb.org/t/p/w1280/")||
++            publicKey.startsWith("https://image.tmdb.org/t/p/w780/"))
++        return withTimeoutOrNull(deadlineMs){
++            // The memory key is a fast hint. Coil still checks size, hardware
++            // compatibility and cache policy and may need a fresh fetch.
++            if(cached())return@withTimeoutOrNull work()
++            if(!hero)delay(settleMs)
++            serialize(publicKey){
++                currentCoroutineContext().ensureActive()
++                if(cached())work()
++                else if(hero)total.withPermit{work()}
++                else tiles.withPermit{total.withPermit{work()}}
++            }
++        }
++    }
++}
++
++internal class BlofyArtworkInterceptor(
++    private val pipeline:BlofyArtworkPipeline,
++    private val memory:Lazy<MemoryCache>
++):Interceptor{
++    override suspend fun intercept(chain:Interceptor.Chain):ImageResult{
++        val request=chain.request
++        val raw=when(val data=request.data){
++            is String->data
++            is android.net.Uri,is okhttp3.HttpUrl->data.toString()
++            else->return chain.proceed(request)
++        }
++        if(!raw.startsWith("https://",true)&&!raw.startsWith("http://",true))return chain.proceed(request)
++        val key=request.memoryCacheKey?:MemoryCache.Key(raw)
++        return pipeline.load(raw,{memory.isInitialized()&&memory.value[key]!=null}){chain.proceed(request)}
++            ?:ErrorResult(drawable=null,request=request,throwable=SocketTimeoutException("Artwork deadline"))
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt b/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt
+index 60026f3..6a383eb 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt
+@@ -20,6 +20,7 @@ internal object BlofyArtworkRecovery {
+     // Resize and retry only plain public TMDB artwork. In particular, do not rewrite
+     // provider signatures, retry arbitrary playlist URLs or send account paths.
+     private val publicImage=Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|w1280|original)/([a-zA-Z0-9_-]{1,150}[.](?:jpg|jpeg|png|webp))")
++    fun publicImageKey(raw:String):String?=raw.takeIf{it.length<=200&&publicImage.matches(it)}
+     fun poster(raw:String?,small:Boolean):String?{
+         val match=publicImage.matchEntire(raw?:return null)?:return null
+         val size=match.groupValues[1]
+@@ -53,8 +54,13 @@ internal object BlofyArtworkRecovery {
+     class Attempts(
+         private val failed:Set<String> = emptySet(),
+         val retry:String?=null,
+-        private val used:Boolean=false
++        private val used:Boolean=false,
++        private val reopen:Set<String> = emptySet()
+     ){
++        val canReopen:Boolean get()=reopen.isNotEmpty()
++        // A real network return gets one pass. Keep permanent failures and
++        // the normal delayed retry disabled, including for signed addresses.
++        fun afterReconnect():Attempts=if(!canReopen)this else Attempts(failed-reopen,null,true)
+         fun available(url:String?)=url!=null&&url !in failed
+         fun miss(url:String,cause:Throwable):Attempts{
+             if(!available(url))return this
+@@ -62,9 +68,10 @@ internal object BlofyArtworkRecovery {
+             // never qualify. One retry per visible title, after trying alternatives.
+             val transient=cause is SocketException||cause is UnknownHostException||
+                 cause is InterruptedIOException||cause is EOFException
+-            val next=if(!used&&retry==null&&transient&&publicImage.matches(url))url else retry
+-            return Attempts(failed+url,next,used)
++            val recoverable=transient&&publicImageKey(url)!=null
++            val next=if(!used&&retry==null&&recoverable)url else retry
++            return Attempts(failed+url,next,used,if(recoverable)reopen+url else reopen-url)
+         }
+-        fun retryOnce():Attempts=if(retry==null||used)this else Attempts(failed-retry,null,true)
++        fun retryOnce():Attempts=if(retry==null||used)this else Attempts(failed-retry,null,true,reopen-retry)
+     }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyBufferWatch.kt b/app/src/main/java/com/ipvio/stream/BlofyBufferWatch.kt
+new file mode 100644
+index 0000000..96921aa
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyBufferWatch.kt
+@@ -0,0 +1,56 @@
++package com.ipvio.stream
++
++/** Owned by one player on its application looper. Input and playable time
++ * reset only the idle timer. Neither can extend the absolute deadline. */
++internal class BlofyBufferWatch {
++    data class Expiry(val hard:Boolean, val input:Boolean, val epoch:Long)
++    var epoch=0L
++        private set
++    private var since=-1L
++    private var lastProgress=0L
++    private var initialBytes=0L
++    private var highBytes=0L
++    private var highBuffer=0L
++
++    fun reset(){
++        since=-1L
++        epoch++
++    }
++
++    fun observe(now:Long,bufferedMs:Long,received:Long,live:Boolean,started:Boolean,level:Int):Expiry? {
++        if(since<0L||now<lastProgress||received<highBytes){
++            if(since>=0L)epoch++
++            since=now
++            lastProgress=now
++            initialBytes=received
++            highBytes=received
++            highBuffer=bufferedMs
++            return null
++        }
++        if(bufferedMs-highBuffer>=500L){
++            highBuffer=bufferedMs
++            lastProgress=now
++        }
++        if(received-highBytes>=32_768L){
++            highBytes=received
++            lastProgress=now
++        }
++        val hard=now-since>=BlofyPlaybackTiming.ceiling(live,started,level)
++        return if(hard||now-lastProgress>=BlofyPlaybackTiming.stall(live,started))
++            Expiry(hard,received>initialBytes,epoch) else null
++    }
++}
++
++/** The first callback describes the existing route. A late loss for an
++ * obsolete network must not turn a duplicate notification into a reconnect. */
++internal class BlofyPlayerRoute<T:Any>(initiallyOffline:Boolean=false) {
++    private var last:T?=null
++    private var lost=initiallyOffline
++    fun lost(network:T){ if(network==last)lost=true }
++    fun available(network:T):Boolean{
++        val changed=lost||last!=null&&last!=network
++        last=network
++        lost=false
++        return changed
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index adccd33..0d90e8c 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -36,7 +36,7 @@ internal object BlofyCentralServices {
+     const val ENABLED = true
+     const val AI_ENABLED = true
+     private val json = "application/json; charset=utf-8".toMediaType()
+-    private val client = OkHttpClient.Builder().eventListenerFactory{BlofyQuality.networkListener()}.connectTimeout(8,TimeUnit.SECONDS)
++    private val client = OkHttpClient.Builder().dns(BlofySystemDns).eventListenerFactory{BlofyQuality.networkListener()}.connectTimeout(8,TimeUnit.SECONDS)
+         .readTimeout(23,TimeUnit.SECONDS).callTimeout(26,TimeUnit.SECONDS)
+         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+     private val metadataClient=client.newBuilder().eventListenerFactory { BlofyQuality.networkListener(BlofyTraffic.DETAIL) }.connectTimeout(5,TimeUnit.SECONDS)
+@@ -49,6 +49,16 @@ internal object BlofyCentralServices {
+     private var metadataAllowed=false
+     @Volatile private var mazeAllowed=false
+     private var configUntil=0L
++    private var configEpoch=-1L
++    private val networkEpoch=java.util.concurrent.atomic.AtomicLong()
++    private val transientConfigFailures=java.util.concurrent.atomic.AtomicLong()
++    private val configClient=metadataClient.newBuilder().callTimeout(5,TimeUnit.SECONDS).build()
++    internal fun networkChanged(){
++        // Re-check a failed public config read. Service rate limits, profile
++        // boundaries and licensed source requirements stay in force.
++        networkEpoch.incrementAndGet()
++        client.connectionPool.evictAll()
++    }
+     private val awardsLock=Mutex()
+     private val aiLock=Mutex()
+     @Volatile private var rateLimitUntil=0L
+@@ -59,7 +69,8 @@ internal object BlofyCentralServices {
+         synchronized(posterLock){posterPending.size>0})
+     internal fun queueReport():String{
+         val pending=synchronized(posterLock){posterPending.size}
+-        return "posterQueue=$pending metadataWaitMs="+admission.remaining(SystemClock.elapsedRealtime())
++        return "posterQueue=$pending metadataWaitMs="+admission.remaining(SystemClock.elapsedRealtime())+
++            " configReadFailures="+transientConfigFailures.get()
+     }
+     private fun metadataStatus(r:Response){
+         BlofyHealth.metadataStatus(r.code)
+@@ -78,19 +89,29 @@ internal object BlofyCentralServices {
+         configLock.withLock {
+             val now=SystemClock.elapsedRealtime()
+             if(coolingDown())return@withLock false
+-            if(now<configUntil)return@withLock metadataAllowed
++            val epoch=networkEpoch.get()
++            if(now<configUntil&&(metadataAllowed||configEpoch==epoch))return@withLock metadataAllowed
++            configEpoch=epoch
++            var answered=false
+             metadataAllowed=false
+             mazeAllowed=false
+             try {
+                 val req=Request.Builder().url(METADATA_ORIGIN+"/api/metadata/v1/config")
+                     .header("Accept","application/json").header("Cache-Control","no-store").get().build()
+                 httpConfig(req)?.let { o ->
++                    answered=true
+                     val p=o.optJSONObject("providers")
+                     metadataAllowed=o.optBoolean("enabled") && p?.optBoolean("tmdb")==true && p?.optBoolean("imdb")==true
+                     mazeAllowed=metadataAllowed && p?.optBoolean("tvmaze")==true
+                 }
+             } catch(e:CancellationException){throw e}catch(_:Exception){}
+-            configUntil=SystemClock.elapsedRealtime()+when{metadataAllowed->45_000L;coolingDown()->0L;else->15_000L}
++            if(!answered&&!coolingDown())transientConfigFailures.incrementAndGet()
++            configUntil=SystemClock.elapsedRealtime()+when{
++                metadataAllowed->45_000L
++                coolingDown()->0L
++                !answered->2_000L
++                else->15_000L
++            }
+             metadataAllowed
+         }
+     }
+@@ -118,13 +139,19 @@ internal object BlofyCentralServices {
+                 }
+             })
+         }
+-    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L){metadataStatus(it)}
+-    private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false,observed:((Int)->Unit)?=null):JSONObject? = withContext(Dispatchers.IO) {
++    private suspend fun httpConfig(req:Request):JSONObject?=readJson(configClient,req,16_384L){metadataStatus(it)}
++    private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false,visibleOwner:BlofyDetailOwner?=null,observed:((Int)->Unit)?=null):JSONObject? = withContext(Dispatchers.IO) {
+         val isMetadata=path=="/api/metadata/v1/resolve"
+         // Keep account batches, AI, home prefetch and the player on the old gate.
+         val detailOnly=isMetadata && foregroundDetail && !pauseInspection &&
+             BlofyDetailIdentity.foregroundAction(body.optString("action"))
+-        val owner=if(detailOnly) BlofyDetailOwner.capture() else null
++        // Only the visible queue can pass this captured owner. Keep bulk
++        // indexing and account calls suspended during a silent refresh.
++        val owner=when{
++            detailOnly->BlofyDetailOwner.capture()
++            isMetadata&&body.optString("action")=="poster_batch"->visibleOwner
++            else->null
++        }
+         fun blocked()=if(owner!=null) PlaylistStore.detailBlocked || !owner.current() else PlaylistStore.loading
+         val foreground=isMetadata&&(foregroundDetail||pauseInspection)
+         if(foreground)admission.enter()
+@@ -341,8 +368,8 @@ internal object BlofyCentralServices {
+         val owner=BlofyDetailOwner.capture()
+         val first=requestPoster(item,m,wantArtwork,owner)
+         if(first!=null&&(!wantArtwork||first.artwork.isNotEmpty()))return first
+-        if(!owner.current()||AppNav.playing||PlaylistStore.loading||!awaitMetadataRecovery())return first
+-        if(!owner.current()||AppNav.playing||PlaylistStore.loading)return null
++        if(!owner.current()||AppNav.playing||PlaylistStore.detailBlocked||!awaitMetadataRecovery())return first
++        if(!owner.current()||AppNav.playing||PlaylistStore.detailBlocked)return null
+         return requestPoster(item,m,wantArtwork,owner)?:first
+     }
+     private suspend fun requestPoster(item:Item,m:Meta?,wantArtwork:Boolean,owner:BlofyDetailOwner):PosterScores? {
+@@ -364,7 +391,7 @@ internal object BlofyCentralServices {
+                 val extended=!paid&&v!=null&&!v.complete()&&(attempt==null||now-attempt>=120_000L)
+                 if(!extended&&(v==null||!partialPosterRetry(now,attempt,v.imdb,v.tmdb,wantArtwork&&v.artwork.isEmpty())))return v
+             }
+-            if(coolingDown()||AppNav.playing||PlaylistStore.loading)return null
++            if(coolingDown()||AppNav.playing||PlaylistStore.detailBlocked)return null
+             val ticket=posterPending.subscribe(identity,if(paid)null else item){
+                 if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical){
+                     BlofyHealth.posterPressureSkip()
+@@ -522,7 +549,7 @@ internal object BlofyCentralServices {
+             val batch=synchronized(posterLock){
+                 // A catalog switch can leave requests from both owners in the queue.
+                 // Drop only the obsolete requests instead of failing the new batch too.
+-                val blocked=coolingDown()||AppNav.playing||PlaylistStore.loading
++                val blocked=coolingDown()||AppNav.playing||PlaylistStore.detailBlocked
+                 posterPending.dropIf{blocked||!it.owner.current()}
+                 if(posterPending.size==0){
+                     workerRunning=false
+@@ -547,9 +574,9 @@ internal object BlofyCentralServices {
+                     batch.forEach{put(it.first.body())}
+                 })
+                 val active=synchronized(posterLock){batch.any{posterPending.current(it.first,it.second)}}
+-                val root=if(!active||batch.any{!it.first.owner.current()}||Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading||coolingDown())null else {
++                val root=if(!active||batch.any{!it.first.owner.current()}||Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.detailBlocked||coolingDown())null else {
+                     admission.posterSent(SystemClock.elapsedRealtime())
+-                    post("/api/metadata/v1/resolve",body)
++                    post("/api/metadata/v1/resolve",body,visibleOwner=batch.first().first.owner)
+                 }
+                 val arr=BlofyPublicRatings.aligned(root,batch.map{it.first.kind to it.first.tmdbId})
+                 if(arr!=null){
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index 840ae4c..f152f7b 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -59,23 +59,23 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier,h
+     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
+     val restoreContext=LocalContext.current.applicationContext
+     val fetched by key(item.id,item.kind,item.src,item.title,item.tmdb,item.workImdb,item.feedScores,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+-        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.loading,AppNav.playing) {
++        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.detailBlocked,AppNav.playing) {
+         produceState(BlofyCentralServices.cachedPosterScores(item,base)) {
+             launch {
+-                if(PlaylistStore.loading||AppNav.playing||DemoMode.active)return@launch
++                if(PlaylistStore.detailBlocked||AppNav.playing||DemoMode.active)return@launch
+                 delay(if(DevicePerf.lightNavigation)280L else 140L)
+                 launch(kotlinx.coroutines.Dispatchers.IO){MetaRepo.restoreProvider(restoreContext,item)}
+                 var gap=15_000L
+                 var attempts=0
+-                while(!AppNav.playing&&!PlaylistStore.loading&&!DemoMode.active){
+-                    BlofyAccountRatings.enqueue(item)
++                while(!AppNav.playing&&!PlaylistStore.detailBlocked&&!DemoMode.active){
++                    if(!PlaylistStore.loading)BlofyAccountRatings.enqueue(item)
+                     val cached=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)}
+                     value=cached
+                     val needPublic=cached?.imdb==null||cached.tmdb==null||
+                         (!BlofyAccountRatings.selected()&&BlofyRatingRecord.needsRefresh(cached))
+                     if(needPublic){
+                         if(attempts>=3){
+-                            delay(180_000L)
++                            BlofyConnectivity.pauseUntilChange(180_000L)
+                             attempts=0
+                             gap=60_000L
+                             // The background index may have completed the work during backoff.
+@@ -85,7 +85,7 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier,h
+                         attempts++
+                         BlofyCentralServices.posterScores(item,base)
+                         value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)}
+-                        delay(gap)
++                        BlofyConnectivity.pauseUntilChange(gap)
+                         gap=(gap*2).coerceAtMost(120_000L)
+                     }else{
+                         attempts=0;gap=60_000L
+@@ -126,7 +126,8 @@ internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+     val ctx=LocalContext.current
+     val owner=BlofyDetailOwner.capture()
+     val resolved by key(owner,item.id,item.kind,item.src,item.url,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.trailerKey,enabled,PlaylistStore.detailBlocked,AppNav.playing) {
+-        produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base) {
++        val network by BlofyConnectivity.generation.collectAsState()
++        produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base,network) {
+             if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.detailBlocked&&!AppNav.playing){
+                 val initial=BlofyCentralServices.cachedDetail(item,base)
+                 if(initial!=null){value=initial.meta;return@produceState}
+@@ -186,12 +187,12 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
+ private fun rememberBlofyPosterHints(item:Item,base:Meta?):List<String>{
+     val entry by key(item.id,item.kind,item.src,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
+-        produceState(BlofyCentralServices.cachedPosterScores(item,base),PlaylistStore.loading,AppNav.playing){
++        produceState(BlofyCentralServices.cachedPosterScores(item,base),PlaylistStore.detailBlocked,AppNav.playing){
+             launch {
+                 // Don't spend the three attempts while requests are blocked.
+-                if(PlaylistStore.loading||AppNav.playing)return@launch
++                if(PlaylistStore.detailBlocked||AppNav.playing)return@launch
+                 for(gap in listOf(0L,15_000L,60_000L)){
+-                    if(gap>0L)delay(gap)
++                    if(gap>0L)BlofyConnectivity.pauseUntilChange(gap)
+                     if(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)?.artwork?.isNotEmpty()==true})break
+                     if(DevicePerf.lightNavigation)Calm.await(quietMs=650L,maxMs=2500L)
+                     BlofyCentralServices.posterScores(item,base,wantArtwork=true)
+@@ -209,7 +210,7 @@ private fun rememberBlofyPosterHints(item:Item,base:Meta?):List<String>{
+ 
+ internal fun canRecoverPoster(item:Item):Boolean{
+     val route=PlaylistStore.shownUrl?:return false
+-    if(DemoMode.active||AppNav.playing||PlaylistStore.loading||
++    if(DemoMode.active||AppNav.playing||PlaylistStore.detailBlocked||
+         !BlofyPublicRatings.visible(item)||!PlaylistStore.shownFilter()(item))return false
+     return if(BlofyAccountRatings.selected())BlofyAccountRatings.allowsPosterBatch(item)
+         else BlofyWorkReader.sourceAllowed(item)&&!BlofyPaidLibrary.reserved(route)&&!BlofyLibraryIndex.conflicted(item)
+@@ -246,7 +247,18 @@ internal fun BlofyPosterArtwork(item:Item,base:Meta?,primary:String?,modifier:Mo
+                         if(owner.current())attempts=attempts.miss(candidate,state.result.throwable)
+                     })
+             }
+-        }else if(canTryOther&&attempts.retry!=null){
++        }
++        if(candidate==null&&canTryOther&&attempts.canReopen){
++            // Subscribe only while the card is missing its cover. Keep
++            // existing decoded images and permanent HTTP errors untouched.
++            LaunchedEffect(attempts){
++                val epoch=BlofyConnectivity.generation.value
++                BlofyConnectivity.after(epoch)
++                delay((item.id.hashCode() and 511).toLong())
++                if(owner.current()&&canRecoverPoster(item))attempts=attempts.afterReconnect()
++            }
++        }
++        if(candidate==null&&canTryOther&&attempts.retry!=null){
+             // A later batch hit or leaving this card cancels the pending retry.
+             LaunchedEffect(attempts){
+                 delay(BlofyArtworkRecovery.staggerMs(item.id))
+@@ -326,14 +338,14 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
+         catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}
+     }
+     val extra by key(item.id,item.kind,item.src,item.title,item.tmdb,item.workImdb,item.feedScores,item.year,m?.tmdbId,m?.imdbId,m?.year,m?.checked,m?.isTv,Lang.code(),
+-        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.loading,AppNav.playing){
++        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,PlaylistStore.detailBlocked,AppNav.playing){
+         produceState(BlofyCentralServices.cachedPosterScores(item,m)){
+             launch{
+                 suspend fun currentScores()=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){
+                     BlofyCentralServices.cachedPosterScores(item,m)
+                 }
+-                while(!AppNav.playing&&!PlaylistStore.loading&&!DemoMode.active){
+-                    BlofyAccountRatings.enqueue(item)
++                while(!AppNav.playing&&!PlaylistStore.detailBlocked&&!DemoMode.active){
++                    if(!PlaylistStore.loading)BlofyAccountRatings.enqueue(item)
+                     // Expiry by itself does not emit a rating event. Read before deciding to retry.
+                     val cached=currentScores()
+                     value=cached
+@@ -342,7 +354,7 @@ internal fun BlofyDetailHeaderFacts(item:Item,meta:Meta?,detail:BlofyCentralServ
+                         BlofyCentralServices.posterScores(item,m)
+                         value=currentScores()
+                     }
+-                    delay(if(value?.complete()==true)60_000L else 15_000L)
++                    if(value?.complete()==true)delay(60_000L)else BlofyConnectivity.pauseUntilChange(15_000L)
+                 }
+             }
+             BlofyCentralServices.observePosterScores(item,m).collect{value=it}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyConnectivity.kt b/app/src/main/java/com/ipvio/stream/BlofyConnectivity.kt
+new file mode 100644
+index 0000000..7962be8
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyConnectivity.kt
+@@ -0,0 +1,109 @@
++package com.ipvio.stream
++
++import android.content.Context
++import android.net.ConnectivityManager
++import android.net.Network
++import android.net.NetworkCapabilities
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.withTimeoutOrNull
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.launch
++import java.util.concurrent.atomic.AtomicLong
++
++/** The current Android default may be a VPN, Ethernet, mobile or Wi-Fi.
++ * Validation can be unavailable on a usable LAN. It is a recovery hint only. */
++internal class BlofyNetTransition<T : Any>(initial:T?) {
++    private var route=initial
++    private var validated:Boolean?=null
++    @Synchronized fun current(network:T)=network==route
++    @Synchronized fun available(next:T):Boolean{
++        if(route==next)return false
++        route=next
++        validated=null
++        return true
++    }
++    @Synchronized fun lost(old:T):Boolean{
++        if(route!=old)return false
++        route=null
++        validated=null
++        return true
++    }
++    @Synchronized fun capability(current:T,ok:Boolean):Boolean{
++        if(route!=current)return false
++        val recovered=ok&&validated==false
++        validated=ok
++        return recovered
++    }
++}
++
++internal object BlofyConnectivity {
++    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
++    private val version=MutableStateFlow(0L)
++    val generation:StateFlow<Long> = version
++    suspend fun after(epoch:Long){generation.first{it!=epoch}}
++    suspend fun pauseUntilChange(ms:Long){
++        val epoch=version.value
++        withTimeoutOrNull(ms){after(epoch)}
++    }
++    private val changes=AtomicLong()
++    private val losses=AtomicLong()
++    private val debounce=AtomicLong()
++    @Volatile private var registered=false
++    @Volatile private var transport="UNKNOWN"
++    @Volatile private var validated=false
++    @Synchronized fun watch(c:Context) {
++        if(registered)return
++        val cm=c.applicationContext.getSystemService(ConnectivityManager::class.java)?:return
++        try{
++            val state=BlofyNetTransition(cm.activeNetwork)
++            cm.registerDefaultNetworkCallback(object:ConnectivityManager.NetworkCallback(){
++                override fun onLost(network:Network){
++                    if(!state.lost(network))return
++                    debounce.incrementAndGet()
++                    transport="NONE"
++                    validated=false
++                    losses.incrementAndGet()
++                }
++                override fun onAvailable(network:Network){
++                    if(state.available(network))signal()
++                }
++                override fun onCapabilitiesChanged(network:Network, caps:NetworkCapabilities){
++                    val ok=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
++                    val recovered=state.capability(network,ok)
++                    if(!state.current(network))return
++                    validated=ok
++                    transport=when{
++                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)->"VPN"
++                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)->"ETHERNET"
++                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->"WIFI"
++                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->"MOBILE"
++                        else->"OTHER"
++                    }
++                    if(recovered)signal()
++                }
++            })
++            registered=true
++        }catch(_:RuntimeException){ /* Android vendor callback limit. Network I/O stays available. */ }
++    }
++    private fun signal(){
++        val id=debounce.incrementAndGet()
++        scope.launch{delay(450);if(id==debounce.get())reconnected()}
++    }
++    /** Never close active streams, clear customer data, bind to a transport,
++     * bypass a VPN, or reset a service's Retry-After on a network change. */
++    @Synchronized fun reconnected(){
++        BlofySystemDns.reset()
++        AppDns.networkChanged()
++        Net.base.connectionPool.evictAll()
++        BlofyCentralServices.networkChanged()
++        DevicePerf.artworkNetworkChanged()
++        version.value=changes.incrementAndGet()
++    }
++    fun report()="network=$transport validated=$validated monitor=$registered switches="+changes.get()+
++        " losses="+losses.get()+" "+BlofySystemDns.report()
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+index 16de452..730dfbe 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+@@ -64,7 +64,7 @@ internal object BlofyNetwork {
+     private val liveHttp by lazy{ok.newBuilder().connectTimeout(6,TimeUnit.SECONDS)
+         .readTimeout(10,TimeUnit.SECONDS).build()}
+     private val vodHttp by lazy{ok.newBuilder().connectTimeout(8,TimeUnit.SECONDS)
+-        .readTimeout(16,TimeUnit.SECONDS).build()}
++        .readTimeout(12,TimeUnit.SECONDS).build()}
+     private var engine:CronetEngine?=null
+     private var lastProbe=0L
+     private fun cronet(ctx:Context):CronetEngine?=synchronized(this){
+@@ -112,7 +112,8 @@ internal object BlofyNetwork {
+                 val coolingDown=mode==0&&alternateHost.get()==u.host&&android.os.SystemClock.elapsedRealtime()<alternateUntil.get()
+                 val alternate=when(mode){
+                     2->cronet(ctx)?.let{DefaultDataSource.Factory(ctx,CronetDataSource.Factory(it,executor)
+-                        .setConnectionTimeoutMs(10_000).setReadTimeoutMs(15_000))}
++                        .setConnectionTimeoutMs(if(live)6_000 else 8_000)
++                        .setReadTimeoutMs(if(live)10_000 else 12_000))}
+                     0,3->okFactory
+                     else->null
+                 }?:return openWith(fallback,s)
+@@ -127,8 +128,8 @@ internal object BlofyNetwork {
+                     autoUri=null
+                     // On a long connect timeout stop this load. The next guarded
+                     // open can try the other transport without nesting timeouts.
+-                    if(mode==0&&causes.any{it is java.net.SocketTimeoutException}){
+-                        switchAfterRead.set(s.uri)
++                    if(causes.any{it is java.net.SocketTimeoutException}){
++                        if(mode==0)switchAfterRead.set(s.uri)
+                         throw e
+                     }
+                     val size=openWith(second,s)
+@@ -282,21 +283,32 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+             active=p;p.play()
+             var start=android.os.SystemClock.elapsedRealtime()
+             var lastSave=start
++            val progress=BlofyProgressWatch()
+             while(!failed&&!handoff.taken){
+                 delay(500)
+                 if(handoff.taken)break
+                 if(!sameOwner()){leave();break}
+-                if(!foreground){
+-                    // Time in standby is not a playback startup timeout.
++                if(!foreground||!wantsPlayback){
++                    // Standby and deliberate pauses must never trigger recovery.
+                     start=android.os.SystemClock.elapsedRealtime()
++                    progress.reset()
+                     continue
+                 }
+                 if(resumePending&&p.isSeekable&&ready){p.time=req.startMs;resumePending=false}
+-                if(!resumePending&&ready&&p.time>=0L){position=p.time;observed=true}
++                val sample=p.time
++                if(!resumePending&&ready&&sample>=0L){position=sample;observed=true}
+                 duration=p.length.coerceAtLeast(0L)
+                 val now=android.os.SystemClock.elapsedRealtime()
+                 if(now-lastSave>=5000L){save();lastSave=now}
+                 if(!ready&&now-start>=(if(req.live)12_000L else 18_000L)){trace.fail(BlofyFault.PLAYER_TIMEOUT);Diag.note("BLOFY VLC start timeout");failed=true}
++                // Some live inputs have no advancing media clock. Only check a
++                // known VOD timeline, and keep its position across the handoff.
++                if(progress.stalled(now,sample,ready&&!req.live&&duration>0L,18_000L)){
++                    trace.fail(BlofyFault.POSITION)
++                    Diag.note("BLOFY VLC playback stopped advancing")
++                    failed=true
++                    playing=false
++                }
+             }
+         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(e:Exception){Diag.note("BLOFY VLC failure: "+e.javaClass.simpleName);failed=true}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+index f037b4f..4df14aa 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+@@ -111,6 +111,7 @@ internal object BlofyHealth {
+             "catalogDb="+(PlaylistStore.dbKey!=null)+" windowItems="+PlaylistStore.unfilteredChannels().size,
+             "posterPressureSkips="+posterPressureSkips.get()+" metadataHttpErrors="+metadataHttpErrors.get()+" lastMetadataHttp="+lastMetadataHttp.get(),
+             "metadata429="+metadata429.get()+" "+BlofyCentralServices.queueReport(),
++            BlofyConnectivity.report(),
+             "catalogLoads="+n[CATALOG_LOAD]+" ok="+n[CATALOG_OK]+" failedOrCancelled="+n[CATALOG_FAILED],
+             "cacheHits="+n[CACHE_HIT]+" networkLoads="+n[NETWORK_LOAD]+" deferred="+n[REFRESH_DEFERRED],
+             "lastCatalogMs="+lastCatalogMs.get(),
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt b/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt
+index eb897f1..4890ac8 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt
+@@ -13,12 +13,17 @@ internal class BlofyMetadataAdmission {
+     @Volatile private var visibleUntil=0L
+     @Volatile private var slowUntil=0L
+     @Volatile private var active=0
++    private var fallbackMs=12_000L
+     @Synchronized fun backoff(nowMs:Long,retryAfter:String?,wallMs:Long) {
+         val raw=retryAfter?.trim()?.take(96)
++        // Missing Retry-After used to stop every visible lookup for exactly
++        // a minute. Back off progressively on repeated denials across the app.
++        if(nowMs>=slowUntil)fallbackMs=12_000L
+         val duration=raw?.toLongOrNull()?.takeIf{it>=0L}?.let{it.coerceAtMost(86_400L)*1000L}
+             ?:raw?.let { runCatching {
+                 ZonedDateTime.parse(it,DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()-wallMs
+-            }.getOrNull() } ?:60_000L
++            }.getOrNull() } ?:if(raw.isNullOrBlank())fallbackMs else 60_000L
++        if(nowMs>=until)fallbackMs=(fallbackMs*2L).coerceAtMost(120_000L)
+         until=maxOf(until,nowMs+duration.coerceIn(5000L,86_400_000L))
+         slowUntil=until+120_000L
+         bulkUntil=maxOf(bulkUntil,until+30_000L)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt b/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
+index f3767de..d70d79a 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
+@@ -27,8 +27,8 @@ internal class BlofyPlayerSources(private val context:Context):
+     }
+     fun upstream(req:PlayReq,trace:BlofyAttempt):DataSource.Factory {
+         val http=DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+-            .setConnectTimeoutMs(if(req.live)6_000 else 10_000)
+-            .setReadTimeoutMs(if(req.live)10_000 else 15_000)
++            .setConnectTimeoutMs(if(req.live)6_000 else 8_000)
++            .setReadTimeoutMs(if(req.live)10_000 else 12_000)
+         return BlofyScopedPlayback.network(context,
+             HostFailover.DataSourceWrapper.Factory(BlofyNetwork.factory(context,http,req.live)),
+             BlofyScopedPlayback.Flow(attempt=trace))
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+index d5d9eb2..25ab0ca 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+@@ -35,6 +35,13 @@ internal object BlofyQuality {
+     }
+ 
+     fun networkListener(kind:BlofyTraffic=BlofyTraffic.OTHER):EventListener=object:EventListener(){
++        override fun connectFailed(call:Call,inetSocketAddress:java.net.InetSocketAddress,
++                                   proxy:java.net.Proxy,protocol:okhttp3.Protocol?,ioe:IOException){
++            if(call.isCanceled()||proxy.type()!=java.net.Proxy.Type.DIRECT||
++                (ioe !is java.net.ConnectException && ioe !is java.net.SocketTimeoutException && ioe !is java.net.NoRouteToHostException))return
++            val address=inetSocketAddress.address?:return
++            BlofySystemDns.failed(call.request().url.host,address.address.size)
++        }
+         private var status=0
+         override fun responseHeadersEnd(call:Call,response:okhttp3.Response){status=response.code}
+         private var start=0L
+diff --git a/app/src/main/java/com/ipvio/stream/BlofySystemDns.kt b/app/src/main/java/com/ipvio/stream/BlofySystemDns.kt
+new file mode 100644
+index 0000000..f7cf5bf
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofySystemDns.kt
+@@ -0,0 +1,91 @@
++package com.ipvio.stream
++
++import java.net.InetAddress
++import java.net.UnknownHostException
++import java.util.concurrent.ArrayBlockingQueue
++import java.util.concurrent.CancellationException
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.ExecutionException
++import java.util.concurrent.FutureTask
++import java.util.concurrent.RejectedExecutionException
++import java.util.concurrent.ThreadPoolExecutor
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.TimeoutException
++import java.util.concurrent.atomic.AtomicLong
++import okhttp3.Dns
++
++/** Bounded wait for blocking getaddrinfo. Concurrent requests share just the
++ * lookup in progress, keeping the OS resolver's TTL and VPN/split DNS rules.
++ * A stuck native lookup cannot create an unbounded number of worker threads. */
++internal class BlofyLookupPool<T>(threads:Int,capacity:Int) {
++    private val executor=ThreadPoolExecutor(threads,threads,15L,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(capacity),
++        java.util.concurrent.ThreadFactory { r -> Thread(r,"BLOFY resolver").apply{isDaemon=true} })
++        .apply{allowCoreThreadTimeOut(true)}
++    private val running=ConcurrentHashMap<String,FutureTask<T>>()
++    val timeouts=AtomicLong()
++    fun reset(){
++        for((key,task) in running.entries){
++            if(running.remove(key,task)){
++                executor.remove(task)
++                task.cancel(true)
++            }
++        }
++    }
++    fun resolve(key:String,ms:Long,lookup:()->T):T{
++        val candidate=object:FutureTask<T>(java.util.concurrent.Callable {lookup()}){
++            override fun done(){running.remove(key,this)}
++        }
++        val existing=running.putIfAbsent(key,candidate)
++        val task=existing?:candidate
++        try{
++            if(existing==null)executor.execute(candidate)
++            return task.get(ms,TimeUnit.MILLISECONDS)
++        }catch(e:Exception){
++            when(e){
++                is InterruptedException->Thread.currentThread().interrupt()
++                is RejectedExecutionException->{candidate.cancel(false);timeouts.incrementAndGet()}
++                is TimeoutException->{timeouts.incrementAndGet();if(executor.remove(task))task.cancel(false)}
++                is CancellationException,is ExecutionException->Unit
++                else->throw e
++            }
++            throw UnknownHostException("Resolver unavailable").apply{initCause(e)}
++        }
++    }
++}
++
++/** A failed connect can be family-specific. Prefer the alternate family for
++ * the next attempt on that host only. Preserve all addresses and DNS64. */
++internal class BlofyFamilyOrder {
++    private val recent=object:LinkedHashMap<String,Pair<Int,Long>>(16,.75f,true){
++        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Int,Long>>?)=size>64
++    }
++    @Synchronized fun failed(host:String,bytes:Int,now:Long){
++        if(bytes==4||bytes==16)recent[host]=bytes to (now+30_000L)
++    }
++    @Synchronized fun reset(){recent.clear()}
++    @Synchronized fun ordered(host:String,all:List<InetAddress>,now:Long):List<InetAddress>{
++        val problem=recent[host]?:return all
++        if(now>=problem.second){recent.remove(host);return all}
++        return all.sortedBy{if(it.address.size==problem.first)1 else 0}
++    }
++}
++
++internal object BlofySystemDns:Dns{
++    private val workers=BlofyLookupPool<List<InetAddress>>(4,12)
++    private val families=BlofyFamilyOrder()
++    private val customTimeout=AtomicLong()
++    private val failures=AtomicLong()
++    private fun now()=System.nanoTime()/1_000_000L
++    override fun lookup(hostname:String):List<InetAddress>{
++        if(DnsLogic.isIpLiteral(hostname)||hostname.equals("localhost",true))return Dns.SYSTEM.lookup(hostname)
++        return try{
++            val addresses=workers.resolve(hostname,3500L){Dns.SYSTEM.lookup(hostname)}
++            families.ordered(hostname,addresses,now())
++        }catch(e:UnknownHostException){failures.incrementAndGet();throw e}
++    }
++    fun order(host:String,addresses:List<InetAddress>)=families.ordered(host,addresses,now())
++    fun failed(host:String,bytes:Int)=families.failed(host,bytes,now())
++    fun customFallback(){customTimeout.incrementAndGet()}
++    fun reset(){families.reset();workers.reset()}
++    fun report()="dnsTimeouts="+workers.timeouts.get()+" dnsFailures="+failures.get()+" customDnsFallbacks="+customTimeout.get()
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+index 46cb9bc..0fbbdd3 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+@@ -24,9 +24,16 @@ internal object BlofyPlaybackTiming {
+     // Before the first picture the player gets one bounded reopen.
+     // Midstream recovery keeps the larger window for a slow segment.
+     fun stall(live:Boolean,started:Boolean):Long=when{
+-        started&&live -> 16_000L
+-        started -> 30_000L
++        started&&live -> 10_000L
++        started -> 14_000L
+         live -> 8_000L
+         else -> 11_000L
+     }
++
++    // Ongoing download progress earns extra time for a larger chosen buffer.
++    // A single buffering interval still has a deadline, even on a trickle.
++    fun ceiling(live:Boolean,started:Boolean,level:Int):Long = when {
++        !started -> if(live) 14_000L else 18_000L
++        else -> (if(live) 16_000L else 22_000L) + 4_000L * level.coerceIn(0,2)
++    }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDb.kt b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+index 8536a33..d3beb98 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDb.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+@@ -54,6 +54,10 @@ class BrowsePaged internal constructor(
+ 
+     override fun hashCode(): Int = System.identityHashCode(this)
+ 
++    /** The SQLite snapshot and ordered row IDs uniquely determine these cards.
++     * Compare the primitive arrays on the worker, never traverse the lazy list. */
++    internal fun matches(db:Catalog,ids:IntArray)=BrowseDbLogic.sameResult(catalog===db,broken,rowids,ids)
++
+     /** Reads page [p] on the calling (background) thread; the result is put into the cache on the main thread. */
+     internal suspend fun loadNow(p: Int) {
+         if (pages.containsKey(p)) return
+@@ -150,7 +154,7 @@ internal object BrowseDb {
+     suspend fun open(
+         c: Context, db: BrowseDbReq?, sort: Int, want: BrowseDbLogic.Want, focus: Int, oldIds: () -> List<String>,
+         pass: (() -> Pass)? = null, lang: String? = null,
+-        progress:(suspend (Int,Int,BrowsePaged?)->Unit)?=null
++        progress:(suspend (Int,Int,BrowsePaged?)->Unit)?=null, previous:BrowsePaged?=null
+     ): BrowsePaged? {
+         if (db == null) return null
+         val dbMode = PlaylistStore.dbKey != null
+@@ -188,6 +192,10 @@ internal object BrowseDb {
+             if (dbMode && BrowseDbLogic.needsPass(want) && pass != null){
+                 ids=runPass(cat,ids,pass(),db.kind,focus,progress)
+             }
++            // A new batch of scores may not affect any row in this category.
++            // Keep the current page cache, selection and in-flight reads in that case.
++            kotlinx.coroutines.currentCoroutineContext().ensureActive()
++            if(dbMode&&previous!=null&&previous.matches(cat,ids))return previous
+             val paged = BrowsePaged(cat, ids, placeholderOf(db.kind))
+             val t1 = SpeedLog.now()
+             val constrained=DevicePerf.reduceVisuals||!DevicePerf.automaticPreviewAllowed||Mem.heapTight(.65)
+@@ -363,12 +371,12 @@ internal object BrowseFacetsDb {
+     /** T-108 (F53): forgets the kept result (its cards and the previous database's object) before a reload. */
+     fun clear() { last = null }
+ 
+-    fun read(c: Context, db: BrowseDbReq): Result? {
++    fun read(c: Context, db: BrowseDbReq,checkpoint:()->Unit={}): Result? {
+         if (PlaylistStore.dbKey == null) return null
+         val key=listOf(db,PlaylistStore.hiddenNow,PlaylistStore.dbKey,PlaylistStore.shownUrl,
+             Profiles.active,PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,DeadLinks.version,PlaylistStore.studioDbStamp,BlofyCentralServices.facetsVersion())
+         last?.let { (k, at, r) -> if (k == key && SpeedLog.now() - at < 10_000L) return r }
+-        return readNow(c, db)?.also { last = Triple(key, SpeedLog.now(), it) }
++        return readNow(c, db,checkpoint)?.also { checkpoint();last = Triple(key, SpeedLog.now(), it) }
+     }
+ 
+     fun languages(c:Context,db:BrowseDbReq):List<String>?{
+@@ -380,13 +388,19 @@ internal object BrowseFacetsDb {
+             .sortedByDescending{it.value}.map{it.key}+
+             (if((counts[LangTagLogic.UNKNOWN]?:0)>0)listOf(LangTagLogic.UNKNOWN)else emptyList())
+     }
+-    private fun readNow(c: Context, db: BrowseDbReq): Result? {
++    private fun readNow(c: Context, db: BrowseDbReq,checkpoint:()->Unit): Result? {
+         val cat = PlaylistStore.catalog(c) ?: return null
+         val grp = db.category?.let { cat.category(db.kind, it) ?: return null }
+         val shown = PlaylistStore.shownFilter()
+-        val meta = cat.byMks(MetaRepo.knownKeys().filter { it.startsWith(db.kind.name + "|") })
+-            .filter{(grp==null||it.group==grp.name)&&shown(it)&&!PrivateCats.isPrivateId(it.id)}
++        val prefix=db.kind.name+"|"
++        val meta = cat.byMks(MetaRepo.knownKeys().filter { it.startsWith(prefix) },checkpoint)
++            .filterIndexed{idx,item->
++                if(idx%256==0)checkpoint()
++                (grp==null||item.group==grp.name)&&shown(item)&&!PrivateCats.isPrivateId(item.id)
++            }
++        checkpoint()
+         val years = cat.years(db.kind, grp?.id, PlaylistStore.hiddenNow)
++        checkpoint()
+         val counts = cat.langCounts(db.kind, grp?.id, PlaylistStore.hiddenNow)
+         // the order of BrowseLangPrefs.availableOf: most titles first, unknown last
+         val langs = counts.entries.filter { it.value > 0 && it.key != LangTagLogic.UNKNOWN }.sortedByDescending { it.value }.map { it.key } +
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+index 98d9355..e42530b 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+@@ -416,6 +416,20 @@ object BrowseDbLogic {
+         return if(all.last-all.first<MAX_PAGES)all else view.visible
+     }
+ 
++    /** Opening details can improve a filter, but cannot change provider, date-added or title order. */
++    internal fun usesDetailFacts(sort:Int,minRating:Int,fromYear:Int,toYear:Int,genre:String?,country:String?) =
++        orderOf(sort)==null || minRating>0 || fromYear!=0 || toYear!=0 || genre!=null || country!=null
++
++    /** A long automatic rating pass should not occupy the CPU continuously as batches arrive.
++     * Keep first results, filter changes, manual requests and a previously empty list responsive. */
++    internal fun refreshWait(large:Boolean,hasResults:Boolean,runMs:Long,idleMs:Long):Long{
++        if(!large||!hasResults||runMs<=0)return 100L
++        return (runMs.coerceIn(2_000L,10_000L)-idleMs.coerceAtLeast(0L)).coerceAtLeast(100L)
++    }
++
++    internal fun sameResult(sameCatalog:Boolean,broken:Boolean,current:IntArray,next:IntArray):Boolean =
++        sameCatalog&&!broken&&current.contentEquals(next)
++
+     // Open at the exact remembered focus before doing any read-ahead.
+     internal fun initialPages(focus:Int,total:Int,constrained:Boolean):List<Int>{
+         if(total<=0)return emptyList()
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index a1c1fa1..229422a 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -436,6 +436,14 @@ private fun browseWant(c: Context, req: BrowseReq, k: BrowseKey): BrowseDbLogic.
+ /** The filter of a view (rating, year, genre, country, language); shared by the old path and the database mode (T-108e). */
+ private fun BrowseKey.scoreSort()=if(sort in 9..13)sort else BlofyBrowseRating.sortForSource(ratingSource)
+ private fun BrowseKey.byScore()=sort in 2..3||sort in 9..13
++private fun BrowseKey.scanRating(i:Item,sort:Int,indexed:Boolean):Double? {
++    // Neither the native metadata nor its title-key lookup contributes to
++    // these external fields when the scoped fact index is already available.
++    if(indexed&&sort in 11..13&&BlofyLibraryIndex.externalReady())
++        return BlofyRatingRecord.score(BlofyCentralServices.scanScores(i),sort)
++    return blofySourceScore(i,sort,namedOnly=rankedHome,scan=indexed)
++}
++private fun oldestYearKey(i:Item)=yearOf(i).let{if(it==0)9999 else it}
+ private fun keepOf(k: BrowseKey, rated:(Item)->Boolean): (Item) -> Boolean {
+     val from=k.year.substringBefore('-').toIntOrNull()?:0
+     val to=k.year.substringAfter('-').toIntOrNull()?:0
+@@ -456,7 +464,7 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+     val minimum=RATING_VALUES[k.minRi]
+     val sort=k.scoreSort()
+     val useIndex=items.size>2000
+-    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(blofySourceScore(it,sort,namedOnly=k.rankedHome,scan=useIndex),minimum) }
++    val keep = keepOf(k){ k.byScore()||minimum==0.0||BlofyBrowseRating.matchesMinimum(k.scanRating(it,sort,useIndex),minimum) }
+     // T-108e (E16): a category placeholder of the database mode is never a card
+     val shown=PlaylistStore.shownFilter()
+     var scanned=0
+@@ -466,14 +474,14 @@ private fun filterAndSort(items: List<Item>, k: BrowseKey,category:String?,check
+             (category==null||it.group==category)&&keep(it)
+     }
+     if(k.byScore()){
+-        val ranked=BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){blofySourceScore(it,sort,namedOnly=k.rankedHome,scan=useIndex)}
++        val ranked=BlofyRatingRecord.rank(f,minimum,k.sort!=3,checkpoint){k.scanRating(it,sort,useIndex)}
+         return if(k.rankedHome)ranked.distinctBy{BlofyHome61.identity(it,MetaRepo.cached(it))} else ranked
+     }
+     return when (k.sort) {
+         0 -> RecentSortLogic.newestFirst(f) { it.added }   // #22: provider's added date, playlist order without dates
+         1 -> f.sortedByCached(true) { MetaRepo.cached(it)?.votes ?: -1 }
+         4 -> f.sortedByCached(true) { yearOf(it) }
+-        5 -> f.sortedByCached(false) { if (yearOf(it) == 0) 9999 else yearOf(it) }
++        5 -> f.sortedByCached(false) { oldestYearKey(it) }
+         6 -> f.sortedByCached(false) { it.title.lowercase() }
+         7 -> f.sortedByCached(true) { it.title.lowercase() }
+         else -> f
+@@ -492,19 +500,20 @@ private fun passOf(k: BrowseKey, whole: Boolean): BrowseDb.Pass {
+     var last:Item?=null
+     var score:Double?=null
+     fun read(i:Item):Double?{
+-        if(i!==last){score=blofySourceScore(i,sort,namedOnly=k.rankedHome,scan=true);last=i}
++        if(i!==last){score=k.scanRating(i,sort,true);last=i}
+         return score
+     }
+     val keep = keepOf(k){minimum==0.0||BlofyBrowseRating.matchesMinimum(read(it),minimum)}
+     val shown = PlaylistStore.shownFilter()
+     val priv = whole && PrivateCats.active
+-    val all: (Item) -> Boolean = { i -> shown(i) && !(priv && PrivateCats.filter(listOf(i)).isEmpty()) && keep(i) }
++    // Avoid rebuilding a complete per-kind privacy index for every individual row.
++    val all: (Item) -> Boolean = { i -> shown(i) && !(priv && PrivateLogic.isPrivate(i,PrivateCats.keys,PrivateCats.parental)) && keep(i) }
+     val pass=when (k.sort) {
+         1 -> BrowseDb.Pass(all, { (MetaRepo.cached(it)?.votes ?: -1).toDouble() }, true)
+         2,9,10,11,12,13 -> BrowseDb.Pass(all, { read(it) ?: -1.0 }, true)
+         3 -> BrowseDb.Pass(all, { read(it) ?: 11.0 }, false)
+         4 -> BrowseDb.Pass(all, { yearOf(it).toDouble() }, true)
+-        5 -> BrowseDb.Pass(all, { (if (yearOf(it) == 0) 9999 else yearOf(it)).toDouble() }, false)
++        5 -> BrowseDb.Pass(all, { oldestYearKey(it).toDouble() }, false)
+         else -> BrowseDb.Pass(all, null, false)
+     }
+     return BrowseDb.Pass(pass.keep,pass.key,pass.desc,
+@@ -552,16 +561,22 @@ fun BrowseScreen(
+     BackHandler(enabled = !inFilters && !inSidebar) { runCatching { filterFocus.requestFocus() } }
+ 
+     // Filter choices and result list are computed in the background ("All movies" can have 60,000 titles)
+-    val facetScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,
++    val visibilityScope=listOf(Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,
+         PrivateCats.version,Parental.hideAdult,Parental.version,IgnoredGroups.version,Lang.code(),
+-        DeadLinks.version,PlaylistStore.hiddenNow,BlofyCentralServices.facetsVersion())
++        DeadLinks.version,PlaylistStore.hiddenNow)
++    val facetScope=visibilityScope+BlofyCentralServices.facetsVersion()
+     val facetHit=state.lastFacets?.takeIf{it.first==ver&&state.facetReq===req&&state.facetScope==facetScope}?.second
+     val facets by androidx.compose.runtime.key(BlofyReferenceKey(req),ver,facetScope){produceState(facetHit,BlofyReferenceKey(req),ver,facetScope){
+         if(facetHit!=null)return@produceState
+         delay(100L)
+         value = withContext(BgWork.index) {
+             // T-108 (R6): database mode: the choices of the whole list, not only of the titles in memory
+-            val db = req.db?.let { d -> runCatching { BrowseFacetsDb.read(ctx, d) }.getOrNull() }
++            val job=kotlinx.coroutines.currentCoroutineContext()
++            val db = req.db?.let { d ->
++                try{BrowseFacetsDb.read(ctx,d){job.ensureActive()}}
++                catch(e:kotlinx.coroutines.CancellationException){throw e}
++                catch(_:Exception){null}
++            }
+             if(db!=null){
+                 val first=facetsOf(db.items)
+                 val second=facetsOf(req.items)
+@@ -574,7 +589,9 @@ fun BrowseScreen(
+         }.also { state.lastFacets=ver to it;state.facetReq=req;state.facetScope=facetScope }
+     }}
+     var discoveredGenres by remember(BlofyReferenceKey(req),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){mutableIntStateOf(0)}
+-    val genres = (facets?.genres.orEmpty()+BlofyGenreAliases.decode(discoveredGenres)).distinct()
++    val genres = remember(facets,discoveredGenres,Lang.code()){
++        (facets?.genres.orEmpty()+BlofyGenreAliases.decode(discoveredGenres)).distinct()
++    }
+     // #27: opened from an IPVIO genre category: show it in the Genre pill. The list already is that genre, so it does not change.
+     // Only a real genre of this list is taken over (not "Sonstige" or the name of an imported source).
+     LaunchedEffect(genres) {
+@@ -590,7 +607,7 @@ fun BrowseScreen(
+     // Restore the saved language once, before the first list is computed
+     remember(state) { if (!state.langInit) { state.langInit = true; state.lang = BrowseLangPrefs.get(ctx, browseKind) }; 0 }
+     // T-069: counted in the background ("All movies" can have 60,000 titles), like the other filter choices; the pill appears with the result
+-    val langOptions by androidx.compose.runtime.key(BlofyReferenceKey(req),facetScope) {
++    val langOptions by androidx.compose.runtime.key(BlofyReferenceKey(req),visibilityScope) {
+         produceState<List<String>>(emptyList()){
+         val items = req.items
+         // T-099: also the languages of the versions the list does not show
+@@ -610,7 +627,11 @@ fun BrowseScreen(
+     val addedLabels=if(Lang.code()=="ar")listOf("الكل","آخر 24 ساعة","آخر 7 أيام","آخر 30 يومًا","آخر 90 يومًا")
+         else listOf("All","Last 24 hours","Last 7 days","Last 30 days","Last 90 days")
+     val addedIndex=ADDED_DAYS.indexOf(state.addedDays).coerceAtLeast(0)
+-    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,facetScope,state.addedDays,addedAsOf,state.req.homeMinRating>0)
++    // Plain browsing keeps its cursor when a detail page updates the facet index.
++    // All visibility, subscription, privacy and generation checks remain active.
++    val guards=if(BrowseDbLogic.usesDetailFacts(state.sort,state.minRi,state.yearFrom,state.yearTo,state.genre,state.country))
++        facetScope else visibilityScope
++    val key = BrowseKey(state.sort, state.minRi, yearKey(state.yearFrom, state.yearTo), state.genre, state.country, ver, state.source, state.lang,state.ratingSource,Profiles.active,PlaylistStore.dbKey,PrivateCats.version,Parental.hideAdult,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp,guards,state.addedDays,addedAsOf,state.req.homeMinRating>0)
+     // T-108e: a database page could not be read (playlist reloaded meanwhile): compute the list on the old path again
+     var dbRetry by remember(BlofyReferenceKey(req),key.catalog,key.generation) { mutableIntStateOf(0) }
+     var reloadRatings by remember(BlofyReferenceKey(req)) {mutableIntStateOf(0)}
+@@ -677,15 +698,25 @@ fun BrowseScreen(
+         mutableStateOf(state.lastList?.takeIf{state.lastKey==key&&state.lastReq===req},referentialEqualityPolicy())
+     }
+     var scanPercent by remember(BlofyReferenceKey(req),key,dbRetry){mutableIntStateOf(-1)}
+-    LaunchedEffect(BlofyReferenceKey(req),key,dbRetry){
++    LaunchedEffect(BlofyReferenceKey(req),key,dbRetry,reloadRatings){
+         // Never cancel a long local scan just because a new ratings batch
+         // arrived. Finish it, then consume only the latest waiting revision.
+         // A different filter, owner or catalogue still cancels immediately.
+-        snapshotFlow{state.ratingRevision}.conflate().collect{revision->
+-            if(dbRetry==0&&state.appliedRatingRevision==revision&&state.lastKey==key&&
++        var lastRunMs=0L
++        var lastEnd=0L
++        val large=req.db!=null||req.items.size>2000
++        snapshotFlow{state.ratingRevision}.conflate().collect{
++            if(dbRetry==0&&state.appliedRatingRevision==state.ratingRevision&&state.lastKey==key&&
+                 state.lastReq===req&&state.lastList!=null&&(state.lastList as? BrowsePaged)?.broken!=true)
+                 return@collect
+-            delay(100)
++            val reuse=dbRetry==0&&state.lastKey==key&&state.lastReq===req&&state.lastList===listOrNull
++            delay(BrowseDbLogic.refreshWait(large,reuse&&!listOrNull.isNullOrEmpty(),lastRunMs,
++                android.os.SystemClock.elapsedRealtime()-lastEnd))
++            // Both account callbacks and visible-poster events may arrive in this interval.
++            // Read their latest revision only at scan start; later changes still trigger a pass.
++            val revision=state.ratingRevision
++            val previous=if(reuse)listOrNull as? BrowsePaged else null
++            val started=android.os.SystemClock.elapsedRealtime()
+             val scanEvent=BlofyCentralServices.ratingEvents.value
+             val initial=listOrNull==null
+             val startFocus=state.focused
+@@ -708,7 +739,7 @@ fun BrowseScreen(
+                 val paged=if(BrowseDbLogic.openFromDb(dbRetry,PlaylistStore.dbKey!=null))
+                     BrowseDb.open(ctx,req.db,key.sort,browseWant(ctx,req,key),startFocus,
+                         {fromMemory().map{it.id}},pass={passOf(key,req.db?.category==null||req.studioShelf)},lang=key.lang,
+-                        progress=if(initial)report else null)
++                        progress=if(initial)report else null,previous=previous)
+                     else null
+                 paged?:run{
+                     val t0=SpeedLog.now()
+@@ -722,6 +753,8 @@ fun BrowseScreen(
+             }
+             if(state.req!==req||key.profile!=Profiles.active||key.account!=PlaylistStore.shownUrl||
+                 key.generation!=PlaylistStore.studioDbStamp)return@collect
++            lastEnd=android.os.SystemClock.elapsedRealtime()
++            lastRunMs=lastEnd-started
+             scanPercent=-1
+             state.appliedRatingRevision=revision
+             state.lastRatingEvent=scanEvent
+@@ -786,8 +819,13 @@ fun BrowseScreen(
+     }
+ 
+     // Stalker portal: near the end of the list fetch the next titles of the category (like IPTVnator when scrolling)
+-    LaunchedEffect(state.focused, list.size) {
+-        if (ready && list.isNotEmpty() && state.focused >= list.size - StalkerMore.AHEAD) StalkerMore.wantMore(state)
++    LaunchedEffect(BlofyReferenceKey(req),key.account,list.size) {
++        if(list.isEmpty()||!StalkerLogic.isSource(key.account.orEmpty()))return@LaunchedEffect
++        // Reading focus here instead of as an effect key avoids a full BrowseScreen
++        // recomposition on every remote button press.
++        snapshotFlow{state.focused}.collect{focused->
++            if(focused>=list.size-StalkerMore.AHEAD)StalkerMore.wantMore(state)
++        }
+     }
+ 
+     // T-079: a changed filter or sort starts the list at the first title again (the focus stays on the filters)
+diff --git a/app/src/main/java/com/ipvio/stream/Components.kt b/app/src/main/java/com/ipvio/stream/Components.kt
+index 320e4e7..e6cb554 100644
+--- a/app/src/main/java/com/ipvio/stream/Components.kt
++++ b/app/src/main/java/com/ipvio/stream/Components.kt
+@@ -27,6 +27,8 @@ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
+ 
+ private val palette = listOf(
+     0xFF7C5CFF, 0xFF00B8AE, 0xFFE0566B, 0xFFE59A2F, 0xFF3F8EE8, 0xFFA855F7
+@@ -56,31 +58,38 @@ fun Modifier.drawnBorder(width: Dp, radius: Dp, color: () -> Color): Modifier =
+     )
+ }
+ 
++private val cardMetaSlots=Semaphore(2)
++
+ @Composable
+ fun rememberMetaState(item: Item): MetaState {
+-    val ctx = LocalContext.current
+-    var m by remember(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) { mutableStateOf(MetaRepo.cached(item)) }
+-    var done by remember(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+-        mutableStateOf(m != null || !MetaRepo.enabled() || item.kind == Kind.LIVE || MetaRepo.missed(item))
+-    }
+-    LaunchedEffect(item.id,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+-        if (m == null && !done) {
+-            // Short pause: cards that only fly past while scrolling start no TMDB search (the effect is cancelled)
+-            kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)600L else 250L)
+-            if(DevicePerf.lightNavigation)Calm.await(quietMs=650L,maxMs=2500L)
+-            m = MetaRepo.basic(ctx, item); done = true
+-        }
+-        // The slim cache lacks the description: reload the full entry from the device, but only for cards that stay
+-        // on screen. Before, every card read its file and recomposed while a grid was scrolled.
+-        else m?.let { cur ->
+-            if (cur.overview == null && cur.tmdbId > 0) {
+-                kotlinx.coroutines.delay(if(DevicePerf.lightNavigation)1500L else 700L)
+-                if(DevicePerf.lightNavigation)Calm.await(quietMs=1000L,maxMs=3000L)
+-                MetaRepo.basic(ctx, item)?.let { m = it }
++    val ctx=LocalContext.current.applicationContext
++    val owner=BlofyDetailOwner.capture()
++    return key(owner,item.src,item.kind,item.id,item.title,item.year,item.tmdb,item.workImdb){
++        var m by remember{mutableStateOf(MetaRepo.cached(item)?.takeIf{
++            item.kind==Kind.LIVE||BlofyDetailRecovery.compatible(item,it)
++        })}
++        var done by remember{mutableStateOf(m!=null||item.kind==Kind.LIVE||!MetaRepo.enabled()||MetaRepo.missed(item))}
++        // Disabled metadata and live cards never need a delayed I/O coroutine.
++        val slim=m?.let{it.overview==null&&it.tmdbId>0}==true
++        if((!done||slim)&&item.kind!=Kind.LIVE&&MetaRepo.enabled()&&!PlaylistStore.loading&&!AppNav.playing){
++            LaunchedEffect(Unit){
++                // Cancel both the quiet period and queued work when the tile
++                // leaves the grid, its catalogue changes or playback begins.
++                val light=DevicePerf.lightNavigation
++                kotlinx.coroutines.delay(if(slim){if(light)1500L else 700L}else if(light)600L else 250L)
++                if(light)Calm.await(quietMs=if(slim)1000L else 650L,maxMs=if(slim)3000L else 2500L)
++                cardMetaSlots.withPermit{
++                    if(!owner.current()||AppNav.playing||PlaylistStore.loading)return@withPermit
++                    if(BlofyPublicRatings.visible(item)&&PlaylistStore.shownFilter()(item)){
++                        val fresh=MetaRepo.basic(ctx,item)
++                        if(owner.current()&&fresh!=null&&BlofyDetailRecovery.compatible(item,fresh))m=fresh
++                    }
++                    done=true
++                }
+             }
+         }
++        MetaState(m,done)
+     }
+-    return MetaState(m, done)
+ }
+ 
+ @Composable
+diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+index 4643b50..68c99f8 100644
+--- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+@@ -199,10 +199,11 @@ private fun DetailScreenFull(
+     var metaDone by remember(item.id,item.kind,item.year,item.tmdb,Lang.code(),metaRetry){mutableStateOf(!centralEligible&&(!MetaRepo.usable(item)||item.kind==Kind.LIVE))}
+     // The age rating is fetched for older stored details only on the real detail page, not in the list preview (1.4.5)
+     val needAge = false
++    val networkEpoch by BlofyConnectivity.generation.collectAsState()
+     val detailBlocked=if(centralEligible)PlaylistStore.detailBlocked else PlaylistStore.loading
+     fun visibleDetail()=owner.current()&&!AppNav.playing&&!PlaylistStore.detailBlocked
+     var manualRefresh by remember(item.id,item.kind,item.tmdb,Profiles.active,PlaylistStore.shownUrl){mutableStateOf(false)}
+-    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,detailBlocked,AppNav.playing){
++    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,detailBlocked,AppNav.playing,networkEpoch){
+         if(detailBlocked||AppNav.playing){
+             metaDone=true
+             return@LaunchedEffect
+@@ -221,7 +222,7 @@ private fun DetailScreenFull(
+             if(centralEligible){
+                 kotlinx.coroutines.withTimeoutOrNull(18_000L){
+                 for(attempt in 0..1){
+-                    if(attempt>0)delay(2500L)
++                    if(attempt>0)delay(2150L)
+                     val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true,refreshPartial=refresh&&attempt==0)}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){null}
+@@ -231,7 +232,7 @@ private fun DetailScreenFull(
+                         break
+                     }
+                     if(attempt==0&&!PlaylistStore.loading&&blofyCentralDetail==null&&MetaRepo.usable(item)){
+-                        try{MetaRepo.extended(ctx,item,needAge=needAge)?.let{if(owner.current()&&!AppNav.playing&&BlofyDetailRecovery.compatible(item,it))meta=it}}
++                        try{kotlinx.coroutines.withTimeoutOrNull(3500L){MetaRepo.extended(ctx,item,needAge=needAge)}?.let{if(owner.current()&&!AppNav.playing&&BlofyDetailRecovery.compatible(item,it))meta=it}}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){}
+                     }
+@@ -405,7 +406,7 @@ private fun DetailScreenFull(
+         }
+     }
+     val blofySeason by androidx.compose.runtime.key(item.id,tmdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active,PlaylistStore.shownUrl){
+-        produceState<BlofyCentralServices.Season?>(null,detailBlocked,AppNav.playing,metaRetry) {
++        produceState<BlofyCentralServices.Season?>(null,detailBlocked,AppNav.playing,metaRetry,networkEpoch) {
+         if(detailBlocked||AppNav.playing)return@produceState
+         if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded &&
+             item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0){
+diff --git a/app/src/main/java/com/ipvio/stream/DevicePerf.kt b/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+index 0745fec..183c210 100644
+--- a/app/src/main/java/com/ipvio/stream/DevicePerf.kt
++++ b/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+@@ -56,8 +56,11 @@ object DevicePerf {
+         val app = c.applicationContext
+         runCatching {
+             val old = Coil.imageLoader(app)
+-            Coil.setImageLoader(imageLoader(app))
+-            old.memoryCache?.clear()
++            val fresh=imageLoader(app)
++            if(old!==fresh){
++                Coil.setImageLoader(fresh)
++                old.memoryCache?.clear()
++            }
+         }
+     }
+ 
+@@ -96,17 +99,36 @@ object DevicePerf {
+     }
+ 
+     /** The app's image loader for the current [profile] (also used at start, see MainActivity). */
+-    private val artworkClient by lazy {
+-        BlofyArtworkRecovery.client()
++    private val artworkClient = lazy {
++        BlofyArtworkRecovery.client().dns(BlofySystemDns)
+             .eventListenerFactory { BlofyQuality.networkListener(BlofyTraffic.IMAGE) }.build()
+     }
+-    fun imageLoader(c: Context): ImageLoader = ImageLoader.Builder(c)
+-        .okHttpClient { artworkClient }
+-        .diskCache { artCache(c) }
+-        .memoryCache { MemoryCache.Builder(c).maxSizePercent(BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),Runtime.getRuntime().maxMemory(),boundedArtwork,Mem.totalMb(c).toLong())).build() }
+-        .allowRgb565(true)
+-        .allowHardware(!boundedArtwork)
+-        .bitmapFactoryMaxParallelism(BlofyArtworkBudget.decoders(profile.decoders,Runtime.getRuntime().maxMemory(),boundedArtwork,Mem.totalMb(c).toLong()))
+-        .crossfade(false)
+-        .build()
++    internal fun artworkNetworkChanged(){
++        if(artworkClient.isInitialized())artworkClient.value.connectionPool.evictAll()
++    }
++    // Activity recreation should not allocate another bitmap cache or start
++    // another queue. Rebuild only when the actual decode/cache limits change.
++    private data class ArtworkConfig(val fraction:Double,val decoders:Int,val constrained:Boolean)
++    private var currentLoader:Pair<ArtworkConfig,ImageLoader>?=null
++    @Synchronized fun imageLoader(c: Context): ImageLoader {
++        val app=c.applicationContext
++        val ram=Mem.totalMb(app)
++        val heap=Runtime.getRuntime().maxMemory()
++        val config=ArtworkConfig(
++            BlofyArtworkBudget.cacheFraction(Mem.imageCachePercent(profile.imageTier),heap,boundedArtwork,ram),
++            BlofyArtworkBudget.decoders(profile.decoders,heap,boundedArtwork,ram),boundedArtwork)
++        currentLoader?.takeIf{it.first==config}?.let{return it.second}
++        val memory=lazy{MemoryCache.Builder(app).maxSizePercent(config.fraction).build()}
++        val pipeline=BlofyArtworkPipeline(config.constrained)
++        return ImageLoader.Builder(app)
++            .okHttpClient { artworkClient.value }
++            .diskCache { artCache(app) }
++            .memoryCache { memory.value }
++            .components { add(BlofyArtworkInterceptor(pipeline,memory)) }
++            .allowRgb565(true)
++            .allowHardware(!config.constrained)
++            .bitmapFactoryMaxParallelism(config.decoders)
++            .crossfade(false)
++            .build().also{currentLoader=config to it}
++    }
+ }
+diff --git a/app/src/main/java/com/ipvio/stream/HostFailover.kt b/app/src/main/java/com/ipvio/stream/HostFailover.kt
+index ee0e242..a92e0b5 100644
+--- a/app/src/main/java/com/ipvio/stream/HostFailover.kt
++++ b/app/src/main/java/com/ipvio/stream/HostFailover.kt
+@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSpec
+ import androidx.media3.datasource.HttpDataSource
+ import androidx.media3.datasource.TransferListener
+ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
++import okhttp3.ResponseBody.Companion.toResponseBody
+ import java.io.IOException
+ import java.io.InterruptedIOException
+ import java.net.SocketTimeoutException
+@@ -125,8 +126,8 @@ object HostFailover {
+     private val health = ConcurrentHashMap<String, Health>()
+ 
+     /** Incremented on every change so the UI recomposes. */
+-    var healthVersion by mutableIntStateOf(0)
+-        private set
++    private object Version { var current by mutableIntStateOf(0) }
++    val healthVersion: Int get() = Version.current
+ 
+     /** Called on every change reachable ↔ not reachable (not on every request), for saving. */
+     @Volatile var onHealthChange: ((Map<String, Health>) -> Unit)? = null
+@@ -134,7 +135,7 @@ object HostFailover {
+     fun health(base: String): Health? = health[base.trimEnd('/').lowercase()]
+ 
+     /** Load the saved state at start. */
+-    fun loadHealth(m: Map<String, Health>) { health.putAll(m); healthVersion++ }
++    fun loadHealth(m: Map<String, Health>) { health.putAll(m); Version.current++ }
+ 
+     private fun setHealth(url: String, ok: Boolean) {
+         val g = groupOf(url) ?: return
+@@ -144,7 +145,7 @@ object HostFailover {
+         // Only a change counts: during an outage the first failure time stays ("not reachable since …")
+         if (health[k]?.ok == ok) return
+         health[k] = Health(ok, System.currentTimeMillis())
+-        healthVersion++
++        Version.current++
+         onHealthChange?.invoke(HashMap(health))
+     }
+ 
+@@ -153,38 +154,59 @@ object HostFailover {
+         /** Answers that make the next server worth a try: login refused or address not found (#backup-server, 19 Nov). */
+         private val FAILOVER_CODES = setOf(401, 403, 404)
+ 
+-        override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
++        override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response =
++            route(chain, { candidates(it) }, { markFailed(it) }) { url, switched ->
++                markWorking(url)
++                if (switched) Diag.report("Backup server used because the first one did not answer")
++            }
++
++        internal fun route(
++            chain: okhttp3.Interceptor.Chain,
++            choices: (String) -> List<String>,
++            failed: (String) -> Unit,
++            ready: (String, Boolean) -> Unit
++        ): okhttp3.Response {
+             val req = chain.request()
+-            // Drop addresses OkHttp cannot parse up front, so a 5xx on the last usable server is returned as is
+-            // instead of being closed and replaced by an exception.
+-            val urls = candidates(req.url.toString()).mapNotNull { u -> u.toHttpUrlOrNull()?.let { u to it } }
++            // The pool is also used by unrelated APIs. Only the provider's read requests
++            // can move to a saved backup. Never forward another service's login or POST.
++            if ((req.method != "GET" && req.method != "HEAD") || req.header("Authorization") != null ||
++                req.header("Cookie") != null || req.header("Proxy-Authorization") != null)
++                return chain.proceed(req)
++            val urls = choices(req.url.toString()).mapNotNull { u -> u.toHttpUrlOrNull()?.let { u to it } }
+             if (urls.size < 2) return chain.proceed(req)
+             var last: IOException? = null
+-            // The answer of the last server that responded with a refusal; returned if no other server works
+             var refusal: okhttp3.Response? = null
+             for ((i, pair) in urls.withIndex()) {
+                 val (u, target) = pair
+-                try {
+-                    val resp = chain.proceed(req.newBuilder().url(target).build())
+-                    // A backup is also tried when the address refuses the login or is not found (401/403/404)
+-                    if (resp.code >= 500 || resp.code in FAILOVER_CODES) {
+-                        markFailed(u)
+-                        if (i < urls.lastIndex) { refusal?.close(); refusal = resp; continue }
+-                        refusal?.close()
+-                        return resp
+-                    }
+-                    markWorking(u)
+-                    if (i > 0) Diag.report("Backup server used because the first one did not answer")
+-                    refusal?.close()
+-                    return resp
++                if (chain.call().isCanceled() || Thread.currentThread().isInterrupted)
++                    throw InterruptedIOException("Backup cancelled")
++                val resp = try {
++                    chain.proceed(req.newBuilder().url(target).build())
+                 } catch (e: IOException) {
+-                    if (chain.call().isCanceled()) throw e
+-                    markFailed(u)
++                    if (chain.call().isCanceled() || cancelled(e) || BlofyStartPolicy.tlsFailure(e)) throw e
++                    failed(u)
+                     last = e
++                    continue
++                }
++                if (chain.call().isCanceled() || Thread.currentThread().isInterrupted) {
++                    resp.close()
++                    throw InterruptedIOException("Backup cancelled")
++                }
++                if (resp.code < 500 && resp.code !in FAILOVER_CODES) {
++                    ready(u, i > 0)
++                    return resp
++                }
++                failed(u)
++                if (i == urls.lastIndex) return resp
++                // OkHttp requires closing each exchange before chain.proceed can run again.
++                // Preserve the refusal status if every later connection fails. Never wait
++                // for, or retain, an unbounded error page from a stalled server.
++                refusal = resp.use {
++                    it.newBuilder().removeHeader("Transfer-Encoding").removeHeader("Content-Encoding")
++                        .header("Content-Length", "0").body(ByteArray(0).toResponseBody()).build()
+                 }
+             }
+-            refusal?.let { return it }
+-            throw last ?: IOException("No server reachable")
++            return refusal ?: throw (last ?: IOException("No server reachable"))
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+index 2f1b01f..94c58d8 100644
+--- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
++++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+@@ -170,6 +170,12 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
+                         .setMaxVideoBitrate(BillboardLogic.LIVE_PREVIEW_MAX_BITRATE)
+                         .build()
+                     p.addListener(object : Player.Listener {
++                        override fun onPlaybackStateChanged(playbackState:Int){
++                            if(playbackState==Player.STATE_ENDED&&LivePreviewHub.player===p&&!pendingRetry){
++                                shown=false
++                                failed=true
++                            }
++                        }
+                         override fun onRenderedFirstFrame(){
+                             if(LivePreviewHub.player===p&&owner.current()&&focused&&resumed&&!AppNav.playing&&!failed&&!pendingRetry){
+                                 if(!shown&&openedAt[0]>0L){
+@@ -252,6 +258,19 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
+                 if(retry==0&&openedAt[0]>0L)pendingRetry=true else failed=true
+                 Diag.note("BLOFY live preview first-frame timeout")
+             }
++        }else if(shown&&!failed&&!pendingRetry){
++            val watch=BlofyProgressWatch()
++            while(true){
++                delay(1000L)
++                if(LivePreviewHub.player!==player||!owner.current()||!focused||!resumed||AppNav.playing||failed||pendingRetry)break
++                val eligible=player.playWhenReady&&player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE
++                if(watch.stalled(android.os.SystemClock.elapsedRealtime(),player.currentPosition,eligible,10_000L)){
++                    shown=false
++                    failed=true
++                    Diag.note("BLOFY live preview stopped advancing")
++                    break
++                }
++            }
+         }
+     }
+     LaunchedEffect(player,failed){
+@@ -365,12 +384,23 @@ internal fun BlofyHomeClip(path:String?,modifier:Modifier,failed:()->Unit,finish
+                 p.setVideoTextureView(view)
+                 val factory=androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(cinemaClient)
+                 p.setMediaSource(androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(factory)
++                    .setLoadErrorHandlingPolicy(IptvLoadErrorPolicy(true))
+                     .createMediaSource(androidx.media3.common.MediaItem.fromUri(url)))
+                 p.playWhenReady=true
+                 p.prepare()
+-                delay(6000L)
+-                if(!shown)finish(true)
+-                if(valid()){delay(114000L);finish(false)}
++                val start=android.os.SystemClock.elapsedRealtime()
++                val watch=BlofyProgressWatch()
++                while(valid()){
++                    delay(500L)
++                    if(!valid())break
++                    val now=android.os.SystemClock.elapsedRealtime()
++                    when{
++                        !shown&&now-start>=6_000L->finish(true)
++                        now-start>=120_000L->finish(false)
++                        watch.stalled(now,p.currentPosition,shown&&p.playWhenReady&&
++                            p.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE,8_000L)->finish(true)
++                    }
++                }
+             }catch(e:kotlinx.coroutines.CancellationException){throw e}
+             catch(_:Exception){finish(true)}
+             finally{if(LivePreviewHub.player===p)LivePreviewHub.stopNow()}
+diff --git a/app/src/main/java/com/ipvio/stream/MainActivity.kt b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+index 216e642..d1f0f61 100644
+--- a/app/src/main/java/com/ipvio/stream/MainActivity.kt
++++ b/app/src/main/java/com/ipvio/stream/MainActivity.kt
+@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
+         General.init(this)
+         BlofyUiAudio.init(this)
+         AppDns.init(this)   // T-049f: before the first connection
++        BlofyConnectivity.watch(applicationContext)
+         // T-047: read the stored playlist while the first screen is built (not with the profile picker: the profile is not chosen yet)
+         // The cache-first AppContent load owns the read; no speculative duplicate.
+         // T-047: parse the dictionary of the UI language off the main thread while the first screen is built (German: nothing to do)
+@@ -340,7 +341,10 @@ private fun AppContent() {
+     fun popTop() { top = trail.removeLastOrNull() }
+     var browse by remember { mutableStateOf<BrowseState?>(null) }
+     // Stalker portal: load the opened category on demand, stop when leaving
+-    LaunchedEffect(browse) { browse?.let { StalkerMore.attach(ctx, it) } ?: StalkerMore.detach() }
++    LaunchedEffect(browse,PlaylistStore.shownUrl) {
++        browse?.takeIf { StalkerLogic.isSource(PlaylistStore.shownUrl.orEmpty()) }
++            ?.let { StalkerMore.attach(ctx,it) } ?: StalkerMore.detach()
++    }
+     var cats by remember { mutableStateOf<CatReq?>(null) }
+     var playing by remember { mutableStateOf<PlayReq?>(null) }
+     // Retain the exact tapped series, even when it came from a database page
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerNet.kt b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+index 54effa7..0a7d360 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerNet.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+@@ -16,8 +16,8 @@ class IptvLoadErrorPolicy(private val live:Boolean=false) : DefaultLoadErrorHand
+                 (IptvRetryRules.isFinalStatus(current.responseCode)||current.responseCode==429||current.responseCode==408||current.responseCode>=500))return C.TIME_UNSET
+             if(current is javax.net.ssl.SSLException||current is java.security.cert.CertificateException||
+                 current is java.net.UnknownHostException)return C.TIME_UNSET
+-            if(current is java.net.SocketTimeoutException||current is java.net.ConnectException||
+-                current is java.net.NoRouteToHostException)return C.TIME_UNSET
++            if(current is java.io.InterruptedIOException||current is java.net.SocketException)
++                return C.TIME_UNSET
+             cause=current.cause.takeUnless{it===current}
+         }
+         if (TlsFallback.isHostMismatch(e)) return C.TIME_UNSET
+diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+index 615e46d..24c78fd 100644
+--- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+@@ -189,6 +189,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     val attempts=remember{BlofyAttemptSlot()}
+     val sources=remember{BlofyPlayerSources(ctx.applicationContext)}
+     val progressWatch=remember{BlofyProgressWatch()}
++    val bufferWatch=remember{BlofyBufferWatch()}
++    val bufferLevel=remember{BufferLogic.level(AppSettings.bufferMode,AppSettings.bufferLearned)}
+     val player = remember {
+         TrailerHole.stopNow()
+         LivePreviewHub.stopNow()
+@@ -429,6 +431,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         blofyRecovery.cancelPending()
+         val old=attempts.invalidate()
+         progressWatch.reset()
++        bufferWatch.reset()
+         digitBuf=""
+         scrubTarget=-1L
+         lastStepT=0L
+@@ -830,11 +833,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+     LaunchedEffect(cur) { RemoteHub.nowTitle = cur.title; RemoteHub.nowLive = cur.live }
+     DisposableEffect(Unit) {
+         // Network errors and buffering share a small reopen budget.
+-        var bufSince=0L
+-        var lastBufferPosition=-1L
+-        var lastBytes=0L
+-        var bytesAtStart=0L
+-        var bufferWindowStart=0L
++
+         var lastSave=android.os.SystemClock.elapsedRealtime()
+         var watchedRequest=cur
+         var watchedOpen=retryOpen
+@@ -843,7 +842,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 if(watchedRequest!==cur||watchedOpen!=retryOpen){
+                     watchedOpen=retryOpen
+                     watchedRequest=cur
+-                    bufSince=0L
++                    bufferWatch.reset()
+                 }
+                 if(!sameOwner()){
+                     attempts.invalidate()?.let{runCatching{player.stop()};it.released()}
+@@ -937,25 +936,14 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                         msg=if(Lang.code()=="ar")"توقّف تقدّم التشغيل. اضغط OK للمحاولة." else "Playback stopped advancing. Press OK to retry."
+                     }
+                 }
+-                if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError) {
++                if (foreground && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !pError &&
++                    player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                     val loaded=player.bufferedPosition
+                     val received=trace.bytes.get()
+                     val liveNow=cur.live&&cur.archive==null
+-                    val limit=BlofyPlaybackTiming.stall(liveNow,readyOnce)
+-                    // A segment can be arriving before the extractor reports any playable time.
+-                    // Cap this grace period so malformed or trickling data cannot hold the UI.
+-                    if(bufSince==0L||loaded-lastBufferPosition>=500L||loaded<lastBufferPosition&&readyOnce){
+-                        bufferWindowStart=bufferNow
+-                        bytesAtStart=received
+-                        lastBytes=received
+-                        bufSince=bufferNow
+-                        lastBufferPosition=loaded
+-                    }else if(received-lastBytes>=32_768L&&bufferNow-bufferWindowStart<limit*2){
+-                        bufSince=bufferNow
+-                        lastBytes=received
+-                    }
+-                    if(!blofyRecovery.pending&&(bufferNow-bufSince>=limit||bufferNow-bufferWindowStart>=limit*2)){
+-                        val input=received>bytesAtStart
++                    val expiry=bufferWatch.observe(bufferNow,loaded,received,liveNow,readyOnce,bufferLevel)
++                    if(!blofyRecovery.pending&&expiry!=null){
++                        val input=expiry.input
+                         trace.fail(if(input)BlofyFault.BUFFER else BlofyFault.NO_DATA,playerState=player.playbackState)
+                         Diag.note("BLOFY buffering live="+liveNow+" data="+input+" ready="+readyOnce+" retry="+wdTries)
+                         if(input&&!readyOnce&&cur.archive==null){
+@@ -965,16 +953,17 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                                 return
+                             }
+                         }
+-                        bufSince=0L
+                         if((wdTries>=1||retries>=1)&&cur.archive==null&&switchSource("Playback stalled")){
+                             runCatching{player.stop()}
+                             h.postDelayed(this,1000L)
+                             return
+                         }
+                         if(BlofyStartPolicy.mayReopen(readyOnce,retries,wdTries)&&recoverLater(180L,liveNow,{
+-                            player.playbackState==Player.STATE_BUFFERING&&player.bufferedPosition<=loaded&&
+-                                (trace.bytes.get()-received<32_768L||bufferNow-bufferWindowStart>=limit*2)
++                            bufferWatch.epoch==expiry.epoch&&player.playbackState==Player.STATE_BUFFERING&&
++                                player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE&&
++                                (expiry.hard||player.bufferedPosition<=loaded&&trace.bytes.get()-received<32_768L)
+                         }){
++                            bufferWatch.reset()
+                             wdTries++
+                             if(liveNow){
+                                 originalLiveClock.reset()
+@@ -1004,7 +993,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                         }
+                     }
+                 } else {
+-                    bufSince = 0L
++                    bufferWatch.reset()
+                     if (player.playbackState == Player.STATE_READY && blofyRecovery.stable(android.os.SystemClock.elapsedRealtime())) { wdTries=0; retries=0 }
+                 }
+                 h.postDelayed(this,if(foreground&&(buffering||!cur.live&&videoExpected))1000L else 2500L)
+@@ -1159,6 +1148,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             override fun onPlaybackStateChanged(state: Int) {
+                 if(!activeMedia())return
+                 pState = state
++                if(state!=Player.STATE_BUFFERING)bufferWatch.reset()
+                 if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) pError = false
+                 buffering = state == Player.STATE_BUFFERING || (state==Player.STATE_IDLE && blofyRecovery.pending)
+                 if (state == Player.STATE_READY) {
+@@ -1207,6 +1197,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                 if(!activeMedia())return
+                 if(reason==Player.DISCONTINUITY_REASON_SEEK||reason==Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT){
++                    bufferWatch.reset()
+                     lastSeekT=System.currentTimeMillis()
+                     if(!cur.live)originalCheckpoint[0]=newPosition.positionMs.coerceAtLeast(0L)
+                 }
+@@ -1219,7 +1210,11 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 blofyRecovery.playing(isPlaying,now)
+                 originalLiveClock.update(isPlaying,now)
+             }
+-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if(!activeMedia())return; pWhenReady = playWhenReady; if (playWhenReady) sleepExpired = false }
++            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
++                if(!activeMedia())return
++                pWhenReady=playWhenReady
++                if(playWhenReady)sleepExpired=false else bufferWatch.reset()
++            }
+             override fun onTracksChanged(tracks: Tracks) {
+                 if(!activeMedia())return
+                 tracksVer++
+@@ -1271,6 +1266,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 Lifecycle.Event.ON_STOP -> foreground = false
+                 Lifecycle.Event.ON_PAUSE -> {
+                     foreground=false
++                    bufferWatch.reset()
+                     resumeAfter = activeMedia() && player.playWhenReady
+                     blofyRecovery.cancelPending()
+                     player.pause()
+@@ -1321,21 +1317,52 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         onDispose { lifecycle?.removeObserver(obs) }
+     }
+ 
+-    // Network is back (Wi-Fi drop, router restart): if the player hangs in an error, reconnect immediately
++    // Recheck a stuck remote load on a real route change. A healthy player,
++    // an intentional pause and the initial registration do not need a reopen.
+     DisposableEffect(Unit) {
+         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+         val networkActive=java.util.concurrent.atomic.AtomicBoolean(true)
+         val cb = object : ConnectivityManager.NetworkCallback() {
++            private val routes=BlofyPlayerRoute<Network>(runCatching{cm?.activeNetwork==null}.getOrDefault(false))
++            override fun onLost(network:Network){routes.lost(network)}
+             override fun onAvailable(network: Network) {
+-                if(!networkActive.get())return
++                if(!networkActive.get()||!routes.available(network))return
+                 h.post {
+                     if(!networkActive.get()||!activeMedia())return@post
+                     val failure=player.playerError
+-                    if(failure!=null&&foreground&&player.playWhenReady&&!BlofyStartPolicy.tlsFailure(failure)&&
++                    val liveNow=cur.live&&cur.archive==null
++                    if(failure==null&&foreground&&player.playWhenReady&&!pError&&
++                        player.playbackState==Player.STATE_BUFFERING&&
++                        player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE&&
++                        (resolvedUrl.startsWith("https://",true)||resolvedUrl.startsWith("http://",true))&&
++                        BlofyStartPolicy.mayReopen(readyOnce,retries,wdTries)){
++                        // Let an already recovering connection finish. Reopen only
++                        // if the same selection remains stuck on the old route.
++                        val trace=attempts.current?:return@post
++                        val loaded=player.bufferedPosition
++                        val bytes=trace.bytes.get()
++                        val epoch=bufferWatch.epoch
++                        recoverLater(1_200L,liveNow,{
++                            bufferWatch.epoch==epoch&&player.playbackState==Player.STATE_BUFFERING&&
++                                player.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE&&
++                                player.bufferedPosition<=loaded&&trace.bytes.get()==bytes
++                        }){
++                            wdTries++
++                            bufferWatch.reset()
++                            if(liveNow){
++                                originalLiveClock.reset()
++                                LiveTimeshift.reconnect(player)
++                            }else{
++                                val at=PlaybackPositionRecovery.choose(player.currentPosition,originalCheckpoint[0])
++                                player.stop()
++                                if(at>0L)player.seekTo(at)
++                                player.prepare()
++                            }
++                        }
++                    }else if(failure!=null&&foreground&&player.playWhenReady&&!BlofyStartPolicy.tlsFailure(failure)&&
+                         PlaybackRecoveryPolicy.delayForSameUrlRetry(failure.errorCode,
+                             PlaybackRecoveryPolicy.httpStatus(failure),0,1,cur.live&&cur.archive==null)!=null){
+-                        val liveNow=cur.live&&cur.archive==null
+-                        recoverLater(500L,liveNow){
++                        recoverLater(500L,liveNow,{player.playerError===failure}){
+                             if(liveNow){
+                                 originalLiveClock.reset()
+                                 player.seekToDefaultPosition()
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistImportHttp.kt b/app/src/main/java/com/ipvio/stream/PlaylistImportHttp.kt
+new file mode 100644
+index 0000000..7adaff5
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/PlaylistImportHttp.kt
+@@ -0,0 +1,80 @@
++package com.ipvio.stream
++
++import java.io.File
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.ensureActive
++import okhttp3.Call
++import okhttp3.OkHttpClient
++import okhttp3.Response
++
++internal object PlaylistImportHttp {
++    // A large playlist may take minutes to stream. Only bound inactivity for
++    // the stream itself. Small login/category requests get a hard deadline.
++    fun catalog(base:OkHttpClient)=base.newBuilder()
++        .connectTimeout(6,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS)
++        .callTimeout(0,TimeUnit.SECONDS).build()
++
++    fun probe(base:OkHttpClient)=base.newBuilder()
++        .connectTimeout(4,TimeUnit.SECONDS).readTimeout(5,TimeUnit.SECONDS)
++        .callTimeout(7,TimeUnit.SECONDS).build()
++
++    // Synchronous parsing owns the response until the last byte. A child job
++    // sees cancellation immediately, even when its parent is stuck in read().
++    inline fun <T> use(call:Call,owner:Job?,read:(Response)->T):T {
++        owner?.ensureActive()
++        val stop=owner?.let{Job(it)}
++        stop?.invokeOnCompletion{cause->if(cause!=null)call.cancel()}
++        try {
++            owner?.ensureActive()
++            return call.execute().use{reply->owner?.ensureActive();read(reply)}
++        } catch(e:IOException) {
++            owner?.ensureActive()
++            throw e
++        } finally {
++            stop?.complete()
++        }
++    }
++
++    fun retry(attempt:Int,error:IOException,silent:Boolean):Boolean =
++        !silent&&attempt<2&&PlaylistLogic.retryable(error)&&
++            !(error is java.io.InterruptedIOException&&attempt>=1)
++
++    // A provider can reply with an HTML error or a truncated list and HTTP
++    // 200. Reject those before replacing the last usable local series file.
++    fun arrayEnvelope(file:File):Boolean=java.io.RandomAccessFile(file,"r").use{input->
++        val size=input.length()
++        if(size<2L)return@use false
++        val edge=ByteArray(minOf(size,4096L).toInt())
++        input.readFully(edge)
++        if(edge.firstOrNull{it>32}?.toInt()!=91)return@use false
++        input.seek(size-edge.size)
++        input.readFully(edge)
++        edge.lastOrNull{it>32}?.toInt()==93
++    }
++
++    private val providerTemp=Regex("""prov_series_[A-Za-z0-9_-]+[.]tmp""")
++    private val importTemp=Regex("""pl_-?[0-9]+_[A-Za-z0-9_-]+[.]xt[.]tmp""")
++    private val stage=Regex("""(pl_-?[0-9]+)[.](?:db|eps|keys|bin|m3u[.]gz|db[.]pending)[.]tmp""")
++    private val download=Regex("""(pl_-?[0-9]+)[.](?:part|info|m3u|m3u[.]liveonly)""")
++    fun abandoned(file:File,now:Long):Boolean {
++        val timestamp=file.lastModified()
++        if(timestamp<=0L||now-timestamp<=2L*86_400_000L||!file.isFile)return false
++        if(providerTemp.matches(file.name)||importTemp.matches(file.name))return true
++        val candidate=stage.matchEntire(file.name)
++        val id=(candidate?:download.matchEntire(file.name))?.groupValues?.get(1)?:return false
++        val dir=file.parentFile?:return false
++        if(File(dir,"$id.db.pending").exists())return false
++        if(candidate!=null)return true
++        val part=File(dir,"$id.part")
++        val info=File(dir,"$id.info")
++        if(part.length()>0L&&info.isFile&&info.length() in 1L..65536L){
++            val saved=runCatching{LoadLogic.PartInfo.decode(info.readText())}.getOrNull()
++            if(saved!=null&&LoadLogic.validator(saved.etag,saved.lastModified)!=null)return false
++        }
++        // A cached generation must exist before expiring old download files.
++        // A first import which was interrupted may have no other copy.
++        return File(dir,"$id.bin").length()>0L&&File(dir,"$id.m3u.gz").length()>0L
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+index 48b9368..65998df 100644
+--- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
++++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+@@ -265,7 +265,7 @@ object PlaylistStore {
+         val langs = hiddenLangs()
+         return { i ->
+             !ParentalLogic.hidden(i.group,i.title,adult,child) && !(broken && DeadLinks.isDead(i.url)) &&
+-                !(ignored && IgnoredGroups.filter(listOf(i)).isEmpty()) && (langs.isEmpty() || i.lang !in langs)
++                !(ignored && IgnoredGroups.isIgnored(i)) && (langs.isEmpty() || i.lang !in langs)
+         }
+     }
+ 
+@@ -544,7 +544,7 @@ object PlaylistStore {
+     @Volatile private var call: Call? = null
+ 
+     // T-140: its own dispatcher, so cancel() can stop every request of a load (also the Xtream interface calls) without touching other features
+-    private val client = Net.withTimeouts(20, 120).newBuilder().dispatcher(okhttp3.Dispatcher()).addInterceptor(TlsFallback.interceptor()).build()
++    private val client = PlaylistImportHttp.catalog(Net.base).newBuilder().dispatcher(okhttp3.Dispatcher()).addInterceptor(TlsFallback.interceptor()).build()
+ 
+     private val XTREAM = Regex("""^(https?://[^/]+)/get\.php\?.*?username=([^&]+).*?password=([^&]+)""")
+     // Common player identifier: some providers throttle unknown identifiers heavily (browser/VLC then load much faster)
+@@ -673,9 +673,8 @@ object PlaylistStore {
+     private fun cleanupStale(c: Context) {
+         runCatching {
+             val now = System.currentTimeMillis()
+-            c.filesDir.listFiles { f ->
+-                f.name.startsWith("pl_") && (f.name.endsWith(".m3u") || f.name.endsWith(".part") || f.name.endsWith(".info") || f.name.endsWith(".tmp"))
+-            }?.filter { now - it.lastModified() > 2 * 86_400_000L }?.forEach { it.delete() }
++            c.filesDir.listFiles()?.forEach{file->if(PlaylistImportHttp.abandoned(file,now))file.delete()}
++            c.cacheDir.listFiles()?.forEach{file->if(PlaylistImportHttp.abandoned(file,now))file.delete()}
+         }
+     }
+ 
+@@ -803,7 +802,8 @@ object PlaylistStore {
+                 val total = items.size
+                 val matching = items.count { f.matches(it) }
+                 Pair(matching, total)
+-            } catch (e: Exception) { Pair(0, 0) }
++            } catch(e:CancellationException){throw e}
++            catch (e: Exception) { Pair(0, 0) }
+         }
+     }
+ 
+@@ -929,31 +929,6 @@ object PlaylistStore {
+         if (lists.isEmpty()) setItems(emptyList())
+     }
+ 
+-    private fun fetchOrder(url: String): Map<String, Int> {
+-        val m = XTREAM.find(url) ?: return emptyMap()
+-        val base = "${m.groupValues[1]}/player_api.php?username=${m.groupValues[2]}&password=${m.groupValues[3]}&action="
+-        val out = LinkedHashMap<String, Int>()
+-        for (act in listOf("get_vod_categories", "get_series_categories", "get_live_categories")) {
+-            try {
+-                val body = client.newCall(Request.Builder().url(base + act)
+-                    .header("User-Agent", UA)
+-                    .header("Accept", "*/*")
+-                    .header("Accept-Language", "en-US,en;q=0.9,de;q=0.8")
+-                    .header("Connection", "keep-alive")
+-                    .build()).execute().use { r ->
+-                    if (r.isSuccessful) r.body?.string() else null
+-                } ?: continue
+-                val a = JSONArray(body)
+-                for (i in 0 until a.length()) {
+-                    val n = a.getJSONObject(i).optString("category_name")
+-                    if (n.isNotBlank() && !out.containsKey(n)) out[n] = i
+-                }
+-            } catch (e: Exception) {
+-            }
+-        }
+-        return out
+-    }
+-
+     // ------------------------------------------------------------------ files per playlist
+ 
+     internal fun key(url: String) = url.trim().hashCode()
+@@ -1305,7 +1280,20 @@ object PlaylistStore {
+     // ------------------------------------------------------------------ Download
+ 
+     /** Downloads the list into a file, with up to two retries on connection loss (resumed if the server allows it). */
+-    private suspend fun downloadWithRetry(c: Context, u: String): Pair<File, Charset> {
++    private suspend fun downloadWithRetry(c:Context,u:String,prepared:XtreamApi?=null):Triple<File,Charset,Map<String,Int>>{
++        val owner=currentCoroutineContext()[Job]
++        val api=(prepared?:XtreamApi(client,uaFor(c,u))).apply{
++            importJob=owner
++            check={owner?.ensureActive();if(cancelled())throw CancellationException("abgebrochen")}
++        }
++        val (file,cs)=acquire(c,u,api)
++        owner?.ensureActive()
++        val acct=if(BlofyPaidLibrary.reserved(u))null else XtreamLogic.fromUrl(u)
++        val order=acct?.let{api.categoryOrder(it)}.orEmpty()
++        return Triple(file,cs,if(order.isEmpty()&&primaryUrl==u&&acct!=null)primaryOrder else order)
++    }
++
++    private suspend fun acquire(c:Context,u:String,api:XtreamApi):Pair<File,Charset>{
+         if(BlofyPaidLibrary.reserved(u)){
+             val saved=BlofyPaidLibrary.requirePlaylist(c,u)
+             val raw=rawFile(c,u)
+@@ -1327,12 +1315,18 @@ object PlaylistStore {
+         var last: IOException? = null
+         for (attempt in 0 until 3) {
+             try {
+-                return download(c, u)
++                return download(c, u, api)
+             } catch (e: IOException) {
+                 if (cancelled()) throw CancellationException("abgebrochen")
+                 if (!PlaylistLogic.retryable(e)) throw e
+                 last = e
+-                if (attempt < 2) { phase = "Verbindung unterbrochen – neuer Versuch …"; delay(3000) }
++                val silent=preserveVisibleCatalog&&primaryUrl==u&&rawChannels.isNotEmpty()
++                if(!PlaylistImportHttp.retry(attempt,e,silent)){
++                    if(silent)throw e
++                    break
++                }
++                phase = "Verbindung unterbrochen – neuer Versuch …"
++                delay(1000L)
+             }
+         }
+         if(cancelled())throw CancellationException("abgebrochen")
+@@ -1340,7 +1334,7 @@ object PlaylistStore {
+         if(acct!=null&&!useApi(c,u)&&!ContentChoiceStore.onlyChosen(c,u)&&BlofyXtreamRecovery.mayUseApi(last)){
+             phase=if(Lang.code()=="ar")"جاري تجربة الاتصال عبر واجهة Xtream…" else "Trying the Xtream API…"
+             PlaylistDiag.log("Xtream recovery","get.php transport failed; trying API once")
+-            return apiInstead(c,u,acct,PlaylistError(PlaylistLogic.friendlyError(last!!)))
++            return apiInstead(c,u,acct,api,PlaylistError(PlaylistLogic.friendlyError(last!!)))
+         }
+         if (last is IncompleteDownload) throw PlaylistError(MSG_INCOMPLETE)
+         throw last ?: IOException("Download")
+@@ -1358,7 +1352,7 @@ object PlaylistStore {
+      * Downloads the list into a file – not into working memory. Returns the finished file and its charset.
+      * If a fully downloaded but unparsed file exists (crash/power loss while parsing), it is used.
+      */
+-    private fun download(c: Context, u: String): Pair<File, Charset> {
++    private fun download(c: Context, u: String, api:XtreamApi): Pair<File, Charset> {
+         // Uploaded file (phone page or file picker): already on the device
+         if (u.startsWith("file://")) {
+             val f = File(java.net.URI(u))
+@@ -1371,7 +1365,7 @@ object PlaylistStore {
+         if (acct == null) {
+             // Shown on the Diagnostics page: a plain M3U address has movies and series only if the list itself has them
+             Diag.note("M3U address (not an Xtream login), movies and series come only from the list")
+-            return downloadList(c, u)
++            return downloadList(c, u, api)
+         }
+         // T-109d: a choice made before the download: only the chosen categories come through the provider's API
+         if (AppSettings.chooseOnlyDownload && ContentChoiceStore.onlyChosen(c, u)) {
+@@ -1379,7 +1373,7 @@ object PlaylistStore {
+             if (cut != null) {
+                 try {
+                     Diag.note("Xtream, only the chosen categories through the provider's API (" + cut.size + " left out)")
+-                    return downloadApi(c, u, acct, cut)
++                    return downloadApi(c, u, acct, api, cut)
+                 } catch (e: PlaylistError) {
+                     if (e.message?.startsWith("Zugang abgelehnt") == true) throw e
+                     Diag.note("the API did not deliver the chosen categories (" + e.javaClass.simpleName + "), loading the whole list")
+@@ -1387,25 +1381,25 @@ object PlaylistStore {
+             }
+         }
+         // If get.php has already failed once for this login, use the API right away
+-        if (useApi(c, u)) { Diag.note("Xtream, loaded through the provider's API"); return apiOrList(c, u, acct) }
++        if (useApi(c, u)) { Diag.note("Xtream, loaded through the provider's API"); return apiOrList(c, u, acct, api) }
+         val got = try {
+-            downloadList(c, u)
++            downloadList(c, u, api)
+         } catch (e: PlaylistError) {
+-            return apiInstead(c, u, acct, e)
++            return apiInstead(c, u, acct, api, e)
+         } catch (e: IncompleteDownload) {
+             // get.php was cut off: the API delivers JSON, where a cut always fails instead of looking like a short list
+-            return apiInstead(c, u, acct, PlaylistError(MSG_INCOMPLETE))
++            return apiInstead(c, u, acct, api, PlaylistError(MSG_INCOMPLETE))
+         }
+         val head = runCatching { got.first.inputStream().use { s -> val b = ByteArray(512); val k = s.read(b); if (k > 0) String(b, 0, k, got.second) else "" } }.getOrDefault("")
+         if (XtreamLogic.looksLikeM3u(head)) {
+-            if (!lastUnsized || !missesCategories(acct, got.first, got.second)) return vodViaApi(c, u, acct, got)
++            if (!lastUnsized || !missesCategories(acct, got.first, got.second, api)) return vodViaApi(c, u, acct, got, api)
+             // Most of the provider's live categories are missing: the list arrived only in part
+             got.first.delete(); infoFile(c, u).delete()
+-            return apiInstead(c, u, acct, PlaylistError(MSG_INCOMPLETE))
++            return apiInstead(c, u, acct, api, PlaylistError(MSG_INCOMPLETE))
+         }
+         // 200, but no list (error page, empty response): try the API
+         got.first.delete(); infoFile(c, u).delete()
+-        return apiInstead(c, u, acct, PlaylistError("Der Server hat keine gültige Playlist geliefert."))
++        return apiInstead(c, u, acct, api, PlaylistError("Der Server hat keine gültige Playlist geliefert."))
+     }
+ 
+     /**
+@@ -1414,49 +1408,47 @@ object PlaylistStore {
+      * the provider lists movie or series categories, the whole list is loaded through the API instead (remembered for this
+      * login, like [apiInstead]). If the API fails, the get.php list is kept, so the live channels never get lost.
+      */
+-    private fun vodViaApi(c: Context, u: String, acct: XtreamLogic.Acct, got: Pair<File, Charset>): Pair<File, Charset> {
+-        val groups = runCatching { scanOf(got.first, got.second).vod }.getOrNull() ?: return got
++    private fun vodViaApi(c: Context, u: String, acct: XtreamLogic.Acct, got: Pair<File, Charset>, api:XtreamApi): Pair<File, Charset> {
++        val groups = try { scanOf(got.first, got.second).vod } catch(e:IOException){ return got }
+         if (cancelled()) throw CancellationException("abgebrochen")
+-        val api = XtreamApi(client, uaFor(c, u))
+         if (groups.movies.isNotEmpty() || groups.series.isNotEmpty()) {
+             // T-067: some providers put only part of their movies or series into get.php. Most of the provider's movie or
+             // series categories missing from the list: load the whole list through the API (two small requests to check).
+             val ta = SpeedLog.now()   // T-135
+-            val vodApi = runCatching { api.vodCategoryNames(acct) }.getOrDefault(emptyList())
+-            val serApi = runCatching { api.seriesCategoryNames(acct) }.getOrDefault(emptyList())
++            val vodApi = api.vodCategoryNames(acct)
++            val serApi = api.seriesCategoryNames(acct)
+             SpeedLog.since("S7", "provider categories asked", ta, vodApi.size + serApi.size, "categories")
+             val partial = LoadLogic.missingCategories(vodApi, groups.movies) || LoadLogic.missingCategories(serApi, groups.series)
+             PlaylistDiag.log("vod", "get.php movie categories ${groups.movies.size}/${vodApi.size}, series ${groups.series.size}/${serApi.size}, partial=$partial")
+-            if (!partial) { Diag.note("Xtream list (get.php) with movies or series"); return got }
++            if (!partial) {
++                // Sized M3U responses skip the live completeness check. Preserve
++                // provider order without re-fetching movie or series categories.
++                if(!lastUnsized&&(vodApi.isNotEmpty()||serApi.isNotEmpty()))api.liveCategoryNames(acct)
++                Diag.note("Xtream list (get.php) with movies or series")
++                return got
++            }
+             Diag.note("Xtream list (get.php) misses most movie or series categories (movies ${groups.movies.size} of ${vodApi.size}, series ${groups.series.size} of ${serApi.size}): loading through the API")
+         } else {
+-            if (!runCatching { api.hasVodCategories(acct) }.getOrDefault(false)) {
++            if (!api.hasVodCategories(acct)) {
+                 Diag.note("Xtream list (get.php) without movies or series; the provider's API lists no movie or series categories either")
+                 return got
+             }
+             Diag.note("Xtream list (get.php) without movies or series, the provider's API has them: loading through the API")
+             PlaylistDiag.log("vod", "get.php has no movies or series, the provider lists them: API")
+         }
+-        // downloadApi writes the same raw file: keep the get.php list aside until the API list is complete
+-        val keep = File(got.first.path + ".liveonly")
+-        keep.delete()
+-        if (!got.first.renameTo(keep)) return got
+-        infoFile(c, u).delete()
++        // Stage API output separately. Cancellation or failure leaves the M3U
++        // and its original charset sidecar intact. Never replace a known good
++        // library with a partial response just because the API did not answer.
+         return try {
+-            downloadApi(c, u, acct).also {
+-                prefs(c).edit().putBoolean(apiKey(u), true).apply()
+-                keep.delete()
+-                Diag.note("loaded through the API")
++            downloadApi(c,u,acct,api,force=true).also {
++                prefs(c).edit().putBoolean(apiKey(u),true).apply()
+             }
+-        } catch (e: CancellationException) {
+-            keep.delete()
+-            throw e
+-        } catch (e: Exception) {
+-            PlaylistDiag.log("vod", "API failed, keeping the get.php list: " + e.javaClass.simpleName)
+-            Diag.note("API failed (" + e.javaClass.simpleName + "), the live channels of get.php are kept")
+-            got.first.delete()
+-            keep.renameTo(got.first)
+-            throw e
++        } catch(e:CancellationException){throw e}
++        catch(e:Exception){
++            api.check()
++            if(cacheFile(c,u).isFile||gzFile(c,u).isFile||(u==primaryUrl&&rawChannels.isNotEmpty()))throw e
++            Diag.note("Incomplete Xtream endpoint, using validated initial M3U")
++            got
+         }
+     }
+ 
+@@ -1467,19 +1459,19 @@ object PlaylistStore {
+      * The API is the known-good path for this login. If it delivers an incomplete list (e.g. no films although the
+      * provider has film categories), the marker is dropped and the complete M3U (get.php) is tried once.
+      */
+-    private fun apiOrList(c: Context, u: String, acct: XtreamLogic.Acct): Pair<File, Charset> = try {
+-        downloadApi(c, u, acct)
++    private fun apiOrList(c: Context, u: String, acct: XtreamLogic.Acct, api:XtreamApi): Pair<File, Charset> = try {
++        downloadApi(c, u, acct, api)
+     } catch (e: PlaylistError) {
+         if (!e.incomplete) throw e
+         prefs(c).edit().remove(apiKey(u)).apply()
+-        downloadList(c, u)
++        downloadList(c, u, api)
+     }
+ 
+     /** get.php failed: load via player_api.php and remember that for this login. If that fails too, the clearer error counts. */
+-    private fun apiInstead(c: Context, u: String, acct: XtreamLogic.Acct, first: PlaylistError): Pair<File, Charset> {
++    private fun apiInstead(c: Context, u: String, acct: XtreamLogic.Acct, api:XtreamApi, first: PlaylistError): Pair<File, Charset> {
+         if (cancelled()) throw CancellationException("abgebrochen")
+         return try {
+-            val r = downloadApi(c, u, acct)
++            val r = downloadApi(c, u, acct, api)
+             prefs(c).edit().putBoolean(apiKey(u), true).apply()
+             r
+         } catch (e: CancellationException) {
+@@ -1501,39 +1493,27 @@ object PlaylistStore {
+     }
+ 
+     /** Build the list via the provider's API (see [XtreamApi]) and store it like a finished download. */
+-    private fun downloadApi(c: Context, u: String, acct: XtreamLogic.Acct, cut: Set<String>? = null): Pair<File, Charset> {
++    private fun downloadApi(c: Context, u: String, acct: XtreamLogic.Acct, api:XtreamApi, cut: Set<String>? = null, force:Boolean=false): Pair<File, Charset> {
+         val raw = rawFile(c, u)
+         val info = infoFile(c, u)
+-        val part = partFile(c, u)
+         val pi = LoadLogic.PartInfo.decode(runCatching { info.readText() }.getOrNull())?.takeIf { it.urlHash == key(u) }
+-        // (a list made for another choice is never reused: [cut] != null starts again)
+-        if (cut == null && pi != null && raw.exists() && raw.length() > 0 && System.currentTimeMillis() - raw.lastModified() < RAW_MAX_AGE) {
+-            return raw to Charsets.UTF_8
++        if (!force && cut == null && pi != null && raw.exists() && raw.length() > 0 && System.currentTimeMillis() - raw.lastModified() < RAW_MAX_AGE) {
++            return raw to charsetOf(pi.charset)
+         }
+-        raw.delete(); part.delete()
+         bytesRead = 0L; totalBytes = -1L; downloadDone = false
+-        val api = XtreamApi(client, uaFor(c, u))
+         api.onPhase = { phase = it }
+-        api.check = { if (cancelled()) throw CancellationException("abgebrochen") }
+-        // Shown bytes = written list + movies/series still in temporary files (fetched in parallel). Never goes backwards:
+-        // when a temporary file is appended to the list, its part moves from one counter to the other.
+-        val lock = Any()
+-        var listN = 0L
+-        var tempN = 0L
+-        fun show() { val v = listN + tempN; if (v > bytesRead) bytesRead = v }
+-        api.onTempBytes = { k -> synchronized(lock) { tempN += k; show() } }
+-        val counter = CountingOut(FileOutputStream(part)) { k -> synchronized(lock) { listN = k; show() } }
++        val part=File.createTempFile("pl_"+key(u)+"_",".xt.tmp",c.filesDir)
+         try {
++            val counter=CountingOut(FileOutputStream(part)){bytesRead=it}
+             val n = OutputStreamWriter(BufferedOutputStream(counter, 1 shl 16), Charsets.UTF_8).use { w -> api.write(acct, w, cut) }
+             PlaylistDiag.log("download(api)", "entries=$n bytes=${part.length()}")
+             if (n == 0) throw PlaylistError("Keine Sender in der Playlist gefunden.")
+-        } catch (e: Throwable) {
+-            part.delete()
+-            throw e
+-        }
+-        info.writeText(LoadLogic.PartInfo(key(u), null, null, "UTF-8").encode())
+-        if (!part.renameTo(raw)) throw IOException("Datei konnte nicht umbenannt werden")
+-        return raw to Charsets.UTF_8
++            api.check()
++            if (!part.renameTo(raw)) throw IOException("Datei konnte nicht umbenannt werden")
++            partFile(c,u).delete()
++            info.writeText(LoadLogic.PartInfo(key(u), null, null, "UTF-8").encode())
++            return raw to Charsets.UTF_8
++        } finally { part.delete() }
+     }
+ 
+     /** Stalker portal: build the list via the portal's API (see [StalkerApi]). */
+@@ -1563,7 +1543,7 @@ object PlaylistStore {
+         return raw to Charsets.UTF_8
+     }
+ 
+-    private fun downloadList(c: Context, u: String): Pair<File, Charset> {
++    private fun downloadList(c: Context, u: String, api:XtreamApi): Pair<File, Charset> {
+         val raw = rawFile(c, u)
+         val info = infoFile(c, u)
+         val part = partFile(c, u)
+@@ -1591,7 +1571,8 @@ object PlaylistStore {
+         val cl = client.newCall(rb.build())
+         call = cl
+         try {
+-            cl.execute().use { r ->
++            api.check()
++            PlaylistImportHttp.use(cl,api.importJob) { r ->
+                 var append = false
+                 when (LoadLogic.resumeAction(r.code, r.header("Content-Range"), offset)) {
+                     LoadLogic.APPEND -> append = true
+@@ -1603,11 +1584,10 @@ object PlaylistStore {
+                 }
+                 val body = r.body ?: throw PlaylistError("Der Server hat keine Daten geliefert.")
+                 val len = body.contentLength()
+-                val total = when {
+-                    append && len >= 0 -> offset + len
+-                    append -> LoadLogic.rangeTotal(r.header("Content-Range"))
+-                    else -> len
+-                }
++                val total = if(append){
++                    val declared=LoadLogic.rangeTotal(r.header("Content-Range"))
++                    if(declared>0L)declared else if(len>=0L)offset+len else -1L
++                }else len
+                 totalBytes = total
+                 if (len > 0 && c.filesDir.usableSpace < len + SPACE_RESERVE) throw PlaylistError(PlaylistLogic.NO_SPACE)
+                 val cs = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+@@ -1632,12 +1612,13 @@ object PlaylistStore {
+                     out.flush()
+                     bytesRead = n
+                 }
+-                if (total > 0 && part.length() < total) throw IncompleteDownload()
++                if (total > 0 && part.length() != total) throw IncompleteDownload()
+                 lastUnsized = total <= 0
+             }
+         } finally {
+             call = null
+         }
++        api.check()
+         if (part.length() == 0L) throw PlaylistError("Der Server hat keine Daten geliefert.")
+         // Without a size the end of a cut-off download looks normal: check the end of the file
+         val cut = lastUnsized && LoadLogic.tailLooksCut(tailOf(part))
+@@ -1684,8 +1665,8 @@ object PlaylistStore {
+         return s
+     }
+ 
+-    private fun missesCategories(acct: XtreamLogic.Acct, f: File, cs: Charset): Boolean {
+-        val api = runCatching { XtreamApi(client, UA).liveCategoryNames(acct) }.getOrNull().orEmpty()
++    private fun missesCategories(acct: XtreamLogic.Acct, f: File, cs: Charset, source:XtreamApi): Boolean {
++        val api = source.liveCategoryNames(acct)
+         if (api.size < 5) return false
+         phase = "Playlist wird geprüft …"
+         val found = scanOf(f, cs).all
+@@ -2024,7 +2005,7 @@ object PlaylistStore {
+         rechooseReading = true
+         val cats = try {
+             withContext(Dispatchers.IO) {
+-                if (acct != null) XtreamApi(client, uaFor(c, u)).categoryChoices(acct)
++                if (acct != null) XtreamApi(client, uaFor(c, u)).also{it.importJob=currentCoroutineContext()[Job]}.categoryChoices(acct)
+                 else readFile(gz, true, Charsets.UTF_8, null) { r -> M3uParser.scanCategories(r) }
+             }
+         } catch (e: CancellationException) {
+@@ -2081,16 +2062,17 @@ object PlaylistStore {
+      * - off: the whole list (get.php) downloads while the question is open; the choice is applied when it is read.
+      * If the provider does not give its categories, the old way follows: the question comes after the download.
+      */
+-    private suspend fun downloadAsking(c: Context, u: String, acct: XtreamLogic.Acct): Pair<File, Charset> = coroutineScope {
++    private suspend fun downloadAsking(c: Context, u: String, acct: XtreamLogic.Acct): Triple<File, Charset, Map<String,Int>> = coroutineScope {
+         phase = "Kategorien werden gelesen …"
+-        val cats = runCatching { XtreamApi(client, uaFor(c, u)).categoryChoices(acct) }.getOrNull().orEmpty()
+-        if (cats.size < 2) return@coroutineScope downloadWithRetry(c, u)   // chooseFor stays: buildOnce asks after the download
++        val api=XtreamApi(client,uaFor(c,u)).also{it.importJob=currentCoroutineContext()[Job]}
++        val cats=api.categoryChoices(acct)
++        if (cats.size < 2) return@coroutineScope downloadWithRetry(c,u,api)   // chooseFor stays: buildOnce asks after the download
+         chooseFor = null
+         if (AppSettings.chooseOnlyDownload) {
+             askWith(c, u, cats, onlyChosen = true)
+-            downloadWithRetry(c, u)
++            downloadWithRetry(c,u,api)
+         } else {
+-            val dl = async(Dispatchers.IO) { downloadWithRetry(c, u) }
++            val dl = async(Dispatchers.IO) { downloadWithRetry(c,u,api) }
+             try {
+                 askWith(c, u, cats, onlyChosen = false)
+             } catch (e: Throwable) {
+@@ -2724,13 +2706,12 @@ object PlaylistStore {
+                 }
+             }
+         }
+-        val (src, cs) = downloadWithRetry(c, u)
++        val (src, cs, order) = downloadWithRetry(c, u)
+         val gzTmp = tmp(gzFile(c, u))
+         val b = build(c, u, src, false, cs, false, gzTmp, db = false)
+         val p = b.parsed
+         if (p.counts.isEmpty()) throw PlaylistError("Keine Sender in der Playlist gefunden.")
+         val urls = epgFor(u, p.epgUrls)
+-        val order = fetchOrder(u)
+         writeCache(c, u, p.items, urls, order, p.counts, p.bytes, b.hidden)
+         Catchup.saveParsed(c, u, p.catchup)
+         commitGz(c, u, gzTmp)
+@@ -3027,7 +3008,7 @@ object PlaylistStore {
+                 lastRecoveryIssue="CATALOG_DOWNLOAD"
+                 BlofyHealth.networkLoad()
+                 val downloadAt = SpeedLog.now()
+-                val (src, cs) = if (xt != null) downloadAsking(c, u, xt) else downloadWithRetry(c, u)
++                val (src, cs, order) = if (xt != null) downloadAsking(c, u, xt) else downloadWithRetry(c, u)
+                 SpeedLog.since("S7", "source acquisition including retries", downloadAt)
+                 val gzTmp = tmp(gzFile(c, u))
+                 lastRecoveryIssue="CATALOG_PARSE"
+@@ -3037,10 +3018,6 @@ object PlaylistStore {
+                 if (parsed.counts.isEmpty()) throw PlaylistError("Keine Sender in der Playlist gefunden.")
+                 downloadDone = true
+                 val urls = epgFor(u, parsed.epgUrls)
+-                phase = "Kategorien werden sortiert …"
+-                val orderAt = SpeedLog.now()
+-                val order = fetchOrder(u)
+-                SpeedLog.since("S7", "category order", orderAt)
+                 lastRecoveryIssue="CATALOG_STORAGE"
+                 phase = "Playlist wird gespeichert …"
+                 if (refreshingDisplay != null && !BlofyDetailIdentity.sameDisplay(refreshingDisplay, shownUrl, Profiles.active))
+@@ -3209,11 +3186,11 @@ object PlaylistStore {
+             job = currentCoroutineContext()[Job]
+             return withContext(Dispatchers.IO) {
+                 try {
+-                    val (src, cs) = downloadWithRetry(c, u)
++                    val (src, cs, order) = downloadWithRetry(c, u)
+                     val gzTmp = tmp(gzFile(c, u))
+                     val b = build(c, u, src, false, cs, false, gzTmp, db = db)
+                     if (b.parsed.counts.isEmpty()) return@withContext false
+-                    storeBuilt(c, u, b, epgFor(u, b.parsed.epgUrls), fetchOrder(u), gzTmp)
++                    storeBuilt(c, u, b, epgFor(u, b.parsed.epgUrls), order, gzTmp)
+                     true
+                 } catch (e: CancellationException) {
+                     throw e
+diff --git a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+index 5b35295..88a8cfe 100644
+--- a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
++++ b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+@@ -9,6 +9,8 @@ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeoutOrNull
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import okhttp3.Request
+ import org.json.JSONObject
+ import java.io.File
+@@ -19,6 +21,7 @@ import java.io.File
+  */
+ object ProviderInfo {
+     private val client = BlofyProviderHttp.details(Net.base)
++    private val seriesWriter=Mutex()
+     private const val DAY = 24L * 3600 * 1000
+ 
+     private fun call(url: String) =
+@@ -116,22 +119,26 @@ object ProviderInfo {
+         }
+         val acct = ProviderLogic.seriesAcct(i) ?: return null
+         val file = File(ctx.cacheDir, "prov_series_" + (acct.host + acct.user).hashCode() + ".json")
+-        if (!file.exists() || System.currentTimeMillis() - file.lastModified() > DAY) {
+-            // Different titles can request the same list concurrently. Only
+-            // promote a finished file while the requesting screen is active.
+-            val tmp = File.createTempFile("prov_series_", ".tmp", ctx.cacheDir)
+-            try {
+-                val ok = try {
+-                    tmp.outputStream().use { output ->
+-                        BlofyDetailHttp.consume(call(ProviderLogic.apiUrl(acct, "get_series"))) { body ->
+-                            body.byteStream().copyTo(output)
+-                            true
+-                        } == true
+-                    }
+-                } catch (_: java.io.IOException) { false }
+-                currentCoroutineContext().ensureActive()
+-                if ((!ok || !tmp.renameTo(file)) && !file.exists()) return null
+-            } finally { tmp.delete() }
++        fun fresh()=file.isFile&&file.length()>0&&System.currentTimeMillis()-file.lastModified() in 0..DAY
++        // Only legacy non-lazy Xtream series require the full provider list.
++        // A second title waits for the first download and reuses its result.
++        if(!fresh())seriesWriter.withLock {
++            if(!fresh()) {
++                val tmp=File.createTempFile("prov_series_",".tmp",ctx.cacheDir)
++                try {
++                    val ok=try{
++                        tmp.outputStream().use { output ->
++                            BlofyDetailHttp.consume(call(ProviderLogic.apiUrl(acct,"get_series"))){body->
++                                body.byteStream().copyTo(output,64*1024)
++                                true
++                            }==true
++                        }
++                    }catch(_:java.io.IOException){false}
++                    currentCoroutineContext().ensureActive()
++                    val promoted=ok&&PlaylistImportHttp.arrayEnvelope(tmp)&&tmp.renameTo(file)
++                    if(!promoted&&!file.isFile)return null
++                } finally {tmp.delete()}
++            }
+         }
+         val info = findSeries(file, i.title) ?: return null
+         return if (info.isEmpty()) null else toMeta(info, true, i.year).copy(sourceUntil=System.currentTimeMillis()+DAY)
+diff --git a/app/src/main/java/com/ipvio/stream/XtreamApi.kt b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+index 342ca1b..11286d0 100644
+--- a/app/src/main/java/com/ipvio/stream/XtreamApi.kt
++++ b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+@@ -3,6 +3,7 @@ package com.ipvio.stream
+ import android.util.JsonReader
+ import android.util.JsonToken
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.ensureActive
+ import okhttp3.OkHttpClient
+@@ -18,6 +19,9 @@ import java.io.Writer
+  * Large responses (tens of thousands of movies) are read entry by entry and written immediately, never completely in memory.
+  */
+ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
++    internal var importJob:Job?=null
++    private val probes by lazy { PlaylistImportHttp.probe(client) }
++    private val categoryCache=HashMap<Pair<XtreamLogic.Acct,String>,Map<String,String>>()
+     private val episodeClient by lazy { BlofyProviderHttp.episodes(client) }
+ 
+     private companion object {
+@@ -29,13 +33,6 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+     var onPhase: (String) -> Unit = {}
+     /** Called regularly and throws on abort. */
+     var check: () -> Unit = {}
+-    /**
+-     * Growth (or, negative, removal) of the characters in the temporary files of movies and series. The loading screen adds them
+-     * to the bytes of the list; without them the display stood still at the size of the channel list until everything was there.
+-     * Called from the download threads.
+-     */
+-    var onTempBytes: (Long) -> Unit = {}
+-
+     private fun req(url: String) = Request.Builder().url(url)
+         .header("User-Agent", ua)
+         .header("Accept", "*/*")
+@@ -44,9 +41,12 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+         .build()
+ 
+     private fun text(url: String): String {
+-        client.newCall(req(url)).execute().use { r ->
++        check()
++        PlaylistImportHttp.use(probes.newCall(req(url)),importJob) { r ->
+             if (!r.isSuccessful) throw PlaylistError(PlaylistLogic.httpError(r.code))
+-            return r.body?.string() ?: ""
++            val body=r.body?:return ""
++            if(body.source().request(4_194_305L))throw IOException("Oversized category or login response")
++            return body.string()
+         }
+     }
+ 
+@@ -92,17 +92,33 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+         categories(a, "get_vod_categories").isNotEmpty() || categories(a, "get_series_categories").isNotEmpty()
+ 
+     private fun categories(a: XtreamLogic.Acct, action: String): Map<String, String> {
++        check()
++        val key=a to action
++        categoryCache[key]?.let{return it}
+         val out = LinkedHashMap<String, String>()
+-        val arr = runCatching { JSONArray(text(XtreamLogic.api(a, action))) }.getOrNull() ?: return out
++        val arr = try{JSONArray(text(XtreamLogic.api(a,action)))}
++            catch(e:CancellationException){throw e}
++            catch(_:Exception){check();return out}
+         for (i in 0 until arr.length()) {
+             val o = arr.optJSONObject(i) ?: continue
+             val id = o.opt("category_id")?.toString()?.trim().orEmpty()
+             val n = o.optString("category_name").trim()
+             if (id.isNotEmpty() && n.isNotEmpty()) out[id] = n
+         }
++        categoryCache[key]=out
+         return out
+     }
+ 
++    /** Use the lists already read during this import. Avoid three more serial
++     * requests after parsing, especially on a stalled provider. */
++    internal fun categoryOrder(a:XtreamLogic.Acct):Map<String,Int>{
++        val order=LinkedHashMap<String,Int>()
++        for(action in listOf("get_vod_categories","get_series_categories","get_live_categories")){
++            categoryCache[a to action]?.values?.forEachIndexed{index,name->order.putIfAbsent(name,index)}
++        }
++        return order
++    }
++
+     /** Reads a flat JSON object (texts and numbers; for lists only the first value, e.g. "category_ids"). */
+     private fun flat(r: JsonReader): Map<String, String> {
+         val f = HashMap<String, String>(24)
+@@ -175,7 +191,8 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+      * (error object, empty body, …) – the caller decides whether that is an error (see [write]).
+      */
+     private fun stream(url: String, each: (Map<String, String>) -> Unit): Boolean {
+-        client.newCall(req(url)).execute().use { r ->
++        check()
++        PlaylistImportHttp.use(client.newCall(req(url)),importJob) { r ->
+             if (!r.isSuccessful) throw PlaylistError(PlaylistLogic.httpError(r.code))
+             val body = r.body ?: return false
+             JsonReader(body.charStream()).use { jr ->
+@@ -330,11 +347,7 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+     /**
+      * Writes the whole list to [out]. Return value: number of entries (channels + movies + series).
+      * For series only a placeholder arrives; [LazySeries] fetches the episodes only when a series is opened.
+-     * Movies and series are fetched at the same time as the channels (into temporary files, appended in the old order):
+-     * the three downloads do not wait for each other, which is the biggest part of the first setup (restored in 1.4.5,
+-     * 1.4.4 loaded them one after the other). Some providers refuse parallel requests (own error codes such as 884/885,
+-     * or an error object instead of the list): a part that failed in parallel is fetched again on its own, after the
+-     * channels, so such providers still load completely.
++     * Process sequentially to respect a single-connection provider.
+      */
+     fun write(a: XtreamLogic.Acct,out:Writer,cut:Set<String>?=null):Int {
+         onPhase("Zugang wird geprüft …")
+@@ -361,15 +374,3 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+     }
+ 
+ }
+-
+-/** Counts the characters written (about the bytes of the mostly ASCII list) and reports the growth every 64 K and on flush. */
+-private class TempCounter(w: Writer, private val onGrow: (Long) -> Unit) : java.io.FilterWriter(w) {
+-    private var n = 0L
+-    private var last = 0L
+-    override fun write(c: Int) { out.write(c); add(1) }
+-    override fun write(cbuf: CharArray, off: Int, len: Int) { out.write(cbuf, off, len); add(len.toLong()) }
+-    override fun write(str: String, off: Int, len: Int) { out.write(str, off, len); add(len.toLong()) }
+-    private fun add(k: Long) { n += k; if (n - last >= 65_536) report() }
+-    private fun report() { if (n > last) { onGrow(n - last); last = n } }
+-    override fun flush() { report(); super.flush() }
+-}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyArtworkCleanupTest.kt b/app/src/test/java/com/ipvio/stream/BlofyArtworkCleanupTest.kt
+new file mode 100644
+index 0000000..26e5445
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyArtworkCleanupTest.kt
+@@ -0,0 +1,132 @@
++package com.ipvio.stream
++
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.awaitCancellation
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyArtworkCleanupTest{
++    private val root="https://image.tmdb.org/t/p/"
++    private fun tile(i:Int)=root+"w185/"+i+".jpg"
++    private val miss={false}
++
++    @Test fun reconnectReopensOnlyPublicTransportMissesEvenAfterNormalRetry(){
++        val late=java.net.SocketTimeoutException()
++        val signed=tile(4)+"?key=fixture"
++        val provider="https://cdn.example.org/cover.jpg"
++        val failed=BlofyArtworkRecovery.Attempts().miss(tile(1),late)
++            .miss(tile(2),java.net.UnknownHostException()).miss(tile(3),java.io.IOException("HTTP 429"))
++            .miss(signed,late).miss(provider,late).retryOnce().miss(tile(1),late)
++        assertTrue(failed.canReopen)
++        val next=failed.afterReconnect()
++        assertTrue(next.available(tile(1)))
++        assertTrue(next.available(tile(2)))
++        assertFalse(next.available(tile(3)))
++        assertFalse(next.available(signed))
++        assertFalse(next.available(provider))
++        assertFalse(next.canReopen)
++        assertSame(next,next.afterReconnect())
++        assertNull(next.miss(tile(2),late).retry)
++        val rejected=BlofyArtworkRecovery.Attempts().miss(tile(1),late).retryOnce()
++            .miss(tile(1),javax.net.ssl.SSLException("untrusted"))
++        assertFalse(rejected.canReopen)
++        assertFalse(rejected.afterReconnect().available(tile(1)))
++    }
++
++    @Test fun rapidNavigationCancelsOffscreenTilesBeforeAnyFetch(){
++        runBlocking{
++            val queue=BlofyArtworkPipeline(true,settleMs=500)
++            var calls=0
++            repeat(200){i->
++                val tile=async(start=UNDISPATCHED){queue.load(tile(i),miss){++calls}}
++                tile.cancelAndJoin()
++            }
++            assertEquals(0,calls)
++            assertEquals(0,queue.tracked())
++        }
++    }
++
++    @Test fun threeSlowCoversCannotBlockHeroOrDecodedArtworkOnSmallTv(){
++        runBlocking{
++            val queue=BlofyArtworkPipeline(true,settleMs=0)
++            val release=CompletableDeferred<Unit>()
++            var calls=0
++            val tasks=(1..30).map{i->
++                async(start=UNDISPATCHED){queue.load(tile(i),miss){calls++;release.await()}}
++            }
++            assertEquals(3,calls)
++            withTimeout(1000L){
++                assertEquals("hero",queue.load(root+"w780/hero.jpg",miss){"hero"})
++                assertEquals("warm",queue.load(tile(50),{true}){"warm"})
++            }
++            tasks.drop(3).forEach{it.cancelAndJoin()}
++            release.complete(Unit)
++            tasks.take(3).awaitAll()
++            assertEquals(3,calls)
++            assertEquals(0,queue.tracked())
++        }
++    }
++
++    @Test fun waitingCellsRecheckCacheAndDoNotReuseAnotherCellsResult(){
++        runBlocking{
++            val queue=BlofyArtworkPipeline(false,settleMs=0)
++            val release=CompletableDeferred<Unit>()
++            var fetched=false
++            var reads=0
++            val first=async(start=UNDISPATCHED){
++                queue.load(tile(1),miss){release.await();fetched=true;"first"}
++            }
++            val second=async(start=UNDISPATCHED){
++                queue.load(tile(1),{fetched}){reads++;if(fetched)"warm" else "duplicate"}
++            }
++            assertEquals(0,reads)
++            assertEquals(1,queue.tracked())
++            release.complete(Unit)
++            assertEquals("first",first.await())
++            assertEquals("warm",second.await())
++            assertEquals(0,queue.tracked())
++        }
++    }
++
++    @Test fun cancellationDuringDecodeReleasesTheKeyAndPermit(){
++        runBlocking{
++            val queue=BlofyArtworkPipeline(true,settleMs=0)
++            val first=async(start=UNDISPATCHED){queue.load<Unit>(tile(1),miss){awaitCancellation()}}
++            val second=async(start=UNDISPATCHED){queue.load(tile(1),miss){"replacement"}}
++            assertFalse(second.isCompleted)
++            first.cancelAndJoin()
++            withTimeout(1000L){assertEquals("replacement",second.await())}
++            assertEquals(0,queue.tracked())
++        }
++    }
++
++    @Test fun deadlineIncludesWorkWaitingToStartAndNoDetachedFetchSurvives(){
++        runBlocking{
++            val queue=BlofyArtworkPipeline(true,deadlineMs=200L,settleMs=600L)
++            var called=false
++            assertNull(queue.load(tile(9),miss){called=true})
++            assertFalse(called)
++            assertEquals(0,queue.tracked())
++            val active=BlofyArtworkPipeline(true,deadlineMs=200L,settleMs=0)
++            assertNull(active.load(tile(10),miss){delay(5000L)})
++            assertEquals(0,active.tracked())
++            assertEquals("ok",active.load(tile(11),miss){"ok"})
++        }
++    }
++
++    @Test fun providerAndSignedAddressesNeverBecomeSharedKeys(){
++        val queue=BlofyArtworkPipeline(false,settleMs=0)
++        assertEquals(tile(1),BlofyArtworkRecovery.publicImageKey(tile(1)))
++        for(raw in listOf(tile(1)+"?key=fixture","https://cdn.example.org/cover.jpg","content://art/1")){
++            assertNull(BlofyArtworkRecovery.publicImageKey(raw))
++            runBlocking{queue.load(raw,miss){assertEquals(0,queue.tracked())}}
++        }
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyBufferWatchTest.kt b/app/src/test/java/com/ipvio/stream/BlofyBufferWatchTest.kt
+new file mode 100644
+index 0000000..d2ac3fe
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyBufferWatchTest.kt
+@@ -0,0 +1,84 @@
++package com.ipvio.stream
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyBufferWatchTest {
++    @Test fun noInputExpiresEarlierThanTheSlowButActiveBuffer(){
++        for(live in listOf(true,false))for(started in listOf(true,false)){
++            val w=BlofyBufferWatch()
++            val idle=BlofyPlaybackTiming.stall(live,started)
++            assertTrue(idle<=14_000L)
++            assertNull(w.observe(0,0,10,live,started,0))
++            assertNull(w.observe(idle-1,0,10,live,started,0))
++            val result=checkNotNull(w.observe(idle,0,10,live,started,0))
++            assertFalse(result.hard)
++            assertFalse(result.input)
++        }
++    }
++
++    @Test fun continuousBytesAndChangingLiveWindowsCannotExtendBufferingForever(){
++        for(live in listOf(true,false))for(started in listOf(true,false))for(level in 0..2){
++            val w=BlofyBufferWatch()
++            val ceiling=BlofyPlaybackTiming.ceiling(live,started,level)
++            assertTrue(ceiling<=30_000L)
++            for(ms in 0L until ceiling step 1000L){
++                val position=if(ms%3000L==0L)0L else ms
++                assertNull(w.observe(ms,position,ms*33,live,started,level))
++            }
++            val expired=checkNotNull(w.observe(ceiling,ceiling,ceiling*33,live,started,level))
++            assertTrue(expired.hard)
++            assertTrue(expired.input)
++        }
++    }
++
++    @Test fun aSmallPacketDoesNotDisguiseAStallButAPlayableSegmentEarnsGrace(){
++        val w=BlofyBufferWatch()
++        assertNull(w.observe(0,1000,0,false,true,0))
++        assertNull(w.observe(13_000,1890,20,false,true,0))
++        assertNull(w.observe(14_000,1890,21,false,true,0))
++        assertNull(w.observe(19_000,1890,35000,false,true,0))
++        assertTrue(checkNotNull(w.observe(22_000,1890,35001,false,true,0)).hard)
++        w.reset()
++        assertNull(w.observe(23_000,50,0,false,true,0))
++        val idle=checkNotNull(w.observe(37_000,100,512,false,true,0))
++        assertTrue(idle.input)
++        assertFalse(idle.hard)
++    }
++
++    @Test fun resumeSeekNewSelectionAndClockChangesInvalidatePendingRecovery(){
++        val w=BlofyBufferWatch()
++        assertNull(w.observe(0,10,1024,true,false,0))
++        val expired=checkNotNull(w.observe(8_000,10,1024,true,false,0))
++        w.reset()
++        assertNotEquals(expired.epoch,w.epoch)
++        assertNull(w.observe(120_000,10,1024,true,false,0))
++        assertNull(w.observe(126_000,10,512,true,false,0))
++        assertNull(w.observe(128_000,10,512,true,false,0))
++        assertNull(w.observe(100,10,512,true,false,0))
++        assertNull(w.observe(8099,10,512,true,false,0))
++        assertNotNull(w.observe(8100,10,512,true,false,0))
++    }
++
++    @Test fun callbackRegistrationAndLostOldRouteDoNotTriggerExtraRetries(){
++        val routes=BlofyPlayerRoute<String>()
++        assertFalse(routes.available("wifi"))
++        assertFalse(routes.available("wifi"))
++        assertTrue(routes.available("mobile"))
++        routes.lost("wifi")
++        assertFalse(routes.available("mobile"))
++        routes.lost("mobile")
++        assertTrue(routes.available("mobile"))
++        assertFalse(routes.available("mobile"))
++        assertTrue(BlofyPlayerRoute<String>(initiallyOffline=true).available("wifi"))
++    }
++
++    @Test fun largerSavedBuffersHaveRoomToReachTheirExistingRebufferTargets(){
++        for(live in listOf(true,false))for(mode in 0..3)for(learned in 0..2){
++            val level=BufferLogic.level(mode,learned)
++            val plan=BlofyV60LiveBuffer.resolve(BlofyOriginalBuffer.plan(false,live),live,mode,learned)
++            assertTrue(BlofyPlaybackTiming.ceiling(live,false,level)>plan[2])
++            assertTrue(BlofyPlaybackTiming.ceiling(live,true,level)>plan[3])
++        }
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyNetworkTest.kt b/app/src/test/java/com/ipvio/stream/BlofyNetworkTest.kt
+new file mode 100644
+index 0000000..a742168
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyNetworkTest.kt
+@@ -0,0 +1,98 @@
++package com.ipvio.stream
++
++import java.net.InetAddress
++import java.net.UnknownHostException
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++import kotlin.concurrent.thread
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyNetworkTest {
++    @Test fun wifiToMobileToVpnDoesNotReactToStaleCallbacks(){
++        val routes=BlofyNetTransition("wifi")
++        assertFalse(routes.available("wifi"))
++        assertFalse(routes.capability("wifi",true))
++        assertTrue(routes.available("cellular"))
++        assertFalse(routes.lost("wifi"))
++        assertFalse(routes.capability("wifi",true))
++        assertTrue(routes.current("cellular"))
++        assertTrue(routes.available("vpn"))
++        assertFalse(routes.available("vpn"))
++        assertFalse(routes.lost("cellular"))
++        assertTrue(routes.lost("vpn"))
++        assertTrue(routes.available("ethernet"))
++        assertTrue(routes.current("ethernet"))
++    }
++    @Test fun noSignalAtStartAndReturnOfInternetOnSameWifi(){
++        val routes=BlofyNetTransition<Int>(null)
++        assertTrue(routes.available(7))
++        assertFalse(routes.capability(7,false))
++        assertFalse(routes.capability(7,false))
++        assertTrue(routes.capability(7,true))
++        assertFalse(routes.capability(7,true))
++        assertFalse(routes.capability(7,false))
++        assertTrue(routes.capability(7,true))
++        assertTrue(routes.lost(7))
++        assertFalse(routes.lost(7))
++        assertTrue(routes.available(7))
++    }
++    @Test fun familyPreferenceIsTemporaryAndNeverRemovesIpv6OnlyOrDns64(){
++        val v4=InetAddress.getByName("192.0.2.1")
++        val v6=InetAddress.getByName("2001:db8::42")
++        val dns64=InetAddress.getByName("64:ff9b::c000:201")
++        val all=listOf(v6,dns64,v4)
++        val f=BlofyFamilyOrder()
++        f.failed("one",16,100)
++        assertEquals(listOf(v4,v6,dns64),f.ordered("one",all,100))
++        assertEquals(all,f.ordered("two",all,101))
++        assertEquals(listOf(v6,dns64),f.ordered("one",all.take(2),120))
++        assertEquals(all,f.ordered("one",all,30101))
++        f.failed("one",4,31000)
++        assertEquals(listOf(v6,v4),f.ordered("one",listOf(v4,v6),32000))
++        f.reset()
++        assertEquals(listOf(v4,v6),f.ordered("one",listOf(v4,v6),32001))
++    }
++    @Test fun tcpBackoffPreservesHeaderAndMissingHeaderAdapts(){
++        val g=BlofyMetadataAdmission()
++        g.backoff(0,null,0)
++        assertEquals(12000L,g.remaining(0))
++        g.backoff(12500,null,0)
++        assertEquals(24000L,g.remaining(12500))
++        g.backoff(36501,"60",0)
++        assertEquals(60000L,g.remaining(36501))
++        g.backoff(36503,"10",0)
++        assertEquals(59998L,g.remaining(36503))
++        g.backoff(230000,null,0)
++        assertEquals(12000L,g.remaining(230000))
++    }
++    @Test fun nativeResolverCannotBlockAllCardWorkersForever(){
++        val pool=BlofyLookupPool<Int>(1,2)
++        val gate=CountDownLatch(1)
++        try{
++            pool.resolve("host",100L){gate.await(6,TimeUnit.SECONDS);1}
++            fail("timeout expected")
++        }catch(_:UnknownHostException){assertEquals(1L,pool.timeouts.get())}
++        finally{pool.reset();gate.countDown()}
++        assertEquals(4,pool.resolve("host",2000L){4})
++    }
++    @Test fun joinPendingCallsAndRecoverWithoutCachingNativeFailure(){
++        val pool=BlofyLookupPool<Int>(2,3)
++        val launched=CountDownLatch(1)
++        val gate=CountDownLatch(1)
++        val result=AtomicInteger()
++        val t=thread{
++            result.set(pool.resolve("host",4000L){launched.countDown();gate.await(3,TimeUnit.SECONDS);12})
++        }
++        assertTrue(launched.await(2,TimeUnit.SECONDS))
++        try{
++            pool.resolve("host",100L){99}
++            fail("Should be sharing the unresolved call")
++        }catch(_:UnknownHostException){assertEquals(1L,pool.timeouts.get())}
++        finally{gate.countDown();t.join(2500)}
++        assertEquals(12,result.get())
++        pool.reset()
++        assertEquals(32,pool.resolve("host",2000L){32})
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyTransportLabTest.kt b/app/src/test/java/com/ipvio/stream/BlofyTransportLabTest.kt
+new file mode 100644
+index 0000000..2bf8eb8
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyTransportLabTest.kt
+@@ -0,0 +1,183 @@
++package com.ipvio.stream
++
++import java.io.IOException
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.net.Proxy
++import java.util.concurrent.TimeUnit
++import javax.net.ssl.SSLPeerUnverifiedException
++import okhttp3.Call
++import okhttp3.ConnectionPool
++import okhttp3.Dns
++import okhttp3.EventListener
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import okhttp3.mockwebserver.SocketPolicy
++import org.junit.Assert.*
++import org.junit.Test
++
++/** Real loopback TCP. Replace the Android clock listener and never use an external
++ * proxy, real account or service. Each case has its own connection pool. */
++class BlofyTransportLabTest {
++    private fun client() = Net.base.newBuilder().proxy(Proxy.NO_PROXY)
++        .eventListener(EventListener.NONE).connectionPool(ConnectionPool())
++        .connectTimeout(2, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).build()
++
++    private fun local(ip: String = "127.0.0.1", test: (MockWebServer, String) -> Unit) {
++        val address = BlofySystemDns.lookup(ip).single()
++        assertTrue(address.isLoopbackAddress)
++        val host = if (ip.contains(':')) "[$ip]" else ip
++        MockWebServer().use { server ->
++            server.start(address, 0)
++            test(server, "http://$host:${server.port}")
++        }
++    }
++
++    private fun get(url: String) = Request.Builder().url(url).build()
++
++    private fun loopback(ip: String) = local(ip) { server, url ->
++        server.enqueue(MockResponse().setBody("online"))
++        val http = client()
++        assertSame(AppDns, http.dns)
++        http.newCall(get("$url/probe")).execute().use { assertEquals("online", it.body!!.string()) }
++        assertEquals(1, server.requestCount)
++    }
++
++    @Test fun ipv4ProviderRead() = loopback("127.0.0.1")
++    @Test fun ipv6ProviderRead() = loopback("::1")
++
++    @Test fun dualStackRecoversFromRefusedFirstFamily() = local { server, _ ->
++        val families = mutableListOf<Int>()
++        val http = client().newBuilder().dns(object : Dns {
++            override fun lookup(hostname: String): List<InetAddress> {
++                assertEquals("fixture.invalid", hostname)
++                return BlofySystemDns.lookup("::1") + BlofySystemDns.lookup("127.0.0.1")
++            }
++        }).eventListener(object : EventListener() {
++            override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
++                families.add(inetSocketAddress.address.address.size)
++            }
++        }).build()
++        server.enqueue(MockResponse().setBody("available"))
++        http.newCall(get("http://fixture.invalid:${server.port}/probe")).execute().use {
++            assertEquals("available", it.body!!.string())
++        }
++        assertEquals(listOf(16, 4), families)
++        assertEquals(1, server.requestCount)
++    }
++
++    @Test fun idlePoolCleanupKeepsInFlightResponseAndRenewsTheNextSocket() = local { server, url ->
++        val http = client()
++        server.enqueue(MockResponse().setBody("stream").setBodyDelay(120, TimeUnit.MILLISECONDS))
++        server.enqueue(MockResponse().setBody("after"))
++        http.newCall(get("$url/current")).execute().use {
++            http.connectionPool.evictAll()
++            assertEquals("stream", it.body!!.string())
++        }
++        http.connectionPool.evictAll()
++        http.newCall(get("$url/next")).execute().use { assertEquals("after", it.body!!.string()) }
++        repeat(2) { assertEquals(0, server.takeRequest(2, TimeUnit.SECONDS)?.sequenceNumber) }
++    }
++
++    @Test fun incompleteBodyCannotPoisonNextRead() = local { server, url ->
++        val http = client()
++        server.enqueue(MockResponse().setBody("partial".repeat(1024))
++            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
++        server.enqueue(MockResponse().setBody("fresh"))
++        try {
++            http.newCall(get("$url/broken")).execute().use { it.body!!.bytes() }
++            fail("Expected premature EOF")
++        } catch (_: IOException) { }
++        http.newCall(get("$url/next")).execute().use { assertEquals("fresh", it.body!!.string()) }
++        assertEquals(2, server.requestCount)
++    }
++
++    // Exercise the real provider routing loop without editing process-wide saved groups.
++    private fun routed(url: String, failed: (String) -> Unit = {}): OkHttpClient.Builder =
++        client().newBuilder().addInterceptor { chain ->
++            HostFailover.Interceptor.route(chain, { original -> listOf(original, "$url/backup") },
++                failed, { _, _ -> })
++        }
++
++    @Test fun nonemptyFailureIsClosedBeforeNextBackup() = local { server, url ->
++        val http = routed(url).build()
++        for (code in listOf(503, 404, 403, 401)) {
++            server.enqueue(MockResponse().setResponseCode(code).setBody("provider-error"))
++            server.enqueue(MockResponse().setBody("recovered"))
++            http.newCall(get("$url/main")).execute().use { assertEquals("recovered", it.body!!.string()) }
++            assertEquals("/main", server.takeRequest(2, TimeUnit.SECONDS)?.path)
++            assertEquals("/backup", server.takeRequest(2, TimeUnit.SECONDS)?.path)
++        }
++    }
++
++    @Test fun unresponsivePrimaryUsesBackupInsideSingleCallDeadline() = local { server, url ->
++        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
++        server.enqueue(MockResponse().setBody("working"))
++        val http = routed(url).readTimeout(650, TimeUnit.MILLISECONDS)
++            .callTimeout(4, TimeUnit.SECONDS).build()
++        http.newCall(get("$url/main")).execute().use { assertEquals("working", it.body!!.string()) }
++        assertEquals("/main", server.takeRequest(2, TimeUnit.SECONDS)?.path)
++        assertEquals("/backup", server.takeRequest(2, TimeUnit.SECONDS)?.path)
++        assertEquals(2, server.requestCount)
++    }
++
++    @Test fun cancellationBetweenAttemptsStopsFailover() = local { server, url ->
++        server.enqueue(MockResponse().setResponseCode(502).setBody("failure"))
++        server.enqueue(MockResponse().setBody("unexpected"))
++        lateinit var call: Call
++        val http = routed(url) { call.cancel() }.build()
++        call = http.newCall(get("$url/main"))
++        try {
++            call.execute().close()
++            fail("A cancelled load must not return a backup")
++        } catch (_: IOException) { assertTrue(call.isCanceled()) }
++        assertEquals(1, server.requestCount)
++    }
++
++    @Test fun preserveStatusWithoutKeepingTheFailedSocketOpen() = local { server, url ->
++        server.enqueue(MockResponse().setResponseCode(403).setBody("private failure body"))
++        val http = routed(url).addInterceptor { chain ->
++            if (chain.request().url.encodedPath == "/backup") throw IOException("offline")
++            chain.proceed(chain.request())
++        }.build()
++        http.newCall(get("$url/main")).execute().use {
++            assertEquals(403, it.code)
++            assertEquals("", it.body!!.string())
++        }
++        assertEquals(1, server.requestCount)
++    }
++
++    @Test fun neverSwitchOnCertificateFailureOrRateLimit() = local { server, url ->
++        val http = routed(url).addInterceptor { chain ->
++            if (chain.request().url.encodedPath == "/tls") throw SSLPeerUnverifiedException("test")
++            chain.proceed(chain.request())
++        }.build()
++        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "30"))
++        try {
++            http.newCall(get("$url/tls")).execute().close()
++            fail("Certificate failure must be terminal")
++        } catch (_: SSLPeerUnverifiedException) { }
++        http.newCall(get("$url/limited")).execute().use {
++            assertEquals(429, it.code)
++            assertEquals("30", it.header("Retry-After"))
++        }
++        assertEquals(1, server.requestCount)
++    }
++
++    @Test fun noCrossServiceLoginOrWriteReplay() = local { server, url ->
++        val http = routed(url).build()
++        val requests = listOf(
++            get("$url/first").newBuilder().header("Authorization", "Bearer fixture").build(),
++            get("$url/second").newBuilder().header("Cookie", "fixture=true").build(),
++            get("$url/third").newBuilder().post("fixture".toRequestBody()).build()
++        )
++        for (request in requests) {
++            server.enqueue(MockResponse().setResponseCode(502).setBody("original"))
++            http.newCall(request).execute().use { assertEquals("original", it.body!!.string()) }
++        }
++        assertEquals(3, server.requestCount)
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BrowsePerformanceTest.kt b/app/src/test/java/com/ipvio/stream/BrowsePerformanceTest.kt
+new file mode 100644
+index 0000000..281e43d
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BrowsePerformanceTest.kt
+@@ -0,0 +1,53 @@
++package com.ipvio.stream
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class BrowsePerformanceTest {
++    @Test fun onlyFactDependentQueriesNeedAnInvalidationFromDetails() {
++        for (sort in 0..13) {
++            val plain=sort in setOf(0,6,7,8)
++            assertEquals(!plain,BrowseDbLogic.usesDetailFacts(sort,0,0,0,null,null))
++            assertTrue(BrowseDbLogic.usesDetailFacts(sort,1,0,0,null,null))
++            assertTrue(BrowseDbLogic.usesDetailFacts(sort,0,1994,0,null,null))
++            assertTrue(BrowseDbLogic.usesDetailFacts(sort,0,0,2015,null,null))
++            assertTrue(BrowseDbLogic.usesDetailFacts(sort,0,0,0,"Comedy",null))
++            assertTrue(BrowseDbLogic.usesDetailFacts(sort,0,0,0,null,"SA"))
++        }
++    }
++
++    @Test fun automaticWorkYieldsBetweenLargePassesAndDoesNotDelayFirstResults() {
++        assertEquals(100L,BrowseDbLogic.refreshWait(true,true,0,0))
++        assertEquals(100L,BrowseDbLogic.refreshWait(true,false,15_000,0))
++        assertEquals(100L,BrowseDbLogic.refreshWait(false,true,15_000,0))
++        assertEquals(2_000L,BrowseDbLogic.refreshWait(true,true,250,0))
++        assertEquals(7_000L,BrowseDbLogic.refreshWait(true,true,8_000,1_000))
++        assertEquals(10_000L,BrowseDbLogic.refreshWait(true,true,15_000,0))
++        assertEquals(100L,BrowseDbLogic.refreshWait(true,true,8_000,9_000))
++    }
++
++    @Test fun unchangedDatabasePagesCanBeRetainedOnlyForTheExactSnapshotAndOrder() {
++        val rows=IntArray(190_000){it+1}
++        val same=rows.copyOf()
++        assertTrue(BrowseDbLogic.sameResult(true,false,rows,same))
++        assertFalse(BrowseDbLogic.sameResult(false,false,rows,same))
++        assertFalse(BrowseDbLogic.sameResult(true,true,rows,same))
++        assertFalse(BrowseDbLogic.sameResult(true,false,rows,same.copyOf(rows.size-1)))
++        same[97_121]=rows[97_122]
++        same[97_122]=rows[97_121]
++        assertFalse(BrowseDbLogic.sameResult(true,false,rows,same))
++    }
++
++    @Test fun singleItemPrivacyChecksMatchTheExistingBulkFilter() {
++        val keys=setOf(PrivateLogic.key(Kind.SERIES,"Private"),PrivateLogic.key(Kind.MOVIE,"US | Favorites"))
++        val items=listOf("Private","US | Favorites","DE| FSK 18","Public").flatMap{group->
++            listOf(Kind.MOVIE,Kind.SERIES,Kind.LIVE).map{kind->
++                Item("$group-$kind",kind,"Title",null,"u",null,group)
++            }
++        }
++        for(parental in listOf(false,true))for(scope in listOf(keys,emptySet())){
++            assertEquals(PrivateLogic.visible(items,scope,parental),
++                items.filterNot{PrivateLogic.isPrivate(it,scope,parental)})
++        }
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/PlaylistImportHttpTest.kt b/app/src/test/java/com/ipvio/stream/PlaylistImportHttpTest.kt
+new file mode 100644
+index 0000000..c8896f6
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/PlaylistImportHttpTest.kt
+@@ -0,0 +1,103 @@
++package com.ipvio.stream
++
++import java.net.SocketTimeoutException
++import java.util.concurrent.TimeUnit
++import kotlinx.coroutines.*
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import org.junit.Assert.*
++import org.junit.Test
++
++class PlaylistImportHttpTest {
++    @Test fun metadataAndBulkHaveDifferentBudgets(){
++        val base=OkHttpClient.Builder().readTimeout(120,TimeUnit.SECONDS).build()
++        val bulk=PlaylistImportHttp.catalog(base)
++        val probe=PlaylistImportHttp.probe(bulk)
++        assertSame(base.connectionPool,probe.connectionPool)
++        assertSame(bulk.dispatcher,probe.dispatcher)
++        assertEquals(0,bulk.callTimeoutMillis)
++        assertEquals(15_000,bulk.readTimeoutMillis)
++        assertTrue(probe.callTimeoutMillis in 1..7_000)
++        assertEquals(120_000,base.readTimeoutMillis)
++        val failure=SocketTimeoutException()
++        assertFalse(PlaylistImportHttp.retry(0,failure,true))
++        assertTrue(PlaylistImportHttp.retry(0,failure,false))
++        assertFalse(PlaylistImportHttp.retry(1,failure,false))
++        assertFalse(PlaylistImportHttp.retry(0,java.net.UnknownHostException(),false))
++    }
++
++    @Test fun blockedImportCancelsItsSocketWithoutBlockingTheNextCall(){
++        MockWebServer().use{server->
++            server.enqueue(MockResponse().setBody("old").setBodyDelay(2,TimeUnit.SECONDS))
++            server.enqueue(MockResponse().setBody("new"))
++            server.start()
++            val client=PlaylistImportHttp.catalog(OkHttpClient())
++            fun next()=client.newCall(Request.Builder().url(server.url("/playlist")).build())
++            val first=next()
++            runBlocking{
++                val reading=CompletableDeferred<Unit>()
++                val task=launch(Dispatchers.IO){
++                    PlaylistImportHttp.use(first,currentCoroutineContext()[Job]){
++                        reading.complete(Unit)
++                        it.body!!.string()
++                    }
++                }
++                withTimeout(3000){reading.await()}
++                withTimeout(1500){task.cancelAndJoin()}
++                assertTrue(first.isCanceled())
++                val result=withContext(Dispatchers.IO){
++                    PlaylistImportHttp.use(next(),currentCoroutineContext()[Job]){it.body!!.string()}
++                }
++                assertEquals("new",result)
++            }
++        }
++    }
++
++    @Test fun categoryOrderReusesOnlyTheCurrentImportsSuccessfulResponses(){
++        MockWebServer().use{server->
++            server.enqueue(MockResponse().setBody("""[{"category_id":1,"category_name":"One"},{"category_id":2,"category_name":"Two"}]"""))
++            server.enqueue(MockResponse().setBody("[]"))
++            server.start()
++            val api=XtreamApi(OkHttpClient(),"test")
++            val user=XtreamLogic.Acct(server.url("/").toString().trimEnd('/'),"u","p")
++            assertEquals(listOf("One","Two"),api.vodCategoryNames(user).toList())
++            assertEquals(2,api.vodCategoryNames(user).size)
++            assertEquals(mapOf("One" to 0,"Two" to 1),api.categoryOrder(user))
++            assertTrue(api.vodCategoryNames(user.copy(user="other")).isEmpty())
++            assertEquals(2,server.requestCount)
++        }
++    }
++
++    @Test fun invalidSeriesResponsesDoNotReplaceAFallbackAndCleanupTargetsOnlyStaleTemps(){
++        val dir=kotlin.io.path.createTempDirectory().toFile()
++        try{
++            val f=dir.resolve("prov_series_742.tmp")
++            f.writeText(" \n[{\"id\":1}]\n")
++            assertTrue(PlaylistImportHttp.arrayEnvelope(f))
++            f.writeText("<html>expired</html>")
++            assertFalse(PlaylistImportHttp.arrayEnvelope(f))
++            f.writeText("[{\"id\":1}")
++            assertFalse(PlaylistImportHttp.arrayEnvelope(f))
++            assertFalse(PlaylistImportHttp.abandoned(f,f.lastModified()+1000L))
++            assertTrue(PlaylistImportHttp.abandoned(f,f.lastModified()+3L*86_400_000L))
++            for(name in listOf("prov_series_742.json","pl_742.part","pl_742.bin","pl_742.m3u.gz","pl_742.previous","unrelated.tmp")){
++                val file=dir.resolve(name)
++                file.writeText("keep")
++                assertFalse(PlaylistImportHttp.abandoned(file,file.lastModified()+3L*86_400_000L))
++            }
++            val later=System.currentTimeMillis()+3L*86_400_000L
++            val part=dir.resolve("pl_742.part")
++            assertTrue(PlaylistImportHttp.abandoned(part,later))
++            val info=dir.resolve("pl_742.info")
++            info.writeText(LoadLogic.PartInfo(742,"etag",null,"UTF-8").encode())
++            assertFalse(PlaylistImportHttp.abandoned(part,later))
++            assertFalse(PlaylistImportHttp.abandoned(info,later))
++            val candidate=dir.resolve("pl_742.db.tmp").apply{writeText("staged")}
++            assertTrue(PlaylistImportHttp.abandoned(candidate,later))
++            dir.resolve("pl_742.db.pending").writeText("pending")
++            assertFalse(PlaylistImportHttp.abandoned(candidate,later))
++        }finally{dir.deleteRecursively()}
++    }
++}
