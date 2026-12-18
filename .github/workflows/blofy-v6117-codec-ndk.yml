@@ -1,0 +1,48 @@
+name: BLOFY 61.0.17 HEVC Android libraries
+on:
+  push:
+    branches: [dev/blofy-v61.0.17-hevc]
+    paths:
+      - .github/workflows/blofy-v6117-codec-ndk.yml
+      - tools/blofy-ipvio/hevc17/native/blofyhevc.c
+      - tools/blofy-ipvio/hevc17/build/build.sh
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [x86, arm64-v8a, x86_64, armeabi-v7a]
+    steps:
+      - name: Read exact source inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for item in native/blofyhevc.c build/build.sh; do
+            mkdir -p "$(dirname "$item")"
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/tools/blofy-ipvio/hevc17/$item?ref=$GITHUB_SHA" > "$item"
+            sha256sum "$item"
+          done
+      - name: Cross-compile limited decoder with Android NDK
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          if [ "$ABI" = x86_64 ] && ! command -v nasm; then
+            sudo apt-get update -qq
+            sudo apt-get install -y nasm
+          fi
+          if [ -d "$ANDROID_HOME/ndk/27.3.13750724" ]; then export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.3.13750724"; fi
+          bash build/build.sh native libs "$ABI"
+          test -s "libs/$ABI/libblofyhevc.so"
+          cp "$RUNNER_TEMP"/blofy-av/FFmpeg-* libs/"$ABI"/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hevc17-${{ matrix.abi }}
+          path: libs/${{ matrix.abi }}/
+          if-no-files-found: error
+          retention-days: 2
