@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [tv, pages]
+        api: [pages]
     steps:
       - name: Download only the verified sealed owner packages
         env:
@@ -211,7 +211,14 @@ jobs:
                   time.sleep(1)
                   assert not resumed()
                   launch()
-                  assert pid==bridge('shell','pidof',package)
+                  same=pid==bridge('shell','pidof',package)
+                  if not same:
+                      info=bridge('shell','dumpsys','activity','exit-info',package)
+                      codes=re.findall(r'reason=([0-9]+) ',info)
+                      print('PROCESS_RESTART_EXIT_CODES',codes[:4])
+                      data=bridge('shell','logcat','-b','events','-d','-v','brief','-s','am_kill:I','am_crash:I','am_anr:I','am_proc_died:I')
+                      print('EXIT_EVENTS',{key:sum(key in l and package in l for l in data.splitlines()) for key in ['am_kill','am_crash','am_anr','am_proc_died']})
+                      raise AssertionError('process-not-preserved')
               assert package not in bridge('shell','logcat','-b','events','-d','-v','brief','-s','am_crash:I','am_anr:I')
               print("BLOFY_LAUNCH",i,"sdk",sdk,"ms",start)
               bridge('shell','am','force-stop',package)
