@@ -1,0 +1,609 @@
+name: BLOFY signed 56.0.5 to 61.0.13 migration from website
+on:
+  push:
+    branches: [dev/blofy-v61.0.13-playback]
+    paths:
+      - .github/workflows/blofy-v61013-legacy.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v61013-legacy
+  cancel-in-progress: true
+jobs:
+  upgrade:
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/blofy-v61.0.13-playback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 19
+    environment: Production
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30]
+    steps:
+      - name: Download only the verified sealed owner packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          umask 077
+          read_package() {
+            local label="$1" version="$2" run="$3" artifact="$4" stamp="$5" digest="$6" inner="$7"
+            local name="BLOFY-V$version-UNIVERSAL"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" | jq -e --arg sha "$stamp" --arg digest "sha256:$digest" --arg name "$name-SIGNED-ENCRYPTED-OWNER-QA" --argjson run "$run" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name==$name' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$label.zip"
+            echo "$digest  $label.zip" | sha256sum -c -
+            unzip -p "$label.zip" "$name-OWNER-QA.7z" > "$label.7z"
+            echo "$inner  $label.7z" | sha256sum -c -
+          }
+          curl --silent --show-error --fail --proto '=https' --max-time 180 --retry 2 -o old.apk https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk
+          test "$(stat -c %s old.apk)" = 135802180
+          echo "2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5  old.apk" | sha256sum -c -
+          read_package new 61.0.13 50385241929 17265994830 50fbde6877693b43ce50ad3854e339089964066c bf76fe88fa92b16a91e1eddef87fbfe3184533916a82917fe7f210b9bf02510d a0ce9d61af86104967ea85a8d7a6babe57cce2da9ba1faee25e379f48484b2bd
+      - name: Open the new package in private temporary storage
+        shell: bash
+        env:
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          umask 077
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24
+          for label in new; do
+            7z x -so "-p$OWNER_ARCHIVE_PASSWORD" "$label.7z" '*.apk' > "$label.apk"
+            test -s "$label.apk"
+          done
+      - name: Require the exact original certificate, app ID, alignment and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$bt/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          verify() {
+            local apk="$1" code="$2" version="$3"
+            "$bt/apksigner" verify --verbose --print-certs "$apk" > signature.txt
+            local fingerprint
+            fingerprint="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' signature.txt | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]:-')"
+            test "$fingerprint" = "C3B98CCCD2F0C86809014ACD9368BF61C7004CFD419CD867B71FEF10BFA6255E"
+            test "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' signature.txt)" = 1
+            if [ "$apk" = new.apk ]; then "$bt/zipalign" -c -P 16 4 "$apk"; fi
+            "$bt/aapt" dump badging "$apk" > badging.txt
+            grep -Fq "name='tv.blofy.player.v2.stream' versionCode='$code' versionName='$version'" badging.txt
+            if grep -Fq application-debuggable badging.txt; then exit 1; fi
+            echo "RELEASE_SIGNER_OK=$version"
+            sha256sum "$apk"
+          }
+          verify old.apk 2000120 2.0.0-rc07.56.0.5-STREAM
+          verify new.apk 2000195 61.0.13
+          echo "882ea7e1d09b417b345a38d46b9aad5f1bcf1c9255dfa6b1a6a60accdf371c36  new.apk" | sha256sum -c -
+      - name: Verify the installed owner app on a disposable offline AOSP emulator
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
+          image='system-images;android-30;default;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n home61 -p "$ANDROID_AVD_HOME/home61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/home61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
+          emulator -list-avds | grep -Fx home61
+          sudo chown "$USER" /dev/kvm
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+          emulator -avd home61 -port 5554 -partition-size 4096 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          check_isolation() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+          }
+          check_isolation
+          for n in {1..4}; do
+            adb root >/dev/null 2>&1 || true
+            sleep 2
+            timeout 20 adb wait-for-device || continue
+            if [ "$(adb shell id -u | tr -d '\r')" = 0 ]; then break; fi
+          done
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          cd "$RUNNER_TEMP"
+          cat > upgrade_fixture.py <<'HELPER'
+          """Disposable API 30 AOSP emulator only. Caller verifies both production signatures.
+          No login, media playback, private data dump, clear, uninstall or log reset.
+          Requires a fresh, network-isolated emulator controlled by the CI runner.
+          """
+          import json
+          import os
+          import re
+          import secrets
+          import subprocess
+          import sys
+          import time
+          import xml.etree.ElementTree as ET
+
+          PKG = "tv.blofy.player.v2.stream"
+          ACT = PKG + "/com.ipvio.stream.MainActivity"
+          BASE = "/data/user/0/" + PKG
+          PREF = BASE + "/shared_prefs"
+          IMPORTS = BASE + "/files/imports"
+          DEVICE = []
+          phase = "preflight"
+
+
+          class Failure(Exception):
+              pass
+
+
+          def require(value, test):
+              if not value:
+                  raise Failure(test)
+
+
+          def adb(*args, data=None, timeout=45):
+              proc = subprocess.run(["adb", *DEVICE, *args], input=data if data is not None else b"",
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+              require(proc.returncode == 0, "adb-" + args[0])
+              return proc.stdout.decode("utf-8", "replace").strip()
+
+
+          def shell(command, data=None):
+              return adb("shell", "-T", command, data=data)
+
+
+          def isolate():
+              devices = re.findall(r"^(\S+)\s+device\s*$", adb("devices"), re.M)
+              require(len(devices) == 1 and re.fullmatch(r"emulator-\d+", devices[0]), "one-local-emulator")
+              DEVICE.extend(["-s", devices[0]])
+              require(shell("getprop ro.kernel.qemu") == "1" or shell("getprop ro.boot.qemu") == "1", "qemu")
+              require(shell("getprop ro.build.version.sdk") == "30", "api30")
+              require(shell("getprop ro.debuggable") == "1", "debuggable-image")
+              require(shell("am get-current-user") == "0", "primary-user")
+              require(("package:" + PKG) not in shell("pm list packages -u " + PKG).splitlines(), "fresh-package")
+              if shell("id -u") != "0":
+                  adb("root")
+                  time.sleep(2)
+                  adb("wait-for-device", timeout=60)
+              require(shell("id -u") == "0", "root")
+              shell("test ! -e " + BASE + " && test ! -e /data/user_de/0/" + PKG)
+              shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
+
+
+          def install(path, upgrade):
+              args = ["install"] + (["-r"] if upgrade else []) + [os.path.abspath(path)]
+              require("Success" in adb(*args, timeout=180).splitlines(), "install")
+              info = shell("dumpsys package " + PKG)
+              version, code = ("61.0.13", 2000195) if upgrade else ("61.0.12", 2000194)
+              require(re.search(r"\bversionName=" + re.escape(version) + r"\s", info + "\n"), "version-name")
+              require(re.search(r"\bversionCode=" + str(code) + r"\b", info), "version-code")
+              uid = shell("stat -c %u " + BASE)
+              require(uid.isdecimal() and 10000 <= int(uid) < 100000, "app-owner")
+              return uid
+
+
+          def java_hash(s):
+              h = 0
+              for c in s:
+                  h = (31 * h + ord(c)) & 0xffffffff
+              return str(h if h < 2**31 else h - 2**32)
+
+
+          def write(path, raw):
+              shell("umask 077; cat > " + path, raw)
+
+
+          def xml_bytes(root):
+              return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+          def prefs(name):
+              return ET.fromstring(shell("cat " + PREF + "/" + name + ".xml"))
+
+
+          def prop(root, name, tag="string"):
+              rows = [x for x in root if x.get("name") == name]
+              require(len(rows) == 1 and rows[0].tag == tag, "pref-structure")
+              return rows[0].text if tag == "string" else rows[0].get("value")
+
+
+          def uri(index):
+              return "file://" + IMPORTS + "/fixture" + str(index) + ".m3u"
+
+
+          def count_key(index):
+              return "cnt_" + java_hash(uri(index))
+
+
+          def stream(index):
+              return "http://127.0.0.1:9/movie/sample/" + str(index) + ".mp4"
+
+
+          def seed(uid):
+              shell(f"mkdir -p {PREF} {IMPORTS}")
+              ids = [java_hash(stream(n)) for n in range(3)]
+              titles = ["Cedar Atlas", "Harbor Lantern", "River Echo"]
+              now = int(time.time() * 1000)
+              expected = {
+                  "blofy_stream_code_session": {"code_installation_key": secrets.token_hex(32)},
+                  "ipvio_profiles": {"ids": "0,1", "name_0": "Fixture A", "name_1": "Fixture B",
+                                     "active": 0, "ask": False, "next_profile_id": 2},
+                  "ipvio_general": {"resume_vod": False, "resume_live": False, "trailer_preview": False,
+                                    "trailer_home": False, "library_sync": False},
+              }
+              for i, suffix in enumerate(["", "_p1"]):
+                  pair = [ids[i], ids[1-i]]
+                  expected["ipvio_lib" + suffix] = {"favs": "\n".join(pair), "watch": pair[-1]}
+                  expected["ipvio_hist" + suffix] = {"ids": "\n".join(reversed(pair))}
+                  seconds = 125 + i
+                  checkpoint = dict(i=ids[i], t=titles[i], u=stream(i), p=seconds * 1000,
+                                    d=3600000, ts=now, s=0, e=0, n=False)
+                  expected["ipvio_watch" + suffix] = {"e": json.dumps([checkpoint])}
+                  expected["ipvio_eprog" + suffix] = {ids[i]: f"{now}|0:0:{seconds}:3600"}
+              for index, entries in enumerate([[0, 1], [2]]):
+                  rows = ["#EXTM3U"]
+                  for n in entries:
+                      rows.extend(['#EXTINF:-1 group-title="Movies",' + titles[n], stream(n)])
+                  write(uri(index)[7:], ("\n".join(rows) + "\n").encode())
+              # Exercise the real 61.0.12 plaintext adoption path. Only the app has
+              # access to its Keystore key. No account, bearer or API credentials.
+              lists = [{"name": "Fixture " + str(i), "url": uri(i)} for i in range(2)]
+              for name, items in {**expected, "ipvio": {"lists": json.dumps(lists), "active": 0}}.items():
+                  root = ET.Element("map")
+                  for key, val in items.items():
+                      if isinstance(val, str):
+                          ET.SubElement(root, "string", name=key).text = val
+                      else:
+                          tag = "boolean" if isinstance(val, bool) else "int"
+                          ET.SubElement(root, tag, name=key, value=str(val).lower())
+                  path = PREF + "/" + name + ".xml"
+                  shell("test ! -e " + path)
+                  write(path, xml_bytes(root))
+              dirs = f"{BASE}/files {PREF}"
+              shell(f"chown -R {uid}:{uid} {dirs} && restorecon -RF {dirs}")
+              return expected
+
+
+          def verify(expected, index, previous=None):
+              for name, items in expected.items():
+                  root = prefs(name)
+                  for key, val in items.items():
+                      tag = {str: "string", int: "int", bool: "boolean"}[type(val)]
+                      actual = prop(root, key, tag)
+                      if name.startswith("ipvio_watch"):
+                          require(json.loads(actual) == json.loads(val), "continue-watching")
+                      else:
+                          require(actual == (val if tag == "string" else str(val).lower()), "profile-state")
+              root = prefs("ipvio")
+              require(prop(root, "active", "int") == str(index), "selection")
+              require(not any(n.get("name") in {"url", "lists", "lists_enc_unreadable"} for n in root), "cleartext-or-unreadable")
+              token = prop(root, "lists_enc")
+              require(re.fullmatch(r"v1:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]+=*", token or ""), "keystore-format")
+              require(previous is None or previous == token, "keystore-continuity")
+              require(prop(root, count_key(0)) == "0,2,0", "first-catalog")
+              if index:
+                  require(prop(root, count_key(1)) == "0,1,0", "second-catalog")
+              else:
+                  require(not any(n.get("name") == count_key(1) for n in root), "unused-second-catalog")
+              return token
+
+
+          def events():
+              # Count only process crash/ANR events for the test package on this fresh emulator.
+              data = shell("logcat -b events -d -v brief -s am_crash:I am_anr:I")
+              count = sum(PKG in line for line in data.splitlines())
+              require(count == 0, "crash-or-anr")
+
+
+          def foreground():
+              data = shell("dumpsys activity activities")
+              return any(ACT in line and ("mResumedActivity" in line or "topResumedActivity" in line)
+                         for line in data.splitlines())
+
+
+          def wait_for(test, label, seconds=20):
+              deadline = time.monotonic() + seconds
+              while time.monotonic() < deadline:
+                  if test():
+                      return
+                  time.sleep(0.6)
+              events()
+              raise Failure(label)
+
+
+          def start():
+              result = adb("shell", "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + ACT, timeout=100)
+              require(re.search(r"Status:\s*ok\b", result), "activity-start")
+              wait_for(foreground, "foreground")
+              timing = re.search(r"TotalTime:\s*(\d+)", result)
+              return int(timing.group(1)) if timing else None
+
+
+          def stop():
+              shell("am force-stop " + PKG)
+              wait_for(lambda: not shell("pidof " + PKG + " || true"), "process-stop")
+
+
+          def catalog(index):
+              try:
+                  return any(node.get("name") == count_key(index) for node in prefs("ipvio"))
+              except ET.ParseError:
+                  return False
+
+
+          def smoke(index, cold_read, navigate=False):
+              ms = start()
+              if cold_read:
+                  wait_for(lambda: catalog(index), "catalog-import", 70)
+              time.sleep(4)
+              events()
+              require(foreground(), "foreground-after-load")
+              pid = shell("pidof " + PKG)
+              require(pid.isdecimal(), "app-process")
+              if navigate:
+                  for key in ("DPAD_RIGHT", "DPAD_DOWN", "DPAD_UP", "DPAD_LEFT"):
+                      shell("input keyevent KEYCODE_" + key)
+                      time.sleep(0.4)
+                  shell("input keyevent KEYCODE_HOME")
+                  wait_for(lambda: not foreground(), "home")
+                  time.sleep(1.5)
+                  start()
+                  time.sleep(3)
+                  require(foreground() and pid == shell("pidof " + PKG), "warm-return")
+              events()
+              data = shell("dumpsys meminfo " + PKG)
+              pss = re.search(r"TOTAL PSS:\s*(\d+)|^\s*TOTAL\s+(\d+)", data, re.M)
+              print("BLOFY_SMOKE", phase, "start_ms", ms, "pss_kib", (pss.group(1) or pss.group(2)) if pss else None, flush=True)
+              stop()
+
+
+          def main():
+              global phase
+              require(len(sys.argv) == 3 and all(os.path.isfile(p) for p in sys.argv[1:]), "apk-pair")
+              isolate()
+              phase = "install_61012"
+              uid = install(sys.argv[1], False)
+              phase = "seed"
+              expected = seed(uid)
+              phase = "launch_61012"
+              smoke(0, True)
+              encrypted = verify(expected, 0)
+              phase = "upgrade_61013"
+              require(install(sys.argv[2], True) == uid, "uid-continuity")
+              verify(expected, 0, encrypted)
+              phase = "launch_61013"
+              smoke(0, False, True)
+              verify(expected, 0, encrypted)
+              # Only after the unchanged baseline passes, select the second synthetic
+              # playlist with the app stopped. It has never been opened or cached.
+              # A new count for that exact URI proves the new APK read the old cipher.
+              phase = "select_unopened"
+              root = prefs("ipvio")
+              root.find("int[@name='active']").set("value", "1")
+              shell("test ! -e " + PREF + "/ipvio.xml.bak")
+              write(PREF + "/ipvio.xml", xml_bytes(root))
+              phase = "relaunch_61013"
+              smoke(1, True)
+              verify(expected, 1, encrypted)
+              events()
+              print("BLOFY_UPGRADE PASS profiles=2 catalogs=2 checkpoints=2 cold_starts=3 warm_returns=1 dpad=4 crash_anr_events=0", flush=True)
+
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except Exception as exc:
+                  # Never include subprocess output, raw exceptions, UI contents or XML.
+                  print("BLOFY_UPGRADE FAIL", phase, str(exc) if isinstance(exc, Failure) else type(exc).__name__, flush=True)
+                  sys.exit(1)
+          HELPER
+          cat > legacy_fixture.py <<'FIXTURE'
+          """Offline upgrade from original BLOFY STREAM. Run beside upgrade_fixture.py.
+          Caller checks both release signatures and isolates a fresh AOSP API 30 emulator.
+          Synthetic preferences only. No code redemption, login or remote traffic.
+          """
+          import hashlib
+          import json
+          import os
+          import re
+          import secrets
+          import sys
+          import time
+          import uuid
+          import xml.etree.ElementTree as ET
+
+          import upgrade_fixture as f
+          from upgrade_fixture import require, shell, prefs, prop
+
+          phase = "isolation"
+          OLD = f.PKG + "/tv.blofy.player.ui.login.SplashActivity"
+          LOGIN = f.PKG + "/tv.blofy.player.ui.login.CodeOnlyLoginActivity"
+          ADULT = "10000000-1111-4111-8111-111111111111"
+          OLD_PROFILES = "blofy_profiles"
+          LIBRARY = "blofy_profile_library_v1"
+          SESSION = "blofy_stream_code_session"
+
+
+          def old_install(path):
+              result = f.adb("install", os.path.abspath(path), timeout=180)
+              require("Success" in result.splitlines(), "install-old")
+              info = shell("dumpsys package " + f.PKG)
+              require(re.search(r"\bversionName=2\.0\.0-rc07\.56\.0\.5-STREAM\s", info + "\n"), "version-name")
+              require(re.search(r"\bversionCode=2000120\b", info), "version-code")
+              uid = shell("stat -c %u " + f.BASE)
+              require(uid.isdecimal() and 10000 <= int(uid) < 100000, "app-owner")
+              return uid
+
+
+          def fixtures():
+              salt = secrets.token_bytes(16)
+              digits = str(100000 + secrets.randbelow(900000)).encode()
+              key = hashlib.pbkdf2_hmac("sha256", digits, salt, 120000, dklen=32)
+              protected = "v2$120000$" + salt.hex() + "$" + key.hex()
+              now = int(time.time() * 1000)
+              rows = [
+                  dict(id="main", name="Aster", kids=False, guest=False, pinHash=None, createdAt=now),
+                  dict(id="kids", name="Acorn", kids=True, guest=False, pinHash=None, createdAt=now),
+                  dict(id=ADULT, name="Hazel", kids=False, guest=False, pinHash=protected, createdAt=now),
+              ]
+              # Same UUID.nameUUIDFromBytes operation as StreamCodeSession. No session
+              # is created. A retained watchlist must not be imported as authenticated.
+              provider = str(uuid.UUID(bytes=hashlib.md5(b"blofy-stream-code-provider-v1", usedforsecurity=False).digest(), version=3))
+              return {
+                  SESSION: {"code_installation_key": secrets.token_hex(32)},
+                  OLD_PROFILES: {"active_profile": "main", "profiles_v2": json.dumps(rows)},
+                  LIBRARY: {
+                      "main:watchlist": json.dumps([provider + ":movie:9101", provider + ":series:9102"]),
+                      ADULT + ":watchlist": json.dumps([provider + ":movie:9103"]),
+                      "kids:watchlist": json.dumps([provider + ":movie:9104"]),
+                  },
+                  "blofy_player_settings": {"aspect_mode": "zoom", "auto_next_episode": "on"},
+              }
+
+
+          def seed(uid, data):
+              shell("mkdir -p " + f.PREF)
+              for name, entries in data.items():
+                  path = f.PREF + "/" + name + ".xml"
+                  shell("test ! -e " + path)
+                  root = ET.Element("map")
+                  for k, v in entries.items():
+                      ET.SubElement(root, "string", name=k).text = v
+                  f.write(path, f.xml_bytes(root))
+              shell(f"chown -R {uid}:{uid} {f.PREF} && restorecon -RF {f.PREF}")
+
+
+          def retained(data):
+              for name, entries in data.items():
+                  root = prefs(name)
+                  for k, v in entries.items():
+                      actual = prop(root, k)
+                      if name == LIBRARY or k == "profiles_v2":
+                          require(json.loads(actual) == json.loads(v), "legacy-profile-library")
+                      else:
+                          require(actual == v, "legacy-state")
+
+
+          def old_launch():
+              result = f.adb("shell", "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + OLD, timeout=100)
+              require(re.search(r"Status:\s*ok\b", result), "old-start")
+              def at_login():
+                  return any(LOGIN in line and ("ResumedActivity" in line or "mFocusedActivity" in line)
+                             for line in shell("dumpsys activity activities").splitlines())
+              f.wait_for(at_login, "legacy-login", 35)
+              time.sleep(2)
+              f.events()
+              require(at_login(), "legacy-stable")
+              f.stop()
+              for name in ("ipvio_profiles", "blofy_native_migration", "blofy_native_profile_plan_v1"):
+                  shell(f"test ! -e {f.PREF}/{name}.xml")
+
+
+          def projection(data):
+              profile = prefs("ipvio_profiles")
+              require(prop(profile, "ids") == "0,1" and prop(profile, "active", "int") == "0", "adult-selection")
+              for slot, old_id, name in [("0", "main", "Aster"), ("1", ADULT, "Hazel")]:
+                  require(prop(profile, "legacy_id_" + slot) == old_id and prop(profile, "name_" + slot) == name, "mapping")
+              require(prop(profile, "legacy_deferred_kids", "int") == "1" and
+                      prop(profile, "legacy_reserved_floor_v1", "int") == "3" and
+                      prop(profile, "next_profile_id", "int") == "3", "child-reservation")
+              require(not any(x.get("name") == "legacy_id_2" for x in profile), "child-exposed")
+              protected = prefs("ipvio_general_p1")
+              stored = json.loads(data[OLD_PROFILES]["profiles_v2"])[2]["pinHash"]
+              require(prop(protected, "parental_hash") == stored and
+                      prop(protected, "parental_salt") == "blofy-legacy-profile-v1" and
+                      prop(protected, "parental_hide", "boolean") == "true", "profile-pin")
+              staged = prefs("blofy_native_profile_plan_v1")
+              require(prop(staged, "validated_pin_count_v1", "int") == "1" and
+                      prop(staged, "validated_child_count_v1", "int") == "1", "staging")
+              # MainActivity only calls importEquivalent after passing the upgrade guard.
+              require(prop(prefs("blofy_native_migration"), "settings_v1", "boolean") == "true", "guard-blocked")
+              require(prop(prefs("ipvio_general"), "aspect", "int") == "1" and
+                      prop(prefs("ipvio_settings"), "auto_next", "boolean") == "true", "player-settings")
+
+
+          def picker():
+              # Read only the synthetic emulator UI, in memory. Never print this XML.
+              path = "/data/local/tmp/blofy-synthetic-" + secrets.token_hex(6) + ".xml"
+              xml = shell(f"if uiautomator dump {path} >/dev/null 2>&1 && test -s {path}; then cat {path}; fi")
+              if not xml:
+                  return False
+              root = ET.fromstring(xml)
+              labels = " ".join(node.get(a, "") for node in root.iter("node")
+                                if node.get("package") == f.PKG for a in ("text", "content-desc"))
+              return "Aster" in labels and "Hazel" in labels and "Acorn" not in labels
+
+
+          def main():
+              global phase
+              require(len(sys.argv) == 3 and all(os.path.isfile(p) for p in sys.argv[1:]), "apk-pair")
+              f.isolate()
+              phase = "install_5605"
+              uid = old_install(sys.argv[1])
+              data = fixtures()
+              phase = "legacy_seed"
+              seed(uid, data)
+              phase = "launch_5605"
+              old_launch()
+              retained(data)
+              print("BLOFY_LEGACY_BASE PASS login=1 profiles=3 watchlists=3", flush=True)
+              phase = "install_61013"
+              require(f.install(sys.argv[2], True) == uid, "uid-continuity")
+              retained(data)
+              for attempt in [1, 2]:
+                  phase = "launch_61013_" + str(attempt)
+                  ms = f.start()
+                  time.sleep(3)
+                  f.events()
+                  require(f.foreground(), "new-foreground")
+                  phase = "migrated_state_" + str(attempt)
+                  projection(data)
+                  phase = "picker_" + str(attempt)
+                  f.wait_for(picker, "adult-picker", 35)
+                  require(f.foreground(), "new-stable")
+                  f.events()
+                  f.stop()
+                  retained(data)
+                  projection(data)
+                  print("BLOFY_LEGACY_LAUNCH PASS cold_start", attempt, "start_ms", ms, flush=True)
+              print("BLOFY_LEGACY_UPGRADE PASS adults_visible=2 child_deferred=1 protected_profile_retained=1 watchlists_retained=3 install_key_retained=1 crash_anr_events=0", flush=True)
+
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except Exception as exc:
+                  print("BLOFY_LEGACY_UPGRADE FAIL", phase, str(exc) if isinstance(exc, f.Failure) else type(exc).__name__, flush=True)
+                  sys.exit(1)
+          FIXTURE
+          python3 -B -u legacy_fixture.py "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk"
+          check_isolation
+          }
+          run_offline_check </dev/null
+          OFFLINE
+      - name: Remove temporary application files
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -f old.apk new.apk old.7z new.7z old.zip new.zip signature.txt badging.txt
