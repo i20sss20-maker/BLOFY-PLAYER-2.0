@@ -1,0 +1,177 @@
+name: BLOFY 61.0.1 offline cache to visible movie card on Android 11
+on:
+  push:
+    branches: [dev/blofy-v61.0.1-tv]
+    paths:
+      - tools/blofy-ipvio/patches/v61.0.1-tv.patch
+      - .github/workflows/blofy-v6101-home.yml
+      - tools/blofy-ipvio/V61Home.kt
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v6101-home
+  cancel-in-progress: true
+jobs:
+  home:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.1-tv'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          grep -Fq 'versionCode = 2000183' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - name: Instrument the disposable debug copy only
+        run: |
+          set -euo pipefail
+          test ! -e ipvio/secrets.properties
+          test ! -e ipvio/keystore.properties
+          dir=ipvio/app/src/debug/java/com/ipvio/stream
+          mkdir -p "$dir"
+          cp tools/blofy-ipvio/V61Home.kt "$dir/"
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          def instrument(name, source, target):
+              p = Path("ipvio/app/src/main/java/com/ipvio/stream") / (name + ".kt")
+              s = p.read_text()
+              assert s.count(source) == 1, name
+              p.write_text(s.replace(source, target))
+          instrument("MainActivity", "setContent { App(pick) }", "setContent { V61Home(this@MainActivity) }")
+          instrument("Meta", "private fun memPut(", "internal fun memPut(")
+          instrument("HomeParts", "val fr = Modifier.focusRequester(anchors[i])",
+              "val fr = Modifier.monitorHomeCard(it.kind, i, anchors[i]).focusRequester(anchors[i])")
+          PYTHON
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug)
+          test -s ipvio/app/build/outputs/apk/debug/app-debug.apk
+      - name: Measure 20 warm process cache reads, card draws and RTL focus round trips
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
+          image='system-images;android-30;default;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n home61 -p "$ANDROID_AVD_HOME/home61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/home61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
+          emulator -list-avds | grep -Fx home61
+          sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+          emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          app=tv.blofy.player.v2.stream.test
+          check_isolation() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+          }
+          check_isolation
+          adb shell wm size 960x540
+          adb shell wm density 160
+          adb shell input keyevent KEYCODE_DPAD_RIGHT
+          adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
+          check_isolation
+          adb shell am start -W -n "$app/com.ipvio.stream.MainActivity" >/dev/null
+          results="$RUNNER_TEMP/home-results"
+          for attempt in {1..220}; do
+            adb shell run-as "$app" cat files/qa_home 2>/dev/null | tr -d '\r' > "$results" || true
+            if grep -Eq '^(FAILED|DONE)' "$results"; then break; fi
+            sleep 1
+          done
+          check_isolation
+          python3 - "$results" <<'PYTHON'
+          from pathlib import Path
+          from statistics import median
+          import re,sys
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          samples = []
+          for line in lines:
+              if re.fullmatch(r'READING [0-9]+ [0-9]+ -?[0-9]+ -?[0-9]+', line):
+                  samples.append(list(map(int,line.split()[1:])))
+                  print(line)
+              if re.fullmatch(r'(?:FAILED |MISS [0-9]+ )(setup|cache|focus|draw|left|right)',line):
+                  print(line)
+          assert [row[0] for row in samples] == list(range(20)) and lines[-1] == "DONE"
+          print("Mode: one warm process, 1200 synthetic entries via PlaylistCacheIO, warm scores, placeholders, first movie shelf at viewport start")
+          for i,name in enumerate(["cache_to_card_draw", "dpad_left_to_focus", "dpad_right_to_focus"],1):
+              a = sorted(x[i] for x in samples if x[i] >= 0)
+              if a:
+                  print(name, "count", len(a), "median_ms", median(a), "p95_ms", a[(len(a)*95-1)//100], "max_ms", a[-1])
+          count = sum(x[2] >= 0 and x[3] >= 0 for x in samples)
+          print("RTL_ROUND_TRIPS=%d/20" % count)
+          assert count == 20, "One or more focus transitions failed"
+          PYTHON
+            test "$(ip -o link show | wc -l)" = 1
+            adb kill-server
+          }
+          run_offline_check </dev/null
+          OFFLINE
