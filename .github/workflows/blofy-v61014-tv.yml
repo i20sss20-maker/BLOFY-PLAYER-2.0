@@ -66,7 +66,7 @@ jobs:
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           base64 -d tools/blofy-ipvio/playback14.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner14.patch"
-          echo "6a79ccd17e090a187a6416a23b7717dd42ed4975dd11220972f7e4b70504443b  $RUNNER_TEMP/owner14.patch" | sha256sum -c -
+          echo "e4967d0f281604b31524cc9441c965ef035f7ce0b5d8a6d027382c840f691426  $RUNNER_TEMP/owner14.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/owner14.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/owner14.patch"
           git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner14.patch"
@@ -79,13 +79,13 @@ jobs:
           a09b526c9ceac14374504ee29d65186fe4caf3b6d6c24f36ef6693487cd1dc1d  ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
           f22b3506cdbd2b1b6a0f677478a1b562fbcf0cf0f6ac66a12315421e006ecc6a  ipvio/app/src/main/java/com/ipvio/stream/BlofyDecoderRecovery.kt
           844d5a05027e044588fb58f50214b16c6def053936973aeddca4c01221cf0556  ipvio/app/src/main/java/com/ipvio/stream/BlofyDeviceIdentity.kt
-          f8a072c85c9fe6574e6d56cb1ce325aabdcd0d96a7c957962f7350a5ea06c4b9  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+          c825bde108f06d6dd96ff3d335c92a6548b0b86a79652a272db9a6eaa031e9cd  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
           8e2362073382a9113d116af8088776f7fa873b2d8f2ca2e1b83dd8d8ef73f398  ipvio/app/src/main/java/com/ipvio/stream/BlofyEpisodeRefresh.kt
           c3483194330595aae6827a6ffa8326c1891b224d19f0474b6d883bde86ed93f5  ipvio/app/src/main/java/com/ipvio/stream/BlofyEpisodeRetry.kt
-          40d5f11cc098763adf1cf71b203a7ebe1f15d696abc8dab27681f135554eeae3  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPlan.kt
+          0fb53fad6fb7ae63bfa675bda96673800ce47aa6cd24341672c888a920f2da9e  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPlan.kt
           c5d2f47f5f9cb85f89883d5bccb9252302ae6b4b8e4b228f987d9b9eb75e2b09  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcVariant.kt
           f4375234a04e3e86f71250b1e1e1589ad16e49423f29239bc15e9fa23f9c5176  ipvio/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
-          94afbedebb5597ff70bd6d56cd8b0ba3a599eff24d093cb6c7455155b9d7788b  ipvio/app/src/main/java/com/ipvio/stream/BlofyMediaFile.kt
+          6a807981e1edef4e3abcfcaeac4a8c4a262017bde8a6c916050c36ea385062e3  ipvio/app/src/main/java/com/ipvio/stream/BlofyMediaFile.kt
           4366aed7b565108a1efcd295e78b0e9ca943c6378e933582858687fcbc85ad3f  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalContentLock.kt
           340114f36af796a6584bb9460bec99143590a73d2f5ad16fc2b1286c9454480e  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalRecovery.kt
           1072f9ebec9b15f108949607e0ca989538100e8d4fd612fd303ea2b020af47bb  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
@@ -97,12 +97,12 @@ jobs:
           f0d4f85a4e57f7afc48c40d2675537d9b833e39da4b4b35a07d257418c941995  ipvio/app/src/main/java/com/ipvio/stream/LivePreview.kt
           f56c818b00a2edbea39878d5b73665430be2438e1afa8c80ef4c2a08585e9e81  ipvio/app/src/main/java/com/ipvio/stream/Mem.kt
           c6fee9ff24d664e55e672236796f0b1114153a629187262d90af721488b3107a  ipvio/app/src/main/java/com/ipvio/stream/PlayerNet.kt
-          147e1021ad28f68dcc612238eaca2c5c7733a0ae5ec33ca05ab45360b04fc8d7  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          aad12cd8cf8fcf7a1daa2cea7f31a89ea2517fdb336945a2e08dc197b09bd8d5  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
           5b4eba7f94ee0e1cdf5e2bcc383ebfcb62592d1663012720370162d898409562  ipvio/app/src/main/java/com/ipvio/stream/PlayerSync.kt
           489b31b460f06928558bdbd19b0fb12f024e9ff2c13928dd617fff3e96384e9a  ipvio/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
           d5188969caaf648afac02e4ee95691322310e8b797e68060e0f0523f2f114a75  ipvio/app/src/test/java/com/ipvio/stream/BlofyHevcPlanTest.kt
           f9b27f3a57c9228614d0f4f4e75e40b2ae30f48fbd1256b4b1b033a325296e8e  ipvio/app/src/test/java/com/ipvio/stream/BlofyHevcVariantTest.kt
-          34435d76949e2766c107eaa342f05b60301a5162441246727546e49c8b3293b5  ipvio/app/src/test/java/com/ipvio/stream/BlofyMediaFileTest.kt
+          d75e94ac456ff7e4c498771124facbd15fbc531bed6c9e8d720096df18d62222  ipvio/app/src/test/java/com/ipvio/stream/BlofyMediaFileTest.kt
           VERIFY14
           sha256sum -c "$RUNNER_TEMP/verified14.txt" >/dev/null
           echo "HEVC_FILE_PATCH=VERIFIED BASE=61.0.13"
