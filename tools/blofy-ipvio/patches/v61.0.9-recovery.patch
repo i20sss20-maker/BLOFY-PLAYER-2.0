@@ -1,0 +1,1989 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 4e7817e..5a91583 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000190
+-        versionName = "61.0.8"
++        versionCode = 2000191
++        versionName = "61.0.9"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt b/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt
+new file mode 100644
+index 0000000..60026f3
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyArtworkRecovery.kt
+@@ -0,0 +1,70 @@
++package com.ipvio.stream
++
++import java.io.EOFException
++import java.io.InterruptedIOException
++import java.net.SocketException
++import java.net.UnknownHostException
++import java.util.concurrent.TimeUnit
++import okhttp3.OkHttpClient
++import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
++
++/** Each visible title owns a finite set of attempts. No URL is retained globally. */
++internal object BlofyArtworkRecovery {
++    // An idle timeout alone never fires if a host trickles bytes indefinitely.
++    fun client():OkHttpClient.Builder=OkHttpClient.Builder()
++        .connectTimeout(5,TimeUnit.SECONDS)
++        .readTimeout(6,TimeUnit.SECONDS)
++        .callTimeout(12,TimeUnit.SECONDS)
++        .dispatcher(okhttp3.Dispatcher().apply { maxRequests=6;maxRequestsPerHost=4 })
++
++    // Resize and retry only plain public TMDB artwork. In particular, do not rewrite
++    // provider signatures, retry arbitrary playlist URLs or send account paths.
++    private val publicImage=Regex("https://image[.]tmdb[.]org/t/p/(w92|w154|w185|w342|w500|w780|w1280|original)/([a-zA-Z0-9_-]{1,150}[.](?:jpg|jpeg|png|webp))")
++    fun poster(raw:String?,small:Boolean):String?{
++        val match=publicImage.matchEntire(raw?:return null)?:return null
++        val size=match.groupValues[1]
++        if(size=="w1280")return null
++        if(size=="w92"||size=="w154"||size=="w185"||(!small&&size=="w342"))return raw
++        return "https://image.tmdb.org/t/p/"+(if(small)"w185/" else "w342/")+match.groupValues[2]
++    }
++    // A provider logo may be used only as supplied by its own visible item.
++    // Avoid speculative calls to signed, local, metadata and playback endpoints.
++    private val logoPath=Regex("/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+[.](?:jpg|jpeg|png|webp)",RegexOption.IGNORE_CASE)
++    fun provider(raw:String?,small:Boolean):String?{
++        poster(raw,small)?.let{return it}
++        if(raw==null||raw.length !in 12..500||!raw.startsWith("https://"))return null
++        val uri=raw.toHttpUrlOrNull()?:return null
++        if(uri.toString()!=raw||uri.port!=443||uri.username!=""||uri.password!=""||
++            uri.query!=null||uri.fragment!=null||!logoPath.matches(uri.encodedPath))return null
++        if(uri.host=="image.tmdb.org"||uri.host.substringAfterLast('.', "").let{
++                it.length<2||it.any{c->c !in 'a'..'z'}||it in setOf("local","localhost","internal","lan","home","arpa")
++            })return null
++        if(uri.pathSegments.first().lowercase() in setOf("api","live","movie","series","stream","timeshift"))return null
++        return raw
++    }
++    fun backdrop(raw:String,small:Boolean):String{
++        val match=publicImage.matchEntire(raw)?:return raw
++        val size=match.groupValues[1]
++        if(!small||(size!="original"&&size!="w1280"))return raw
++        return "https://image.tmdb.org/t/p/w780/"+match.groupValues[2]
++    }
++    fun staggerMs(id:String)=2500L+(id.hashCode() and 2047)
++
++    class Attempts(
++        private val failed:Set<String> = emptySet(),
++        val retry:String?=null,
++        private val used:Boolean=false
++    ){
++        fun available(url:String?)=url!=null&&url !in failed
++        fun miss(url:String,cause:Throwable):Attempts{
++            if(!available(url))return this
++            // HTTP errors (including 429), cancellations, SSL and decoder errors
++            // never qualify. One retry per visible title, after trying alternatives.
++            val transient=cause is SocketException||cause is UnknownHostException||
++                cause is InterruptedIOException||cause is EOFException
++            val next=if(!used&&retry==null&&transient&&publicImage.matches(url))url else retry
++            return Attempts(failed+url,next,used)
++        }
++        fun retryOnce():Attempts=if(retry==null||used)this else Attempts(failed-retry,null,true)
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index a2409e2..adccd33 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -52,7 +52,19 @@ internal object BlofyCentralServices {
+     private val awardsLock=Mutex()
+     private val aiLock=Mutex()
+     @Volatile private var rateLimitUntil=0L
+-    @Volatile private var metadataRetryUntil=0L
++    private val admission=BlofyMetadataAdmission()
++    private fun coolingDown()=admission.remaining(SystemClock.elapsedRealtime())>0L
++    internal suspend fun awaitMetadataRecovery()=admission.awaitRecovery({SystemClock.elapsedRealtime()})
++    internal fun bulkReady()=admission.bulkReady(SystemClock.elapsedRealtime(),
++        synchronized(posterLock){posterPending.size>0})
++    internal fun queueReport():String{
++        val pending=synchronized(posterLock){posterPending.size}
++        return "posterQueue=$pending metadataWaitMs="+admission.remaining(SystemClock.elapsedRealtime())
++    }
++    private fun metadataStatus(r:Response){
++        BlofyHealth.metadataStatus(r.code)
++        if(r.code==429)admission.backoff(SystemClock.elapsedRealtime(),r.header("Retry-After"),System.currentTimeMillis())
++    }
+     data class Award(val name:String,val category:String?,val year:Int?,val won:Boolean)
+     data class Translation(val title:String,val overview:String)
+     private data class AwardEntry(val rows:List<Award>,val expires:Long)
+@@ -65,6 +77,7 @@ internal object BlofyCentralServices {
+     private suspend fun metadataReady():Boolean=withContext(Dispatchers.IO) {
+         configLock.withLock {
+             val now=SystemClock.elapsedRealtime()
++            if(coolingDown())return@withLock false
+             if(now<configUntil)return@withLock metadataAllowed
+             metadataAllowed=false
+             mazeAllowed=false
+@@ -77,7 +90,7 @@ internal object BlofyCentralServices {
+                     mazeAllowed=metadataAllowed && p?.optBoolean("tvmaze")==true
+                 }
+             } catch(e:CancellationException){throw e}catch(_:Exception){}
+-            configUntil=SystemClock.elapsedRealtime()+if(metadataAllowed)45_000L else 15_000L
++            configUntil=SystemClock.elapsedRealtime()+when{metadataAllowed->45_000L;coolingDown()->0L;else->15_000L}
+             metadataAllowed
+         }
+     }
+@@ -105,7 +118,7 @@ internal object BlofyCentralServices {
+                 }
+             })
+         }
+-    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L){BlofyHealth.metadataStatus(it.code)}
++    private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L){metadataStatus(it)}
+     private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false,observed:((Int)->Unit)?=null):JSONObject? = withContext(Dispatchers.IO) {
+         val isMetadata=path=="/api/metadata/v1/resolve"
+         // Keep account batches, AI, home prefetch and the player on the old gate.
+@@ -113,8 +126,11 @@ internal object BlofyCentralServices {
+             BlofyDetailIdentity.foregroundAction(body.optString("action"))
+         val owner=if(detailOnly) BlofyDetailOwner.capture() else null
+         fun blocked()=if(owner!=null) PlaylistStore.detailBlocked || !owner.current() else PlaylistStore.loading
++        val foreground=isMetadata&&(foregroundDetail||pauseInspection)
++        if(foreground)admission.enter()
++        try{
+         if(isMetadata) {
+-            if(!ENABLED||(AppNav.playing&&!pauseInspection)||blocked()||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
++            if(!ENABLED||(AppNav.playing&&!pauseInspection)||blocked()||coolingDown()||!metadataReady()||token!=null)return@withContext null
+         }else{
+             if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading)return@withContext null
+             val guest=path in setOf("/api/ai/v1/guest/search/interpret","/api/ai/v1/guest/translate")
+@@ -130,17 +146,14 @@ internal object BlofyCentralServices {
+             val fetch:suspend ()->JSONObject?={
+                 readJson(if(isMetadata)metadataClient else client,request,262_144L){r->
+                 observed?.invoke(r.code)
+-                if(isMetadata)BlofyHealth.metadataStatus(r.code)
+-                if(r.code==429 && isMetadata) {
+-                    metadataRetryUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
+-                }
++                if(isMetadata)metadataStatus(r)
+                 if(r.code==429 && path.startsWith("/api/ai/")) {
+                     rateLimitUntil=SystemClock.elapsedRealtime()+(r.header("Retry-After")?.toLongOrNull()?:60).coerceIn(5,900)*1000
+                 }
+                 }
+             }
+             suspend fun admitted():JSONObject?=metadataSlots.withPermit{
+-                if((AppNav.playing&&!pauseInspection)||blocked()||SystemClock.elapsedRealtime()<metadataRetryUntil)null
++                if((AppNav.playing&&!pauseInspection)||blocked()||coolingDown())null
+                 else fetch()?.takeIf { owner==null || (owner.current() && !PlaylistStore.detailBlocked && !AppNav.playing) }
+             }
+             if(isMetadata){
+@@ -148,6 +161,7 @@ internal object BlofyCentralServices {
+                 else backgroundMetadataSlots.withPermit{admitted()}
+             }else fetch()
+         }catch(e:CancellationException){throw e}catch(_:Exception){null}
++        }finally{if(foreground)admission.exit(SystemClock.elapsedRealtime())}
+     }
+     suspend fun awards(meta:Meta):List<Award> {
+         if(!ENABLED||!meta.checked||meta.tmdbId<=0)return emptyList()
+@@ -211,8 +225,7 @@ internal object BlofyCentralServices {
+     private val posterCache=object:LinkedHashMap<PosterIdentity,PosterEntry>(128,.75f,true){
+         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<PosterIdentity,PosterEntry>?)=size>2048
+     }
+-    private val pendingWork=HashMap<PosterIdentity,Item>()
+-    private val posterPending=LinkedHashMap<PosterIdentity,kotlinx.coroutines.CompletableDeferred<PosterScores?>>()
++    private val posterPending=BlofyPosterQueue<PosterIdentity,PosterScores,Item?>(48)
+     private val posterAttempt=object:LinkedHashMap<PosterIdentity,Long>(128,.75f,true){
+         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<PosterIdentity,Long>?)=size>2048
+     }
+@@ -326,6 +339,13 @@ internal object BlofyCentralServices {
+     fun observePosterScores(item:Item,m:Meta?)=posterUpdates.map{cachedPosterScores(item,m)}.distinctUntilChanged().flowOn(Dispatchers.Default)
+     suspend fun posterScores(item:Item,m:Meta?,wantArtwork:Boolean=false):PosterScores? {
+         val owner=BlofyDetailOwner.capture()
++        val first=requestPoster(item,m,wantArtwork,owner)
++        if(first!=null&&(!wantArtwork||first.artwork.isNotEmpty()))return first
++        if(!owner.current()||AppNav.playing||PlaylistStore.loading||!awaitMetadataRecovery())return first
++        if(!owner.current()||AppNav.playing||PlaylistStore.loading)return null
++        return requestPoster(item,m,wantArtwork,owner)?:first
++    }
++    private suspend fun requestPoster(item:Item,m:Meta?,wantArtwork:Boolean,owner:BlofyDetailOwner):PosterScores? {
+         val route=PlaylistStore.shownUrl?:return null
+         val paid=BlofyAccountRatings.selected()
+         if(paid){
+@@ -344,23 +364,27 @@ internal object BlofyCentralServices {
+                 val extended=!paid&&v!=null&&!v.complete()&&(attempt==null||now-attempt>=120_000L)
+                 if(!extended&&(v==null||!partialPosterRetry(now,attempt,v.imdb,v.tmdb,wantArtwork&&v.artwork.isEmpty())))return v
+             }
+-            posterPending[identity]?:run{
+-                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical){BlofyHealth.posterPressureSkip();return null}
+-                if(AppNav.playing||PlaylistStore.loading||posterPending.size>=48)return null
+-                kotlinx.coroutines.CompletableDeferred<PosterScores?>().also{
+-                    posterPending[identity]=it
+-                    if(!paid)pendingWork[identity]=item
+-                    posterAttempt[identity]=now
+-                    if(!workerRunning){
+-                        workerRunning=true
+-                        posterScope.launch{try{drainPosters()}catch(e:CancellationException){throw e}catch(_:Exception){
+-                            synchronized(posterLock){posterPending.values.forEach{it.complete(null)};posterPending.clear();pendingWork.clear();workerRunning=false}
+-                        }}
++            if(coolingDown()||AppNav.playing||PlaylistStore.loading)return null
++            val ticket=posterPending.subscribe(identity,if(paid)null else item){
++                if(Mem.heapTight(.72)||BlofyProcessMemory.decision().critical){
++                    BlofyHealth.posterPressureSkip()
++                    false
++                }else true
++            }?:return null
++            if(!workerRunning){
++                workerRunning=true
++                posterScope.launch{
++                    try{drainPosters()}
++                    catch(e:Exception){
++                        synchronized(posterLock){posterPending.dropIf{true};workerRunning=false}
++                        if(e is CancellationException)throw e
+                     }
+                 }
+             }
++            ticket
+         }
+-        return kotlinx.coroutines.withTimeoutOrNull(18_000L){deferred.await()}
++        return try{kotlinx.coroutines.withTimeoutOrNull(18_000L){deferred.result.await()}}
++        finally{synchronized(posterLock){posterPending.leave(identity,deferred)}}
+     }
+     // Explicit diagnostics bypass stale local values. Counts are based on this reply only.
+     // Library warming bypasses the small image LRU. Same public cache-only
+@@ -377,6 +401,8 @@ internal object BlofyCentralServices {
+         val out=ArrayList<BlofyLibraryIndex.Update>()
+         var offset=0
+         while(offset<pairs.size){
++            if(offset>0)kotlinx.coroutines.delay(BlofyLibraryPacing.FILTER_GAP_MS)
++            if(!bulkReady()||!owner.current())return out.takeIf{it.isNotEmpty()}
+             val count=posterBatchCount(pairs.drop(offset).map{it.second.body().toString().toByteArray().size},12)
+             if(count==0||!owner.current())return null
+             val part=pairs.subList(offset,offset+count)
+@@ -492,39 +518,39 @@ internal object BlofyCentralServices {
+     }
+     private suspend fun drainPosters(){
+         while(true){
+-            kotlinx.coroutines.delay(120)
++            kotlinx.coroutines.delay(if(coolingDown())120L else admission.nextPosterDelay(SystemClock.elapsedRealtime()))
+             val batch=synchronized(posterLock){
+                 // A catalog switch can leave requests from both owners in the queue.
+                 // Drop only the obsolete requests instead of failing the new batch too.
+-                val stale=posterPending.keys.filterNot{it.owner.current()}
+-                for(key in stale){
+-                    pendingWork.remove(key)
+-                    posterPending.remove(key)?.complete(null)
+-                }
+-                if(posterPending.isEmpty()){
++                val blocked=coolingDown()||AppNav.playing||PlaylistStore.loading
++                posterPending.dropIf{blocked||!it.owner.current()}
++                if(posterPending.size==0){
+                     workerRunning=false
+                     return
+                 }
+                 val limit=if(DevicePerf.reduceVisuals||BlofyProcessMemory.constrained())6 else 12
+-                val candidates=posterPending.entries.take(limit).map{it.key to it.value}
++                val candidates=posterPending.take(limit)
+                 val count=posterBatchCount(candidates.map{it.first.body().toString().toByteArray(Charsets.UTF_8).size},limit)
+                 if(count==0){
+                     // A malformed oversized identity cannot block the queue.
+                     val first=candidates.first()
+-                    posterPending.remove(first.first)
+-                    pendingWork.remove(first.first)
+-                    first.second.complete(null)
++                    posterPending.finish(first.first,first.second,null)
+                     emptyList()
+                 }else candidates.take(count)
+             }
+             if(batch.isEmpty())continue
+             val hits=HashMap<PosterIdentity,PosterEntry>()
++            val misses=HashSet<PosterIdentity>()
+             val approved=ArrayList<BlofyLibraryIndex.Update>()
+             try{
+                 val body=JSONObject().put("action","poster_batch").put("items",org.json.JSONArray().apply{
+                     batch.forEach{put(it.first.body())}
+                 })
+-                val root=if(batch.any{!it.first.owner.current()}||Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading)null else post("/api/metadata/v1/resolve",body)
++                val active=synchronized(posterLock){batch.any{posterPending.current(it.first,it.second)}}
++                val root=if(!active||batch.any{!it.first.owner.current()}||Mem.heapTight(.75)||BlofyProcessMemory.decision().critical||AppNav.playing||PlaylistStore.loading||coolingDown())null else {
++                    admission.posterSent(SystemClock.elapsedRealtime())
++                    post("/api/metadata/v1/resolve",body)
++                }
+                 val arr=BlofyPublicRatings.aligned(root,batch.map{it.first.kind to it.first.tmdbId})
+                 if(arr!=null){
+                     batch.indices.forEach{i->
+@@ -532,7 +558,8 @@ internal object BlofyCentralServices {
+                         val ttl=row.optLong("ttlMs",0).coerceIn(0L,86_400_000L)
+ 
+                         val identity=batch[i].first
+-                        if(!identity.owner.current())return@forEach
++                        if(!identity.owner.current()||!synchronized(posterLock){posterPending.current(identity,batch[i].second)})return@forEach
++                        if(row.optString("status")=="miss"&&row.optString("kind")==identity.kind)misses.add(identity)
+                         if(identity.accepts(row)&&ttl>0){
+                             val images=row.optJSONArray("artwork")
+                             val artwork=(0 until minOf(images?.length()?:0,2)).mapNotNull{n->
+@@ -540,7 +567,7 @@ internal object BlofyCentralServices {
+                             }.distinct()
+                             val value=BlofyPublicRatings.poster(row).copy(artwork=artwork)
+                             BlofyRatingRetention.putAll(batch[i].first.ratingKey,value,ttl)
+-                            val pending=synchronized(posterLock){pendingWork[identity]}
++                            val pending=batch[i].second.item
+                             if(pending!=null&&value.hasRatings()&&identity.owner.current()&&!BlofyAccountRatings.selected()){
+                                 val tid=row.optInt("tmdbId",row.optInt("tmdb_id",identity.tmdbId?:0))
+                                 val mask=BlofyGenreAliases.fields(row) or (row.optJSONObject("metadata")?.let{BlofyGenreAliases.fields(it)}?:0)
+@@ -558,9 +585,21 @@ internal object BlofyCentralServices {
+                 val now=SystemClock.elapsedRealtime()
+                 var visibleChanged=false
+                 batch.forEach{(key,reply)->
++                    if(!posterPending.current(key,reply))return@forEach
++                    if(!key.owner.current()){
++                        posterPending.finish(key,reply,null)
++                        return@forEach
++                    }
+                     val before=posterCache[key]
+                     val hit=hits[key]
+                     val old=posterCache[key]?.takeIf{it.value!=null&&it.until>now}
++                    // A cancelled/denied or failed read says nothing about the
++                    // title. Do not consume the retry interval or cache a miss.
++                    if(hit==null&&key !in misses){
++                        posterPending.finish(key,reply,null)
++                        return@forEach
++                    }
++                    posterAttempt[key]=now
+                     val fresh=hit?.value
+                     val previous=old?.value
+                     val entry=if(hit!=null&&fresh!=null&&old!=null&&previous!=null){
+@@ -573,9 +612,7 @@ internal object BlofyCentralServices {
+                     posterCache[key]=entry
+                     if(before?.value!=entry.value||(before!=null&&before.until<=now&&entry.value!=null))
+                         visibleChanged=true
+-                    posterPending.remove(key)
+-                    pendingWork.remove(key)
+-                    reply.complete(entry.value)
++                    posterPending.finish(key,reply,entry.value)
+                 }
+                 if(visibleChanged)posterChanged()
+             }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index 38ae95f..3a42c97 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -124,9 +124,10 @@ internal fun BlofyPosterScores(item:Item,base:Meta?,modifier:Modifier=Modifier,h
+ @Composable
+ internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+     val ctx=LocalContext.current
+-    val resolved by key(item.id,item.kind,item.url,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.trailerKey,Lang.code(),enabled,Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.detailBlocked) {
++    val owner=BlofyDetailOwner.capture()
++    val resolved by key(owner,item.id,item.kind,item.src,item.url,item.title,item.tmdb,item.year,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.trailerKey,enabled,PlaylistStore.detailBlocked,AppNav.playing) {
+         produceState(BlofyCentralServices.cachedDetail(item,base)?.meta?:base) {
+-            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.detailBlocked){
++            if(enabled&&item.kind!=Kind.LIVE&&!DemoMode.active&&!PlaylistStore.detailBlocked&&!AppNav.playing){
+                 val initial=BlofyCentralServices.cachedDetail(item,base)
+                 if(initial!=null){value=initial.meta;return@produceState}
+                 delay(120)
+@@ -139,12 +140,16 @@ internal fun rememberBlofyHeroMeta(item:Item,base:Meta?,enabled:Boolean):Meta?{
+                 }else base
+                 if(identity!=null&&value==null)value=identity
+                 for(attempt in 0..1){
+-                    if(attempt>0)delay(2500L)
+-                    if(AppNav.playing||PlaylistStore.detailBlocked||Mem.heapTight(.72))break
++                    if(attempt>0){
++                        delay(2500L)
++                        BlofyCentralServices.awaitMetadataRecovery()
++                    }
++                    if(!owner.current()||AppNav.playing||PlaylistStore.detailBlocked)break
++                    if(Mem.heapTight(.72))continue
+                     val detail=try{BlofyCentralServices.detail(item,identity,foregroundDetail=true)}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){null}
+-                    if(detail!=null){value=detail.meta;break}
++                    if(detail!=null&&owner.current()){value=detail.meta;break}
+                 }
+             }
+         }
+@@ -178,9 +183,8 @@ internal fun BlofyPosterMarkers(item:Item,modifier:Modifier=Modifier){
+ /** When a source has no artwork, reuse the same batch as the ratings.
+  * Existing covers stay in place until the replacement is ready. */
+ @Composable
+-internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier,failedPrimary:String?=null){
+-    if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return
+-    val entry by key(item.id,item.kind,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
++private fun rememberBlofyPosterHints(item:Item,base:Meta?):List<String>{
++    val entry by key(item.id,item.kind,item.src,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
+         produceState(BlofyCentralServices.cachedPosterScores(item,base),PlaylistStore.loading,AppNav.playing){
+             launch {
+@@ -197,30 +201,59 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier,
+             BlofyCentralServices.observePosterScores(item,base).collect{value=it}
+         }
+     }
+-    val candidates=remember(entry?.artwork,failedPrimary){
+-        entry?.artwork.orEmpty().map(::cardPoster).filter{it!=failedPrimary}.distinct().take(4)
+-    }
+-    var index by remember(item.id,item.kind,item.title,item.year,item.tmdb,candidates,
+-        Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){mutableIntStateOf(0)}
+-    val url=candidates.getOrNull(index)?:return
+-    key(url){
+-        coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),modifier=modifier,
+-            contentScale=androidx.compose.ui.layout.ContentScale.Crop,onError={if(candidates.getOrNull(index)==url)index++})
++    val small=DevicePerf.profile.smallImages
++    return remember(entry?.artwork,small){
++        entry?.artwork.orEmpty().mapNotNull{BlofyArtworkRecovery.poster(it,small)}.distinct().take(2)
+     }
+ }
+ 
++internal fun canRecoverPoster(item:Item):Boolean{
++    val route=PlaylistStore.shownUrl?:return false
++    if(DemoMode.active||AppNav.playing||PlaylistStore.loading||
++        !BlofyPublicRatings.visible(item)||!PlaylistStore.shownFilter()(item))return false
++    return if(BlofyAccountRatings.selected())BlofyAccountRatings.allowsPosterBatch(item)
++        else BlofyWorkReader.sourceAllowed(item)&&!BlofyPaidLibrary.reserved(route)&&!BlofyLibraryIndex.conflicted(item)
++}
+ 
+ /** A non-empty source URL is not proof that image loading succeeded.
+  * Exactly one image path is composed at a time; preserve all card geometry. */
+ @Composable
+ internal fun BlofyPosterArtwork(item:Item,base:Meta?,primary:String?,modifier:Modifier=Modifier){
+-    if(DemoMode.active)return
+-    val url=primary?.takeIf{it.isNotBlank()}
+-    var failed by remember(item.id,item.kind,item.title,item.year,item.tmdb,url,PlaylistStore.studioDbStamp,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.loading){mutableStateOf(false)}
+-    if(url!=null&&!failed){
+-        coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
+-            modifier=modifier,contentScale=ContentScale.Crop,onError={failed=true})
+-    }else BlofyMissingPoster(item,base,modifier,if(failed)url else null)
++    if(DemoMode.active||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return
++    val owner=BlofyDetailOwner.capture()
++    val small=DevicePerf.profile.smallImages
++    val url=remember(primary,small){BlofyArtworkRecovery.poster(primary,small)?:primary?.takeIf{it.isNotBlank()}}
++    key(owner,item.id,item.kind,item.src,item.title,item.year,item.tmdb,item.logo,url){
++        var attempts by remember{mutableStateOf(BlofyArtworkRecovery.Attempts())}
++        val candidate=if(attempts.available(url))url else {
++            if(!canRecoverPoster(item))return@key
++            // A public poster in the playlist can be displayed while MetaRepo
++            // is still looking up the title, or after a different cover failed.
++            val provider=remember(item.logo,small){BlofyArtworkRecovery.provider(item.logo,small)}
++            if(attempts.available(provider))provider
++            else {
++                val cached=BlofyCentralServices.cachedDetail(item,base)?.meta
++                    ?.takeIf{it.checked&&BlofyDetailRecovery.compatible(item,it)}
++                val cover=BlofyArtworkRecovery.poster(cached?.poster,small)
++                if(attempts.available(cover))cover
++                else rememberBlofyPosterHints(item,base).firstOrNull{attempts.available(it)}
++            }
++        }
++        if(candidate!=null){
++            key(candidate){
++                coil.compose.AsyncImage(model=candidate,contentDescription=BlofyCinemaTitle.display(item),
++                    modifier=modifier,contentScale=ContentScale.Crop,onError={state->
++                        if(owner.current())attempts=attempts.miss(candidate,state.result.throwable)
++                    })
++            }
++        }else if(attempts.retry!=null){
++            // A later batch hit or leaving this card cancels the pending retry.
++            LaunchedEffect(attempts){
++                delay(BlofyArtworkRecovery.staggerMs(item.id))
++                if(owner.current()&&canRecoverPoster(item))attempts=attempts.retryOnce()
++            }
++        }
++    }
+ }
+ 
+ /** A quiet studio signature on the hero. A logo is displayed only for an
+@@ -470,13 +503,15 @@ internal fun BlofyEpisodeArt(still:String?,fallback:String?,episode:Int,mazeStil
+  * The existing artwork and title contrast remain the authoritative layers. */
+ @Composable
+ internal fun BlofyCinemaBackdrop(url:String,modifier:Modifier=Modifier,alignment:Alignment=Alignment.Center,onFailed:()->Unit={}){
++    val small=DevicePerf.profile.smallImages
++    val image=remember(url,small){BlofyArtworkRecovery.backdrop(url,small)}
+     if(DemoMode.active||DevicePerf.reduceVisuals||Look.motion==0||DevicePerf.profile.imageTier<2||Mem.previewPressure||Mem.heapTight(.70)){
+         if(DemoMode.active)ArtImage(url,null,modifier,contentScale=ContentScale.Crop,alignment=alignment)
+-        else coil.compose.AsyncImage(url,null,modifier,contentScale=ContentScale.Crop,alignment=alignment,onError={onFailed()})
++        else coil.compose.AsyncImage(image,null,modifier,contentScale=ContentScale.Crop,alignment=alignment,onError={onFailed()})
+         return
+     }
+     val ctx=LocalContext.current
+-    val request=remember(ctx,url){coil.request.ImageRequest.Builder(ctx).data(url).allowHardware(false).build()}
++    val request=remember(ctx,image){coil.request.ImageRequest.Builder(ctx).data(image).allowHardware(false).build()}
+     var tint by remember(url){mutableStateOf<Color?>(null)}
+     Box(modifier){
+         coil.compose.AsyncImage(model=request,contentDescription=null,modifier=Modifier.fillMaxSize(),
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyDetailHttp.kt b/app/src/main/java/com/ipvio/stream/BlofyDetailHttp.kt
+index 94d464f..5903eef 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyDetailHttp.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyDetailHttp.kt
+@@ -5,30 +5,39 @@ import kotlinx.coroutines.suspendCancellableCoroutine
+ import okhttp3.Call
+ import okhttp3.Callback
+ import okhttp3.Response
++import okhttp3.ResponseBody
+ 
+ /** Native detail lookups share the app's HTTP pool. Cancellation closes the actual
+  * socket, including while the peer has sent headers but no body. */
+ internal object BlofyDetailHttp {
+     suspend fun read(call: Call, maxBytes: Long = 2L * 1024 * 1024): String? =
++        try {
++            consume(call) { body ->
++                val source = body.source()
++                if (source.request(maxBytes + 1)) null else source.readUtf8()
++            }
++        } catch (_: IOException) {
++            null
++        }
++
++    /** Stream large episode lists off the main thread. The response never escapes the callback. */
++    suspend fun <T> consume(call: Call, decode: (ResponseBody) -> T?): T? =
+         suspendCancellableCoroutine { continuation ->
+             continuation.invokeOnCancellation { call.cancel() }
+             call.enqueue(object : Callback {
+                 override fun onFailure(call: Call, e: IOException) {
+-                    if (continuation.isActive) continuation.resumeWith(Result.success(null))
++                    if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+                 }
+ 
+                 override fun onResponse(call: Call, response: Response) {
+-                    val value = try {
+-                        response.use { reply ->
+-                            if (!continuation.isActive || !reply.isSuccessful) return@use null
+-                            val source = reply.body?.source() ?: return@use null
+-                            if (source.request(maxBytes + 1)) return@use null
+-                            source.readUtf8()
+-                        }
+-                    } catch (_: IOException) {
+-                        null
++                    val result: Result<T?> = try {
++                        Result.success(response.use { reply ->
++                            if (!continuation.isActive || !reply.isSuccessful) null else reply.body?.let(decode)
++                        })
++                    } catch (e: Exception) {
++                        Result.failure(e)
+                     }
+-                    if (continuation.isActive) continuation.resumeWith(Result.success(value))
++                    if (continuation.isActive) continuation.resumeWith(result)
+                 }
+             })
+         }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyDetailRetry.kt b/app/src/main/java/com/ipvio/stream/BlofyDetailRetry.kt
+new file mode 100644
+index 0000000..6d707cd
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyDetailRetry.kt
+@@ -0,0 +1,23 @@
++package com.ipvio.stream
++
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.withTimeoutOrNull
++
++/** One recovery after a server cooldown. Never poll missing titles or carry
++ * results across an account change. The detail screen owns and cancels this job. */
++internal object BlofyDetailRetry {
++    suspend fun <T> afterCooldown(
++        visible: () -> Boolean,
++        ready: suspend () -> Boolean = { BlofyCentralServices.awaitMetadataRecovery() },
++        request: suspend () -> T?
++    ): T? {
++        if (!visible() || !ready() || !visible()) return null
++        return try {
++            withTimeoutOrNull(15_000L) { request() }?.takeIf { visible() }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
++            null
++        }
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+index 6928d49..f037b4f 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+@@ -31,10 +31,12 @@ internal object BlofyHealth {
+     private val failedCalls=AtomicLong()
+     private val posterPressureSkips=AtomicLong()
+     private val metadataHttpErrors=AtomicLong()
++    private val metadata429=AtomicLong()
+     private val lastMetadataHttp=AtomicLong(-1L)
+     fun posterPressureSkip(){posterPressureSkips.incrementAndGet()}
+     fun metadataStatus(code:Int){
+         lastMetadataHttp.set(code.toLong())
++        if(code==429)metadata429.incrementAndGet()
+         if(code !in 200..299)metadataHttpErrors.incrementAndGet()
+     }
+     private val lastCatalogMs=AtomicLong()
+@@ -108,6 +110,7 @@ internal object BlofyHealth {
+             "catalogLoaded="+PlaylistStore.hasData+" busy="+PlaylistStore.catalogBusy,
+             "catalogDb="+(PlaylistStore.dbKey!=null)+" windowItems="+PlaylistStore.unfilteredChannels().size,
+             "posterPressureSkips="+posterPressureSkips.get()+" metadataHttpErrors="+metadataHttpErrors.get()+" lastMetadataHttp="+lastMetadataHttp.get(),
++            "metadata429="+metadata429.get()+" "+BlofyCentralServices.queueReport(),
+             "catalogLoads="+n[CATALOG_LOAD]+" ok="+n[CATALOG_OK]+" failedOrCancelled="+n[CATALOG_FAILED],
+             "cacheHits="+n[CACHE_HIT]+" networkLoads="+n[NETWORK_LOAD]+" deferred="+n[REFRESH_DEFERRED],
+             "lastCatalogMs="+lastCatalogMs.get(),
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+index 0ccce72..0694a24 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+@@ -9,6 +9,27 @@ import kotlinx.coroutines.sync.withLock
+ import java.nio.ByteBuffer
+ import java.util.concurrent.ConcurrentHashMap
+ 
++/** Home is opportunistic. An explicit filter can wait briefly for visible work
++ * to finish, but must not poll forever during a server cooldown. */
++internal object BlofyLibraryPacing {
++    const val HOME_BATCHES=20
++    const val HOME_GAP_MS=3_000L
++    const val FILTER_GAP_MS=1_500L
++    const val EXHAUSTED=-1
++    fun homeAllowed(attempts:Int,ready:Boolean)=attempts<HOME_BATCHES&&ready
++
++    suspend fun awaitFilter(active:suspend ()->Boolean,ready:()->Boolean,
++                            sleep:suspend (Long)->Unit={delay(it)}):Boolean{
++        for(step in 0..24){
++            currentCoroutineContext().ensureActive()
++            if(!active())return false
++            if(ready())return true
++            if(step<24)sleep(250L)
++        }
++        return false
++    }
++}
++
+ /** Library facts are independent of poster recycling. One writer and one active
+  * namespace. No subscription, playback URL, title or account secret on disk. */
+ internal object BlofyLibraryIndex {
+@@ -273,7 +294,8 @@ internal object BlofyLibraryIndex {
+     suspend fun whileHome(rows:List<Item>,changed:suspend ()->Unit)=withContext(Dispatchers.IO){
+         val owner=BlofyDetailOwner.capture()
+         val route=PlaylistStore.shownUrl?:return@withContext
+-        if(!General.librarySync||BlofyPaidLibrary.reserved(route)||BlofyAccountRatings.selected()||!owner.current())return@withContext
++        if(!General.librarySync||BlofyPaidLibrary.reserved(route)||BlofyAccountRatings.selected()||!owner.current()||
++            !BlofyCentralServices.bulkReady()||scans.isLocked)return@withContext
+         val w=gate.withLock{open()}?:return@withContext
+         if(w.paid||w.owner!=owner||!owner.current())return@withContext
+         val visible=PlaylistStore.shownFilter()
+@@ -281,23 +303,31 @@ internal object BlofyLibraryIndex {
+             !Mem.heapTight(.74)&&!BlofyProcessMemory.decision().critical
+         // The cursor tracks a chunk ordinal in this exact source generation only.
+         // Resume on re-entry without resending early pages of long catalogues.
+-        fun work(kind:Kind)=parts(BrowseReq("",rows,db=BrowseDbReq(kind,null)),kind)
+-            .flatMap{it.asSequence().chunked(12)}.drop(w.cursor[kind]?:0).iterator()
++        val job=currentCoroutineContext()
++        fun work(kind:Kind):Iterator<List<Item>>{
++            val start=w.cursor[kind]?:0
++            // Keep a shorter shelf finished while the longer shelf resumes
++            // across several passes. Restart both only after a complete sweep.
++            if(start==BlofyLibraryPacing.EXHAUSTED)return emptyList<List<Item>>().iterator()
++            return parts(BrowseReq("",rows,db=BrowseDbReq(kind,null)),kind)
++                .onEach{job.ensureActive()}.flatMap{it.asSequence().chunked(12)}.drop(start).iterator()
++        }
+         val streams=listOf(Kind.MOVIE to work(Kind.MOVIE),Kind.SERIES to work(Kind.SERIES))
+-        var failures=0
++        var requests=0
+         var dirty=false
+         var last=0L
+         var pages=0
+-        while(allowed()){
++        pass@ while(allowed()){
+             var more=false
+             for((kind,stream) in streams){
+                 ensureActive()
+-                if(!allowed())return@withContext
+-                if(!stream.hasNext()){w.cursor.remove(kind);continue}
++                if(!allowed()||scans.isLocked||!Calm.isCalm(1800L)||
++                    !BlofyLibraryPacing.homeAllowed(requests,BlofyCentralServices.bulkReady()))break@pass
++                if(!stream.hasNext()){w.cursor[kind]=BlofyLibraryPacing.EXHAUSTED;continue}
+                 more=true
+                 val group=stream.next()
+-                val updates=scans.withLock{
+-                    if(!allowed()||!Calm.isCalm(1800L))return@withLock -2
++                val attempted=scans.withLock{
++                    if(!allowed()||!Calm.isCalm(1800L))return@withLock null
+                     val now=System.currentTimeMillis()
+                     val todo=group.filter{i->
+                         if(!BlofyWorkReader.sourceAllowed(i)||!visible(i)||!BlofyPublicRatings.visible(i))false
+@@ -306,28 +336,34 @@ internal object BlofyLibraryIndex {
+                             w.due(i,now)
+                         }
+                     }.distinctBy{key(it)}
+-                    if(todo.isEmpty())return@withLock 0
+-                    val out=BlofyCentralServices.libraryBatch(todo,owner)?:return@withLock -1
+-                    if(!allowed())return@withLock -2
+-                    failures=0
++                    if(todo.isEmpty())return@withLock false
++                    if(!BlofyCentralServices.bulkReady())return@withLock null
++                    requests++
++                    val out=BlofyCentralServices.libraryBatch(todo,owner)?:return@withLock null
++                    if(!allowed())return@withLock null
+                     if(gate.withLock{w.save(out)})dirty=true
+-                    if(out.isEmpty())0 else 1
+-                }
+-                if(updates==-2)return@withContext
+-                if(updates==-1&&++failures>=2)break
+-                if(updates>=0)w.cursor[kind]=(w.cursor[kind]?:0)+1
++                    true
++                }?:break@pass
++                // A denied or failed request leaves this exact group for the
++                // next idle pass. An empty reply still consumes the full gap.
++                w.cursor[kind]=(w.cursor[kind]?:0)+1
+                 val now=android.os.SystemClock.elapsedRealtime()
+-                if(dirty&&(last==0L||now-last>=30000L)&&allowed()){
++                if(dirty&&(last==0L||now-last>=30000L)&&allowed()&&Calm.isCalm(1800L)&&BlofyCentralServices.bulkReady()){
+                     last=now;dirty=false
+                     BlofyCentralServices.accountChanged()
+                     changed()
+                 }
+-                if(updates!=0)delay(if(updates==1)1300L else 4000L)
+-                else if(++pages%16==0)yield()
++                if(attempted){
++                    if(requests>=BlofyLibraryPacing.HOME_BATCHES)break@pass
++                    delay(BlofyLibraryPacing.HOME_GAP_MS)
++                }else if(++pages%16==0)yield()
+             }
+-            if(!more||failures>=2)break
++            if(!more){w.cursor.clear();break}
++        }
++        if(dirty&&allowed()&&Calm.isCalm(1800L)&&BlofyCentralServices.bulkReady()){
++            BlofyCentralServices.accountChanged()
++            changed()
+         }
+-        if(dirty&&w.active()){BlofyCentralServices.accountChanged();changed()}
+     }
+     suspend fun enrich(req:BrowseReq,refresh:Boolean,genre:Boolean,source:Int=0,notify:suspend ()->Unit){
+         val owner=BlofyDetailOwner.capture()
+@@ -358,6 +394,7 @@ internal object BlofyLibraryIndex {
+             if(!w.active()||PlaylistStore.catalogBusy||Mem.heapTight(.79)||BlofyProcessMemory.decision().critical)return false
+             return true
+         }
++        suspend fun networkTurn()=BlofyLibraryPacing.awaitFilter({permitted()},{BlofyCentralServices.bulkReady()})
+         fun eligible(i:Item)=i.kind==kind&&BlofyWorkReader.sourceAllowed(i)&&shown(i)&&BlofyPublicRatings.visible(i)
+         if(!w.paid){
+             for(chunk in parts(req,kind)){
+@@ -371,7 +408,7 @@ internal object BlofyLibraryIndex {
+                     w.due(i,now)
+                 }
+                 for(batch in todo.chunked(12)){
+-                    if(!permitted())break
++                    if(!networkTurn()){publish(true);return@withContext}
+                     val result=BlofyCentralServices.libraryBatch(batch,owner)
+                     if(result==null){
+                         if(++misses>=2){publish(true);return@withContext}
+@@ -384,7 +421,7 @@ internal object BlofyLibraryIndex {
+                     val until=System.currentTimeMillis()+90_000L
+                     for(i in batch)if(w.fact(i)==null)w.misses.merge(key(i),until){a,b->maxOf(a,b)}
+                     publish()
+-                    delay(if(result.isEmpty())80L else 850L)
++                    delay(BlofyLibraryPacing.FILTER_GAP_MS)
+                 }
+                 yield()
+             }
+@@ -409,7 +446,7 @@ internal object BlofyLibraryIndex {
+                 if(!eligible(i)||!visited.add(key(i))||w.fact(i)?.genres(System.currentTimeMillis())?.let{it!=0}==true||
+                     BlofyGenreAliases.knownMask(i,MetaRepo.cached(i))!=0||
+                     (i.tmdb<=0&&i.year==null&&w.fact(i)==null))continue
+-                if(!permitted())break
++                if(!networkTurn()){publish(true);return@withContext}
+                 val facts=BlofyCentralServices.detail(i,MetaRepo.cached(i))
+                 if(facts==null){
+                     if(++unavailable>=4){publish(true);return@withContext}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt b/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt
+new file mode 100644
+index 0000000..eb897f1
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyMetadataAdmission.kt
+@@ -0,0 +1,73 @@
++package com.ipvio.stream
++
++import java.time.ZonedDateTime
++import java.time.format.DateTimeFormatter
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.delay
++
++/** Traffic sharing the public metadata endpoint must honor the same Retry-After.
++ * No request, permit or cache lock is held while visible clients wait. */
++internal class BlofyMetadataAdmission {
++    @Volatile private var until=0L
++    @Volatile private var bulkUntil=0L
++    @Volatile private var visibleUntil=0L
++    @Volatile private var slowUntil=0L
++    @Volatile private var active=0
++    @Synchronized fun backoff(nowMs:Long,retryAfter:String?,wallMs:Long) {
++        val raw=retryAfter?.trim()?.take(96)
++        val duration=raw?.toLongOrNull()?.takeIf{it>=0L}?.let{it.coerceAtMost(86_400L)*1000L}
++            ?:raw?.let { runCatching {
++                ZonedDateTime.parse(it,DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()-wallMs
++            }.getOrNull() } ?:60_000L
++        until=maxOf(until,nowMs+duration.coerceIn(5000L,86_400_000L))
++        slowUntil=until+120_000L
++        bulkUntil=maxOf(bulkUntil,until+30_000L)
++    }
++    fun remaining(now:Long)=(until-now).coerceAtLeast(0L)
++    @Synchronized fun enter(){active++}
++    @Synchronized fun exit(now:Long){
++        active--
++        bulkUntil=maxOf(bulkUntil,now+1_500L)
++    }
++    fun bulkReady(now:Long,postersPending:Boolean)=!postersPending&&active==0&&now>=bulkUntil&&now>=until
++    fun nextPosterDelay(now:Long)=maxOf(120L,visibleUntil-now)
++    @Synchronized fun posterSent(now:Long){
++        visibleUntil=now+if(now<slowUntil)1_800L else 1_100L
++    }
++    suspend fun awaitRecovery(now:()->Long,sleep:suspend (Long)->Unit={delay(it)}):Boolean{
++        val ms=remaining(now())
++        if(ms !in 1L..900_000L)return false
++        sleep(ms+150L)
++        return remaining(now())==0L
++    }
++}
++
++/** Access under posterLock. Each card can have both a badge collector and
++ * an artwork collector. A late reply cannot steal a replacement ticket. */
++internal class BlofyPosterQueue<K,V,T>(private val capacity:Int){
++    class Ticket<V,T>(val item:T){
++        val result=CompletableDeferred<V?>()
++        var watchers=1
++    }
++    private val pending=LinkedHashMap<K,Ticket<V,T>>()
++    val size get()=pending.size
++    fun subscribe(key:K,item:T,allowed:()->Boolean):Ticket<V,T>? {
++        pending[key]?.let{it.watchers++;return it}
++        if(pending.size>=capacity||!allowed())return null
++        return Ticket<V,T>(item).also{pending[key]=it}
++    }
++    fun leave(key:K,ticket:Ticket<V,T>){
++        if(--ticket.watchers==0&&pending[key]===ticket)pending.remove(key)
++    }
++    fun current(key:K,ticket:Ticket<V,T>)=pending[key]===ticket
++    fun take(limit:Int)=pending.entries.take(limit).map{it.key to it.value}
++    fun dropIf(match:(K)->Boolean){
++        val stale=pending.keys.filter(match)
++        for(key in stale)pending.remove(key)?.result?.complete(null)
++    }
++    fun finish(key:K,ticket:Ticket<V,T>,value:V?){
++        if(!current(key,ticket))return
++        pending.remove(key)
++        ticket.result.complete(value)
++    }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyProviderHttp.kt b/app/src/main/java/com/ipvio/stream/BlofyProviderHttp.kt
+new file mode 100644
+index 0000000..97908f9
+--- /dev/null
++++ b/app/src/main/java/com/ipvio/stream/BlofyProviderHttp.kt
+@@ -0,0 +1,33 @@
++package com.ipvio.stream
++
++import kotlinx.coroutines.withTimeoutOrNull
++import okhttp3.Dispatcher
++import okhttp3.OkHttpClient
++import java.util.concurrent.TimeUnit
++
++/** Retain the provider's DNS, TLS consent, connection pool and failover rules.
++ * Episode and optional info requests each have a small, process-wide queue.
++ * A busy poster host or a catalogue refresh cannot occupy their workers. */
++internal object BlofyProviderHttp {
++    private fun queue() = Dispatcher().apply {
++        maxRequests = 2
++        maxRequestsPerHost = 2
++    }
++    private val episodes = queue()
++    private val details = queue()
++
++    private fun client(base: OkHttpClient, dispatcher: Dispatcher) =
++        base.newBuilder().dispatcher(dispatcher)
++            .connectTimeout(5, TimeUnit.SECONDS)
++            .readTimeout(8, TimeUnit.SECONDS)
++            .callTimeout(12, TimeUnit.SECONDS)
++            .build()
++
++    fun episodes(base: OkHttpClient) = client(base, episodes)
++    fun details(base: OkHttpClient) = client(base, details)
++
++    // OkHttp's async callTimeout starts only after admission. Include waiting
++    // for the series lock, all merged parts, and any connection retry as well.
++    suspend fun <T> timedEpisodes(block: suspend () -> T?): T? =
++        withTimeoutOrNull(18_000L) { block() }
++}
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDb.kt b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+index 55d5125..8536a33 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDb.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+@@ -6,7 +6,9 @@ import androidx.compose.runtime.mutableStateMapOf
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.setValue
+ import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.CoroutineStart
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -31,8 +33,10 @@ class BrowsePaged internal constructor(
+     override val size: Int get() = rowids.size
+ 
+     private val pages = mutableStateMapOf<Int, List<Item>>()
+-    private val loading = HashSet<Int>()
+-    @Volatile private var desiredPages:Set<Int>?=null
++    // The main thread owns the jobs. A quick A -> B -> A scroll must be able
++    // to start a replacement even while the first read is still unwinding.
++    private val loading = HashMap<Int,Job>()
++    @Volatile private var desiredPages:IntRange?=null
+     // Written/read on the main thread; enforce the cap also when async reads finish.
+     private var latestFocus=0
+     private var pageCap=BrowseDbLogic.MAX_PAGES
+@@ -71,48 +75,59 @@ class BrowsePaged internal constructor(
+         // Treat it as an invalid generation, never publish misaligned cards.
+         check(items.size==to-from){"Incomplete catalog page"}
+         withContext(Dispatchers.Main) {
++            job.ensureActive()
+             if(!broken&&(desiredPages?.contains(p)!=false)){
+                 pages[p]=items
+                 val wanted=desiredPages
+-                if(!wanted.isNullOrEmpty()){
+-                    for(evicted in BrowseDbLogic.evict(pages.keys.toList(),latestFocus,wanted.minOrNull()!!..wanted.maxOrNull()!!,max=pageCap))pages.remove(evicted)
++                if(wanted!=null&&!wanted.isEmpty()){
++                    for(evicted in BrowseDbLogic.evict(pages.keys.toList(),latestFocus,wanted,max=pageCap))pages.remove(evicted)
+                 }
+             }
+         }
+     }
+ 
+     /** Read ahead around the focus ([BrowseDbLogic.pagesFor]) and drop far pages ([BrowseDbLogic.evict]). Main thread. */
+-    fun want(focus: Int) {
+-        if (broken) return
++    fun want(focus: Int) = want(BrowseDbLogic.viewport(size,focus,focus,focus))
++
++    internal fun stopPaging(){
++        desiredPages=IntRange.EMPTY
++        val jobs=loading.values.toList()
++        loading.clear()
++        jobs.forEach{it.cancel()}
++    }
++
++    internal fun want(view:BrowseDbLogic.Viewport) {
++        if (broken||size==0) return
+         val critical=Mem.heapTight(.78)
+         val constrained=critical||DevicePerf.reduceVisuals||!DevicePerf.automaticPreviewAllowed||Mem.heapTight(.65)
+-        val wanted=BrowseDbLogic.adaptivePages(focus,size,constrained,critical)
+-        desiredPages=wanted.toSet()
++        val wanted=BrowseDbLogic.viewportPages(view,size,constrained,critical)
++        desiredPages=wanted
++        for(p in loading.keys.filter{it !in wanted})loading.remove(p)?.cancel()
++        val focus=view.primary*BrowseDbLogic.PAGE
+         latestFocus=focus
+-        pageCap=if(critical)2 else if(constrained)5 else BrowseDbLogic.MAX_PAGES
+-        val focusPage=focus.coerceAtLeast(0)/BrowseDbLogic.PAGE
+-        for(p in wanted.sortedBy{ kotlin.math.abs(it-focusPage) }){
+-            if (pages.containsKey(p) || !synchronized(loading) { loading.add(p) }) continue
+-            scope.launch {
++        pageCap=maxOf(wanted.count(),if(critical)2 else if(constrained)5 else BrowseDbLogic.MAX_PAGES)
++        for(p in wanted.sortedWith(compareBy<Int>{it !in view.visible}.thenBy{kotlin.math.abs(it-view.primary)})){
++            if (pages.containsKey(p) || loading.containsKey(p)) continue
++            val read=scope.launch(start=CoroutineStart.LAZY) {
+                 try {
+-                    if(desiredPages?.contains(p)==true)loadNow(p)
++                    withContext(BgWork.io){loadNow(p)}
+                 } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                 catch (e: Exception) {
+-                    if(desiredPages?.contains(p)==false)return@launch
++                    if(loading[p]!==coroutineContext[Job]||desiredPages?.contains(p)==false)return@launch
+                     Diag.note("Browse database page not read: " + e.javaClass.simpleName)
+-                    withContext(Dispatchers.Main) {
+-                        if(desiredPages?.contains(p)!=false)broken=true
+-                    }
++                    broken=true
+                 } finally {
+-                    synchronized(loading) { loading.remove(p) }
++                    if(loading[p]===coroutineContext[Job])loading.remove(p)
+                 }
+             }
++            loading[p]=read
++            read.start()
+         }
+         for(p in BrowseDbLogic.evict(pages.keys.toList(),focus,wanted,max=pageCap))pages.remove(p)
+     }
+ 
+     private companion object {
+-        val scope = CoroutineScope(SupervisorJob() + BgWork.io + BgWork.guard)
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + BgWork.guard)
+         // Bound concurrent episode decoding across all browse screens.
+         val pageReaders=kotlinx.coroutines.sync.Semaphore(2)
+     }
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+index 96b96b1..98d9355 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseDbLogic.kt
+@@ -394,6 +394,28 @@ object BrowseDbLogic {
+         return if(critical)p..p else (p-1).coerceAtLeast(0)..(p+1).coerceAtMost(last)
+     }
+ 
++    // A swipe can move the whole viewport without giving a different card focus.
++    // Keep the D-pad selection separate and emit only page-level changes.
++    internal data class Viewport(val primary:Int,val visible:IntRange)
++    internal fun viewport(total:Int,focus:Int,first:Int,last:Int):Viewport {
++        if(total<=0)return Viewport(0,IntRange.EMPTY)
++        val selected=focus.coerceIn(0,total-1)/PAGE
++        if(first !in 0 until total||last<first)return Viewport(selected,selected..selected)
++        val start=first/PAGE
++        // A stale pinned item during a layout change must never request the entire catalogue.
++        val end=minOf(last.coerceAtMost(total-1)/PAGE,start+MAX_PAGES-1)
++        val primary=if(focus in first..last&&selected in start..end)selected else (start+end)/2
++        return Viewport(primary,start..end)
++    }
++
++    internal fun viewportPages(view:Viewport,total:Int,constrained:Boolean,critical:Boolean):IntRange {
++        if(total<=0||view.visible.isEmpty())return IntRange.EMPTY
++        val ahead=adaptivePages(view.primary*PAGE,total,constrained,critical)
++        // Even under pressure fill the portion on the other side of a page boundary.
++        val all=minOf(ahead.first,view.visible.first)..maxOf(ahead.last,view.visible.last)
++        return if(all.last-all.first<MAX_PAGES)all else view.visible
++    }
++
+     // Open at the exact remembered focus before doing any read-ahead.
+     internal fun initialPages(focus:Int,total:Int,constrained:Boolean):List<Int>{
+         if(total<=0)return emptyList()
+diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+index 6ad6687..a1c1fa1 100644
+--- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+@@ -619,11 +619,24 @@ fun BrowseScreen(
+     val needsRatings=key.minRi>0||key.sort in 2..3||key.sort in 9..13||selectedSource!=0
+     val needGenre=key.genre!=null
+     val whole=req.db?.category==null&&req.category==null&&req.db!=null
+-    val wantLibrary=whole||needsRatings||needGenre
++    // Ordinary external browsing needs only local facts and visible cards.
++    // Full scans belong to explicit filters, rankings or a manual refresh.
++    val wantLibrary=needsRatings||needGenre||(whole&&General.librarySync&&BlofyAccountRatings.selected())
+     val accountSource=selectedSource
+     val handledReload=remember(BlofyReferenceKey(req),key.account,key.profile,key.generation){intArrayOf(0)}
+     LaunchedEffect(BlofyReferenceKey(req),key.account,key.profile,key.generation,wantLibrary,needGenre,accountSource,reloadRatings,PlaylistStore.loading,AppNav.playing){
+-        if(!wantLibrary||PlaylistStore.loading||AppNav.playing)return@LaunchedEffect
++        if(PlaylistStore.loading||AppNav.playing)return@LaunchedEffect
++        if(!wantLibrary){
++            if(whole&&!DemoMode.active){
++                try{
++                    BlofyLibraryIndex.restore()
++                    if(state.req===req&&key.account==PlaylistStore.shownUrl&&key.profile==Profiles.active&&
++                        key.generation==PlaylistStore.studioDbStamp)discoveredGenres=BlofyLibraryIndex.knownGenres(browseKind)
++                }catch(e:kotlinx.coroutines.CancellationException){throw e}
++                catch(_:Exception){Diag.note("Local genres unavailable")}
++            }
++            return@LaunchedEffect
++        }
+         delay(320)
+         ratingBusy=true
+         try{
+@@ -721,8 +734,29 @@ fun BrowseScreen(
+     val list = listOrNull.orEmpty()
+     val ready = listOrNull != null
+     val paged = list as? BrowsePaged
+-    // T-108e: read ahead around the focus (pages of the database list); back to the old path when a page fails
+-    LaunchedEffect(paged, state.focused) { paged?.want(state.focused) }
++    // Pointer scrolling doesn't move D-pad focus. Track the actual visible pages
++    // without changing the user's selection or recomposing for every scroll pixel.
++    val cinemaPaging=BrowsePrefs.cinema
++    DisposableEffect(paged) { onDispose { paged?.stopPaging() } }
++    LaunchedEffect(paged,cinemaPaging,gridState,listState) {
++        val pages=paged?:return@LaunchedEffect
++        snapshotFlow {
++            val focused=state.focused
++            if(cinemaPaging){
++                val layout=listState.layoutInfo
++                val last=if(layout.totalItemsCount==pages.size)
++                    layout.visibleItemsInfo.lastOrNull{it.offset<layout.viewportEndOffset&&it.offset+it.size>layout.viewportStartOffset}?.index
++                else null
++                BrowseDbLogic.viewport(pages.size,focused,listState.firstVisibleItemIndex,last?:-1)
++            }else{
++                val layout=gridState.layoutInfo
++                val last=if(layout.totalItemsCount==pages.size)
++                    layout.visibleItemsInfo.lastOrNull{it.offset.y<layout.viewportEndOffset&&it.offset.y+it.size.height>layout.viewportStartOffset}?.index
++                else null
++                BrowseDbLogic.viewport(pages.size,focused,gridState.firstVisibleItemIndex,last?:-1)
++            }
++        }.collect { pages.want(it) }
++    }
+     LaunchedEffect(paged?.broken) { if (paged?.broken == true) { state.lastKey = null; state.lastList = null; dbRetry++ } }
+ 
+     val previousSize=remember(BlofyReferenceKey(req),key){intArrayOf(0)}
+diff --git a/app/src/main/java/com/ipvio/stream/Components.kt b/app/src/main/java/com/ipvio/stream/Components.kt
+index 3553028..320e4e7 100644
+--- a/app/src/main/java/com/ipvio/stream/Components.kt
++++ b/app/src/main/java/com/ipvio/stream/Components.kt
+@@ -205,8 +205,9 @@ fun PosterCard(
+     val live = item.kind == Kind.LIVE
+     val img: String? = when {
+         live -> item.logo
+-        m?.poster != null -> cardPoster(m.poster)
++        m?.poster != null && m.poster.isNotBlank() -> cardPoster(m.poster)
+         st.done -> item.logo
++        item.logo!=null && canRecoverPoster(item) -> BlofyArtworkRecovery.provider(item.logo,DevicePerf.profile.smallImages)
+         else -> null
+     }
+     val posterMod = if (fixedPosterHeight != null) Modifier.fillMaxWidth().height(fixedPosterHeight)
+diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+index d1d0e4d..4643b50 100644
+--- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+@@ -134,20 +134,27 @@ private fun OwnedDetailScreen(
+         BackHandler(enabled = !embedded, onBack = onBack)
+         val retry = remember { FocusRequester() }
+         LaunchedEffect(failed) { if (failed && !embedded) { delay(120); runCatching { retry.requestFocus() } } }
+-        val loadingMeta=rememberBlofyHeroMeta(item,rememberMeta(item),true)
++        // A legacy Xtream placeholder without a year or id would open a
++        // second get_series_info for its identity while episodes are in flight.
++        val baseMeta=rememberMeta(item)
++        val haveIdentity=item.year!=null||item.tmdb>0||!baseMeta?.year.isNullOrBlank()||(baseMeta?.tmdbId?:0)>0
++        val loadingMeta=rememberBlofyHeroMeta(item,baseMeta,haveIdentity||!XtreamLogic.isLazy(item))
+         Box(Modifier.fillMaxSize().background(Bg), contentAlignment = Alignment.Center) {
+             val backdrop=loadingMeta?.backdrop
+             val cover=backdrop?:loadingMeta?.poster?:item.logo
+             if(cover!=null) AsyncImage(cover,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg.copy(alpha=.45f),Bg.copy(alpha=.9f),Bg))))
+-            Column(Modifier.padding(32.dp),horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
++            Column(Modifier.padding(32.dp),horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                Text(BlofyCinemaTitle.display(item),color=Color.White,fontSize=spx(44),fontWeight=FontWeight.ExtraBold,raw=true,maxLines=2)
++                HeroMetaLine(item,loadingMeta)
++                loadingMeta?.overview?.takeIf{it.isNotBlank()}?.let{
++                    Text(it, color=Tok.TextMid, fontSize=spx(17), raw=true, maxLines=3, overflow=TextOverflow.Ellipsis,
++                        modifier=Modifier.fillMaxWidth(.78f))
++                }
+                 if (!failed) {
+-                    Text(BlofyCinemaTitle.display(item),color=Color.White,fontSize=spx(52),fontWeight=FontWeight.ExtraBold,raw=true,maxLines=2)
+-                    HeroMetaLine(item,loadingMeta)
+                     Spinner(Accent2, Modifier.size(40.dp))
+                     Text(if(Lang.code()=="ar")"جارٍ تجهيز المواسم والحلقات…" else "Preparing seasons and episodes…", color = Muted, fontSize = 18.sp,raw=true)
+                 } else {
+-                    Text(item.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                     Text("Die Folgen konnten nicht geladen werden. Verbindung oder Zugang prüfen.", color = Muted, fontSize = 17.sp)
+                     // Stalker portal: what the portal answered (masked), so the cause can be found
+                     if (StalkerLogic.isLazy(item) && StalkerApi.lastSeriesDetail.isNotEmpty()) {
+@@ -155,8 +162,8 @@ private fun OwnedDetailScreen(
+                             modifier = Modifier.widthIn(max = 760.dp))
+                     }
+                     PillButton("Erneut versuchen", Modifier.focusRequester(retry)) { tryNo++ }
+-                    if (!embedded) PillButton("Zurück", light = true) { onBack() }
+                 }
++                if (!embedded) PillButton("Zurück", light = true) { onBack() }
+             }
+         }
+         return
+@@ -193,6 +200,7 @@ private fun DetailScreenFull(
+     // The age rating is fetched for older stored details only on the real detail page, not in the list preview (1.4.5)
+     val needAge = false
+     val detailBlocked=if(centralEligible)PlaylistStore.detailBlocked else PlaylistStore.loading
++    fun visibleDetail()=owner.current()&&!AppNav.playing&&!PlaylistStore.detailBlocked
+     var manualRefresh by remember(item.id,item.kind,item.tmdb,Profiles.active,PlaylistStore.shownUrl){mutableStateOf(false)}
+     LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,detailBlocked,AppNav.playing){
+         if(detailBlocked||AppNav.playing){
+@@ -202,6 +210,13 @@ private fun DetailScreenFull(
+         val refresh=manualRefresh
+         manualRefresh=false
+         metaDone=false
++        var resolved=false
++        fun showCentral(central:BlofyCentralServices.Detail){
++            resolved=true
++            blofyCentralDetail=central
++            meta=central.meta
++            Diag.note("BLOFY detail cast="+(central.credits?.cast?.size?:0)+" trailer="+TrailerLogic.validKey(central.meta.trailerKey))
++        }
+         try{
+             if(centralEligible){
+                 kotlinx.coroutines.withTimeoutOrNull(18_000L){
+@@ -212,9 +227,7 @@ private fun DetailScreenFull(
+                         catch(_:Exception){null}
+                     if(!owner.current() || AppNav.playing || PlaylistStore.detailBlocked)return@withTimeoutOrNull
+                     if(central!=null){
+-                        blofyCentralDetail=central
+-                        meta=central.meta
+-                        Diag.note("BLOFY detail cast="+(central.credits?.cast?.size?:0)+" trailer="+TrailerLogic.validKey(central.meta.trailerKey))
++                        showCentral(central)
+                         break
+                     }
+                     if(attempt==0&&!PlaylistStore.loading&&blofyCentralDetail==null&&MetaRepo.usable(item)){
+@@ -230,6 +243,13 @@ private fun DetailScreenFull(
+         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(_:Exception){Diag.note("BLOFY foreground detail request failed")}
+         finally{metaDone=true}
++        // Show any fallback immediately. Waiting for Retry-After never keeps
++        // playback, navigation, or the manual refresh button in a loading state.
++        if(centralEligible&&!resolved){
++            BlofyDetailRetry.afterCooldown(visible={visibleDetail()}){
++                BlofyCentralServices.detail(item,meta,foregroundDetail=true,refreshPartial=refresh)
++            }?.let{showCentral(it)}
++        }
+     }
+     val credits by androidx.compose.runtime.key(item.id,item.kind,meta?.tmdbId,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+         val central=blofyCentralDetail?.credits
+@@ -388,8 +408,12 @@ private fun DetailScreenFull(
+         produceState<BlofyCentralServices.Season?>(null,detailBlocked,AppNav.playing,metaRetry) {
+         if(detailBlocked||AppNav.playing)return@produceState
+         if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded &&
+-            item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0)
+-            BlofyCentralServices.season(tmdbId,metaSeason)?.let{if(owner.current()&&!AppNav.playing)value=it}
++            item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0){
++            val result=BlofyCentralServices.season(tmdbId,metaSeason)?:BlofyDetailRetry.afterCooldown(visible={visibleDetail()}){
++                BlofyCentralServices.season(tmdbId,metaSeason)
++            }
++            if(result!=null&&visibleDetail())value=result
++        }
+     } }
+     val mazeSeason by androidx.compose.runtime.key(item.id,imdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active,PlaylistStore.shownUrl){
+         produceState<BlofyCentralServices.MazeSeason?>(null,PlaylistStore.loading,AppNav.playing,metaRetry) {
+diff --git a/app/src/main/java/com/ipvio/stream/DevicePerf.kt b/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+index 3c51d6b..0745fec 100644
+--- a/app/src/main/java/com/ipvio/stream/DevicePerf.kt
++++ b/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+@@ -97,8 +97,8 @@ object DevicePerf {
+ 
+     /** The app's image loader for the current [profile] (also used at start, see MainActivity). */
+     private val artworkClient by lazy {
+-        okhttp3.OkHttpClient.Builder().eventListenerFactory { BlofyQuality.networkListener(BlofyTraffic.IMAGE) }
+-            .dispatcher(okhttp3.Dispatcher().apply { maxRequests=6;maxRequestsPerHost=4 }).build()
++        BlofyArtworkRecovery.client()
++            .eventListenerFactory { BlofyQuality.networkListener(BlofyTraffic.IMAGE) }.build()
+     }
+     fun imageLoader(c: Context): ImageLoader = ImageLoader.Builder(c)
+         .okHttpClient { artworkClient }
+diff --git a/app/src/main/java/com/ipvio/stream/LazySeries.kt b/app/src/main/java/com/ipvio/stream/LazySeries.kt
+index 68a52ba..1a4d6bd 100644
+--- a/app/src/main/java/com/ipvio/stream/LazySeries.kt
++++ b/app/src/main/java/com/ipvio/stream/LazySeries.kt
+@@ -2,7 +2,10 @@ package com.ipvio.stream
+ 
+ import android.content.Context
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+ 
+@@ -71,16 +74,20 @@ object LazySeries {
+     /** Load episodes. null = the provider does not respond (network, login). */
+     suspend fun warm(ctx:Context,i:Item){
+         if(!isStub(i)||loaded(i)||PlaylistStore.loading||AppNav.playing||!warmLock.tryLock())return
+-        try{load(ctx,i)}finally{warmLock.unlock()}
++        try{
++            if(XtreamLogic.isLazy(i)||fromDb(i))withTimeoutOrNull(5_000L){load(ctx,i)}
++            else load(ctx,i)
++        }finally{warmLock.unlock()}
+     }
+     suspend fun load(ctx: Context, i: Item): Item? {
+         val stamp=generation
+         val owner=BlofyDetailOwner.capture()
+-        return seriesLocks[(i.id.hashCode() and Int.MAX_VALUE)%seriesLocks.size].withLock{
++        suspend fun locked()=seriesLocks[(i.id.hashCode() and Int.MAX_VALUE)%seriesLocks.size].withLock{
+             if(generation!=stamp||!owner.current())return@withLock null
+             val result=loadInternal(ctx,i,stamp,owner)
+             result?.takeIf{generation==stamp && owner.current() && BlofyDetailRecovery.sameSeries(i,it)}
+         }
++        return if (XtreamLogic.isLazy(i)||fromDb(i)) BlofyProviderHttp.timedEpisodes { locked() } else locked()
+     }
+     private suspend fun loadInternal(ctx:Context,i:Item,stamp:Long,owner:BlofyDetailOwner):Item? {
+         if(generation!=stamp||!owner.current())return null
+@@ -120,7 +127,8 @@ object LazySeries {
+             val api = PlaylistStore.xtreamApi(ctx)
+             var eps: List<Episode>? = null
+             for ((url, label, season) in parts) {
+-                if(!owner.current())return@withContext null
++                currentCoroutineContext().ensureActive()
++                if(generation!=stamp||!owner.current())return@withContext null
+                 val (acct, sid) = XtreamLogic.parseLazy(url) ?: continue
+                 // #151: a combined series has one placeholder per season; episodes numbered from season 1 move to that season
+                 val l = SeasonMergeLogic.remap(api.episodeList(acct, sid) ?: continue, season)
+@@ -128,6 +136,7 @@ object LazySeries {
+             }
+             val e = eps ?: return@withContext null
+             if (e.isEmpty()) return@withContext null
++            currentCoroutineContext().ensureActive()
+             val r = i.copy(episodes = e)
+             rememberLoaded(i.id,r,stamp,owner)
+             r
+diff --git a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+index 0afb6fe..5b35295 100644
+--- a/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
++++ b/app/src/main/java/com/ipvio/stream/ProviderInfo.kt
+@@ -3,8 +3,12 @@ package com.ipvio.stream
+ import android.content.Context
+ import android.util.JsonReader
+ import android.util.JsonToken
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
+ import okhttp3.Request
+ import org.json.JSONObject
+ import java.io.File
+@@ -14,14 +18,11 @@ import java.io.File
+  * genres, running time and trailer. Works without any API key. Only used when TMDB is not set up or does not know the title.
+  */
+ object ProviderInfo {
+-    private val client = Net.base
++    private val client = BlofyProviderHttp.details(Net.base)
+     private const val DAY = 24L * 3600 * 1000
+ 
+-    private fun get(url: String): okhttp3.Response? = try {
+-        client.newCall(Request.Builder().url(url).build()).execute()
+-    } catch (e: Exception) {
+-        null
+-    }
++    private fun call(url: String) =
++        client.newCall(Request.Builder().url(url).build())
+ 
+     private fun toMeta(i: ProviderLogic.Info, tv: Boolean, itemYear: Int?): Meta = Meta(
+         tmdbId = 0, isTv = tv, poster = i.cover, backdrop = i.backdrop, overview = i.plot, rating = i.rating,
+@@ -57,23 +58,24 @@ object ProviderInfo {
+     /** Info about a title from the provider; null = unreachable or nothing available. */
+     suspend fun fetch(ctx: Context, i: Item): Meta? = withContext(Dispatchers.IO) {
+         try {
+-            when (i.kind) {
+-                Kind.MOVIE -> movie(i)
+-                Kind.SERIES -> series(ctx, i)
+-                else -> null
++            withTimeoutOrNull(13_000L) {
++                when (i.kind) {
++                    Kind.MOVIE -> movie(i)
++                    Kind.SERIES -> series(ctx, i)
++                    else -> null
++                }
+             }
+-        } catch (e: Exception) {
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
+             null
+         }
+     }
+ 
+-    private fun movie(i: Item): Meta? {
++    private suspend fun movie(i: Item): Meta? {
+         val (acct, id) = ProviderLogic.movieRef(i.url) ?: return null
+-        val body = get(ProviderLogic.apiUrl(acct, "get_vod_info", "&vod_id=$id"))?.use { r ->
+-            if(!r.isSuccessful)return@use null
+-            val source=r.body?.source()?:return@use null
+-            if(source.request(524_289L))null else source.readUtf8()
+-        } ?: return null
++        val body = BlofyDetailHttp.read(call(ProviderLogic.apiUrl(acct, "get_vod_info", "&vod_id=$id")), 524_288L)
++            ?: return null
+         val root=JSONObject(body)
+         val info=root.optJSONObject("info")?:root.optJSONObject("movie_data")?:root
+         val f = HashMap<String, String>()
+@@ -92,14 +94,10 @@ object ProviderInfo {
+         return meta.takeIf{!r.isEmpty()||it.namedRatings()||r.year!=null}
+     }
+ 
+-    private fun series(ctx: Context, i: Item): Meta? {
++    private suspend fun series(ctx: Context, i: Item): Meta? {
+         XtreamLogic.lazyParts(i).firstOrNull()?.first?.let{url->
+             XtreamLogic.parseLazy(url)?.let{(account,id)->
+-                val body=get(XtreamLogic.api(account,"get_series_info","&series_id=$id"))?.use{r->
+-                    if(!r.isSuccessful)return@use null
+-                    val source=r.body?.source()?:return@use null
+-                    if(source.request(4_194_305L))null else source.readUtf8()
+-                }
++                val body=BlofyDetailHttp.read(call(XtreamLogic.api(account,"get_series_info","&series_id=$id")),4_194_304L)
+                 val root=body?.let{runCatching{JSONObject(it)}.getOrNull()}
+                 val info=root?.optJSONObject("info")?:root
+                 if(info!=null){
+@@ -119,23 +117,32 @@ object ProviderInfo {
+         val acct = ProviderLogic.seriesAcct(i) ?: return null
+         val file = File(ctx.cacheDir, "prov_series_" + (acct.host + acct.user).hashCode() + ".json")
+         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > DAY) {
+-            val tmp = File(file.path + ".tmp")
+-            val ok = get(ProviderLogic.apiUrl(acct, "get_series"))?.use { r ->
+-                val b = r.body
+-                if (!r.isSuccessful || b == null) false
+-                else { tmp.outputStream().use { o -> b.byteStream().copyTo(o) }; true }
+-            } ?: false
+-            if (ok) { file.delete(); tmp.renameTo(file) } else { tmp.delete(); if (!file.exists()) return null }
++            // Different titles can request the same list concurrently. Only
++            // promote a finished file while the requesting screen is active.
++            val tmp = File.createTempFile("prov_series_", ".tmp", ctx.cacheDir)
++            try {
++                val ok = try {
++                    tmp.outputStream().use { output ->
++                        BlofyDetailHttp.consume(call(ProviderLogic.apiUrl(acct, "get_series"))) { body ->
++                            body.byteStream().copyTo(output)
++                            true
++                        } == true
++                    }
++                } catch (_: java.io.IOException) { false }
++                currentCoroutineContext().ensureActive()
++                if ((!ok || !tmp.renameTo(file)) && !file.exists()) return null
++            } finally { tmp.delete() }
+         }
+         val info = findSeries(file, i.title) ?: return null
+         return if (info.isEmpty()) null else toMeta(info, true, i.year).copy(sourceUntil=System.currentTimeMillis()+DAY)
+     }
+ 
+     /** Reads the (large) series list entry by entry without loading it fully into memory. */
+-    private fun findSeries(file: File, title: String): ProviderLogic.Info? {
++    private suspend fun findSeries(file: File, title: String): ProviderLogic.Info? {
+         JsonReader(file.bufferedReader()).use { r ->
+             r.beginArray()
+             while (r.hasNext()) {
++                currentCoroutineContext().ensureActive()
+                 val f = HashMap<String, String>()
+                 var back: String? = null
+                 r.beginObject()
+diff --git a/app/src/main/java/com/ipvio/stream/XtreamApi.kt b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+index 6e75dda..342ca1b 100644
+--- a/app/src/main/java/com/ipvio/stream/XtreamApi.kt
++++ b/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+@@ -2,8 +2,12 @@ package com.ipvio.stream
+ 
+ import android.util.JsonReader
+ import android.util.JsonToken
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
++import okhttp3.ResponseBody
+ import org.json.JSONArray
+ import org.json.JSONObject
+ import java.io.IOException
+@@ -14,6 +18,7 @@ import java.io.Writer
+  * Large responses (tens of thousands of movies) are read entry by entry and written immediately, never completely in memory.
+  */
+ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
++    private val episodeClient by lazy { BlofyProviderHttp.episodes(client) }
+ 
+     private companion object {
+         /** T-109d: up to this many chosen categories of one kind are asked for one by one; more: the whole list is read and filtered. */
+@@ -188,49 +193,30 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+         }
+     }
+ 
+-    /**
+-     * Goes through the episodes of a series and reports each to [sink] (episode as flat fields, season from the key).
+-     * "episodes" is, depending on the provider, an object (season → list) or a list. false = error (after a second attempt).
+-     */
+-    private fun walkEpisodes(a: XtreamLogic.Acct, seriesId: String, sink: (Map<String, String>, Int?) -> Unit, reset: () -> Unit): Boolean {
+-        for (attempt in 0 until 2) {
+-            try {
+-                var ok = true
+-                client.newCall(req(XtreamLogic.api(a, "get_series_info", "&series_id=$seriesId"))).execute().use { r ->
+-                    if (!r.isSuccessful) { ok = false; return@use }
+-                    val body = r.body ?: run { ok = false; return@use }
+-                    JsonReader(body.charStream()).use { jr ->
+-                        jr.isLenient = true
+-                        if (jr.peek() != JsonToken.BEGIN_OBJECT) { ok = false; return@use }
++    /** Some providers use a season map and others use a flat episode array. */
++    private fun readEpisodes(body: ResponseBody, sink: (Map<String, String>, Int?) -> Unit): Boolean =
++        JsonReader(body.charStream()).use { jr ->
++            jr.isLenient = true
++            if (jr.peek() != JsonToken.BEGIN_OBJECT) return@use false
++            jr.beginObject()
++            while (jr.hasNext()) {
++                if (jr.nextName() != "episodes") { jr.skipValue(); continue }
++                when (jr.peek()) {
++                    JsonToken.BEGIN_OBJECT -> {
+                         jr.beginObject()
+                         while (jr.hasNext()) {
+-                            if (jr.nextName() != "episodes") { jr.skipValue(); continue }
+-                            when (jr.peek()) {
+-                                JsonToken.BEGIN_OBJECT -> {
+-                                    jr.beginObject()
+-                                    while (jr.hasNext()) {
+-                                        val season = jr.nextName().trim().toIntOrNull()
+-                                        epList(jr, season, sink)
+-                                    }
+-                                    jr.endObject()
+-                                }
+-                                JsonToken.BEGIN_ARRAY -> epList(jr, null, sink)
+-                                else -> jr.skipValue()
+-                            }
++                            val season = jr.nextName().trim().toIntOrNull()
++                            epList(jr, season, sink)
+                         }
+                         jr.endObject()
+                     }
++                    JsonToken.BEGIN_ARRAY -> epList(jr, null, sink)
++                    else -> jr.skipValue()
+                 }
+-                return ok
+-            } catch (e: IOException) {
+-                reset()
+-                if (attempt == 1) return false
+-            } catch (e: Exception) {
+-                return false
+             }
++            jr.endObject()
++            true
+         }
+-        return false
+-    }
+ 
+     private fun epList(jr: JsonReader, season: Int?, sink: (Map<String, String>, Int?) -> Unit) {
+         if (jr.peek() != JsonToken.BEGIN_ARRAY) { jr.skipValue(); return }
+@@ -246,28 +232,39 @@ class XtreamApi(private val client: OkHttpClient, private val ua: String) {
+         jr.endArray()
+     }
+ 
+-    /** Episodes of a series as finished lines; empty on error. */
+-    private fun episodes(a: XtreamLogic.Acct, s: XtreamLogic.Series): String {
+-        val sb = StringBuilder()
+-        val ok = walkEpisodes(a, s.id, { f, season -> XtreamLogic.episodeEntry(a, s, f, season)?.let { sb.append(it).append('\n') } }, { sb.setLength(0) })
+-        return if (ok) sb.toString() else ""
+-    }
+-
+     /**
+      * Load episodes of a series on opening (see [LazySeries]). null = provider does not answer; empty list = series without episodes.
+      * Several entries with the same season/episode (duplicates at the provider) are merged, the first address counts.
+      */
+-    fun episodeList(a: XtreamLogic.Acct, seriesId: String): List<Episode>? {
+-        val seen = HashSet<Long>()
+-        var out = ArrayList<Episode>()
+-        val ok = walkEpisodes(a, seriesId, { f, season ->
+-            XtreamLogic.episodeParts(a, f, season)?.let { (se, n, url) ->
+-                if (seen.add((se.toLong() shl 32) or n.toLong())) out.add(Episode(se, n, EpTitles.of(n), url, emptyList(), null))
++    suspend fun episodeList(a: XtreamLogic.Acct, seriesId: String): List<Episode>? {
++        for (attempt in 0..1) {
++            currentCoroutineContext().ensureActive()
++            try {
++                val call = episodeClient.newCall(req(XtreamLogic.api(a, "get_series_info", "&series_id=$seriesId")))
++                return BlofyDetailHttp.consume(call) { body ->
++                    val seen = HashSet<Long>()
++                    val out = ArrayList<Episode>()
++                    val ok = readEpisodes(body) { f, season ->
++                        XtreamLogic.episodeParts(a, f, season)?.let { (se, n, url) ->
++                            if (seen.add((se.toLong() shl 32) or n.toLong()))
++                                out.add(Episode(se, n, EpTitles.of(n), url, emptyList(), null))
++                        }
++                    }
++                    if (!ok) return@consume null
++                    out.sortWith(compareBy({ it.season }, { it.num }))
++                    out
++                }
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: IOException) {
++                // At most one retry for a broken connection. Never restart a
++                // cancelled request, a timeout, or an HTTP error response.
++                if (attempt == 1 || e is java.io.InterruptedIOException) return null
++            } catch (_: Exception) {
++                return null
+             }
+-        }, { seen.clear(); out = ArrayList() })
+-        if (!ok) return null
+-        out.sortWith(compareBy({ it.season }, { it.num }))
+-        return out
++        }
++        return null
+     }
+ 
+     /** Ids of the categories whose name is in [cut] (names passed through [LoadLogic.normGroup]); empty without [cut]. */
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyArtworkRecoveryTest.kt b/app/src/test/java/com/ipvio/stream/BlofyArtworkRecoveryTest.kt
+new file mode 100644
+index 0000000..26ad0d4
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyArtworkRecoveryTest.kt
+@@ -0,0 +1,87 @@
++package com.ipvio.stream
++
++import java.io.IOException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import java.util.concurrent.TimeUnit
++import javax.net.ssl.SSLException
++import okhttp3.Request
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyArtworkRecoveryTest {
++    private val root="https://image.tmdb.org/t/p/"
++    private val cover=root+"w342/poster.jpg"
++    private val other=root+"w185/second.jpeg"
++
++    @Test fun boundsLargeImagesWithoutExpandingSmallImagesOrChangingSignedUrls(){
++        assertEquals(cover,BlofyArtworkRecovery.poster(root+"original/poster.jpg",false))
++        assertEquals(root+"w185/poster.jpg",BlofyArtworkRecovery.poster(cover,true))
++        assertEquals(other,BlofyArtworkRecovery.poster(other,false))
++        assertEquals(root+"w780/bg.jpg",BlofyArtworkRecovery.backdrop(root+"w1280/bg.jpg",true))
++        val signed="https://cdn.example.com/t/p/w1280/bg.jpg?token=example"
++        assertEquals(signed,BlofyArtworkRecovery.backdrop(signed,true))
++        assertNull(BlofyArtworkRecovery.poster(signed,true))
++    }
++
++    @Test fun providerAlternativesRequireAnOrdinaryPublicImage(){
++        val ordinary="https://pictures.example.org/covers/014.jpg"
++        assertEquals(ordinary,BlofyArtworkRecovery.provider(ordinary,true))
++        assertNull(BlofyArtworkRecovery.poster(ordinary,false))
++        for(raw in listOf(null,"",cover+"?x=1",cover+"#frag","file:///data/poster.jpg",
++            "content://photos/android.jpg","http://pictures.example.org/p.jpg",
++            "https://pictures.example.org:8080/p.jpg","https://user:pass@pictures.example.org/a.png",
++            "https://localhost/a.png","https://127.0.0.1/a.png","https://[::1]/a.png",
++            "https://host.local/a.jpg","https://pictures.example.org/movie/user/pass/a.jpg",
++            "https://pictures.example.org/logo.php",root+"original/../pass.jpg")){
++            assertNull(BlofyArtworkRecovery.provider(raw,true))
++        }
++    }
++
++    @Test fun oneTransientRetryForTheWholeTileAfterDistinctAlternatives(){
++        val first=BlofyArtworkRecovery.Attempts().miss(cover,SocketTimeoutException())
++        assertFalse(first.available(cover))
++        assertTrue(first.available(other))
++        val second=first.miss(other,UnknownHostException())
++        assertEquals(cover,second.retry)
++        val last=second.retryOnce()
++        assertTrue(last.available(cover))
++        assertFalse(last.available(other))
++        val done=last.miss(cover,SocketTimeoutException())
++        assertNull(done.retry)
++        assertFalse(done.retryOnce().available(cover))
++        assertTrue(BlofyArtworkRecovery.staggerMs("test") in 2500L..4547L)
++    }
++
++    @Test fun noRetriesOnRejectionCancellationDecodingOrExternalUrls(){
++        val initial=BlofyArtworkRecovery.Attempts()
++        for(failure in listOf(IOException("HTTP 429"),SSLException("untrusted"),
++            java.util.concurrent.CancellationException(),IllegalArgumentException("decode"))){
++            assertNull(initial.miss(cover,failure).retry)
++        }
++        assertNull(initial.miss("https://pictures.example.org/p.jpg",UnknownHostException()).retry)
++    }
++
++    @Test fun tricklingImagesHaveATotalDeadlineAndTheNextImageCanLoad(){
++        val policy=BlofyArtworkRecovery.client().build()
++        assertEquals(12000,policy.callTimeoutMillis)
++        assertEquals(6000,policy.readTimeoutMillis)
++        assertEquals(4,policy.dispatcher.maxRequestsPerHost)
++        MockWebServer().use{server->
++            server.enqueue(MockResponse().setBody("a".repeat(100)).throttleBody(1,50,TimeUnit.MILLISECONDS))
++            server.enqueue(MockResponse().setBody("next"))
++            server.start()
++            val slow=policy.newBuilder().callTimeout(500,TimeUnit.MILLISECONDS).build()
++            val req=Request.Builder().url(server.url("/cover.jpg")).build()
++            val call=slow.newCall(req)
++            try{
++                call.execute().use{it.body!!.string()}
++                fail("Expected a total timeout despite continuing response bytes")
++            }catch(expected:IOException){assertTrue(call.isCanceled())}
++            policy.newCall(req).execute().use{assertEquals("next",it.body!!.string())}
++            assertEquals(2,server.requestCount)
++        }
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyBrowseViewportTest.kt b/app/src/test/java/com/ipvio/stream/BlofyBrowseViewportTest.kt
+new file mode 100644
+index 0000000..2a49338
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyBrowseViewportTest.kt
+@@ -0,0 +1,48 @@
++package com.ipvio.stream
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyBrowseViewportTest {
++    @Test fun touchScrollCanPageAcrossTheCatalogueWithoutAnyFocusEvent(){
++        val n=190_000
++        for(critical in listOf(false,true))for(constrained in listOf(false,true)){
++            val kept=linkedSetOf<Int>()
++            // The focused item stays at index zero for every swipe, including the return trip.
++            for(first in listOf(0,50,65,116,219,1_999,124_308,n-8,1_999,118,0)){
++                val last=minOf(first+33,n-1)
++                val view=BrowseDbLogic.viewport(n,0,first,last)
++                val wanted=BrowseDbLogic.viewportPages(view,n,constrained,critical)
++                val cap=if(critical)2 else if(constrained)5 else BrowseDbLogic.MAX_PAGES
++                kept.addAll(wanted)
++                kept.removeAll(BrowseDbLogic.evict(kept,view.primary*BrowseDbLogic.PAGE,wanted,cap))
++                assertTrue(kept.size<=cap)
++                for(i in first..last)assertTrue("Missing $i ($view)",i/BrowseDbLogic.PAGE in kept)
++                assertTrue(wanted.first>=0&&wanted.last<=(n-1)/BrowseDbLogic.PAGE)
++            }
++        }
++    }
++
++    @Test fun preserveRemoteSelectionAcrossBoundaryEvenWhenPrefetchIsDisabled(){
++        val right=BrowseDbLogic.viewport(200,60,58,67)
++        val left=BrowseDbLogic.viewport(200,59,58,67)
++        assertEquals(1,right.primary)
++        assertEquals(0,left.primary)
++        assertEquals(0..1,BrowseDbLogic.viewportPages(right,200,true,true))
++        assertEquals(0..1,BrowseDbLogic.viewportPages(left,200,true,true))
++    }
++
++    @Test fun missingLayoutUsesRestoredFocusAndStaleLayoutIsBounded(){
++        assertEquals(8..8,BrowseDbLogic.viewport(500,499,0,-1).visible)
++        assertEquals(1..1,BrowseDbLogic.viewport(90,Int.MAX_VALUE,130,136).visible)
++        assertTrue(BrowseDbLogic.viewport(0,0,0,0).visible.isEmpty())
++        val outlier=BrowseDbLogic.viewport(100000,99000,91,99999)
++        assertTrue(BrowseDbLogic.viewportPages(outlier,100000,false,false).count()<=BrowseDbLogic.MAX_PAGES)
++        assertTrue(outlier.primary in outlier.visible)
++    }
++
++    @Test fun pixelAndInPageChangesDoNotRestartReads(){
++        assertEquals(BrowseDbLogic.viewport(300,0,131,154),BrowseDbLogic.viewport(300,0,132,157))
++        assertEquals(BrowseDbLogic.viewport(300,135,131,154),BrowseDbLogic.viewport(300,147,132,157))
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyLibraryPacingTest.kt b/app/src/test/java/com/ipvio/stream/BlofyLibraryPacingTest.kt
+new file mode 100644
+index 0000000..ff8caa0
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyLibraryPacingTest.kt
+@@ -0,0 +1,56 @@
++package com.ipvio.stream
++
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyLibraryPacingTest {
++    @Test fun homeYieldsToCooldownAndLimitsEachPass() {
++        val policy=BlofyLibraryPacing
++        assertFalse(policy.homeAllowed(0,false))
++        assertTrue(policy.homeAllowed(0,true))
++        assertTrue(policy.homeAllowed(19,true))
++        assertFalse(policy.homeAllowed(20,true))
++        assertFalse(policy.homeAllowed(21,true))
++        assertTrue(policy.HOME_GAP_MS>=3_000L)
++        assertTrue(policy.FILTER_GAP_MS>=1_500L)
++    }
++
++    @Test fun explicitFilterCanProceedAfterVisibleWork()=runBlocking {
++        var waited=0L
++        assertTrue(BlofyLibraryPacing.awaitFilter({true},{waited>=750L}){waited+=it})
++        assertEquals(750L,waited)
++        assertTrue(BlofyLibraryPacing.awaitFilter({true},{true}){fail("Unexpected delay")})
++    }
++
++    @Test fun prolongedCooldownEndsPassWithoutAdmission()=runBlocking {
++        var waited=0L
++        assertFalse(BlofyLibraryPacing.awaitFilter({true},{false}){
++            waited+=it
++            assertTrue(waited<=6_000L)
++        })
++        assertEquals(6_000L,waited)
++    }
++
++    @Test fun ownerChangeWinsOverNewlyAvailableCapacity()=runBlocking {
++        var active=true
++        var checks=0
++        assertFalse(BlofyLibraryPacing.awaitFilter({active},{++checks>1}){active=false})
++        assertEquals(1,checks)
++    }
++
++    @Test fun leavingTheFilterCancelsTheWait()=runBlocking {
++        val gate=CompletableDeferred<Unit>()
++        var completed=false
++        val task=launch(start=CoroutineStart.UNDISPATCHED){
++            BlofyLibraryPacing.awaitFilter({true},{false}){gate.await()}
++            completed=true
++        }
++        task.cancelAndJoin()
++        assertFalse(completed)
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyMetadataAdmissionTest.kt b/app/src/test/java/com/ipvio/stream/BlofyMetadataAdmissionTest.kt
+new file mode 100644
+index 0000000..38a4ee6
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyMetadataAdmissionTest.kt
+@@ -0,0 +1,81 @@
++package com.ipvio.stream
++
++import kotlinx.coroutines.*
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyMetadataAdmissionTest {
++    @Test fun sharedPauseCannotShrinkAndVisibleWorkRecoversBeforeIndexing()=runBlocking{
++        val gate=BlofyMetadataAdmission()
++        var now=1000L
++        gate.backoff(now,"60",0L)
++        gate.backoff(now+100,"10",0L)
++        assertEquals(60000L,gate.remaining(now))
++        var waits=0
++        assertTrue(gate.awaitRecovery({now}){waits++;now+=it})
++        assertEquals(1,waits)
++        assertEquals(0L,gate.remaining(now))
++        assertFalse(gate.bulkReady(now,false))
++        assertTrue(gate.bulkReady(now+30_001L,false))
++        assertFalse(gate.awaitRecovery({now}){fail()})
++    }
++    @Test fun expiryDuringAnotherReplyDoesNotImmediatelySendAgain()=runBlocking{
++        val gate=BlofyMetadataAdmission()
++        var now=0L
++        gate.backoff(now,"5",0L)
++        assertFalse(gate.awaitRecovery({now}){now+=it;gate.backoff(now,"12",0L)})
++        assertEquals(12000L,gate.remaining(now))
++    }
++    @Test fun dateAndLongRetryHeadersAndMissingHeaders(){
++        val g=BlofyMetadataAdmission()
++        g.backoff(0L,"Thu, 1 Jan 1970 00:02:00 GMT",5000L)
++        assertEquals(115000L,g.remaining(0L))
++        g.backoff(10L,"3600",0L)
++        assertEquals(3600000L,g.remaining(10L))
++        val fallback=BlofyMetadataAdmission()
++        fallback.backoff(0L,"invalid",0L)
++        assertEquals(60000L,fallback.remaining(0L))
++    }
++    @Test fun foregroundNavigationAndPosterBurstsDeferBackground(){
++        val g=BlofyMetadataAdmission()
++        g.enter();g.enter();g.exit(0)
++        assertFalse(g.bulkReady(5000,false))
++        g.exit(6000)
++        assertFalse(g.bulkReady(6005,false))
++        assertFalse(g.bulkReady(9000,true))
++        assertTrue(g.bulkReady(9000,false))
++        g.posterSent(10000)
++        assertEquals(1100L,g.nextPosterDelay(10000))
++        g.backoff(10500,"5",0)
++        g.posterSent(16000)
++        assertEquals(1800L,g.nextPosterDelay(16000))
++    }
++    @Test fun offscreenCardsLeaveTheBatchWithoutDroppingVisibleDuplicates()=runBlocking{
++        val q=BlofyPosterQueue<Int,Int,String>(2)
++        val t=q.subscribe(1,"one"){true}!!
++        assertSame(t,q.subscribe(1,"one"){false})
++        val b=q.subscribe(2,"two"){true}!!
++        q.leave(1,t)
++        assertTrue(q.current(1,t))
++        assertNull(q.subscribe(3,"three"){true})
++        q.leave(2,b)
++        val replacement=q.subscribe(2,"two"){true}!!
++        q.finish(2,b,55)
++        assertFalse(replacement.result.isCompleted)
++        q.dropIf{it==1}
++        assertNull(t.result.await())
++        q.finish(2,replacement,87)
++        assertEquals(87,replacement.result.await())
++        assertEquals(0,q.size)
++    }
++    @Test fun fastScrollKeepsOnlyActiveViewers(){
++        val q=BlofyPosterQueue<Int,Int,Int>(48)
++        val visible=ArrayDeque<Pair<Int,BlofyPosterQueue.Ticket<Int,Int>>>()
++        repeat(12000){i->
++            visible.addLast(i to q.subscribe(i,i){true}!!)
++            if(visible.size>18){val (key,t)=visible.removeFirst();q.leave(key,t)}
++        }
++        assertEquals(18,q.size)
++        assertEquals((11982 until 12000).toList(),q.take(48).map{it.first})
++    }
++}
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyProviderHttpTest.kt b/app/src/test/java/com/ipvio/stream/BlofyProviderHttpTest.kt
+new file mode 100644
+index 0000000..1f9064b
+--- /dev/null
++++ b/app/src/test/java/com/ipvio/stream/BlofyProviderHttpTest.kt
+@@ -0,0 +1,117 @@
++package com.ipvio.stream
++
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicReference
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.async
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import okhttp3.Call
++import okhttp3.EventListener
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import org.junit.Assert.*
++import org.junit.Test
++
++class BlofyProviderHttpTest {
++    @Test fun interactiveCallsKeepTransportSettingsButHaveIndependentQueuesAndDeadlines() {
++        val catalog = OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS).build()
++        val episodes = BlofyProviderHttp.episodes(catalog)
++        val info = BlofyProviderHttp.details(catalog)
++        assertNotSame(catalog.dispatcher, episodes.dispatcher)
++        assertNotSame(info.dispatcher, episodes.dispatcher)
++        assertSame(episodes.dispatcher, BlofyProviderHttp.episodes(catalog).dispatcher)
++        for (client in listOf(episodes, info)) {
++            assertSame(catalog.connectionPool, client.connectionPool)
++            assertSame(catalog.dns, client.dns)
++            assertEquals(2, client.dispatcher.maxRequests)
++            assertTrue(client.callTimeoutMillis in 1..12_000)
++            assertTrue(client.readTimeoutMillis in 1..8_000)
++        }
++        assertEquals(120_000, catalog.readTimeoutMillis)
++    }
++
++    @Test fun leavingSeriesBeforeHeadersCancelsAndNeverRetriesOrReusesTheOldCall() {
++        MockWebServer().use { server ->
++            server.enqueue(MockResponse().setHeadersDelay(2,TimeUnit.SECONDS).setBody("{}"))
++            server.enqueue(MockResponse().setResponseCode(429))
++            server.start()
++            val started = AtomicReference<Call>()
++            val client = OkHttpClient.Builder().eventListener(object : EventListener() {
++                override fun callStart(call: Call) { started.set(call) }
++            }).build()
++            val api = XtreamApi(client,"test-agent")
++            val account = XtreamLogic.Acct(server.url("/").toString().trimEnd('/'),"sample","sample")
++            runBlocking {
++                val pending = async(start=CoroutineStart.UNDISPATCHED) { api.episodeList(account,"7") }
++                val req = server.takeRequest(3,TimeUnit.SECONDS)
++                assertEquals("get_series_info",req?.requestUrl?.queryParameter("action"))
++                assertEquals("test-agent",req?.getHeader("User-Agent"))
++                pending.cancelAndJoin()
++                assertTrue(started.get().isCanceled())
++                assertNull(withTimeout(3000L){api.episodeList(account,"8")})
++                assertEquals("8",server.takeRequest(3,TimeUnit.SECONDS)?.requestUrl?.queryParameter("series_id"))
++                assertEquals(2,server.requestCount)
++            }
++        }
++    }
++
++    @Test fun cancelledProviderBodyDoesNotBlockANewDetail() {
++        MockWebServer().use { server ->
++            server.enqueue(MockResponse().setBody("old").setBodyDelay(2,TimeUnit.SECONDS))
++            server.enqueue(MockResponse().setBody("next"))
++            server.start()
++            val info = BlofyProviderHttp.details(OkHttpClient())
++            fun call(path:String)=info.newCall(Request.Builder().url(server.url(path)).build())
++            runBlocking {
++                val reading=CompletableDeferred<Unit>()
++                val first=call("/old")
++                val pending=async(start=CoroutineStart.UNDISPATCHED) {
++                    BlofyDetailHttp.consume(first){body -> reading.complete(Unit); body.string()}
++                }
++                withTimeout(3000L){reading.await()}
++                pending.cancelAndJoin()
++                assertTrue(first.isCanceled())
++                assertEquals("next",withTimeout(3000L){BlofyDetailHttp.read(call("/next"))})
++            }
++        }
++    }
++
++    @Test fun retryOnceOnlyOnRealCooldownAndOnlyWhileVisible() {
++        runBlocking {
++            var visible = true
++            var calls = 0
++            suspend fun recover(ready:Boolean) = BlofyDetailRetry.afterCooldown<String>({visible},{ready}) {
++                calls++
++                null
++            }
++            assertNull(recover(false))
++            assertEquals(0,calls)
++            assertNull(recover(true))
++            assertEquals(1,calls)
++            assertNull(BlofyDetailRetry.afterCooldown({visible},{visible=false; true}){calls++; "stale"})
++            assertEquals(1,calls)
++            visible=true
++            assertNull(BlofyDetailRetry.afterCooldown({visible},{true}){visible=false; "stale"})
++            assertEquals("valid",BlofyDetailRetry.afterCooldown({true},{true}){"valid"})
++        }
++    }
++
++    @Test fun leavingWhileWaitingForCooldownCancelsTheRetry() {
++        runBlocking {
++            val gate=CompletableDeferred<Boolean>()
++            var calls=0
++            val pending=async(start=CoroutineStart.UNDISPATCHED){
++                BlofyDetailRetry.afterCooldown({true},{gate.await()}){calls++; "stale"}
++            }
++            pending.cancelAndJoin()
++            gate.complete(true)
++            assertTrue(pending.isCancelled)
++            assertEquals(0,calls)
++        }
++    }
++}
