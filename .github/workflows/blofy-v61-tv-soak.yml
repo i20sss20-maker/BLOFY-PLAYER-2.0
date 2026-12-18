@@ -1,4 +1,4 @@
-name: BLOFY 61.0.0 Android TV ten-minute playback and catalog test
+name: BLOFY 61.0.0 ten-minute playback and catalog test, TV preferred
 on:
   push:
     branches: [dev/blofy-v61.0.0-rebuild]
@@ -73,18 +73,32 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           python3 tools/blofy-ipvio/v61-tv-soak.py fixtures
+          trap 'echo "AVD setup failed at line $LINENO ($?)"' ERR
           sdkmanager --list > "$RUNNER_TEMP/sdk-list"
           image=""
-          for api in 30 31 33 34 35 32 29 28; do
+          sdkmanager 'emulator' 'platform-tools' > "$RUNNER_TEMP/tools.log" || { tail -c 1000 "$RUNNER_TEMP/tools.log"; exit 1; }
+          failed=0
+          for family in android-tv google-tv default; do
             for arch in x86_64 x86; do
-              candidate="system-images;android-${api};android-tv;${arch}"
-              if grep -Fq "$candidate " "$RUNNER_TEMP/sdk-list"; then image="$candidate"; break 2; fi
+              for api in 34 33 31 30 35 32 29 28; do
+                candidate="system-images;android-${api};${family};${arch}"
+                if ! grep -Fq "$candidate " "$RUNNER_TEMP/sdk-list"; then continue; fi
+                echo "Testing installed SDK support for $candidate"
+                if timeout 240 sdkmanager "$candidate" >"$RUNNER_TEMP/image.log" 2>&1 </dev/null &&
+                   test -r "$ANDROID_HOME/system-images/android-$api/$family/$arch/system.img" &&
+                   avdmanager create avd -n blofy61 -k "$candidate" --force <<<no; then
+                  image="$candidate"
+                  break 3
+                fi
+                tail -c 1000 "$RUNNER_TEMP/image.log"
+                failed=$((failed+1))
+                if [[ $failed -gt 4 && $family != default ]]; then break 2; fi
+              done
             done
           done
-          test -n "$image" || { echo "::error::No Android TV image available"; exit 1; }
-          echo "TV image $image"
-          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
-          printf 'no\n' | avdmanager create avd -n blofy61 -k "$image" --force
+          test -n "$image" || { echo "::error::No runnable image available"; exit 1; }
+          echo "Selected image $image"
+          trap - ERR
           sudo chown "$USER" /dev/kvm
           # The emulator, ADB server and fixture server share a fresh loopback-only
           # network namespace. Android TV production images need no root privileges.
@@ -106,7 +120,11 @@ jobs:
             adb shell svc data disable || true
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard || true
-            adb shell pm list features | grep -F 'feature:android.software.leanback'
+            if adb shell pm list features | grep -F 'feature:android.software.leanback'; then
+              echo ANDROID_TV=true
+            else
+              echo ANDROID_TV=false
+            fi
             adb shell settings put secure screensaver_enabled 0
             adb shell settings put system screen_off_timeout 1800000
             adb shell wm size 1280x720
