@@ -94,15 +94,25 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
           image='system-images;android-30;default;x86_64'
           sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
-          printf 'no\n' | avdmanager create avd -n upgrade61 -k "$image" --force
+          printf 'no\n' | avdmanager create avd -n upgrade61 -p "$ANDROID_AVD_HOME/upgrade61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/upgrade61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/upgrade61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/upgrade61.ini"
+          emulator -list-avds | grep -Fx upgrade61
           sudo chown "$USER" /dev/kvm
-          emulator -avd upgrade61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -avd upgrade61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
           adb root
+          sleep 3
           timeout 45 adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
           adb shell svc wifi disable
@@ -111,7 +121,7 @@ jobs:
             adb shell "$firewall -I OUTPUT 1 ! -o lo -j REJECT"
           done
           adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
+          adb shell wm dismiss-keyguard || true
           app=tv.blofy.player.v2.stream.test
           check_isolation() {
             for firewall in iptables ip6tables; do

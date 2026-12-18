@@ -68,6 +68,11 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg
@@ -86,7 +91,7 @@ jobs:
                 echo "Testing installed SDK support for $candidate"
                 if timeout 240 sdkmanager "$candidate" >"$RUNNER_TEMP/image.log" 2>&1 </dev/null &&
                    test -r "$ANDROID_HOME/system-images/android-$api/$family/$arch/system.img" &&
-                   avdmanager create avd -n blofy61 -k "$candidate" --force <<<no; then
+                   avdmanager create avd -n blofy61 -p "$ANDROID_AVD_HOME/blofy61.avd" -k "$candidate" --force <<<no; then
                   image="$candidate"
                   break 3
                 fi
@@ -99,12 +104,15 @@ jobs:
           test -n "$image" || { echo "::error::No runnable image available"; exit 1; }
           echo "Selected image $image"
           trap - ERR
+          test -s "$ANDROID_AVD_HOME/blofy61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/blofy61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/blofy61.ini"
+          emulator -list-avds | grep -Fx blofy61
           sudo chown "$USER" /dev/kvm
           # The emulator, ADB server and fixture server share a fresh loopback-only
           # network namespace. Android TV production images need no root privileges.
           sudo -n unshare --net -- bash -ec '
             ip link set lo up
-            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 bash -se
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
           ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
           set -euo pipefail
           run_offline_tv() {
@@ -112,10 +120,11 @@ jobs:
             test -z "$(ip -4 route show default)"
             test -z "$(ip -6 route show default)"
             adb start-server
-            emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+            emulator -avd blofy61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
             pid=$!
             trap 'kill "$pid" 2>/dev/null || true' EXIT
-            timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+            export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done' || { tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; }
             adb shell svc wifi disable || true
             adb shell svc data disable || true
             adb shell input keyevent KEYCODE_WAKEUP
