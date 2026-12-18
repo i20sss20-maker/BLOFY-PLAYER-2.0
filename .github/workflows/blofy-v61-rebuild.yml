@@ -1,0 +1,70 @@
+name: BLOFY 61.0.0 isolated Android owner build
+on:
+  push:
+    branches: [dev/blofy-v61.0.0-rebuild]
+    paths:
+      - .github/workflows/blofy-v61-rebuild.yml
+      - tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v61-rebuild
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.0-rebuild'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          grep -Fq 'versionCode = 2000182' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build unsigned native candidate
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          test ! -f keystore.properties
+          gradle --no-daemon :app:testDebugUnitTest --tests 'com.ipvio.stream.BlofyV20RegressionTest' --tests 'com.ipvio.stream.BlofyV60LiveBufferTest' --tests 'com.ipvio.stream.BlofyOriginalPlayerTest' --tests 'com.ipvio.stream.BlofyPlaybackRecoveryTest' --tests 'com.ipvio.stream.BlofyFiveRatingsTest' --tests 'com.ipvio.stream.BlofyBrowseRatingTest' --tests 'com.ipvio.stream.BlofyGenreAliasesTest' --tests 'com.ipvio.stream.BrowseDbLogicTest' --tests 'com.ipvio.stream.BlofyPrimitiveFilterSortTest' --tests 'com.ipvio.stream.BlofyFilterCancellationTest' --tests 'com.ipvio.stream.BlofyPlaybackHandoffTest' --tests 'com.ipvio.stream.BlofyPlayerDirectionsTest' --tests 'com.ipvio.stream.BlofyCategoryDirectionsTest' --tests 'com.ipvio.stream.XtreamLogicTest' --tests 'com.ipvio.stream.LiveRecoverLogicTest' --tests 'com.ipvio.stream.BlofyXtreamRecoveryTest' --tests 'com.ipvio.stream.BlofyRatingRetentionTest' --tests 'com.ipvio.stream.BlofyRatingRestoreMergeTest' --tests 'com.ipvio.stream.BlofyAudioDecoderPolicyTest' --tests 'com.ipvio.stream.BlofyAudioRecoveryTest' --tests 'com.ipvio.stream.BlofyChildMediaBoundaryTest' --tests 'com.ipvio.stream.BlofyTuneAdmissionTest' --tests 'com.ipvio.stream.BlofyTuneIndexTest' --tests 'com.ipvio.stream.BlofyZapStepTest' --tests 'com.ipvio.stream.Media3ContractTest' --tests 'com.ipvio.stream.PlayerBufferTest' --tests 'com.ipvio.stream.DownloadLogicTest' --tests 'com.ipvio.stream.DownloadMoveLogicTest' --tests 'com.ipvio.stream.DownloadGroupLogicTest' --tests 'com.ipvio.stream.DoneListLogicTest' --tests 'com.ipvio.stream.HlsLogicTest' --tests 'com.ipvio.stream.BlofyLiveStabilityTest' --tests 'com.ipvio.stream.PlaybackLogicTest' --tests 'com.ipvio.stream.HostFailoverLogicTest' --tests 'com.ipvio.stream.BlofyFirstFrameGuardTest' --tests 'com.ipvio.stream.BlofyPremiumLogicTest' --tests 'com.ipvio.stream.BlofyUltimateBatchTest' --tests 'com.ipvio.stream.BlofyDetailIdentityTest'
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          suites=[E.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          totals={key:sum(int(s.get(key,0)) for s in suites) for key in ['tests','failures','errors','skipped']}
+          print('V61_TESTS',len(suites),totals)
+          seen={suite.get("name","").split(".")[-1] for suite in suites if int(suite.get("tests",0))>int(suite.get("skipped",0))}
+          expected=set("BlofyV20RegressionTest BlofyV60LiveBufferTest BlofyOriginalPlayerTest BlofyPlaybackRecoveryTest BlofyFiveRatingsTest BlofyBrowseRatingTest BlofyGenreAliasesTest BrowseDbLogicTest BlofyPrimitiveFilterSortTest BlofyFilterCancellationTest BlofyPlaybackHandoffTest BlofyPlayerDirectionsTest BlofyCategoryDirectionsTest XtreamLogicTest LiveRecoverLogicTest BlofyXtreamRecoveryTest BlofyRatingRetentionTest BlofyRatingRestoreMergeTest BlofyAudioDecoderPolicyTest BlofyAudioRecoveryTest BlofyChildMediaBoundaryTest BlofyTuneAdmissionTest BlofyTuneIndexTest BlofyZapStepTest Media3ContractTest PlayerBufferTest DownloadLogicTest DownloadMoveLogicTest DownloadGroupLogicTest DoneListLogicTest HlsLogicTest BlofyLiveStabilityTest PlaybackLogicTest HostFailoverLogicTest BlofyFirstFrameGuardTest BlofyPremiumLogicTest BlofyUltimateBatchTest BlofyDetailIdentityTest".split())
+          assert not expected-seen, sorted(expected-seen)
+          assert not totals['failures'] and not totals['errors']
+          PY

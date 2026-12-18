@@ -1,0 +1,408 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 8d3a342..b7c2407 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -36,8 +36,8 @@ android {
+         minSdk = 26
+         targetSdk = 37
+         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
+-        versionCode = 2000181
+-        versionName = "60.0.21"
++        versionCode = 2000182
++        versionName = "61.0.0"
+         // Name under the icon; the debug build overrides it (see buildTypes)
+         manifestPlaceholders["appLabel"] = "BLOFY STREAM"
+ 
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+index 4dade06..5a61e11 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+@@ -108,8 +108,12 @@ internal object BlofyCentralServices {
+     private suspend fun httpConfig(req:Request):JSONObject?=readJson(metadataClient,req,16_384L){BlofyHealth.metadataStatus(it.code)}
+     private suspend fun post(path:String,body:JSONObject,token:String?=null,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):JSONObject? = withContext(Dispatchers.IO) {
+         val isMetadata=path=="/api/metadata/v1/resolve"
++        // Keep account batches, AI, home prefetch and the player on the old gate.
++        val detailOnly=isMetadata && foregroundDetail && !pauseInspection &&
++            BlofyDetailIdentity.foregroundAction(body.optString("action"))
++        fun blocked()=if(detailOnly) PlaylistStore.detailBlocked else PlaylistStore.loading
+         if(isMetadata) {
+-            if(!ENABLED||(AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
++            if(!ENABLED||(AppNav.playing&&!pauseInspection)||blocked()||SystemClock.elapsedRealtime()<metadataRetryUntil||!metadataReady()||token!=null)return@withContext null
+         }else{
+             if(!AI_ENABLED||AppNav.playing||PlaylistStore.loading)return@withContext null
+             val guest=path in setOf("/api/ai/v1/guest/search/interpret","/api/ai/v1/guest/translate")
+@@ -134,7 +138,7 @@ internal object BlofyCentralServices {
+                 }
+             }
+             suspend fun admitted():JSONObject?=metadataSlots.withPermit{
+-                if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading||SystemClock.elapsedRealtime()<metadataRetryUntil)null
++                if((AppNav.playing&&!pauseInspection)||blocked()||SystemClock.elapsedRealtime()<metadataRetryUntil)null
+                 else fetch()
+             }
+             if(isMetadata){
+@@ -432,7 +436,7 @@ internal object BlofyCentralServices {
+             detailCache[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.second
+         }
+     }
+-    suspend fun detail(item:Item,native:Meta?,pauseInspection:Boolean=false,foregroundDetail:Boolean=false):Detail? {
++    suspend fun detail(item:Item,native:Meta?,pauseInspection:Boolean=false,foregroundDetail:Boolean=false,refreshPartial:Boolean=false):Detail? {
+         if(!ENABLED||item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item))return null
+         val tv=item.kind==Kind.SERIES
+         val known=native?.takeIf{it.checked&&it.isTv==tv&&it.tmdbId>0&&(item.tmdb<=0||item.tmdb==it.tmdbId)}
+@@ -447,7 +451,10 @@ internal object BlofyCentralServices {
+         val key=detailKey(item,native)
+         val blofyAliasScope=BlofySearchAliases.scope()
+         return detailLocks[(key.hashCode() and Int.MAX_VALUE)%detailLocks.size].withLock {
+-            cachedDetail(item,native)?.let{return@withLock it}
++            val cached=cachedDetail(item,native)
++            if(cached!=null && (!refreshPartial || !foregroundDetail ||
++                (!cached.credits?.cast.isNullOrEmpty() && TrailerLogic.validKey(cached.meta.trailerKey))))
++                return@withLock cached
+             val body=JSONObject().put("kind",kind).put("title",name).put("year",year).put("locale",locale)
+             trustedId?.let{body.put("tmdbId",it)}
+             knownImdb?.let{body.put("imdbId",it)}
+@@ -502,7 +509,10 @@ internal object BlofyCentralServices {
+                     names(t,"alternativeTitles")+names(t,"aliases"))
+             val cast=people("cast","character")
+             val crew=people("crew","job")
+-            val credits=if(cast.isEmpty()&&crew.isEmpty())null else Credits(cast,crew,emptyList())
++            val prior=cached?.takeIf{it.meta.tmdbId==id && it.meta.isTv==tv}
++            val actors=cast.ifEmpty{prior?.credits?.cast.orEmpty()}
++            val directors=crew.ifEmpty{prior?.credits?.directors.orEmpty()}
++            val credits=if(actors.isEmpty()&&directors.isEmpty())null else Credits(actors,directors,emptyList())
+             fun trailer(o:JSONObject?):String? {
+                 if(o==null)return null
+                 val direct=text(o,"officialTrailerKey",32)
+@@ -535,7 +545,7 @@ internal object BlofyCentralServices {
+                 genres=names(t,"genres").ifEmpty{base.genres},
+                 countries=names(t,"countries").map{BlofyFilterRules.country(it)}.ifEmpty{base.countries},
+                 age=null,
+-                trailerKey=trailer(t)?:trailer(imdb)?:base.trailerKey,
++                trailerKey=trailer(t)?:trailer(imdb)?:base.trailerKey?:prior?.meta?.trailerKey,
+                 imdbId=knownImdb?:text(t,"imdbId",16)?.takeIf{it.matches(Regex("tt[0-9]{7,12}"))}
+             ),votes(imdb),votes(t),BlofyProductionFacts.Facts(
+                 t.optLong("budgetUsd").takeIf{it>0},t.optLong("revenueUsd").takeIf{it>0},
+@@ -640,7 +650,7 @@ internal object BlofyCentralServices {
+     }
+     private val previewKeyLocks=Array(8){Mutex()}
+     suspend fun officialPreviewKey(meta:Meta,foreground:Boolean=true):String?{
+-        if(!ENABLED||!meta.checked||meta.tmdbId<=0||DemoMode.active||AppNav.playing||PlaylistStore.loading)return null
++        if(!ENABLED||!meta.checked||meta.tmdbId<=0||DemoMode.active||AppNav.playing||PlaylistStore.detailBlocked)return null
+         val identity=meta.isTv to meta.tmdbId
+         val kind=if(meta.isTv)"series" else "movie"
+         return previewKeyLocks[(identity.hashCode() and Int.MAX_VALUE)%previewKeyLocks.size].withLock{
+@@ -685,7 +695,7 @@ internal object BlofyCentralServices {
+                 seasons[key]?.takeIf{it.first>SystemClock.elapsedRealtime()}?.let{return@withLock it.second}
+                 if((seasonRetry[key]?:0L)>SystemClock.elapsedRealtime())return@withLock null
+             }
+-            if((AppNav.playing&&!pauseInspection)||PlaylistStore.loading)return@withLock null
++            if((AppNav.playing&&!pauseInspection)||PlaylistStore.detailBlocked)return@withLock null
+             val root=post("/api/metadata/v1/resolve",JSONObject().put("action","season").put("tmdbId",id).put("season",number),pauseInspection=pauseInspection,foregroundDetail=true)
+             if(root==null||root.optString("status")!="ready"){
+                 synchronized(seasonCacheGuard){seasonRetry[key]=SystemClock.elapsedRealtime()+5000L}
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+index 5fda9cc..135ccd7 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+@@ -173,8 +173,10 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier,
+     if(item.kind==Kind.LIVE||CatPlaceholder.isPlaceholder(item)||DemoMode.active)return
+     val entry by key(item.id,item.kind,item.title,item.year,item.tmdb,base?.tmdbId,base?.imdbId,base?.year,base?.checked,base?.isTv,Lang.code(),
+         Profiles.active,PlaylistStore.dbKey,PlaylistStore.shownUrl,PlaylistStore.studioDbStamp){
+-        produceState(BlofyCentralServices.cachedPosterScores(item,base)){
++        produceState(BlofyCentralServices.cachedPosterScores(item,base),PlaylistStore.loading,AppNav.playing){
+             launch {
++                // Don't spend the three attempts while requests are blocked.
++                if(PlaylistStore.loading||AppNav.playing)return@launch
+                 for(gap in listOf(0L,15_000L,60_000L)){
+                     if(gap>0L)delay(gap)
+                     if(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){BlofyCentralServices.cachedPosterScores(item,base)?.artwork?.isNotEmpty()==true})break
+@@ -205,7 +207,7 @@ internal fun BlofyMissingPoster(item:Item,base:Meta?,modifier:Modifier=Modifier,
+ internal fun BlofyPosterArtwork(item:Item,base:Meta?,primary:String?,modifier:Modifier=Modifier){
+     if(DemoMode.active)return
+     val url=primary?.takeIf{it.isNotBlank()}
+-    var failed by remember(item.id,item.kind,item.title,item.year,item.tmdb,url,PlaylistStore.studioDbStamp){mutableStateOf(false)}
++    var failed by remember(item.id,item.kind,item.title,item.year,item.tmdb,url,PlaylistStore.studioDbStamp,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.loading){mutableStateOf(false)}
+     if(url!=null&&!failed){
+         coil.compose.AsyncImage(model=url,contentDescription=BlofyCinemaTitle.display(item),
+             modifier=modifier,contentScale=ContentScale.Crop,onError={failed=true})
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyDetailIdentity.kt b/app/src/main/java/com/ipvio/stream/BlofyDetailIdentity.kt
+index 73ab48d..665c424 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyDetailIdentity.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyDetailIdentity.kt
+@@ -1,5 +1,15 @@
+ package com.ipvio.stream
+ internal object BlofyDetailIdentity{
++    fun sameDisplay(owner:Pair<String,Int>?,route:String?,profile:Int):Boolean =
++        owner!=null && owner.first==route && owner.second==profile
++
++    fun foregroundAction(action:String):Boolean =
++        action.isEmpty() || action=="season" || action=="cinemaPreview"
++
++    fun episodeFallback(season:String?,backdrop:String?,poster:String?,logo:String?):String? =
++        season?.takeIf{it.isNotBlank()}?:backdrop?.takeIf{it.isNotBlank()}
++            ?:poster?.takeIf{it.isNotBlank()}?:logo?.takeIf{it.isNotBlank()}
++
+     private fun normalized(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
+         .lowercase(java.util.Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
+     fun exactYearless(title:String,verifiedNames:List<String>):Boolean{
+diff --git a/app/src/main/java/com/ipvio/stream/DetailScreen.kt b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+index 34e9f52..56f25a6 100644
+--- a/app/src/main/java/com/ipvio/stream/DetailScreen.kt
++++ b/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+@@ -175,23 +175,31 @@ private fun DetailScreenFull(
+     var metaDone by remember(item.id,item.kind,item.year,item.tmdb,Lang.code(),metaRetry){mutableStateOf(!centralEligible&&(!MetaRepo.usable(item)||item.kind==Kind.LIVE))}
+     // The age rating is fetched for older stored details only on the real detail page, not in the list preview (1.4.5)
+     val needAge = false
+-    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,PlaylistStore.loading){
+-        if(PlaylistStore.loading)return@LaunchedEffect
++    val detailBlocked=if(centralEligible)PlaylistStore.detailBlocked else PlaylistStore.loading
++    var manualRefresh by remember(item.id,item.kind,item.tmdb,Profiles.active,PlaylistStore.shownUrl){mutableStateOf(false)}
++    LaunchedEffect(item.id,item.kind,item.year,item.tmdb,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,needAge,metaRetry,centralEligible,detailBlocked,PlaylistStore.loading,AppNav.playing){
++        if(detailBlocked||AppNav.playing){
++            metaDone=true
++            return@LaunchedEffect
++        }
++        val refresh=manualRefresh
++        manualRefresh=false
+         metaDone=false
+         try{
+             if(centralEligible){
+                 kotlinx.coroutines.withTimeoutOrNull(18_000L){
+                 for(attempt in 0..1){
+                     if(attempt>0)delay(2500L)
+-                    val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true)}
++                    val central=try{BlofyCentralServices.detail(item,meta,foregroundDetail=true,refreshPartial=refresh&&attempt==0)}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){null}
+                     if(central!=null){
+                         blofyCentralDetail=central
+                         meta=central.meta
++                        Diag.note("BLOFY detail cast="+(central.credits?.cast?.size?:0)+" trailer="+TrailerLogic.validKey(central.meta.trailerKey))
+                         break
+                     }
+-                    if(attempt==0&&MetaRepo.usable(item)){
++                    if(attempt==0&&!PlaylistStore.loading&&blofyCentralDetail==null&&MetaRepo.usable(item)){
+                         try{MetaRepo.extended(ctx,item,needAge=needAge)?.let{meta=it}}
+                         catch(e:kotlinx.coroutines.CancellationException){throw e}
+                         catch(_:Exception){}
+@@ -205,13 +213,15 @@ private fun DetailScreenFull(
+         catch(_:Exception){Diag.note("BLOFY foreground detail request failed")}
+         finally{metaDone=true}
+     }
+-    val credits by produceState<Credits?>(null,meta?.tmdbId,blofyCentralDetail?.credits) {
++    val credits by androidx.compose.runtime.key(item.id,item.kind,meta?.tmdbId,Lang.code(),Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey) {
+         val central=blofyCentralDetail?.credits
+-        value=central
+-        val m=meta
+-        val native=if(m!=null&&m.tmdbId>0&&MetaRepo.enabled()) CreditsRepo.credits(ctx,m) else null
+-        if(native!=null)value=if(central==null)native else Credits(
+-            BlofyCastMerge.people(central.cast,native.cast),BlofyCastMerge.people(central.directors,native.directors),native.similar)
++        produceState<Credits?>(central,central) {
++            value=central
++            val m=meta
++            val native=if(m!=null&&m.tmdbId>0&&MetaRepo.enabled()) CreditsRepo.credits(ctx,m) else null
++            if(native!=null)value=if(central==null)native else Credits(
++                BlofyCastMerge.people(central.cast,native.cast),BlofyCastMerge.people(central.directors,native.directors),native.similar)
++        }
+     }
+     // Match against the whole playlist in the background (an index is built the first time)
+     val similarInput=BlofyReferenceKey(all)
+@@ -350,18 +360,18 @@ private fun DetailScreenFull(
+             epLoading = false
+         }
+     }
+-    val blofySeason by androidx.compose.runtime.key(item.id,tmdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active){
+-        produceState<BlofyCentralServices.Season?>(null) {
+-        value=null
++    val blofySeason by androidx.compose.runtime.key(item.id,tmdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active,PlaylistStore.shownUrl){
++        produceState<BlofyCentralServices.Season?>(null,detailBlocked,AppNav.playing,PlaylistStore.loading,metaRetry) {
++        if(detailBlocked||AppNav.playing)return@produceState
+         if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded &&
+             item.kind==Kind.SERIES && isTv && meta?.checked==true && tmdbId!=null && tmdbId>0 && metaSeason>=0)
+-            value=BlofyCentralServices.season(tmdbId,metaSeason)
++            BlofyCentralServices.season(tmdbId,metaSeason)?.let{value=it}
+     } }
+-    val mazeSeason by androidx.compose.runtime.key(item.id,imdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active){
+-        produceState<BlofyCentralServices.MazeSeason?>(null) {
+-        value=null
++    val mazeSeason by androidx.compose.runtime.key(item.id,imdbId,metaSeason,meta?.checked,Lang.code(),PlaylistStore.dbKey,Profiles.active,PlaylistStore.shownUrl){
++        produceState<BlofyCentralServices.MazeSeason?>(null,PlaylistStore.loading,AppNav.playing,metaRetry) {
++        if(PlaylistStore.loading||AppNav.playing)return@produceState
+         if(BlofyCentralServices.ENABLED && !DemoMode.active && showActions && !embedded && item.kind==Kind.SERIES && isTv && meta?.checked==true && metaSeason>0)
+-            value=BlofyCentralServices.mazeSeason(imdbId,metaSeason)
++            BlofyCentralServices.mazeSeason(imdbId,metaSeason)?.let{value=it}
+     } }
+     val epMetas = epCache[metaSeason] ?: emptyList()
+     fun metaOf(ep: Episode): EpMeta? {
+@@ -589,8 +599,8 @@ private fun DetailScreenFull(
+     val trailerOk = !embedded && showActions && item.kind != Kind.LIVE && !DemoMode.active && General.trailerPreview && TrailerLogic.validKey(trailerKey)
+     val previewActive=trailerOk&&!trailerPaused&&headerTop&&!trailerInApp&&!trailerMenu&&!AppNav.playing
+     LaunchedEffect(item.id,item.kind,Profiles.active,PlaylistStore.shownUrl,PlaylistStore.dbKey,
+-        metaDone,metaRetry,meta?.tmdbId,trailerKey,PlaylistStore.loading,AppNav.playing){
+-        if(!centralEligible||!metaDone||PlaylistStore.loading||AppNav.playing||trailerKey!=null)return@LaunchedEffect
++        metaDone,metaRetry,meta?.tmdbId,trailerKey,detailBlocked,PlaylistStore.loading,AppNav.playing){
++        if(!centralEligible||!metaDone||detailBlocked||AppNav.playing||trailerKey!=null)return@LaunchedEffect
+         val verified=(blofyCentralDetail?.meta?:meta)?.takeIf{it.checked&&
+             BlofyBrowseRating.matchesIdentity(item.kind==Kind.SERIES,item.tmdb,it.isTv,it.tmdbId)}?:return@LaunchedEffect
+         val official=BlofyCentralServices.officialPreviewKey(verified)?:return@LaunchedEffect
+@@ -608,7 +618,7 @@ private fun DetailScreenFull(
+         // Trailer behind the header after 2 s, like Prime Video (only on the real detail page, while the header has focus)
+         if (trailerOk) {
+             // Remote (TV): while the header buttons have focus. Touch: while the header is on screen (previewActive)
+-            TrailerPreview(trailerKey, active = previewActive, modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f), trailerLang = meta?.trailerLang)
++            TrailerPreview(trailerKey, active = previewActive, modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f), trailerLang = meta?.trailerLang, detailPage=true)
+         }
+         // Maintain readable title-side contrast over still art and moving video.
+         if(trailerVisible){
+@@ -873,8 +883,21 @@ private fun DetailScreenFull(
+                             val names = versions.map { LangTagLogic.name(it.lang) }
+                             DropdownPill("Sprache", names[0], names, 0) { if (it > 0) onOpenItem(versions[it]) }
+                         }
+-                        if(centralEligible&&metaDone&&blofyCentralDetail==null){
+-                            DetailPill(if(Lang.code()=="ar")"إعادة تحميل التفاصيل" else "Retry details"){metaRetry++}
++                        if(centralEligible&&metaDone&&!detailBlocked&&!AppNav.playing&&
++                            (blofyCentralDetail==null||credits?.cast.isNullOrEmpty()||trailerKey==null)){
++                            DetailPill(if(Lang.code()=="ar")"إعادة تحميل التفاصيل" else "Retry details"){
++                                manualRefresh=true
++                                metaRetry++
++                            }
++                        }
++                        // The full interactive cast row remains below the episode pane.
++                        if(centralEligible&&!trailerVisible&&item.kind==Kind.SERIES){
++                            credits?.cast?.takeIf{it.isNotEmpty()}?.let{people->
++                                val ar=Lang.code()=="ar"
++                                val names=people.take(3).joinToString(if(ar)"، " else ", "){it.name}
++                                Text(text=(if(ar)"بطولة  " else "Starring  ")+names,raw=true,
++                                    color=Tok.TextMid,fontSize=spx(15),maxLines=1)
++                            }
+                         }
+                         credits?.directors?.takeIf { it.isNotEmpty() }?.let { ds ->
+                             if (!trailerVisible) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+@@ -991,7 +1014,7 @@ private fun DetailScreenFull(
+                                         if (!seen && resumeSE?.let { ResumeLogic.key(it.first, it.second) } == k) WatchStore.remove(ctx, item.id)
+                                         progVer++
+                                     }
+-                                    , fallbackArt=blofySeason?.poster?:meta?.backdrop?:meta?.poster, dlState = DownloadStore.progress[DownloadLogic.keyFor(episodeDownloadItem(item, ep))],
++                                    , fallbackArt=BlofyDetailIdentity.episodeFallback(blofySeason?.poster,meta?.backdrop,meta?.poster,item.logo), dlState = DownloadStore.progress[DownloadLogic.keyFor(episodeDownloadItem(item, ep))],
+                                     onMenu = { startEpisodeDownload(ctx, item, ep, v.url) }
+                                 ) {
+                                     // a finished download plays from the device, otherwise the stream as before
+@@ -1106,7 +1129,7 @@ private fun EpisodeRow(ep: Episode, em: EpMeta?, v: Variant, prog: ResumeLogic.E
+                 .drawnBorder(DS.PictureFocusBorder, DS.RadiusCard) { fb.value },
+             contentAlignment = Alignment.Center
+         ) {
+-            BlofyEpisodeArt(em?.still,null,ep.num,em?.blofyMazeStill)
++            BlofyEpisodeArt(em?.still,fallbackArt,ep.num,em?.blofyMazeStill)
+             BlofyEpisodeScores(em,Modifier.align(Alignment.TopStart).padding(dpx(6)))
+             // Selected: round play button in the middle
+             if (f) Box(Modifier.align(Alignment.Center).size(dpx(58)).clip(RoundedCornerShape(DS.RadiusPillPercent)).background(Color.White.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+diff --git a/app/src/main/java/com/ipvio/stream/Meta.kt b/app/src/main/java/com/ipvio/stream/Meta.kt
+index b8a9531..498a2b1 100644
+--- a/app/src/main/java/com/ipvio/stream/Meta.kt
++++ b/app/src/main/java/com/ipvio/stream/Meta.kt
+@@ -671,6 +671,7 @@ object MetaRepo {
+     suspend fun season(tmdbId: Int, season: Int, imdbId: String?): List<EpMeta> {
+         val k = "$tmdbId|$season|${imdbId ?: ""}|${Lang.code()}"
+         seasons[k]?.let { return it }
++        if(tmdbId<=0||!enabled())return emptyList()
+         val body = getNow("https://api.themoviedb.org/3/tv/$tmdbId/season/$season?api_key=${Config.TMDB_KEY}&language=${Lang.tmdb()}")
+             ?: return emptyList()
+         val out = ArrayList<EpMeta>()
+diff --git a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+index 586839a..0fd8c49 100644
+--- a/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
++++ b/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+@@ -1050,6 +1050,13 @@ object PlaylistStore {
+     /** T-108 (F36): the playlist whose in-memory list was reduced for a reload ([slimForReload]); null = none. */
+     @Volatile private var slimmed: String? = null
+     @Volatile private var preserveVisibleCatalog=false
++    // Only the same displayed playlist may serve foreground metadata during
++    // its silent refresh. Never opt in on add, switch, recovery or cold load.
++    private var refreshingDisplay by mutableStateOf<Pair<String,Int>?>(null)
++    internal val detailBlocked:Boolean get(){
++        if(!loading)return false
++        return !BlofyDetailIdentity.sameDisplay(refreshingDisplay,shownUrl,Profiles.active)
++    }
+ 
+     private fun slimForReload(c: Context, u: String) {
+         val refs = userRefs(c)
+@@ -2845,6 +2852,9 @@ object PlaylistStore {
+                 return false
+             }
+             preserveVisibleCatalog=!save&&!ask
++            if(preserveVisibleCatalog && !ownerRestore && !resumed && !skipNetworkWhenCached &&
++                primaryUrl==url && rawChannels.isNotEmpty() && slimmed!=url)
++                refreshingDisplay=url to profile
+             val at=android.os.SystemClock.elapsedRealtime()
+             BlofyHealth.loadStarted()
+             var success=false
+@@ -2858,6 +2868,7 @@ object PlaylistStore {
+             preserveVisibleCatalog=false
+             pre = null   // T-047: an unused read-ahead must not keep the list in memory
+             loading = false   // also on cancel: otherwise the loading state (and the screen keep-awake) would stay stuck
++            refreshingDisplay=null
+             heavy = false
+             langAsk = null
+             contentAsk = null
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+index a3bc719..55e1af1 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+@@ -86,7 +86,7 @@ fun Modifier.holeBackground(color: Color): Modifier = composed {
+  * way plays within 10 s each. Never opens YouTube outside the app and never takes focus.
+  */
+ @Composable
+-fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier, trailerLang: String? = null, onFinished:()->Unit={}) {
++fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier, trailerLang: String? = null, detailPage:Boolean=false, onFinished:()->Unit={}) {
+     LaunchedEffect(active,TrailerLogic.validKey(key)){
+         if(active&&!TrailerLogic.validKey(key)){
+             Diag.note("BLOFY cinematic preview: no video key")
+@@ -117,12 +117,13 @@ fun TrailerPreview(key: String?, active: Boolean, modifier: Modifier = Modifier,
+         lifecycle?.addObserver(obs)
+         onDispose { lifecycle?.removeObserver(obs) }
+     }
+-    val run = active && resumed && windowFocused && !PlaylistStore.loading && !AppNav.playing && DevicePerf.cinematicPreviewAllowed
+-    LaunchedEffect(active,resumed,windowFocused,PlaylistStore.loading,AppNav.playing,run){
++    val blocked=if(detailPage)PlaylistStore.detailBlocked else PlaylistStore.loading
++    val run = active && resumed && windowFocused && !blocked && !AppNav.playing && DevicePerf.cinematicPreviewAllowed
++    LaunchedEffect(active,resumed,windowFocused,blocked,AppNav.playing,run){
+         if(active)Diag.note("BLOFY cinematic preview admission="+when{
+             !resumed->"LIFECYCLE"
+             !windowFocused->"WINDOW_FOCUS"
+-            PlaylistStore.loading->"CATALOG_LOADING"
++            blocked->"CATALOG_LOADING"
+             AppNav.playing->"FULL_PLAYBACK"
+             !run->"RESOURCE_GUARD"
+             else->"READY"
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt b/app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt
+index 5322d73..77384a3 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyDetailIdentityTest.kt
+@@ -2,6 +2,27 @@ package com.ipvio.stream
+ import org.junit.Assert.*
+ import org.junit.Test
+ class BlofyDetailIdentityTest{
++    @Test fun onlyRefreshOfTheSameVisibleProfileAndRouteIsEligible(){
++        val owner="playlistA" to 2
++        assertTrue(BlofyDetailIdentity.sameDisplay(owner,"playlistA",2))
++        assertFalse(BlofyDetailIdentity.sameDisplay(owner,"playlistB",2))
++        assertFalse(BlofyDetailIdentity.sameDisplay(owner,"playlistA",1))
++        assertFalse(BlofyDetailIdentity.sameDisplay(null,"playlistA",2))
++        assertFalse(BlofyDetailIdentity.sameDisplay(owner,null,2))
++    }
++    @Test fun visibleRefreshDoesNotOpenBackgroundOrAccountActions(){
++        listOf("","season","cinemaPreview").forEach{assertTrue(BlofyDetailIdentity.foregroundAction(it))}
++        listOf("poster_batch","account_ratings","person","tvmazeSeason","other")
++            .forEach{assertFalse(BlofyDetailIdentity.foregroundAction(it))}
++    }
++    @Test fun episodeFallbackRejectsBlanksAndUsesSeriesLogoLast(){
++        assertEquals("s",BlofyDetailIdentity.episodeFallback("s","b","p","l"))
++        assertEquals("b",BlofyDetailIdentity.episodeFallback(" ","b","p","l"))
++        assertEquals("p",BlofyDetailIdentity.episodeFallback(null,"","p","l"))
++        assertEquals("l",BlofyDetailIdentity.episodeFallback(null,null,null,"l"))
++        assertNull(BlofyDetailIdentity.episodeFallback(null,null,""," "))
++    }
++
+     @Test fun yearlessNeedsExactVerifiedTitle(){
+         assertTrue(BlofyDetailIdentity.exactYearless("Mehmed: Fetihler Sultanı",listOf("Mehmed Fetihler Sultanı")))
+         assertFalse(BlofyDetailIdentity.exactYearless("Alive",listOf("Alive Again")))
