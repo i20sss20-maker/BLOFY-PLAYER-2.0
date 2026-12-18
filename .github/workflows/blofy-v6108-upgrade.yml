@@ -1,4 +1,4 @@
-name: BLOFY offline harness self-test 61.0.7
+name: BLOFY offline TV and page-size checks 61.0.7
 on:
   push:
     branches: [dev/blofy-v61.0.8-clean]
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 30, 34]
+        api: [tv, pages]
     steps:
       - name: Download only the verified sealed owner packages
         env:
@@ -75,6 +75,19 @@ jobs:
             sha256sum "$apk"
           }
           verify old.apk 2000189 61.0.7
+          python3 - <<'LIBS'
+          import struct,zipfile
+          with zipfile.ZipFile('old.apk') as package:
+              for fname in sorted(package.namelist()):
+                  if not fname.startswith(("lib/arm64-v8a/","lib/x86_64/")) or not fname.endswith(".so"):continue
+                  elf=package.read(fname)
+                  pos=struct.unpack_from('<Q',elf,32)[0]
+                  size,number=struct.unpack_from('<HH',elf,54)
+                  segments=[struct.unpack_from('<IIQQQQQQ',elf,pos+i*size) for i in range(number)]
+                  alignments=[seg[7] for seg in segments if seg[0]==1]
+                  assert alignments
+                  print('LIBRARY_MIN_ALIGNMENT',fname,min(alignments))
+          LIBS
           verify new.apk 2000189 61.0.7
       - name: Verify the installed owner app on a disposable offline AOSP emulator
         timeout-minutes: 15
@@ -87,14 +100,39 @@ jobs:
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           mkdir -p "$ANDROID_AVD_HOME"
           trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
-          abi=x86_64
-          if [ "${{ matrix.api }}" -eq 26 ]; then abi=x86; fi
-          image="system-images;android-${{ matrix.api }};default;$abi"
+          if [ "${{ matrix.api }}" = tv ]; then
+            sdkmanager --list > "$RUNNER_TEMP/images"
+            image='system-images;android-34;android-tv;x86'
+            for api in 31 30 33; do
+              if grep -Fq "system-images;android-$api;android-tv;x86 " "$RUNNER_TEMP/images"; then
+                  image="system-images;android-$api;android-tv;x86"
+                  break
+              fi
+            done
+            echo "TV_IMAGE=$image"
+          elif [ "${{ matrix.api }}" = pages ]; then
+            sdkmanager --list > "$RUNNER_TEMP/images"
+            image='system-images;android-35;google_apis_ps16k;x86_64'
+            if ! grep -Fq "$image " "$RUNNER_TEMP/images"; then
+              image="$(awk '$1 ~ /android-(35|36);.*ps16k;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images")"
+            fi
+            if [ -z "$image" ]; then echo 'PAGE_IMAGE_UNAVAILABLE'; exit 1; fi
+            echo "PAGE_IMAGE=$image"
+          else
+            abi=x86_64
+            if [ "${{ matrix.api }}" = 26 ]; then abi=x86; fi
+            image="system-images;android-${{ matrix.api }};default;$abi"
+          fi
           sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
           printf 'no\n' | avdmanager create avd -n home61 -p "$ANDROID_AVD_HOME/home61.avd" -k "$image" --force
           test -s "$ANDROID_AVD_HOME/home61.avd/config.ini"
           printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
           emulator -list-avds | grep -Fx home61
+          if [ "${{ matrix.api }}" = tv ]; then
+            cfg="$ANDROID_AVD_HOME/home61.avd/config.ini"
+            sed -i -E '/^(hw.lcd.(width|height|density)|skin.(name|path|dynamic))[[:space:]]*=/d' "$cfg"
+            printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=160\nskin.name=1280x720\nskin.path=1280x720\nskin.dynamic=yes\n' >> "$cfg"
+          fi
           sudo chown "$USER" /dev/kvm
           sudo -n unshare --net -- bash -ec '
             ip link set lo up
@@ -121,9 +159,65 @@ jobs:
             test -z "$(ip -6 route show default)"
           }
           check_isolation
-          adb shell wm size 1440x720
-          adb shell wm density 320
+          if [ "${{ matrix.api }}" = tv ]; then
+            adb shell wm size 1280x720
+            adb shell wm density 160
+            adb shell pm list features | grep -F 'android.software.leanback'
+          else
+            adb shell wm size 1440x720
+            adb shell wm density 320
+          fi
+          if [ "${{ matrix.api }}" = pages ]; then
+            echo "GUEST_PAGE_SIZE=$(adb shell getconf PAGE_SIZE)"
+            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = 16384
+          fi
           adb shell input keyevent KEYCODE_DPAD_RIGHT
+          if [[ "${{ matrix.api }}" = tv || "${{ matrix.api }}" = pages ]]; then
+            python3 -u - "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" <<'PUBLIC'
+          import sys, re, time, subprocess
+          def bridge(*args):
+              r=subprocess.run(['adb',*args],capture_output=True,text=True,timeout=150)
+              if r.returncode:raise RuntimeError('adb '+args[0])
+              return r.stdout.strip()
+          package='tv.blofy.player.v2.stream'
+          activity=package+'/com.ipvio.stream.MainActivity'
+          assert 'package:'+package not in bridge('shell','pm','list','packages','-u',package)
+          sdk=bridge('shell','getprop','ro.build.version.sdk')
+          def resumed():
+              return any(activity in l and ('ResumedActivity' in l or 'mFocusedActivity' in l) for l in bridge('shell','dumpsys','activity','activities').splitlines())
+          def launch():
+              r=bridge('shell','am','start','-W','-n',activity)
+              assert re.search(r'Status:\s*ok',r),'launch-blocked'
+              time.sleep(6)
+              assert resumed(),'not-resumed'
+              dur=re.search(r'TotalTime:\s*(\d+)',r)
+              return int(dur[1]) if dur else 0
+          uid=None
+          for i in (0,1):
+              print("INSTALL_STAGE",i,"SDK",sdk)
+              assert "Success" in bridge('install',*(['-r'] if i else []),sys.argv[1+i])
+              info=bridge('shell','dumpsys','package',package)
+              assert 'versionCode='+['2000189','2000189'][i] in info
+              start=launch()
+              pid=bridge('shell','pidof',package)
+              current=bridge('shell','ps','-A','-o','UID,PID,NAME')
+              current=next(l.split()[0] for l in current.splitlines() if len(l.split())>=3 and l.split()[1]==pid and l.split()[2]==package)
+              if uid is not None:assert current==uid
+              uid=current
+              if i:
+                  for k in ['DPAD_DOWN','DPAD_RIGHT','DPAD_LEFT','DPAD_UP','HOME']:
+                      bridge('shell','input','keyevent','KEYCODE_'+k)
+                      time.sleep(.4)
+                  time.sleep(1)
+                  assert not resumed()
+                  launch()
+                  assert pid==bridge('shell','pidof',package)
+              assert package not in bridge('shell','logcat','-b','events','-d','-v','brief','-s','am_crash:I','am_anr:I')
+              print("BLOFY_LAUNCH",i,"sdk",sdk,"ms",start)
+              bridge('shell','am','force-stop',package)
+          print("BLOFY_DEVICE_SELFTEST PASS same_uid=1 starts=3 dpad=4 crash_anr_events=0")
+          PUBLIC
+          else
           adb root >/dev/null
           adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
@@ -415,9 +509,10 @@ jobs:
                   print("BLOFY_HARNESS FAIL", phase, str(exc) if isinstance(exc, Failure) else type(exc).__name__, flush=True)
                   sys.exit(1)
           FIXTURE
+          fi
           check_isolation
           }
-          run_offline_check
+          run_offline_check </dev/null
           OFFLINE
       - name: Remove temporary application files
         if: always()
