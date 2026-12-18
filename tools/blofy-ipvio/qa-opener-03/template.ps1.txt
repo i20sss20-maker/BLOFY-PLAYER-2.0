@@ -1,0 +1,192 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param([switch]$Manual, [string]$ArchivePath, [ValidateSet('Auto','ARM','UNIVERSAL')][string]$Variant = 'Auto')
+$ErrorActionPreference = 'Stop'
+$passFile = Join-Path $env:USERPROFILE 'BLOFY-QA-PASSWORD.secure'
+$downloads = Join-Path $env:USERPROFILE 'Downloads'
+$items = @(
+    [pscustomobject]@{ Kind='ARM'; Bytes=53; Digest='7cbaaee940b617264fb8fe5be562510a1b74e4812cc5dad829b32fbbd9c1c972'; ZipBytes=209; ZipDigest='7ea0d01dcb40fd806c589af8e1cd103fc7cc576474a0a212d41c0e9799174c7c' },
+    [pscustomobject]@{ Kind='UNIVERSAL'; Bytes=59; Digest='ee5fa0b8d29dcf4ac94a96af077e92d59d920f99ee7c8116ab11e3d0885e826a'; ZipBytes=227; ZipDigest='8dcb92d82b672ca8c10b6ae53c37e508459c0ae320dcfe3040344b95342b1fce' }
+)
+$items = @($items | Where-Object { $Variant -eq 'Auto' -or $Variant -eq $_.Kind })
+$script:detected = $null
+$configured = $null
+try {
+    $f = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+    $configured = [Environment]::ExpandEnvironmentVariables([string]$f.'{374DE290-123F-4565-9164-39C4925E467B}')
+} catch {}
+$roots = @($PSScriptRoot,$configured,$downloads,[Environment]::GetFolderPath('DesktopDirectory')) |
+    Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container -ErrorAction SilentlyContinue) } |
+    Select-Object -Unique
+$work = Join-Path $PSScriptRoot ('BLOFY6103-' + [Guid]::NewGuid().ToString('N').Substring(0,10))
+$null = New-Item -Path $work -ItemType Directory
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Read-Blofy6103Package([System.IO.FileInfo]$File) {
+    $possible = @($items | Where-Object { $_.Bytes -eq $File.Length -or $_.ZipBytes -eq $File.Length })
+    if ($possible.Count -eq 0) { return }
+    try {
+        Write-Host ('Checking ' + $File.Name)
+        $hash = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+        foreach ($opt in $possible) {
+            if ($hash -eq $opt.Digest) {
+                $script:detected = $opt.Kind
+                return $File.FullName
+            }
+            if ($hash -ne $opt.ZipDigest) { continue }
+            $name = 'BLOFY-V61.0.3-' + $opt.Kind + '-OWNER-QA.7z'
+            $outFile = Join-Path $work $name
+            $zip = [IO.Compression.ZipFile]::OpenRead($File.FullName)
+            try {
+                $entry = $zip.GetEntry($name)
+                if ($null -eq $entry -or $entry.Length -ne $opt.Bytes) { throw 'Invalid archive entry' }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$outFile)
+            } finally { $zip.Dispose() }
+            if ((Get-FileHash -LiteralPath $outFile -Algorithm SHA256).Hash -ne $opt.Digest) { throw 'Invalid encrypted archive digest' }
+            $script:temporaryVerifiedCopy = $outFile
+            $script:detected = $opt.Kind
+            return $outFile
+        }
+        Write-Warning ('SHA256_MISMATCH ' + $File.Name)
+    } catch {
+        Write-Warning ('ARCHIVE_READ_ERROR ' + $File.Name + ' ' + $_.Exception.Message)
+    }
+}
+function Find-Blofy6103Package {
+    $files = @(foreach ($folder in $roots) {
+        Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -in $items.Bytes -or $_.Length -in $items.ZipBytes }
+    })
+    foreach ($file in ($files | Sort-Object LastWriteTime -Descending)) {
+        $verified = Read-Blofy6103Package $file
+        if ($verified) { return $verified }
+    }
+}
+$script:temporaryVerifiedCopy = $null
+$archive = $null
+if ($ArchivePath) {
+    $archive = Read-Blofy6103Package (Get-Item -LiteralPath ($ArchivePath.Trim('"')))
+    if (!$archive) { throw 'الملف المحدد غير مكتمل أو غير مطابق للحزمة.' }
+} else {
+    $archive = Find-Blofy6103Package
+    if (!$archive) {
+        Write-Host 'لم يظهر ملف مكتمل. بعد اكتمال التحميل اختر ملف ZIP أو 7z من نافذة الاختيار.'
+        Add-Type -AssemblyName System.Windows.Forms
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        try {
+            $dlg.Title = 'BLOFY 61.0.3 - اختر الحزمة بعد اكتمال التحميل'
+            $dlg.InitialDirectory = $PSScriptRoot
+            $dlg.Filter = 'BLOFY archives (*.zip, *.7z)|*.zip;*.7z|All files (*.*)|*.*'
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                $selected = Get-Item -LiteralPath $dlg.FileName
+                Write-Host ('Selected size = ' + $selected.Length)
+                Write-Host ('Expected 7z sizes = ' + ($items.Bytes -join ', '))
+                $archive = Read-Blofy6103Package $selected
+            }
+        } finally { $dlg.Dispose() }
+    }
+}
+if (!$archive) { throw 'لم تتوفر نسخة مكتملة ببصمة مطابقة. لا يزال فك التشفير متوقفًا.' }
+$package = 'BLOFY-V61.0.3-' + $script:detected + '-OWNER-QA.7z'
+$apkName = 'BLOFY-STREAM-61.0.3-' + $script:detected + '-OWNER-QA.apk'
+Write-Host ('PACKAGE=' + $script:detected)
+Write-Host 'ARCHIVE_VERIFIED=PASS'  -ForegroundColor Green
+$seven = $null
+foreach ($base in @($env:ProgramW6432,$env:ProgramFiles,${env:ProgramFiles(x86)})) {
+    if (!$base) { continue }
+    $exe = Join-Path $base '7-Zip\7z.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { $seven = $exe; break }
+}
+if (!$seven) { throw 'لم أجد 7-Zip. ثبّت 7-Zip في مجلد البرامج ثم أعد تشغيل السكربت.' }
+$dest = Join-Path $work ('BLOFY-61.0.3-' + $script:detected + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
+$null = New-Item -ItemType Directory -Path $dest -ErrorAction Stop
+$ok = $false
+try {
+    $secret = $null
+    if (!$Manual -and (Test-Path -LiteralPath $passFile -PathType Leaf)) {
+        try {
+            $encoded = (Get-Content -LiteralPath $passFile -Raw).Trim()
+            $secret = ConvertTo-SecureString -String $encoded -ErrorAction Stop
+        } catch { $secret = $null }
+    }
+    if ($secret -and $secret.Length -gt 0) {
+        Write-Host 'جاري فتح الحزمة بكلمة المرور المحفوظة على جهازك...'
+        # Pass the password over a private input pipe, never in the command line.
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo.FileName = $seven
+        $proc.StartInfo.Arguments = 'x -t7z -y -sccUTF-8 -o"' + $dest + '" "' + $archive + '"'
+        $proc.StartInfo.UseShellExecute = $false
+        $proc.StartInfo.RedirectStandardInput = $true
+        $proc.StartInfo.RedirectStandardOutput = $true
+        $proc.StartInfo.RedirectStandardError = $true
+        $proc.StartInfo.CreateNoWindow = $true
+        $ptr = [IntPtr]::Zero
+        $bytes = $null
+        $chars = $null
+        try {
+            # .NET Framework otherwise writes the console encoding preamble to stdin.
+            $priorEncoding = [Console]::InputEncoding
+            $hasPreamble = $priorEncoding.GetPreamble().Length -gt 0
+            try {
+                if ($hasPreamble) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+                $null = $proc.Start()
+            } finally {
+                if ($hasPreamble) { [Console]::InputEncoding = $priorEncoding }
+            }
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+            $chars = New-Object 'char[]' ($secret.Length + 2)
+            [Runtime.InteropServices.Marshal]::Copy($ptr, $chars, 0, $secret.Length)
+            $chars[$secret.Length] = [char]13
+            $chars[$secret.Length + 1] = [char]10
+            $bytes = [Text.Encoding]::UTF8.GetBytes($chars)
+            $inputPipe = $proc.StandardInput.BaseStream
+            try { $inputPipe.Write($bytes,0,$bytes.Length) } finally { $inputPipe.Close() }
+            if (!$proc.WaitForExit(240000)) {
+                $proc.Kill()
+                $proc.WaitForExit()
+                throw 'انتهت مهلة فتح الحزمة.'
+            }
+            $code = $proc.ExitCode
+        } finally {
+            if ($ptr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+            if ($null -ne $chars) { [Array]::Clear($chars,0,$chars.Length) }
+            if ($null -ne $bytes) { [Array]::Clear($bytes,0,$bytes.Length) }
+            $secret.Dispose()
+            $proc.Dispose()
+        }
+    } else {
+        Write-Host 'أدخل كلمة مرور أرشيف المالك في نافذة 7-Zip محليًا.'
+        & $seven x -t7z -y "-o$dest" $archive
+        $code = $LASTEXITCODE
+    }
+    if ($code -ne 0) { throw 'تعذر فك الحزمة. استخدم حساب ويندوز الذي حفظ كلمة المرور، أو أضف -Manual لإدخال كلمة مرور الأرشيف محليًا.' }
+    $apk = Join-Path $dest $apkName
+    $sums = Join-Path $dest 'SHA256SUMS'
+    $line = (Get-Content -LiteralPath $sums -TotalCount 1).Trim()
+    $pattern = '^([a-fA-F0-9]{64})\s+\*?' + [Regex]::Escape($apkName) + '$'
+    if ($line -cmatch $pattern) {
+        $expectedApk = $Matches[1]
+    } else {
+        throw 'ملف بصمة التطبيق غير مطابق.'
+    }
+    if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expectedApk) {
+        throw 'بصمة التطبيق لا تطابق الحزمة. لا تستخدم الملف.'
+    }
+    $identity = Get-Content -LiteralPath (Join-Path $dest 'BUILD-IDENTITY.txt')
+    if ($identity -notcontains ("flavor=" + $script:detected) -or $identity -notcontains 'source_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' -or $identity -notcontains 'version_code=2000185' -or $identity -notcontains 'signed=true' -or $identity -notcontains 'package=tv.blofy.player.v2.stream') {
+        throw 'Unexpected build identity.'
+    }
+    $ok = $true
+    if ([IO.Path]::GetDirectoryName($archive).StartsWith(($work + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($archive) -eq $package -and $archive -eq $script:temporaryVerifiedCopy) {
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'APK_VERIFIED=PASS' -ForegroundColor Green
+    Write-Host $apk -ForegroundColor Green
+    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('/select,"' + $apk + '"')
+} finally {
+    if (!$ok -and (Test-Path -LiteralPath $dest -PathType Container)) {
+        # Only remove files from this invocation's newly created directory.
+        Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
