@@ -1,0 +1,31 @@
+name: Compare app hostname resolution with public DNS
+on:
+  push:
+    branches: [dev/blofy-v61.0.10-network]
+    paths: [.github/workflows/blofy-v6110-dns.yml]
+permissions: {}
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Resolve known Android service names only
+        run: |
+          python3 - <<'PY'
+          import socket,json,urllib.request as http,datetime
+          print('CHECK_TIME',datetime.datetime.now(datetime.timezone.utc).isoformat())
+          for host in ['v.blofyplayer.com','api.blofyplayer.com']:
+              try:
+                  info=socket.getaddrinfo(host,None,0,socket.SOCK_STREAM)
+                  print("CLIENT_RESOLVER",host,"count",len(info))
+              except socket.gaierror as e:
+                  print("CLIENT_RESOLVER",host,"error",e.errno,e.strerror)
+              for name,base in [('Google','https://dns.google/resolve'),('Cloudflare','https://cloudflare-dns.com/dns-query')]:
+                  for typ in ['A','AAAA'] if host.startswith('v.') else ['A']:
+                      try:
+                          with http.urlopen(http.Request(base+'?name='+host+'&type='+typ,headers={'Accept':'application/dns-json'}),timeout=6) as response:
+                              spec=json.loads(response.read(32000))
+                              rows=spec.get('Answer',[])
+                              print('DNS_RESULT',host,name,typ,'status',spec.get('Status'),'addresses',sum(x.get('type') in [1,28] for x in rows),'aliases',sum(x.get('type')==5 for x in rows),'negativeTTL',[x.get('TTL') for x in spec.get('Authority',[]) if x.get('type')==6])
+                      except Exception as e:print('DNS_ERROR',host,name,typ,type(e).__name__,getattr(e,'code',0))
+          PY
