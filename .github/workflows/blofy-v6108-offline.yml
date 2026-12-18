@@ -43,6 +43,7 @@ jobs:
           Compress-Archive -Path $archiveName -DestinationPath '.\Downloads\BLOFY-61.0.8.zip'
           $zipHashes=@{}
           $zipHashes[[int](Get-Item '.\Downloads\BLOFY-61.0.8.zip').Length]=(Get-FileHash '.\Downloads\BLOFY-61.0.8.zip').Hash
+          Remove-Item -LiteralPath $source, $archiveName
           $apkStream=Find-BlofyApk
           if ($apkStream.Length -ne $apkLength -or $apkStream.Position -ne 0) {throw 'APK'}
           $apkStream.Dispose()
