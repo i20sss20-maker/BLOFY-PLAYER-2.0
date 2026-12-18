@@ -153,16 +153,23 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/verified16.txt" >/dev/null
           echo "MORNING_RATINGS=VERIFIED BASE=61.0.1"
           base64 -d tools/blofy-ipvio/hevc17.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/hevc17.patch"
-          echo "8832b4740c10ffb8cd067214c29511b38173394e68bb6861e84118db2235b6d3  $RUNNER_TEMP/hevc17.patch" | sha256sum -c -
+          echo "d9a21a2a8a0dd0b3045b412fd9795c2c43e00e602984590c01d6394cb6616fc0  $RUNNER_TEMP/hevc17.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
           git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
           sha256sum -c - <<'PINS'
           4a3869b5011ff3f9e59ca67493670a9fae08eb19dbfd026a7b2d3995d21d0d76  ipvio/app/build.gradle.kts
           7486dbde2b3c5da45de5b31e6f4e27286079f3227b85076ed87dc221d83c6f2f  ipvio/app/src/test/java/com/ipvio/stream/BlofyHevcPolicyTest.kt
+          851d139c126ddc485a342bb1b544f4e793f4894ea41f051a605264b858fd0a3c  ipvio/app/src/test/java/com/ipvio/stream/EpisodeStartWindowTest.kt
+          d0ea5ccb083d17f970345a755fd103a9556893197be4bcccdf06f2ecfaf04795  ipvio/app/src/test/java/com/ipvio/stream/BlofySeriesDirectoryTest.kt
           ac33aa795659f611e13ed6640e091c1b074cc2d93f7519a26513dcaada6af2fd  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcRenderer.java
-          2d464dab0dc428b561032352fc5dc1d5a22c6464db9852889a2e6d41b2747edf  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          4d449304c48ffe40b0b6a125750b84ed9a4b06261c67f43cfee460d2cb55d3ff  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          c0b9da0e437677abf72e4c47bc33fa5a69c95bbaa9cee3ece24a1bbab220e32f  ipvio/app/src/main/java/com/ipvio/stream/LazySeries.kt
+          5f217921407b208218774a8f5109b934a1965aa658f61b915dc585d6506086ce  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
+          880a76716eae5f022bfdc977927b4f7d79d7c34cd0e5608299a80a103b9404fb  ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
           24a583a91aac981643fe57260aae0dd0dc22801f121edb248c592aa19d9a2b7c  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcDecoder.java
+          1a14169cbaf3641ec5338a39ab3b86723d8af872adb31d5f81f9beb2e216772a  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
+          914ec44a4a0efabc3bd2b2657cf15bd6387b44648125ffccd5cb4da5fada7a24  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
           41bc25a5506fd4855dd8a8cdb825cf7e64e32ba4ee985fd01321f1946b4a6b0f  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPolicy.kt
           PINS
           fetch_decoder() {
