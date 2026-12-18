@@ -39,7 +39,7 @@ jobs:
             echo "$inner  $label.7z" | sha256sum -c -
           }
           read_package old 61.0.13 50385241929 17265994830 50fbde6877693b43ce50ad3854e339089964066c bf76fe88fa92b16a91e1eddef87fbfe3184533916a82917fe7f210b9bf02510d a0ce9d61af86104967ea85a8d7a6babe57cce2da9ba1faee25e379f48484b2bd
-          read_package new 61.0.14 50393733398 17268254786 9812d9e89c71aa2671274b16f5cb148d904aafa6 25a5c8149f7cffc5b616f40999d1d01d192afd73fd87099dbc5ab5d20a13618b f7a7a2f15fe6e79fd32587d3d042844774690644c9151e35d698961d30a287d9
+          read_package new 61.0.14 50395398886 17269829796 2353876312b7e709e514b68c50a8e00eed1fbddd 32bdbfe7fb72bbc005bde7870355d8b573f6991c438a2faca6e91a8fec50d737 29044c46780bad927cb6965c31002f21b11d622646b718c243d111c6a59b3ee0
       - name: Open both packages in private temporary storage
         shell: bash
         env:
@@ -76,7 +76,7 @@ jobs:
           }
           verify old.apk 2000195 61.0.13
           verify new.apk 2000196 61.0.14
-          echo "e73d01e2b31ef080b588f0e83aeef50ccab109f915e2ad51c1456f6e78d0f32b  new.apk" | sha256sum -c -
+          echo "b116f7a3c64118b28b33f5354bcf60af90f7d184690019ff8131fdf15bd00ad9  new.apk" | sha256sum -c -
       - name: Verify the installed owner app on a disposable offline AOSP emulator
         timeout-minutes: 15
         run: |
