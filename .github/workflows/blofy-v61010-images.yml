@@ -1,0 +1,32 @@
+name: Read public detail artwork for one title
+on:
+  push:
+    branches: [dev/blofy-v61.0.10-network]
+    paths: [.github/workflows/blofy-v61010-images.yml]
+permissions: {}
+jobs:
+  art:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          python3 - <<'PY'
+          from urllib.request import Request,urlopen
+          import time,json,re
+          url='https://api.blofyplayer.com/api/metadata/v1/resolve'
+          req=Request(url,headers={'Content-Type':'application/json'},data=json.dumps(dict(kind='movie',title='The Prestige',tmdbId=1124,locale='ar',year=2006)).encode())
+          try:
+              with urlopen(req,timeout=12) as r:
+                  item=json.loads(r.read(262144))['results']['tmdb']['metadata']
+              for key in ('posterUrl','backdropUrl'):
+                  path=item.get(key,'') or ''
+                  if not re.fullmatch(r'https://image[.]tmdb[.]org/t/p/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+',path):
+                      print('CDN_PATH_UNAVAILABLE',key)
+                      continue
+                  t=time.monotonic()
+                  with urlopen(path,timeout=12) as r:
+                      data=r.read(4096)
+                      print('CDN_READ',key,r.status,len(data),r.headers.get_content_type(),round((time.monotonic()-t)*1000))
+          except Exception as e:
+              print('CDN_CHECK_ERROR',type(e).__name__,getattr(e,'code',0))
+          PY
