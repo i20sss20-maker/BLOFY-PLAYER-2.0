@@ -66,6 +66,13 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           root=Path("ipvio/app/src/main/java/com/ipvio/stream")
+          # Render this UI-only fixture on the CPU, without the host texture bridge.
+          manifest=Path("ipvio/app/src/main/AndroidManifest.xml")
+          anchor='android:name=".MainActivity"'
+          assert manifest.read_text().count(anchor)==1
+          manifest.write_text(manifest.read_text().replace(anchor,anchor+' android:hardwareAccelerated="false"'))
+          screen=Path("ipvio/app/src/debug/java/com/ipvio/stream/V6101Screens.kt")
+          screen.write_text(screen.read_text().replace("if(root.width>0&&root.height>0)", "if(root.isHardwareAccelerated&&root.width>0&&root.height>0)"))
           p=root/"Meta.kt"
           p.write_text(p.read_text().replace("private fun memPut(", "internal fun memPut("))
           # Only the disposable, offline debug APK receives these five-field responses.
@@ -113,6 +120,9 @@ jobs:
           printf 'no\n' | avdmanager create avd -n blofy61 -p "$ANDROID_AVD_HOME/blofy61.avd" -k "$image" --force
           test -s "$ANDROID_AVD_HOME/blofy61.avd/config.ini"
           printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/blofy61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/blofy61.ini"
+          cfg="$ANDROID_AVD_HOME/blofy61.avd/config.ini"
+          sed -i -E '/^(hw.lcd.(width|height|density)|skin.(name|path|dynamic))[[:space:]]*=/d' "$cfg"
+          printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=160\nskin.name=1280x720\nskin.path=1280x720\nskin.dynamic=yes\n' >> "$cfg"
           emulator -list-avds | grep -Fx blofy61
           sudo chown "$USER" /dev/kvm
           # The emulator, ADB server and fixture server share a fresh loopback-only
@@ -141,8 +151,8 @@ jobs:
           adb shell pm list features | grep -F 'feature:android.software.leanback'
           adb shell settings put secure screensaver_enabled 0
           adb shell settings put system screen_off_timeout 1800000
-          adb shell wm size 1280x720
-          adb shell wm density 160
+          adb shell wm size | grep 1280x720
+          adb shell wm density | grep 160
           adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
           package=tv.blofy.player.v2.stream.test
           mkdir -p captures
