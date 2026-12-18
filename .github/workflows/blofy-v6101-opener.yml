@@ -45,29 +45,7 @@ jobs:
           $length=(Get-Item -LiteralPath $package).Length
           $script=(Get-Content -LiteralPath (Join-Path $src 'template.ps1.txt') -Encoding UTF8 -Raw) -replace "\r?\n","`r`n"
           $script=$script.Replace("Kind='UNIVERSAL'; Bytes=59; Digest='ee5fa0b8d29dcf4ac94a96af077e92d59d920f99ee7c8116ab11e3d0885e826a'","Kind='UNIVERSAL'; Bytes=$length; Digest='$hash'")
-          & $seven t "-p$password" $package | Out-Null
-          if ($LASTEXITCODE -ne 0) {throw "bad test fixture"}
-          $verified=""
-          $env:QA_EXPECTED=([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($password))))
-          foreach ($variant in @("before","nobom","asciicp","asciicp-lf","nobom-lf","nobom-alt")) {
-            $attempt=$script
-            $prep='Write-Host "INPUTCP=$([Console]::InputEncoding.CodePage) BOMP=$([Console]::InputEncoding.GetPreamble().Length)"; '
-            if($variant.StartsWith("nobom")){ $prep+='[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); ' }
-            if($variant.StartsWith("asciicp")){ $prep+='[Console]::InputEncoding = [Text.Encoding]::GetEncoding(437); ' }
-            $prep+='Write-Host "MODCP=$([Console]::InputEncoding.CodePage) BOMP=$([Console]::InputEncoding.GetPreamble().Length)"; '
-            $attempt=$attempt.Replace('$null = $proc.Start()', $prep+'$null = $proc.Start()')
-            if($variant.EndsWith("-lf")) { $attempt=$attempt.Replace('$secret.Length + 2','$secret.Length + 1').Replace('$chars[$secret.Length] = [char]13','$chars[$secret.Length] = [char]10').Replace('$chars[$secret.Length + 1] = [char]10','') }
-            if($variant.EndsWith("-alt")) { $attempt=$attempt.Replace('$bytes = [Text.Encoding]::UTF8.GetBytes($chars)','$bytes = [Text.Encoding]::UTF8.GetBytes([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)+[char]10)') }
-            $attempt=$attempt.Replace('$inputPipe = $proc.StandardInput.BaseStream', '$isOK=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]$bytes[0..31])) -eq $env:QA_EXPECTED; Write-Host "MATCHES=$isOK LEN=$($bytes.Length) CHARSTYPE=$($chars.GetType().Name)"; $inputPipe = $proc.StandardInput.BaseStream')
-            $attempt=$attempt.Replace('$code = $proc.ExitCode','$code = $proc.ExitCode; Write-Host "STATUS=$code"; Write-Host $stderr.Result; Write-Host $stdout.Result')
-            [IO.File]::WriteAllText((Join-Path $root $app),$attempt,[Text.Encoding]::UTF8)
-            $lines=cmd.exe /d /c "powershell.exe -NoProfile -File $app -Variant UNIVERSAL -ArchivePath $package 2>&1"
-            Write-Host "VARIANT=$variant EXIT=$LASTEXITCODE"
-            $lines | Where-Object { $_ -match 'INPUTCP=|MODCP=|MATCHES=|STATUS=|ERROR:|Incorrect|Wrong|password|failed|Exception|ARCHIVE_VERIFIED|APK_VERIFIED|7-Zip [0-9]|Error:|Data Error' }
-            if($lines -match 'APK_VERIFIED=PASS') { $verified=$variant }
-          }
-          if (!$verified) {throw "No successful variant"}
-          exit 0
+          [IO.File]::WriteAllText((Join-Path $root $app),$script,[Text.Encoding]::UTF8)
           $launcher=(Get-Content -LiteralPath (Join-Path $src 'launcher.cmd.txt') -Encoding ASCII -Raw) -replace "\r?\n","`r`n"
           [IO.File]::WriteAllText((Join-Path $root 'OPEN-BLOFY.cmd'),$launcher,[Text.Encoding]::ASCII)
           $fixture=[IO.File]::ReadAllBytes((Join-Path $root $package))

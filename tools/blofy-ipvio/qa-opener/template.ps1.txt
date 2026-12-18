@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 $passFile = Join-Path $env:USERPROFILE 'BLOFY-QA-PASSWORD.secure'
 $downloads = Join-Path $env:USERPROFILE 'Downloads'
 $items = @(
-    [pscustomobject]@{ Kind='ARM'; Bytes=53; Digest='7cbaaee940b617264fb8fe5be562510a1b74e4812cc5dad829b32fbbd9c1c972'; ZipBytes=209; ZipDigest='383f7145f415a6a7dfcbdc2b38dbe30386665a59affcbb6e8b95158daaa40db7' },
-    [pscustomobject]@{ Kind='UNIVERSAL'; Bytes=59; Digest='ee5fa0b8d29dcf4ac94a96af077e92d59d920f99ee7c8116ab11e3d0885e826a'; ZipBytes=227; ZipDigest='5f2cd8bd448ff8b6baffff9bb4df7ba22342327d8eb8347e9282fd39adaa3d31' }
+    [pscustomobject]@{ Kind='ARM'; Bytes=53; Digest='7cbaaee940b617264fb8fe5be562510a1b74e4812cc5dad829b32fbbd9c1c972'; ZipBytes=209; ZipDigest='8ca51d3be415fdd064f51a377371a9d2415631ab3e1dcc4f912508ae870080f1' },
+    [pscustomobject]@{ Kind='UNIVERSAL'; Bytes=59; Digest='ee5fa0b8d29dcf4ac94a96af077e92d59d920f99ee7c8116ab11e3d0885e826a'; ZipBytes=227; ZipDigest='b6fc37d11100ac2828b327ce356a32965f6d2968a24b755a27ceed43e505ccb1' }
 )
 $items = @($items | Where-Object { $Variant -eq 'Auto' -or $Variant -eq $_.Kind })
 $script:detected = $null
@@ -123,7 +123,15 @@ try {
         $bytes = $null
         $chars = $null
         try {
-            $null = $proc.Start()
+            # .NET Framework otherwise writes the console encoding preamble to stdin.
+            $priorEncoding = [Console]::InputEncoding
+            $hasPreamble = $priorEncoding.GetPreamble().Length -gt 0
+            try {
+                if ($hasPreamble) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+                $null = $proc.Start()
+            } finally {
+                if ($hasPreamble) { [Console]::InputEncoding = $priorEncoding }
+            }
             $stdout = $proc.StandardOutput.ReadToEndAsync()
             $stderr = $proc.StandardError.ReadToEndAsync()
             $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
