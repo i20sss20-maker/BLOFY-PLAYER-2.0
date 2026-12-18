@@ -152,7 +152,8 @@ jobs:
           adb shell settings put secure screensaver_enabled 0
           adb shell settings put system screen_off_timeout 1800000
           adb shell wm size | grep 1280x720
-          adb shell wm density | grep 160
+          adb shell wm density 160
+          adb shell wm density
           adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
           package=tv.blofy.player.v2.stream.test
           mkdir -p captures
