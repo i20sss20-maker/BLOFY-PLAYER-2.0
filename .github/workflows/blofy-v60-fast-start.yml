@@ -9,6 +9,7 @@ permissions:
   actions: read
 jobs:
   candidate:
+    if: github.ref == 'refs/heads/dev/blofy-v60-exact-visual-baseline'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -194,66 +195,6 @@ jobs:
             if [[ "$attempt" == 3 ]]; then exit 1; fi
             sleep 10
           done
-      - name: Build unsigned candidate
-        working-directory: ipvio
-        run: |
-          set -euo pipefail
-          test ! -f keystore.properties
-          gradle --no-daemon assembleRelease
-      - name: Verify package and preserve corresponding source
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          apks=(ipvio/app/build/outputs/apk/release/*.apk)
-          test "${#apks[@]}" -eq 1
-          bt="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          mkdir delivery
-          out=delivery/BLOFY-STREAM-60.0.9-PLAYBACK-QA-UNSIGNED.apk
-          "$bt/zipalign" -f -P 16 4 "${apks[0]}" "$out"
-          "$bt/zipalign" -c -P 16 4 "$out"
-          "$bt/aapt" dump badging "$out" > delivery/BADGING.txt
-          grep -F "package: name='tv.blofy.player.v2.stream' versionCode='2000169' versionName='60.0.9-PLAYBACK-QA'" delivery/BADGING.txt
-          ! grep -q '^application-debuggable' delivery/BADGING.txt
-          if "$bt/apksigner" verify "$out" >/dev/null 2>&1; then exit 1; fi
-          python tools/blofy-ipvio/verify_arm_apk.py "$out"
-          printf 'baseline_commit=%s\nsource_commit=%s\nsigned=false\nproduction_release=false\n' "$SOURCE_COMMIT" "$GITHUB_SHA" > delivery/BUILD-IDENTITY.txt
-          tar --exclude=.git --exclude=.gradle --exclude=build -czf delivery/BLOFY-STREAM-corresponding-source.tar.gz -C ipvio .
-          (cd delivery && sha256sum *.apk > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BLOFY-V60.0.9-PLAYBACK-UNSIGNED-QA
-          path: delivery/
-          if-no-files-found: error
-          retention-days: 7
-,'    Text(bt("VLC للبث والمحتوى الخارجي فقط. المحتوى المحمي يستخدم محرك BLOFY الآمن.","VLC is for external live and VOD. Protected media uses secure BLOFY playback."),color=Muted,fontSize=14.sp,raw=true)',t)
-          if n==1: engine.write_text(t)
-          print('DECODER_RECREATE_ONCE=YES')
-          # Audio extension first, only if the existing native availability probe succeeds.
-          edit(src/'SoftAudio.kt',[
-              ('if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF','if (available(ctx)) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF')
-          ])
-          # Keep protected transport and authorization exactly as in the signed baseline.
-          assert 'if(req.archive!=null||BlofyScopedPlayback.reserved(req.url))return false' in (src/'BlofyEngine.kt').read_text()
-          assert 'u.host!="blofyplayer.com"&&!u.host.endsWith(".blofyplayer.com")' in (src/'BlofyEngine.kt').read_text()
-          print('EXTERNAL_LIVE_VLC_ALLOWED=YES')
-          print('PROTECTED_VLC_ALLOWED=NO')
-          print('AUTO_VLC_SOFTWARE_FALLBACK=YES')
-          print('SANITIZED_DECODER_ERROR_LOGGING=YES')
-          PY
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.6.0'
-      - name: Compile and run unit tests
-        working-directory: ipvio
-        run: |
-          set -euo pipefail
-          grep -Fq 'gradle-9.6.0-bin.zip' gradle/wrapper/gradle-wrapper.properties
-          gradle --version
-          gradle --no-daemon testDebugUnitTest
       - name: Build unsigned candidate
         working-directory: ipvio
         run: |
