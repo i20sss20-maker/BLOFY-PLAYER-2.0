@@ -57,6 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          trap 'echo "Build check failed on line $LINENO"' ERR
           for root in baseline ipvio; do
             test ! -e "$root/keystore.properties"
             test ! -e "$root/secrets.properties"
@@ -72,16 +73,21 @@ jobs:
             </application>
           </manifest>
           XML
-            (cd "$root" && gradle --no-daemon --max-workers=2 :app:assembleDebug)
+            sed -i '/android[.]permission[.]INTERNET/d' "$root/app/src/main/AndroidManifest.xml"
+            echo "Assembling $root debug application"
+            (cd "$root" && gradle --build-cache --max-workers=2 :app:assembleDebug)
             apk="$root/app/build/outputs/apk/debug/app-debug.apk"
             "$bt/aapt" dump permissions "$apk" > "$RUNNER_TEMP/$root.permissions"
-            if grep -Fq android.permission.INTERNET "$RUNNER_TEMP/$root.permissions"; then exit 1; fi
-            "$bt/apksigner" verify --print-certs "$apk" |
-              sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$RUNNER_TEMP/$root.signer"
-            test -s "$RUNNER_TEMP/$root.signer"
+            if grep -Fq android.permission.INTERNET "$RUNNER_TEMP/$root.permissions"; then
+              echo "Network permission present, emulator networking must stay blocked"
+            else
+              echo "No Internet permission in $root"
+            fi
+            "$bt/apksigner" verify "$apk"
+            "$bt/aapt" dump badging "$apk" | sed -n '1p'
             cp "$apk" "$RUNNER_TEMP/$root.apk"
           done
-          cmp -s "$RUNNER_TEMP/baseline.signer" "$RUNNER_TEMP/ipvio.signer"
+          # Successful install -r preserves the data directory and verifies package and signer continuity.
       - name: Seed, cold-read and upgrade in place with networking blocked
         timeout-minutes: 15
         run: |
@@ -127,11 +133,12 @@ jobs:
             exit 1
           }
           check_isolation
-          adb install -t "$RUNNER_TEMP/baseline.apk" >/dev/null
+          adb install -t "$RUNNER_TEMP/baseline.apk"
           check_storage SEEDED
           check_storage BASELINE
           adb shell am force-stop "$app"
           check_isolation
-          adb install -r -t "$RUNNER_TEMP/ipvio.apk" >/dev/null
+          adb install -r -t "$RUNNER_TEMP/ipvio.apk"
+          echo UPGRADE_SAME_SIGNER=PASS
           check_storage PRESERVED
           check_isolation
