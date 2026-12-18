@@ -149,6 +149,19 @@ index 5d50a38..53b120a 100644
 +        restoreText(c, f.inputStream().use { readLimited(it) } ?: return ERR_INVALID, safety = false)
      }.getOrDefault(ERR_INVALID)
  }
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt
+index 115d4c4..4014ded 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt
+@@ -144,7 +144,7 @@ internal object BlofyAccountAdapter:BlofyNativeBridge.Adapter {
+             if(restored)lastIssue="RESTORED"
+             return restored
+          }finally{
+-            android.util.Log.i("BLOFY-RESTORE","result="+BlofyRestoreEvidence.label(lastIssue))
++            if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-RESTORE","result="+BlofyRestoreEvidence.label(lastIssue))
+             lock.unlock()
+         }
+     }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
 index dd80b29..1d7167d 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
@@ -238,7 +251,7 @@ index 3c9fbb6..748299a 100644
  }
  
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
-index 682f0ce..3fefcd9 100644
+index 682f0ce..16de452 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
 @@ -203,15 +203,22 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
@@ -278,7 +291,7 @@ index 682f0ce..3fefcd9 100644
              if(!sameOwner()){leave();return@LaunchedEffect}
              if(handoff.taken)return@LaunchedEffect
              val l=checkNotNull(lib)
-@@ -249,6 +257,11 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
+@@ -249,12 +257,17 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
                  val type=event.type
                  handler.post{if(alive&&!handoff.taken&&sameOwner())when(type){
                      MediaPlayer.Event.Playing->{
@@ -290,6 +303,13 @@ index 682f0ce..3fefcd9 100644
                          playing=true;ready=true
                          if(!playingReported){
                              trace.playing() // VLC Playing is not a rendered frame.
+                             playingReported=true
+                             val elapsed=(android.os.SystemClock.elapsedRealtime()-attemptStarted).coerceAtLeast(0L)
+-                            android.util.Log.i("BLOFY-QA","engine="+(if(software)"VLC_SW" else "VLC_HW_AUTO")+" playingEventMs="+elapsed)
++                            if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","engine="+(if(software)"VLC_SW" else "VLC_HW_AUTO")+" playingEventMs="+elapsed)
+                         }
+                     }
+                     MediaPlayer.Event.Paused->playing=false
 @@ -267,11 +280,17 @@ internal fun BlofyVlcScreen(req:PlayReq,software:Boolean,onNative:(PlayReq)->Uni
              if(!sameOwner()||!BlofyOriginalContentLock.routeAllowed(ctx,req.url)){leave();return@LaunchedEffect}
              trace.opening()
@@ -791,6 +811,19 @@ index c9ac368..0ccce72 100644
                      if(result==null){
                          if(++misses>=2){publish(true);return@withContext}
                          delay(2500L)
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt b/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+index 4bc2650..0ef1cb7 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+@@ -189,7 +189,7 @@ internal fun BlofyCodeForm(onClose: () -> Unit,onDone: () -> Unit,focusOnEntry:B
+                             catch(e:kotlinx.coroutines.CancellationException){throw e}
+                             catch(e:Exception){
+                                 val issue=BlofyActivationFailure.label(e)
+-                                android.util.Log.i("BLOFY-RESTORE","result="+issue)
++                                if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-RESTORE","result="+issue)
+                                 error=BlofyLoginFeedback.message(issue)
+                             }
+                             finally { busy = false; onBusyChange(false) }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt b/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
 index a93ddc0..5a62185 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
@@ -857,7 +890,7 @@ index 3426dfa..2e75263 100644
 +    }
  }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
-index 51228b3..88d863b 100644
+index 51228b3..d5d9eb2 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
 @@ -166,12 +166,26 @@ internal object BlofyQuality {
@@ -890,6 +923,15 @@ index 51228b3..88d863b 100644
                      Diag.note("BLOFY exit history: reason="+record.reason+" pssKiB="+record.pss+" rssKiB="+record.rss+
                          " timestampMs="+record.timestamp+" status="+record.status+" importance="+record.importance)
                  }
+@@ -219,7 +233,7 @@ internal object BlofyQuality {
+                         val ms=(SystemClock.elapsedRealtime()-started).coerceAtLeast(0L)
+                         BlofyHealth.firstFrame(ms)
+                         Diag.note("BLOFY firstFrameMs="+ms)
+-                        android.util.Log.i("BLOFY-QA","engine=MEDIA3 firstFrameMs="+ms)
++                        if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","engine=MEDIA3 firstFrameMs="+ms)
+                     }
+                 }
+             }
 diff --git a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt b/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
 index 409274f..6ad6687 100644
 --- a/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
@@ -1017,11 +1059,33 @@ index 2cc11aa..d49e77f 100644
                  if (text.length > 4 * 1024 * 1024) throw DriveException(Reason.TOO_BIG)
                  text
              }
+diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+index e53750e..2f1b01f 100644
+--- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
++++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
+@@ -175,7 +175,7 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
+                                 if(!shown&&openedAt[0]>0L){
+                                     val now=android.os.SystemClock.elapsedRealtime()
+                                     Diag.note("BLOFY preview first frame ms="+(now-openedAt[0]))
+-                                    android.util.Log.i("BLOFY-QA","previewFirstFrameMs="+(now-openedAt[0])+" previewResolveMs="+(openedAt[0]-resolvingAt[0]).coerceAtLeast(0L)+" previewTotalMs="+(now-resolvingAt[0]).coerceAtLeast(0L))
++                                    if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","previewFirstFrameMs="+(now-openedAt[0])+" previewResolveMs="+(openedAt[0]-resolvingAt[0]).coerceAtLeast(0L)+" previewTotalMs="+(now-resolvingAt[0]).coerceAtLeast(0L))
+                                 }
+                                 shown=true
+                             }
+@@ -257,7 +257,7 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
+     LaunchedEffect(player,failed){
+         if(failed&&LivePreviewHub.player===player){
+             val elapsed=(android.os.SystemClock.elapsedRealtime()-resolvingAt[0]).coerceAtLeast(0L)
+-            if(resolvingAt[0]>0L)android.util.Log.i("BLOFY-QA","previewFailedMs="+elapsed)
++            if(BuildConfig.DEBUG&&resolvingAt[0]>0L)android.util.Log.i("BLOFY-QA","previewFailedMs="+elapsed)
+             LivePreviewHub.stopNow()
+         }
+     }
 diff --git a/app/src/main/java/com/ipvio/stream/MainActivity.kt b/app/src/main/java/com/ipvio/stream/MainActivity.kt
-index 154bb55..bc42cf4 100644
+index 154bb55..216e642 100644
 --- a/app/src/main/java/com/ipvio/stream/MainActivity.kt
 +++ b/app/src/main/java/com/ipvio/stream/MainActivity.kt
-@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.Density
+@@ -40,13 +40,14 @@ import androidx.compose.ui.unit.Density
  import coil.Coil
  
  class MainActivity : ComponentActivity() {
@@ -1029,6 +1093,14 @@ index 154bb55..bc42cf4 100644
      private val blofyCreatedAt=android.os.SystemClock.elapsedRealtime()
      private var blofyLibraryReported=false
      internal fun reportBlofyLibraryReady(){
+         if(blofyLibraryReported)return
+         blofyLibraryReported=true
+         val ms=(android.os.SystemClock.elapsedRealtime()-blofyCreatedAt).coerceAtLeast(0L)
+-        android.util.Log.i("BLOFY-QA","libraryReadyMs="+ms)
++        if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","libraryReadyMs="+ms)
+     }
+     private val blofyQuality by lazy{BlofyQuality.WindowProbe(this)}
+     private val blofyAdaptive by lazy{BlofyAdaptive(this)}
 @@ -59,22 +60,15 @@ class MainActivity : ComponentActivity() {
              )
          }
@@ -1156,7 +1228,7 @@ index 154bb55..bc42cf4 100644
      }
  
 diff --git a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
-index 1f60f54..8e1d88c 100644
+index 1f60f54..615e46d 100644
 --- a/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
 +++ b/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
 @@ -216,7 +216,8 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
@@ -1187,6 +1259,15 @@ index 1f60f54..8e1d88c 100644
          pError = false
          notice = "Diese Tonspur kann hier nicht abgespielt werden – andere Spur gewählt"
          return true
+@@ -1049,7 +1051,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+                 firstFrameGuard.rendered(cur.url)
+                 val size=player.videoSize
+                 if(size.width>0&&size.height>0)
+-                    android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
++                    if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","renderedWidth="+size.width+" renderedHeight="+size.height)
+             }
+         }
+         val l = object : Player.Listener {
 @@ -1262,23 +1264,24 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
      }
  
@@ -1226,7 +1307,14 @@ index 1f60f54..8e1d88c 100644
          val trace=openingRequest.beginAttempt(BlofyDecoder.MEDIA3)
          attempts.select(trace)
          fun current()=cur===openingRequest&&attempts.current===trace&&sameOwner()&&!trace.closed
-@@ -1410,6 +1414,7 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+@@ -1404,12 +1408,13 @@ private fun BlofyMedia3Screen(req: PlayReq,zapList:List<Item>,liveAll:List<Item>
+         val resolveAt=android.os.SystemClock.elapsedRealtime()
+         val playUrl=if(StalkerLogic.isItem(openingRequest.url)) StalkerApi.resolve(ctx,openingRequest.url) else openingRequest.url
+         if(!current()||kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive==false)return@LaunchedEffect
+-        android.util.Log.i("BLOFY-QA","playbackResolveMs="+(android.os.SystemClock.elapsedRealtime()-resolveAt).coerceAtLeast(0L))
++        if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","playbackResolveMs="+(android.os.SystemClock.elapsedRealtime()-resolveAt).coerceAtLeast(0L))
+         if (playUrl == null) {
+             trace.fail(BlofyFault.SOURCE)
              pError=true; msg = STALKER_NO_ADDRESS; buffering = false
              return@LaunchedEffect
          }
@@ -1510,6 +1598,45 @@ index cbe69df..6f849b7 100644
                  }.getOrDefault(-1)
              }
              if (n >= 0) Profiles.restart(ctx) else backupMsg = "Keine gültige Sicherung gefunden."
+diff --git a/app/src/main/java/com/ipvio/stream/SubSearch.kt b/app/src/main/java/com/ipvio/stream/SubSearch.kt
+index 7487fb2..ac45f13 100644
+--- a/app/src/main/java/com/ipvio/stream/SubSearch.kt
++++ b/app/src/main/java/com/ipvio/stream/SubSearch.kt
+@@ -57,10 +57,10 @@ object SubSearch {
+                     if (code == 200) {
+                         val p = SubSearchLogic.sdParse(body, q)
+                         // Diagnostics only: HTTP code and counts, never the address (it holds the key)
+-                        Log.i(TAG, "SubDL http=200 raw=${p.raw} kept=${p.hits.size} episode=${q.isEpisode} tmdb=${q.tmdbId > 0} error=${p.error}")
++                        if(BuildConfig.DEBUG) Log.i(TAG, "SubDL http=200 raw=${p.raw} kept=${p.hits.size} episode=${q.isEpisode} tmdb=${q.tmdbId > 0} hasError=${p.error!=null}")
+                         p.hits to p.error
+                     } else {
+-                        Log.i(TAG, "SubDL http=$code")
++                        if(BuildConfig.DEBUG) Log.i(TAG, "SubDL http=$code")
+                         emptyList<SubSearchLogic.Hit>() to SubSearchLogic.sdHttpError(code, body)
+                     }
+                 }.getOrElse { emptyList<SubSearchLogic.Hit>() to errName(it) }
+@@ -68,7 +68,7 @@ object SubSearch {
+             val parts = listOfNotNull(os.await()?.let { SubSearchLogic.OS to it }, sd.await()?.let { SubSearchLogic.SD to it })
+             val all = parts.flatMap { it.second.first }
+             val hits = SubSearchLogic.rank(all, q, AppSettings.ccPref)
+-            Log.i(TAG, "search found=${all.size} wanted=${hits.size} langs=${q.langs}")
++            if(BuildConfig.DEBUG) Log.i(TAG, "search found=${all.size} wanted=${hits.size} langs=${q.langs}")
+             val errs = parts.filter { it.second.second != null }.joinToString(" · ") { it.first + ": " + it.second.second }
+             Result(hits, when {
+                 hits.isNotEmpty() -> null
+diff --git a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+index aaac887..7f138f3 100644
+--- a/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
++++ b/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+@@ -98,7 +98,7 @@ private fun OwnedTrailerPreview(owner:BlofyDetailOwner,key:String?,active:Boolea
+     LaunchedEffect(active,TrailerLogic.validKey(key)){
+         if(active&&!TrailerLogic.validKey(key)){
+             Diag.note("BLOFY cinematic preview: no video key")
+-            android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
++            if(BuildConfig.DEBUG) android.util.Log.i("BLOFY-QA","cinemaPreviewKeyMissing=1")
+         }
+     }
+     if (!TrailerLogic.validKey(key)) return
 diff --git a/app/src/release/java/com/ipvio/stream/AutoTest.kt b/app/src/release/java/com/ipvio/stream/AutoTest.kt
 new file mode 100644
 index 0000000..4d9655e
@@ -1806,3 +1933,37 @@ index af329ca..e2f1155 100644
 +        assertEquals("live=2 movies=1 series=0 liveCategories=2", PlaylistDiag.summary(items))
 +    }
  }
+diff --git a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+index 0947ce8..2db1bbe 100644
+--- a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
++++ b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+@@ -51,14 +51,21 @@ class TrailerLogicTest {
+     }
+ 
+     @Test
+-    fun attempts_useDifferentOrigins_andRejectBadInput() {
+-        val a0 = TrailerLogic.attempt(0, "dQw4w9WgXcQ")!!
+-        val a1 = TrailerLogic.attempt(1, "dQw4w9WgXcQ")!!
+-        val a2 = TrailerLogic.attempt(2, "dQw4w9WgXcQ")!!
+-        assertTrue(a0.baseUrl == "https://www.youtube-nocookie.com")
+-        assertTrue(a1.baseUrl == "https://com.ipvio.stream" && a1.html.contains("origin=https://com.ipvio.stream"))
+-        assertTrue(a1.html.contains("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?"))
+-        assertTrue(a2.html.contains("https://www.youtube.com/embed/dQw4w9WgXcQ?"))
++    fun attempts_useTheInstalledPackageForBothHosts_andRejectBadInput() {
++        val origin = "https://tv.blofy.player.v2.stream"
++        val hosts = listOf("https://www.youtube-nocookie.com", "https://www.youtube.com")
++        assertEquals(hosts.size, TrailerLogic.ATTEMPTS)
++        for ((index, host) in hosts.withIndex()) {
++            for (preview in listOf(false, true)) {
++                val attempt = requireNotNull(TrailerLogic.attempt(index, "dQw4w9WgXcQ", preview))
++                assertEquals("$origin/", attempt.baseUrl)
++                assertTrue(attempt.html.contains("src=\"$host/embed/dQw4w9WgXcQ?"))
++                assertTrue(attempt.html.contains("&origin=$origin\""))
++                assertFalse(attempt.html.contains("https://com.ipvio.stream"))
++                assertNull(TrailerLogic.attempt(index, "bad id!", preview))
++                assertNull(TrailerLogic.attempt(index, null, preview))
++            }
++        }
+         assertNull(TrailerLogic.attempt(TrailerLogic.ATTEMPTS, "dQw4w9WgXcQ"))
+         assertNull(TrailerLogic.attempt(-1, "dQw4w9WgXcQ"))
+         assertNull(TrailerLogic.attempt(0, "bad id!"))

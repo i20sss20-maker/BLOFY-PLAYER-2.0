@@ -1,4 +1,6 @@
 package com.ipvio.stream
+import android.view.KeyEvent
+import androidx.media3.common.Player
 
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.*
@@ -46,7 +48,9 @@ internal fun V6101Screens(c: MainActivity){
     var grid by remember{mutableStateOf<BrowseState?>(null)}
     var status by remember{mutableStateOf("")}
     var detailRows by remember{mutableStateOf<List<Item>>(emptyList())}
+    var playerEvidence by remember { mutableStateOf("") }
     when(page){
+        5 -> QaPlayerProbe(c) { playerEvidence = it }
         4 -> androidx.compose.foundation.layout.Column(
             androidx.compose.ui.Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement=androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)){
@@ -179,6 +183,11 @@ internal fun V6101Screens(c: MainActivity){
             page=4
             delay(1300)
             ready("detail")
+            phase="player"
+            page=5
+            withTimeout(43000L){while(playerEvidence.isEmpty())delay(80)}
+            if(playerEvidence.startsWith("FAILED_")){out.writeText(playerEvidence);return@LaunchedEffect}
+            check(playerEvidence.startsWith("PLAYER_FRAME_PASS=1 PLAYER_PAUSE_PASS=1 PLAYER_RESUME_PASS=1 PLAYER_RELEASE_PASS=1"))
             page=2
             phase="import"
             val table=withContext(Dispatchers.IO){
@@ -327,7 +336,7 @@ internal fun V6101Screens(c: MainActivity){
                 }
                 timing.toString()
             }
-            File(c.filesDir,"qa_pass").writeText(q.info()+evidence+" HTTPS_REPLAY="+verified.joinToString("-"){it.kind.name}+" FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1 PUBLIC_KIND_ID_PASS=1 PARTIAL_RESTORED_PASS=1 "+" ACCOUNT_SAMPLE_PASS=1 READER_IDS_PASS=1 READER_AR_EN_PASS=1 CONFLICT_REJECTED=1 DB_CARDS=528 WINDOW=3 EACH_ACTION=134 EACH_IMDB8=66 LATE_TOP=264 TRAKT9=263 DISK_REPEAT_BATCHES=0")
+            File(c.filesDir,"qa_pass").writeText(q.info()+" "+playerEvidence+evidence+" HTTPS_REPLAY="+verified.joinToString("-"){it.kind.name}+" FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1 PUBLIC_KIND_ID_PASS=1 PARTIAL_RESTORED_PASS=1 "+" ACCOUNT_SAMPLE_PASS=1 READER_IDS_PASS=1 READER_AR_EN_PASS=1 CONFLICT_REJECTED=1 DB_CARDS=528 WINDOW=3 EACH_ACTION=134 EACH_IMDB8=66 LATE_TOP=264 TRAKT9=263 DISK_REPEAT_BATCHES=0")
             out.writeText("DONE")
         }catch(e:Exception){
             out.writeText("FAILED_"+phase+"_"+e.javaClass.simpleName+"_"+QaPublicService.info())
@@ -410,5 +419,88 @@ internal object QaPublicService:okhttp3.Interceptor{
             else->JSONObject().put("status","miss")
         }
         return response.header("Content-Type","application/json").body(output.toString().toResponseBody("application/json".toMediaType())).build()
+    }
+}
+
+/** Disposable debug APK only. Mount the app's player and feed it the bundled movie. */
+@Composable
+internal fun QaPlayerProbe(c: MainActivity, onResult: (String) -> Unit) {
+    val req = remember {
+        check(BuildConfig.DEBUG && c.packageName == "tv.blofy.player.v2.stream.test")
+        PlayReq("اختبار التشغيل", "asset:///offline-test.mp4", "qa-local-movie", false, 0L)
+    }
+    var visible by remember { mutableStateOf(true) }
+    var unexpectedlyClosed by remember { mutableStateOf(false) }
+    if (visible) {
+        PlayerScreen(req, emptyList(), emptyList(), onBack = { unexpectedlyClosed = true })
+    }
+    LaunchedEffect(Unit) {
+        var phase = "mount"
+        val previousXray = BlofyUiAudio.autoXray
+        fun key(code: Int) {
+            val handled = c.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            c.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            check(handled)
+        }
+        // Use the existing app trace, filtered by the exact attempt ID. Its frame
+        // offset is written by the full-screen AnalyticsListener only after render.
+        fun trace(id: String): Map<String, String> = BlofyHealth.report(c).lineSequence()
+            .single { it.startsWith("id=$id FILM MEDIA3 ") }
+            .split(' ').filter { '=' in it }
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
+        try {
+            BlofyUiAudio.setAutoXray(c, false)
+            val evidence = withTimeout(35000L) {
+                while (RemoteHub.player == null || !AppNav.playing) delay(30)
+                val p = checkNotNull(RemoteHub.player)
+                fun healthy() {
+                    check(RemoteHub.player === p && !unexpectedlyClosed && p.playerError == null)
+                    check(p.playbackState != Player.STATE_ENDED)
+                }
+                phase = "play"
+                while (!p.isPlaying || p.currentPosition < 180L || p.videoSize.width <= 0 ||
+                    p.videoSize.height <= 0 || !c.hasWindowFocus()) {
+                    healthy()
+                    delay(35)
+                }
+                healthy()
+                val item = checkNotNull(p.currentMediaItem)
+                check(item.localConfiguration?.uri?.toString() == req.url)
+                val id = item.mediaId.removePrefix("b61-")
+                check(id.toLong() > 0L)
+                val dimensions = p.videoSize.width.toString() + "x" + p.videoSize.height
+                phase = "pause"
+                key(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                while (p.isPlaying || p.playWhenReady) { healthy(); delay(30) }
+                delay(150)
+                val at = p.currentPosition
+                delay(300)
+                healthy()
+                check(!p.playWhenReady && !p.isPlaying && kotlin.math.abs(p.currentPosition - at) < 50L)
+                phase = "frame"
+                val frame = trace(id).getValue("frameMs").toLong()
+                check(frame >= 0L)
+                phase = "resume"
+                key(KeyEvent.KEYCODE_MEDIA_PLAY)
+                while (!p.isPlaying || p.currentPosition < at + 150L) { healthy(); delay(35) }
+                healthy()
+                check(p.currentMediaItem?.mediaId == item.mediaId)
+                phase = "release"
+                visible = false
+                while (RemoteHub.player != null || AppNav.playing) delay(40)
+                val finalTrace = trace(id)
+                check(finalTrace.getValue("releasedMs").toLong() >= frame)
+                check(finalTrace["cause"] == "NONE")
+                "PLAYER_FRAME_PASS=1 PLAYER_PAUSE_PASS=1 PLAYER_RESUME_PASS=1 PLAYER_RELEASE_PASS=1" +
+                    " PLAYER_SIZE=$dimensions PLAYER_FRAME_MS=$frame"
+            }
+            onResult(evidence)
+        } catch (e: Exception) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            visible = false
+            onResult("FAILED_PLAYER_" + phase + "_" + e.javaClass.simpleName)
+        } finally {
+            BlofyUiAudio.setAutoXray(c, previousXray)
+        }
     }
 }

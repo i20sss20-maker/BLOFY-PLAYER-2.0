@@ -12,7 +12,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: blofy-6108-screens-touch
+  group: blofy-6108-screens-touch-complete
   cancel-in-progress: true
 jobs:
   home:
@@ -197,7 +197,7 @@ jobs:
           if adb shell run-as "$package" test -s files/qa_intro.png; then
             adb exec-out run-as "$package" cat files/qa_intro.png > captures/intro.png
           fi
-          adb shell run-as "$package" cat files/qa_pass | grep -F "FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1 PUBLIC_KIND_ID_PASS=1 PARTIAL_RESTORED_PASS=1"
+          adb shell run-as "$package" cat files/qa_pass | grep -F "FEED_IMPORT_PASS=1 LARGE_TAIL_PASS=1 PUBLIC_KIND_ID_PASS=1 PARTIAL_RESTORED_PASS=1" | grep -F "PLAYER_FRAME_PASS=1 PLAYER_PAUSE_PASS=1 PLAYER_RESUME_PASS=1 PLAYER_RELEASE_PASS=1"
           echo ' EXTERNAL_RERANK_PASS PRIVACY_PASS SETTINGS_PASS DIAGNOSTICS_PASS'
           test "$(ip -o link show | wc -l)" = 1
           adb kill-server

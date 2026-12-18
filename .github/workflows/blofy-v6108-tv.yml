@@ -134,6 +134,22 @@ jobs:
               with zipfile.ZipFile(path) as z:
                   assert z.testzip() is None
                   return {f.filename:(f.CRC,f.file_size) for f in z.infolist()}
+          import struct
+          with zipfile.ZipFile(sys.argv[1]) as package:
+              for fname in sorted(package.namelist()):
+                  if not fname.startswith(("lib/arm64-v8a/","lib/x86_64/")) or not fname.endswith(".so"):continue
+                  elf=package.read(fname)
+                  assert elf[:6]==b'\x7fELF\x02\x01'
+                  pos=struct.unpack_from('<Q',elf,32)[0]
+                  size,number=struct.unpack_from('<HH',elf,54)
+                  segments=[struct.unpack_from('<IIQQQQQQ',elf,pos+i*size) for i in range(number)]
+                  alignments=[seg[7] for seg in segments if seg[0]==1]
+                  assert alignments
+                  print('LIBRARY_MIN_ALIGNMENT',fname,min(alignments))
+              content=b"".join(package.read(f) for f in package.namelist() if f.endswith(".dex"))
+              for probe in [b"blofy_strict_qa",b"BLOFY-QA",b"BLOFY-RESTORE",b"IPVIO-AUTO",b"V6108Screens.kt"]:
+                  assert probe not in content,probe
+              print("RELEASE_DEBUG_PROBES_ABSENT=YES")
           all_abis,arm=map(data,sys.argv[1:])
           def abis(z):return {path.split('/')[1] for path in z if path.startswith('lib/') and path.endswith('.so')}
           assert abis(all_abis)=={'armeabi-v7a','arm64-v8a','x86','x86_64'}
