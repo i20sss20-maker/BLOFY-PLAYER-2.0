@@ -358,7 +358,7 @@ jobs:
           BASH
           set -euo pipefail
           mkdir -p box/releases web
-          cp services/update-distribution/{server,stream-release,stream-upload-oidc}.mjs web/
+          cp services/update-distribution/{server,app-library,stream-release,stream-upload-oidc}.mjs web/
           p=$(openssl rand -hex 24)
           docker network create testnet >/dev/null
           docker run --name catalogdb --network testnet -d -e POSTGRES_PASSWORD="$p" postgres:16-alpine >/dev/null
