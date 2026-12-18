@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 432bc2a..38fdf66 100644
+index 432bc2a..4e7817e 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -36,8 +36,8 @@ android {
@@ -13,6 +13,29 @@ index 432bc2a..38fdf66 100644
          // Name under the icon; the debug build overrides it (see buildTypes)
          manifestPlaceholders["appLabel"] = "BLOFY STREAM"
  
+@@ -95,8 +95,9 @@ android {
+         }
+     }
+     compileOptions {
+-        sourceCompatibility = JavaVersion.VERSION_11
+-        targetCompatibility = JavaVersion.VERSION_11
++        isCoreLibraryDesugaringEnabled = true
++        sourceCompatibility = JavaVersion.VERSION_17
++        targetCompatibility = JavaVersion.VERSION_17
+     }
+     buildFeatures {
+         compose = true
+@@ -129,7 +130,9 @@ dependencies {
+     implementation("com.google.android.gms:play-services-cronet:18.1.0")
+ 
+     // T-049e: VPN with WireGuard (official tunnel library, Apache-2.0; runs the Go backend and the VpnService). See AppVpn.kt
+-    implementation("com.wireguard.android:tunnel:1.0.20230706")
++    // Keep all packaged 64-bit native libraries compatible with 16 KiB page sizes.
++    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
++    implementation("com.wireguard.android:tunnel:1.0.20260102")
+ 
+     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+     implementation("io.coil-kt:coil-compose:2.7.0")
 diff --git a/app/src/main/java/com/ipvio/stream/AutoTest.kt b/app/src/debug/java/com/ipvio/stream/AutoTest.kt
 similarity index 100%
 rename from app/src/main/java/com/ipvio/stream/AutoTest.kt

@@ -88,6 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           test ! -f keystore.properties
+          grep -Fq 'com.wireguard.android:tunnel:1.0.20260102' app/build.gradle.kts
           gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:testDebugUnitTest
           python3 - <<'PY'
           import pathlib,xml.etree.ElementTree as E
@@ -146,6 +147,8 @@ jobs:
                   alignments=[seg[7] for seg in segments if seg[0]==1]
                   assert alignments
                   print('LIBRARY_MIN_ALIGNMENT',fname,min(alignments))
+                  assert all(seg[7]>=16384 and (seg[2]-seg[3])%16384==0 for seg in segments if seg[0]==1),fname
+              print('NATIVE_16K_VERIFIED=YES')
               content=b"".join(package.read(f) for f in package.namelist() if f.endswith(".dex"))
               for probe in [b"blofy_strict_qa",b"BLOFY-QA",b"BLOFY-RESTORE",b"IPVIO-AUTO",b"V6108Screens.kt"]:
                   assert probe not in content,probe
