@@ -64,7 +64,7 @@ jobs:
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           base64 -d tools/blofy-ipvio/ratings15.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner15.patch"
-          echo "490b0c3e2aa38b817baa93eb9dd3458814d31786ec04720fdb987353f4a94532  $RUNNER_TEMP/owner15.patch" | sha256sum -c -
+          echo "a6ee7227b06abf3ee67e4f54da080f9bcca68f26948850602cd4ddd8e4d9816b  $RUNNER_TEMP/owner15.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/owner15.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/owner15.patch"
           git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner15.patch"
@@ -104,8 +104,8 @@ jobs:
           1d06c5f8a65e96754d65bf61ac30bd56084a6b4f964502326ae09768f9fac5ce  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
           5454fe06e1ab3c3f3b6b0d9be6d936ed1dc38675fcb255a8796972522a788d40  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
           1f42ae26afdf3ce8e1a83fffd3dd2e7f92fc7d1dd4c368cabc220500ca8be948  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkRules.java
-          a3cfacdbb9a33dba4da0ffc9fbad0cd12a32f8981253259f6d4e773cb26685a7  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt
-          544ee31fa2e60ba0d821d8244086b890be078d7cae7a44aa2ad28a98612408b7  ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          da32479ec0e02a45f508bd2502d4c170c2bdec27b947012e874b50fd83c70a1c  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+          e1ce914c4116aa19ca80a6d15dc3e22570c4f2944f2d7ab011361d1d3782062b  ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
           81d47322e65d3592149ca029a59411d85958444c810cd96fe9e530fc01f9a637  ipvio/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
           f425abeabaa11cc1f5abfa43a107ed34b787a6f594014285451f50c5bb4dd284  ipvio/app/src/main/java/com/ipvio/stream/DetailScreen.kt
           4882b04e7ff09c3f29d442304bb7064ce55bc9c8fd8345d0c610d451daa63b05  ipvio/app/src/main/java/com/ipvio/stream/DevicePerf.kt
