@@ -1,0 +1,127 @@
+name: BLOFY 61.0.7 full tests and lint
+on:
+  push:
+    branches: [dev/blofy-v61.0.8-clean]
+    paths:
+      - .github/workflows/blofy-v6108-baseline.yml
+      - tools/blofy-ipvio/patches/v61.0.7-public.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-v6108-baseline
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/dev/blofy-v61.0.8-clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.4-reader.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.5-account.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.6-xtream.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+          grep -Fq 'versionCode = 2000189' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          git apply --reverse --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.7-public.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - name: Resolve the pinned Kotlin compiler on a clean Gradle cache
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          gradle --no-daemon --no-configuration-cache -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 help ||
+            gradle --no-daemon --no-configuration-cache -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 --refresh-dependencies help
+      - name: Run every JVM test without a class filter
+        id: unit
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --max-workers=2 -I "$RUNNER_TEMP/central.init.gradle" :app:testDebugUnitTest
+      - name: Count tests and report only test names on failures
+        if: always()
+        working-directory: ipvio
+        run: |
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          suites=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          print("BLOFY_FULL",len(suites),{key:sum(int(s.get(key,0)) for s in suites) for key in ['tests','failures','errors','skipped']})
+          assert len(suites)>=280
+          for s in suites:
+              for c in s.findall('testcase'):
+                  if c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None:
+                      print('REVIEW_CASE',c.get('classname'),c.get('name'))
+          PYTEST
+      - name: Android lint on release configuration
+        id: lint
+        if: always()
+        working-directory: ipvio
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --max-workers=2 -I "$RUNNER_TEMP/central.init.gradle" -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" :app:lintRelease
+      - name: Summarize lint by severity and source location only
+        if: always()
+        working-directory: ipvio
+        run: |
+          python3 - <<'PYLINT'
+          from pathlib import Path
+          from collections import Counter
+          import xml.etree.ElementTree as E
+          result=E.parse('app/build/reports/lint-results-release.xml')
+          issues=result.findall('issue')
+          print("BLOFY_LINT",Counter(s.get('severity') for s in issues))
+          print("BLOFY_LINT_CLASSES",Counter(s.get('id') for s in issues).most_common(45))
+          for s in issues:
+              loc=s.find('location')
+              if loc is not None and s.get('severity') in ['Error','Fatal']:
+                  print('LINT_ERROR',s.get('id'),Path(loc.get('file')).name,loc.get('line'))
+          PYLINT
