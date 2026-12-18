@@ -67,7 +67,7 @@ jobs:
           git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.3-tv.patch
           grep -Fq 'versionCode = 2000185' ipvio/app/build.gradle.kts
           base64 -d tools/blofy-ipvio/playback14.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner14.patch"
-          echo "ca1777f5c144942487bc82a4977b589bfca1083b00985668b0c8447da1cb18ce  $RUNNER_TEMP/owner14.patch" | sha256sum -c -
+          echo "dc5178e25c22198410bebb3865929ba15a7f79610eda5a4b55e4fab23fd33bca  $RUNNER_TEMP/owner14.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/owner14.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/owner14.patch"
           git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner14.patch"
@@ -80,7 +80,7 @@ jobs:
           a09b526c9ceac14374504ee29d65186fe4caf3b6d6c24f36ef6693487cd1dc1d  ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
           f22b3506cdbd2b1b6a0f677478a1b562fbcf0cf0f6ac66a12315421e006ecc6a  ipvio/app/src/main/java/com/ipvio/stream/BlofyDecoderRecovery.kt
           844d5a05027e044588fb58f50214b16c6def053936973aeddca4c01221cf0556  ipvio/app/src/main/java/com/ipvio/stream/BlofyDeviceIdentity.kt
-          d9b30fd319bbb678575537115398c9c85c159fa0e8345dba240c1ef378c6e88c  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+          5ca128224257f8f29ea95e5bc6df6129cafb964b92c6872ee249ed1fe0d79caf  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
           8e2362073382a9113d116af8088776f7fa873b2d8f2ca2e1b83dd8d8ef73f398  ipvio/app/src/main/java/com/ipvio/stream/BlofyEpisodeRefresh.kt
           c3483194330595aae6827a6ffa8326c1891b224d19f0474b6d883bde86ed93f5  ipvio/app/src/main/java/com/ipvio/stream/BlofyEpisodeRetry.kt
           0fb53fad6fb7ae63bfa675bda96673800ce47aa6cd24341672c888a920f2da9e  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPlan.kt
