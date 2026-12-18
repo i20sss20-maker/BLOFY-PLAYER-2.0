@@ -1,0 +1,28 @@
+name: Check public Android connection without a subscription
+on:
+  push:
+    branches: [dev/blofy-v61.0.10-network]
+    paths: [.github/workflows/blofy-v6110-clientpath.yml]
+permissions: {}
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify Android's public HTTPS entry point, status only
+        run: |
+          python3 - <<'PY'
+          import time,http.client,ssl
+          client=http.client.HTTPSConnection("v.blofyplayer.com",timeout=10,context=ssl.create_default_context())
+          t=time.monotonic()
+          try:
+              client.connect()
+              print("ANDROID_ENTRY_TLS_MS",round((time.monotonic()-t)*1000))
+              client.request("GET","/player_api.php",headers={"Accept":"application/json","Connection":"close"})
+              with client.getresponse() as response:
+                  print("ANDROID_ENTRY_STATUS",response.status,"HEADERS_MS",round((time.monotonic()-t)*1000),"FIRST_BYTE",int(bool(response.read(1))))
+          except Exception as e:
+              print("CLIENT_ENTRY_ERROR",type(e).__name__,round((time.monotonic()-t)*1000))
+          finally:
+              client.close()
+          PY
