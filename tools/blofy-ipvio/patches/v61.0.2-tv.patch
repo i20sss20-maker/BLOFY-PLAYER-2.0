@@ -106,7 +106,7 @@ index a2452de..8a8fe64 100644
                  modifier = Modifier.align(Alignment.Center).fillMaxSize().aspectRatio(16f / 9f))
          }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
-index 22b8e24..9a21a12 100644
+index 22b8e24..ea5ed32 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
 @@ -5,7 +5,6 @@ import android.os.SystemClock
@@ -117,6 +117,15 @@ index 22b8e24..9a21a12 100644
  import org.json.JSONObject
  
  /** The only identities accepted here are from the selected paid catalogue.
+@@ -19,7 +18,7 @@ internal object BlofyAccountRatings {
+     private val work=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+     @Volatile private var app:Context?=null
+     fun init(c:Context){app=c.applicationContext}
+-    private class Hit(val tmdb:Int,val scores:BlofyCentralServices.PosterScores,val until:Long)
++    private class Hit(val gateway:String,val tmdb:Int,val scores:BlofyCentralServices.PosterScores,val until:Long)
+     private class Window(val route:String,val profile:Int,val stamp:Long){
+         val digest=route.removePrefix(prefix)
+         val pending=LinkedHashMap<String,Item>()
 @@ -32,6 +31,8 @@ internal object BlofyAccountRatings {
          val categories=HashMap<Kind,Map<String,String>>()
          val ranked=java.util.concurrent.ConcurrentHashMap<String,Pair<Long,List<Int>>>()
@@ -126,7 +135,36 @@ index 22b8e24..9a21a12 100644
          fun current()=route==PlaylistStore.shownUrl&&profile==Profiles.active&&stamp==PlaylistStore.studioDbStamp&&!DemoMode.active
          fun id(i:Item)=BlofyRatingScope.id(i,digest)
      }
-@@ -81,14 +82,28 @@ internal object BlofyAccountRatings {
+@@ -69,6 +70,28 @@ internal object BlofyAccountRatings {
+         if(h==null)return null
+         return h.scores.takeIf{h.until>clock&&(i.tmdb<=0||i.tmdb==h.tmdb)}
+     }
++    internal fun accountTmdb(i:Item):Int?{
++        val w=active?.takeIf{it.current()}?:return null
++        val id=w.id(i)?:return null
++        val hit=w.hits.get(key(i.kind,id))?:return null
++        return hit.tmdb.takeIf{it>0&&hit.until>clock&&(i.tmdb<=0||i.tmdb==it)}
++    }
++    // Handle database-mode movies missing TMDB in the local import. Only the
++    // current account's global-top rows can supply gateway IDs for this join.
++    internal fun missingMovies(ids:List<Int>,read:(List<String>)->List<Item>):List<Item>{
++        val w=active?.takeIf{it.current()}?:return emptyList()
++        val wanted=ids.asSequence().take(40).mapNotNull{w.moviesByTmdb.get(it)?.takeIf{h->h.until>clock}}
++            .associate{it.gateway to it.tmdb}
++        if(wanted.isEmpty())return emptyList()
++        val hints=wanted.keys.flatMap{BlofyPaidRoutes.movieIndexHints(it,w.digest)}.distinct()
++        if(!w.current()||AppNav.playing)return emptyList()
++        return read(hints).mapNotNull{i->
++            if(i.kind!=Kind.MOVIE||i.tmdb>0||!w.current())return@mapNotNull null
++            val tmdb=wanted[w.id(i)?:return@mapNotNull null]?:return@mapNotNull null
++            if(accountTmdb(i)!=tmdb)return@mapNotNull null
++            i.copy(tmdb=tmdb)
++        }
++    }
+     internal fun needsSeriesId(i:Item):Boolean{
+         val w=active?.takeIf{it.current()}?:return false
+         return i.src==0&&w.hits.size()>0&&w.seriesByItem.get(i.id)==null&&w.id(i)==null
+@@ -81,14 +104,28 @@ internal object BlofyAccountRatings {
      private fun due(w:Window,k:String):Boolean{
          if(clock<w.pause||(w.misses.get(k)?:0L)>clock)return false
          val hit=w.hits.get(k)?:return true
@@ -157,7 +195,7 @@ index 22b8e24..9a21a12 100644
          val pending=w.pending
          synchronized(pending){
              pending[k]=i
-@@ -127,14 +142,14 @@ internal object BlofyAccountRatings {
+@@ -127,14 +164,14 @@ internal object BlofyAccountRatings {
          }
          return result.filterValues{it.isNotEmpty()}.also{if(it.isNotEmpty())w.categories[kind]=it}
      }
@@ -174,7 +212,7 @@ index 22b8e24..9a21a12 100644
              if(status!=200)Diag.note("Ratings account HTTP "+status)
              if(status==429)nextCall=clock+60_000L
              if(status==401||status==403){
-@@ -143,38 +158,36 @@ internal object BlofyAccountRatings {
+@@ -143,38 +180,36 @@ internal object BlofyAccountRatings {
              }
          }?:run{w.pause=maxOf(w.pause,clock+5000L);return null}
          if(!w.current()||account(w)?.bearer!=saved.bearer)return null
@@ -212,7 +250,8 @@ index 22b8e24..9a21a12 100644
 -            val ttl=if(row.has("ttlMs"))row.optLong("ttlMs",0L)else null
 +            val ttl=row.ttl
              val until=BlofyRatingScope.deadline(clock,ttl,if(merged!=scores)prev?.until else null)?:continue
-             val hit=Hit(tmdb,merged,until)
+-            val hit=Hit(tmdb,merged,until)
++            val hit=Hit(id,tmdb,merged,until)
              w.hits.put(key(kind,id),hit)
              if(kind==Kind.SERIES)w.seriesByTmdb.put(tmdb,hit) else w.moviesByTmdb.put(tmdb,hit)
              found.add(tmdb)
@@ -228,7 +267,7 @@ index 22b8e24..9a21a12 100644
          return found
      }
      private suspend fun lookup(items:List<Item>,refresh:Boolean=false,owner:Window?=window()):Boolean{
-@@ -189,9 +202,12 @@ internal object BlofyAccountRatings {
+@@ -189,9 +224,12 @@ internal object BlofyAccountRatings {
                          if(!w.current()||AppNav.playing||clock<w.pause)return changed
                          val ids=chunk.filter{val k=key(kind,it);refresh||due(w,k)}
                          if(ids.isNotEmpty()){
@@ -243,7 +282,7 @@ index 22b8e24..9a21a12 100644
                              ids.forEach{w.misses.put(key(kind,it),clock+90_000L)}
                          }
                      }
-@@ -204,22 +220,88 @@ internal object BlofyAccountRatings {
+@@ -204,22 +242,88 @@ internal object BlofyAccountRatings {
          if(!w.current())return@withLock emptyList()
          val k=kind.name+source
          if(!refresh)w.ranked[k]?.takeIf{it.first>clock}?.let{return@withLock it.second}
@@ -339,7 +378,7 @@ index 22b8e24..9a21a12 100644
      }
      // One small batch from the open external category. Never send provider ids
      // to the account endpoint, or request a full external catalogue refresh.
-@@ -253,22 +335,46 @@ internal object BlofyAccountRatings {
+@@ -253,22 +357,46 @@ internal object BlofyAccountRatings {
              }
          }
          val sort=BlofyBrowseRating.sortForSource(source)
@@ -390,7 +429,7 @@ index 22b8e24..9a21a12 100644
      }
  
      /** Read category pages independently of the current (possibly empty) local
-@@ -282,18 +388,23 @@ internal object BlofyAccountRatings {
+@@ -282,18 +410,23 @@ internal object BlofyAccountRatings {
              // The protected global endpoint accepts only IMDb and TMDB as
              // ranking keys. Its rows may carry all five independent scores.
              if(top(w,kind,if(source==2)"tmdb" else "imdb",refresh).isNotEmpty())notify()
@@ -530,7 +569,7 @@ index 3da2bbe..b0e5f39 100644
                  if(!approved){
                      QrImage(s.qr,180.dp)
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
-index a8bfb1b..5c0f637 100644
+index a8bfb1b..3463a08 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
 @@ -106,7 +106,7 @@ internal object BlofyCentralServices {
@@ -760,7 +799,7 @@ index a8bfb1b..5c0f637 100644
          val year=identity.year
          val trustedId=known?.tmdbId?:item.tmdb.takeIf{it>0}
 -        if(name.isBlank()||(year!=null&&year !in 1888..2100)||name.contains("://"))return null
-+        if(!BlofyPublicRatings.safe(name)||(year!=null&&year !in 1888..2100))return null
++        if(!BlofyPublicRatings.safe(item.title)||!BlofyPublicRatings.safe(name)||(year!=null&&year !in 1888..2100))return null
          val knownImdb=BlofyMetadataTitle.imdbId(known?.imdbId)
          val kind=if(tv)"series" else "movie"
          val locale=if(Lang.code()=="ar")"ar" else "en"
@@ -830,7 +869,7 @@ index a8bfb1b..5c0f637 100644
              resolved
          }
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
-index c87ee9a..f83053f 100644
+index c87ee9a..be5a228 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
 @@ -55,7 +55,7 @@ internal object BlofyCinemaTitle {
@@ -946,7 +985,7 @@ index c87ee9a..f83053f 100644
 +    val tv=item.kind==Kind.SERIES
 +    val trusted=meta?.takeIf{it.checked&&it.isTv==tv&&(item.tmdb<=0||it.tmdbId==item.tmdb)}
 +    val direct=trusted?.trailerKey?.takeIf{it.length==11&&TrailerLogic.validKey(it)}
-+    val id=trusted?.tmdbId?.takeIf{it>0}?:item.tmdb
++    val id=trusted?.tmdbId?.takeIf{it>0}?:item.tmdb.takeIf{it>0}?:BlofyAccountRatings.accountTmdb(item)?:0
 +    val eligible=active&&!AppNav.playing&&!DemoMode.active&&!PlaylistStore.detailBlocked&&
 +        item.kind!=Kind.LIVE&&DevicePerf.cinematicPreviewAllowed
 +    val video=rememberBlofyProviderVideo(item,eligible&&direct==null)
@@ -1033,7 +1072,7 @@ index 854abb1..119a2f2 100644
      internal fun tags(value:String)=value.split(separators).flatMap(::canonical).distinct()
      fun categories(m:Meta):List<String> = buildList<String>{
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyHome61.kt b/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
-index d7be9df..044c9e1 100644
+index d7be9df..6fba7fc 100644
 --- a/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
 +++ b/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
 @@ -5,6 +5,26 @@ internal object BlofyHome61 {
@@ -1053,10 +1092,10 @@ index d7be9df..044c9e1 100644
 +
 +    // These titles are never presented as ranked. Do not fill a failed filter
 +    // with works already known to be below its threshold, or repeat Continue.
-+    fun pending(list:List<Item>,skip:Set<String>,score:(Item)->Double?):List<Item> =
++    fun pending(list:List<Item>,skip:Set<String>,key:(Item)->String={identity(it)},score:(Item)->Double?):List<Item> =
 +        list.asSequence().take(FIRST_PASS).filter{it.kind!=Kind.LIVE&&!CatPlaceholder.isPlaceholder(it)}
 +            .filterNot{ParentalLogic.isAdult(it.group,it.title)}
-+            .filter{identity(it) !in skip&&score(it)==null}.distinctBy{identity(it)}
++            .filter{identity(it) !in skip&&key(it) !in skip&&score(it)==null}.distinctBy(key)
 +            .sortedWith(compareByDescending<Item>{it.added}.thenByDescending{it.year?:0})
 +            .take(12).toList()
 +
@@ -1149,6 +1188,24 @@ index c9c7ed1..3f426e5 100644
                  }
                  sb.append(',').append(title)
                  if(kind==Kind.SERIES)sb.append(" S01E01")
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt b/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+index a2c59a5..7747247 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+@@ -78,6 +78,13 @@ internal object BlofyPaidRoutes {
+     fun scopedMedia(kind:Media,identifier:String,extension:String,bearer:String):HttpUrl =
+         scopedMediaDigest(kind,identifier,extension,scope(bearer))
+ 
++    // The M3U importer stores URL.hashCode as the local movie ID. Only use
++    // these values as index hints. The full scoped URL is rechecked after reading.
++    internal fun movieIndexHints(gateway:String,digest:String):List<String>{
++        if(!identifierPattern.matches(gateway)||!Regex("[0-9a-f]{32}").matches(digest))return emptyList()
++        return extensions.map{scopedMediaDigest(Media.MOVIE,gateway,it,digest).toString().hashCode().toString()}
++    }
++
+     /** One import owns one digest. No raw bearer is retained by this helper.
+      * URLs remain identical to the existing local route contract. */
+     internal class ImportPaths(bearer:String){
 diff --git a/app/src/main/java/com/ipvio/stream/BlofyPhoneMark.kt b/app/src/main/java/com/ipvio/stream/BlofyPhoneMark.kt
 new file mode 100644
 index 0000000..9658969
@@ -2287,7 +2344,7 @@ index 01992fd..f7b2257 100644
      fun markRefreshed(c: Context) { lastRefresh = System.currentTimeMillis(); prefs(c).edit().putLong("last_refresh", lastRefresh).apply() }
  
 diff --git a/app/src/main/java/com/ipvio/stream/HomeDb.kt b/app/src/main/java/com/ipvio/stream/HomeDb.kt
-index 9ffa1c5..c93deb7 100644
+index 9ffa1c5..f57e509 100644
 --- a/app/src/main/java/com/ipvio/stream/HomeDb.kt
 +++ b/app/src/main/java/com/ipvio/stream/HomeDb.kt
 @@ -61,14 +61,17 @@ internal object HomeDb {
@@ -2309,6 +2366,19 @@ index 9ffa1c5..c93deb7 100644
          last = Cache(key, PlaylistStore.studioDbStamp, android.os.SystemClock.elapsedRealtime() + 300_000L, lists)
      }
      fun clear(){last=null}
+@@ -83,7 +86,11 @@ internal object HomeDb {
+         val matches=ArrayList<Item>()
+         for(batch in ids.distinct().chunked(40)){
+             if(AppNav.playing||Mem.heapTight(.76)||PlaylistStore.catalogBusy)break
+-            val found=cat.blofyByTmdb(kind,batch).filter(shown)
++            val exact=cat.blofyByTmdb(kind,batch).filter(shown)
++            val found=if(kind==Kind.MOVIE&&BlofyAccountRatings.selected()){
++                val joined=exact.filter{BlofyAccountRatings.cached(it)!=null}.mapTo(HashSet()){it.tmdb}
++                exact+BlofyAccountRatings.missingMovies(batch.filterNot{it in joined}){cat.byIds(it)}.filter(shown)
++            }else exact
+             val allowed=HomeDbLogic.rows(found,kind==Kind.MOVIE,{PrivateCats.filter(it)},pref,noAdult,
+                 {ParentalLogic.isAdult(it.group,it.title)})
+             matches.addAll(allowed.filter{BlofyAccountRatings.cached(it)!=null}.distinctBy{it.tmdb})
 diff --git a/app/src/main/java/com/ipvio/stream/HomeLayout.kt b/app/src/main/java/com/ipvio/stream/HomeLayout.kt
 index 024f990..625d40b 100644
 --- a/app/src/main/java/com/ipvio/stream/HomeLayout.kt
@@ -2391,7 +2461,7 @@ index 1f17d1c..228f6d8 100644
  const val CARD_POSTER = 0
  const val CARD_LAND = 1
 diff --git a/app/src/main/java/com/ipvio/stream/HomeScreen.kt b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
-index 7b28e0e..14361e9 100644
+index 7b28e0e..6caf12e 100644
 --- a/app/src/main/java/com/ipvio/stream/HomeScreen.kt
 +++ b/app/src/main/java/com/ipvio/stream/HomeScreen.kt
 @@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
@@ -2616,7 +2686,7 @@ index 7b28e0e..14361e9 100644
                          val next = withContext(BgWork.index) {
                              val job = kotlinx.coroutines.currentCoroutineContext()
                              HomeDb.lists(trend, noAdult, seed = window) { rows ->
-@@ -631,11 +669,57 @@ fun HomeScreen(
+@@ -631,11 +669,59 @@ fun HomeScreen(
                  if (value == null) value = HomeDb.Lists(emptyList(), emptyList(), data.trendItems)
                  Diag.note("BLOFY optional home enrichment unavailable")
              } catch (_: OutOfMemoryError) { Diag.note("BLOFY optional home enrichment stopped for memory") }
@@ -2636,14 +2706,16 @@ index 7b28e0e..14361e9 100644
 +            }.distinctBy { BlofyHome61.identity(it.second,MetaRepo.cached(it.second)) }
 +        }
 +    }
-+    val resumed=remember(resumeList){resumeList.mapTo(HashSet()){BlofyHome61.identity(it.second,MetaRepo.cached(it.second))}}
-+    fun available(rows:List<Item>)=if(resumed.isEmpty())rows else rows.filterNot{BlofyHome61.identity(it,MetaRepo.cached(it)) in resumed}
++    val resumed=remember(resumeList){
++        resumeList.flatMapTo(HashSet()){listOf(BlofyHome61.identity(it.second),BlofyHome61.identity(it.second,MetaRepo.cached(it.second)))}
++    }
++    fun available(rows:List<Item>)=if(resumed.isEmpty())rows else rows.filterNot{BlofyHome61.identity(it) in resumed||BlofyHome61.identity(it,MetaRepo.cached(it)) in resumed}
 +    // A public reply often arrives after the first pass. Re-rank the small
 +    // visible window without re-running a full database scan or issuing more requests.
 +    fun display(rows:List<Item>,seed:List<Item>):HomeRatingDisplay {
 +        val sort=BlofyBrowseRating.sortForSource(homeSource)
 +        val ranked=available(topRated(rows,seed,firstPass=true))
-+        val pending=if(ranked.isEmpty())BlofyHome61.pending(rows,resumed){
++        val pending=if(ranked.isEmpty())BlofyHome61.pending(rows,resumed,{BlofyHome61.identity(it,MetaRepo.cached(it))}){
 +            blofySourceScore(it,sort,namedOnly=true)
 +        }.filterNot{PrivateCats.isPrivateId(it.id)||PrivateCats.isPrivate(it.kind,it.group)}
 +            else emptyList()
@@ -2676,7 +2748,7 @@ index 7b28e0e..14361e9 100644
      val cardW = AppSettings.cardW
      // Adult titles never show up in the history rows (home, movie/series tab, history page), independent of the parental switch
      // derivedStateOf: the lists are rebuilt only when history / favorites / My list really change, not on every
-@@ -645,7 +729,6 @@ fun HomeScreen(
+@@ -645,7 +731,6 @@ fun HomeScreen(
      val favLive by remember(BlofyReferenceKey(byId)) { derivedStateOf { Library.favs.mapNotNull { byId[it] }.filter { it.kind == Kind.LIVE } } }
      val rowMovies = data.rowMovies
      val rowSeries = data.rowSeries
@@ -2684,7 +2756,7 @@ index 7b28e0e..14361e9 100644
      // Live TV opens faster: genres and quality bundling of all channels are prepared in the background (both keep their result)
      LaunchedEffect(BlofyReferenceKey(live),data.provisional) {
          if(data.provisional||live.isEmpty()||DevicePerf.lightNavigation)return@LaunchedEffect
-@@ -669,11 +752,9 @@ fun HomeScreen(
+@@ -669,11 +754,9 @@ fun HomeScreen(
      var picker by remember { mutableStateOf(false) }
      // A previous account can have the same IDs but different sources. Derive hero
      // content directly from the current snapshot, with no cross-account Item cache.
@@ -2699,7 +2771,7 @@ index 7b28e0e..14361e9 100644
      }
      // Movies/series: tabs at the top next to the search (instead of the big buttons under the picture)
      val isVod = tab == 1 || tab == 2
-@@ -869,21 +950,11 @@ fun HomeScreen(
+@@ -869,21 +952,11 @@ fun HomeScreen(
          else { lastBack = now; AppToast.show(ctx, Lang.tr("Noch einmal Zurück drücken zum Beenden")) }
      }
  
@@ -2722,7 +2794,7 @@ index 7b28e0e..14361e9 100644
      val bbState = states[tab.coerceIn(0, states.lastIndex)]
      // Round 18: even when the big picture is still partly visible (e.g. first row "Popular series"), the background shows
      // the info of the selected title – and the big picture (slideshow) pauses.
-@@ -992,8 +1063,17 @@ fun HomeScreen(
+@@ -992,8 +1065,17 @@ fun HomeScreen(
          BoxWithConstraints(Modifier.fillMaxSize().sidebarPad()) {
              // Card widths and height of the big picture from the available space (as in the design: everything at a glance)
              // T-107: the new home shows 8 poster cards per row (the "Large" size showed 6); "Small" keeps its 10
@@ -2742,7 +2814,7 @@ index 7b28e0e..14361e9 100644
              }
              // Design: big picture 420 px high (start), 345 px (movies/series)
              // T-107: in the new home screen the big picture fills the screen down to the Live TV row (reference picture)
-@@ -1103,7 +1183,7 @@ fun HomeScreen(
+@@ -1103,7 +1185,7 @@ fun HomeScreen(
                  }, state = states[tab], contentPadding = PaddingValues(bottom = dpx(420))) {
                      when (tab) {
                          0 -> {
@@ -2751,7 +2823,7 @@ index 7b28e0e..14361e9 100644
                              else item(key = "top") { header(Modifier) }
                              val ar=Lang.code()=="ar"
                              val titleM=if(ar)"أعلى تقييم أفلام" else "Top rated movies"
-@@ -1112,18 +1192,28 @@ fun HomeScreen(
+@@ -1112,18 +1194,28 @@ fun HomeScreen(
                              val dbKey=PlaylistStore.dbKey
                              item(key="topm"){
                                  if(topM.isNotEmpty())ItemsRow(titleM,topM,cardW,onOpen,homeShelf="topm"){
@@ -2786,7 +2858,7 @@ index 7b28e0e..14361e9 100644
                                  }
                              }
                              item(key="resume"){
-@@ -1133,6 +1223,13 @@ fun HomeScreen(
+@@ -1133,6 +1225,13 @@ fun HomeScreen(
                                      EmptyHint(if(ar)"لم تبدأ مشاهدة أي عمل بعد" else "Nothing to resume yet")
                                  }
                              }
@@ -2800,7 +2872,7 @@ index 7b28e0e..14361e9 100644
                              if(homeFailed&&data.provisional)item(key="blofy_home_retry_partial"){
                                  PillButton(if(ar)"إعادة تجهيز المكتبة كاملة" else "Retry full library view",modifier=Modifier.padding(start=RowPadX,top=12.dp),light=true){homeRetry++}
                              }
-@@ -1324,7 +1421,7 @@ private fun ItemsRow(
+@@ -1324,7 +1423,7 @@ private fun ItemsRow(
      firstReq: FocusRequester? = null, style: Int = -1,
      upReq: FocusRequester? = null, leftReq: FocusRequester? = null, homeShelf: String? = null, onAll: () -> Unit
  ) {
@@ -2809,7 +2881,7 @@ index 7b28e0e..14361e9 100644
      val key = homeRowStateKey(homeShelf ?: "${NavState.tab}|$title")
      val focusId: (Item) -> String = { if (homeShelf == null) it.id else BlofyHome61.focusId(key, it) }
      val open: (Item) -> Unit = { item ->
-@@ -1431,21 +1528,36 @@ private fun Hero(
+@@ -1431,21 +1530,36 @@ private fun Hero(
      var idx by remember { mutableIntStateOf(0) }
      var heroActionsFocused by remember { mutableStateOf(false) }
  
@@ -2849,16 +2921,16 @@ index 7b28e0e..14361e9 100644
 -        idx=(idx+1)%featured.size
 +        while(Billboard.active||TrailerHole.rect!=null||!Calm.isCalm(if(heroActionsFocused)1800L else 600L))delay(250)
 +        idx=(current+1)%numberOfTitles.coerceAtLeast(1)
-+    }
-+    dialogKey?.let { movieKey->
-+        TrailerDialog(movieKey,onClose={dialogKey=null},onOpenExternal={openTrailer(ctx,movieKey,item.title)})
      }
 -    androidx.activity.compose.BackHandler(enabled=mainVideo){stopped=true}
++    dialogKey?.let { movieKey->
++        TrailerDialog(movieKey,onClose={dialogKey=null},onOpenExternal={openTrailer(ctx,movieKey,item.title)})
++    }
 +    androidx.activity.compose.BackHandler(enabled=mainVideo||nativePreview){stopped=true}
  
      // Picture across the full width (also behind the header), faded into the background at the left and bottom.
      // Round 14: without arrows; the description has more width (up to about the middle of the picture) and is no longer cut off (max. 250 characters).
-@@ -1453,7 +1565,7 @@ private fun Hero(
+@@ -1453,7 +1567,7 @@ private fun Hero(
      // Hidden while a home screen trailer plays under the page (it would cover the video)
      Box(Modifier.fillMaxWidth().height(heroH).graphicsLayer { alpha=if(Billboard.active&&TrailerHole.rect!=null)0f else 1f }.holeBackground(Bg).clipToBounds().onFocusChanged { if (it.hasFocus) Billboard.cardFocus = false }) {
          Crossfade(item, animationSpec = tween(if(Look.motion==0)0 else 380), label = "heroBg") { c ->
@@ -2867,7 +2939,7 @@ index 7b28e0e..14361e9 100644
              // 17c: calm picture (no constant zoom any more, which made the Fire TV redraw constantly); only slight parallax while scrolling
              Box(Modifier.fillMaxSize().graphicsLayer {
                  translationY = if (Look.motion == 0) 0f else scrollY() * 0.4f
-@@ -1466,7 +1578,8 @@ private fun Hero(
+@@ -1466,7 +1580,8 @@ private fun Hero(
                  else ArtPlaceholder(c,Modifier.fillMaxSize(),showTitle=false)
              }
          }
@@ -2877,7 +2949,7 @@ index 7b28e0e..14361e9 100644
              modifier=Modifier.fillMaxSize(),trailerLang=previewMeta?.trailerLang,onFinished={stopped=true})
          // Gradients: left and bottom into the background, subtle at the top behind the header; plus a soft vignette
          val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl
-@@ -1482,16 +1595,17 @@ private fun Hero(
+@@ -1482,16 +1597,17 @@ private fun Hero(
          ) {
              Crossfade(item, animationSpec = tween(if(Look.motion==0)0 else 220), label = "heroText") { c ->
                  // with IMDb and Rotten Tomatoes rating (fetched the first time, then remembered on the device)
@@ -2899,7 +2971,7 @@ index 7b28e0e..14361e9 100644
                      }
                  }
              }
-@@ -1507,6 +1621,12 @@ private fun Hero(
+@@ -1507,6 +1623,12 @@ private fun Hero(
                      val inList = Library.isWatch(item.id)
                      HeroButton(if (inList) "In Meiner Liste" else "Zur Liste", if (inList) AIcon.Check else AIcon.Plus, false, Modifier.focusRequester(HeroFocus.second), h = h) { Library.toggleWatch(ctx, item.id) }
                  }
@@ -2912,7 +2984,7 @@ index 7b28e0e..14361e9 100644
              }
          }
          if (featured.size > 1) Row(
-@@ -1514,15 +1634,15 @@ private fun Hero(
+@@ -1514,15 +1636,15 @@ private fun Hero(
              horizontalArrangement = Arrangement.spacedBy(dpx(12)), verticalAlignment = Alignment.CenterVertically
          ) {
              // Active dot fills up until the next change (shows when the picture changes)
@@ -2933,7 +3005,7 @@ index 7b28e0e..14361e9 100644
                      Box(Modifier.fillMaxSize().graphicsLayer {
                          scaleX = if (runBar) prog.value.coerceIn(0.08f, 1f) else 1f
                          transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-@@ -1560,7 +1680,7 @@ private fun BillboardLayer(fade: () -> Float, calm: () -> Float, item: State<Ite
+@@ -1560,7 +1682,7 @@ private fun BillboardLayer(fade: () -> Float, calm: () -> Float, item: State<Ite
      // Trailer only while the picture is fully there (not while it fades in or out)
      val full by remember { derivedStateOf { fade() > 0.95f } }
      // T-104: the muted live preview only while the picture is fully there and the home screen is not hidden under a page
@@ -2943,10 +3015,10 @@ index 7b28e0e..14361e9 100644
      bi?.let { BillboardInfo(it, infoMod.graphicsLayer { alpha = fade() * (1f - calm()); translationY = (1f - fade()) * 20.dp.toPx() }) }
  }
 diff --git a/app/src/main/java/com/ipvio/stream/LivePreview.kt b/app/src/main/java/com/ipvio/stream/LivePreview.kt
-index 4fd9ef5..935904e 100644
+index 4fd9ef5..e53750e 100644
 --- a/app/src/main/java/com/ipvio/stream/LivePreview.kt
 +++ b/app/src/main/java/com/ipvio/stream/LivePreview.kt
-@@ -289,3 +289,90 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
+@@ -289,3 +289,91 @@ private fun OwnedLivePreview(owner:BlofyDetailOwner,item:Item,active:Boolean,mod
      }
      }
  }
@@ -3000,7 +3072,8 @@ index 4fd9ef5..935904e 100644
 +        LaunchedEffect(texture){
 +            val view=texture?:return@LaunchedEffect
 +            delay(180L)
-+            if(!owner.current()||AppNav.playing||!view.hasWindowFocus())return@LaunchedEffect
++            if(!owner.current()||AppNav.playing)return@LaunchedEffect
++            if(!view.hasWindowFocus()){onError();return@LaunchedEffect}
 +            val p=try{
 +                ExoPlayer.Builder(ctx).setLoadControl(DefaultLoadControl.Builder()
 +                    .setBufferDurationsMs(2500,8000,400,1200).setTargetBufferBytes(5*1024*1024).build()).build()
@@ -9930,10 +10003,10 @@ rHZMgJ5hJ2L_)`H<|NK{qYH{!H{qsK}Dn!};7M0@abAWlz@yKlnN!J2g
 
 diff --git a/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt b/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
 new file mode 100644
-index 0000000..64f380b
+index 0000000..d686b7c
 --- /dev/null
 +++ b/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,224 @@
 +package com.ipvio.stream
 +
 +import org.junit.Assert.*
@@ -10096,13 +10169,25 @@ index 0000000..64f380b
 +        assertEquals("Season - One",BlofyCinemaTitle.clean("Season - One"))
 +    }
 +
-+    @Test fun publicBatchAcceptsMixedFieldsWithoutTreatingZeroAsScore(){
++    @Test fun gatewayJoinHintsAreLocalAndScopeBound(){
++        val digest="a".repeat(32)
++        val url="https://blofyplayer.com/api/v1/stream/media/movie/55.mkv?blofy_local_scope="+digest
++        val hints=BlofyPaidRoutes.movieIndexHints("55",digest)
++        assertTrue(url.hashCode().toString() in hints)
++        assertFalse(url.hashCode().toString() in BlofyPaidRoutes.movieIndexHints("55","b".repeat(32)))
++        assertTrue(BlofyPaidRoutes.movieIndexHints("55.invalid",digest).isEmpty())
++        assertTrue(BlofyPaidRoutes.movieIndexHints("55","external").isEmpty())
++        assertNull(BlofyRatingScope.id(movie().copy(url=url), "b".repeat(32)))
++        assertEquals("55",BlofyRatingScope.id(movie().copy(url=url),digest))
++    }
++    @Test fun publicBatchRejectsOutOfRangeAndPreservesExplicitZero(){
 +        val row=org.json.JSONObject("""{"tmdb":8.1,"imdb":7.1,"ratings":{"imdb":8.3,"trakt":"7.5","rt_critics":96,"rt_audience":81}}""")
 +        val s=BlofyPublicRatings.poster(row)
 +        assertTrue(s.complete())
 +        assertEquals(8.3,s.imdb!!,0.0001)
 +        assertEquals(8.1,s.tmdb!!,0.0001)
-+        assertFalse(BlofyPublicRatings.poster(org.json.JSONObject("""{"imdb":0,"trakt":11,"rt_critics":-2,"rt_audience":102}""")).hasRatings())
++        assertEquals(0.0,BlofyPublicRatings.poster(org.json.JSONObject("""{"rt_critics":0}""")).rtCritics!!,.001)
++        assertFalse(BlofyPublicRatings.poster(org.json.JSONObject("""{"imdb":-1,"trakt":11,"rt_critics":-2,"rt_audience":102}""")).hasRatings())
 +    }
 +    @Test fun separatePublicIdentityDoesNotCopyProviderData(){
 +        val row=movie("provider-123","private-group")
