@@ -178,6 +178,7 @@ jobs:
               unzip -p "$zip" "$file" > "ipvio/app/src/main/assets/hevc-licenses/$file"
             done
           }
+          mkdir -p ipvio/app/src/main/assets/hevc-licenses
           cp tools/blofy-ipvio/hevc17/README.md ipvio/app/src/main/assets/hevc-licenses/
           fetch_decoder armeabi-v7a 17277455271 c10b07de9fc19deb4070bafa5002de838e07ab77579613a3cab7fd455aa7cc16
           fetch_decoder x86 17277035676 0e5c0f6f114a3f1d6f7c4ea8c5b355f8aaf755d6b6ec401ef8013d826a9261b7
