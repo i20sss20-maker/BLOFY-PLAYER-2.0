@@ -1,0 +1,528 @@
+name: Test STREAM catalog upgrade with isolated fixtures
+on:
+  push:
+    branches: [dev/blofy-v61.0.17-site-qa]
+    paths: ['.github/workflows/blofy-v61017-offline.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - name: PowerShell 5.1 local locked-file and archive check with dummy files
+        shell: powershell
+        run: |
+          [IO.File]::WriteAllBytes("$PWD\wrapper.ps1",[Convert]::FromBase64String('I3JlcXVpcmVzIC1WZXJzaW9uIDUuMQpbQ21kbGV0QmluZGluZygpXQpwYXJhbShbc3dpdGNoXSRDaGVja09ubHksIFtzd2l0Y2hdJFJvbGxiYWNrKQokRXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gJ1N0b3AnCmlmICgkQ2hlY2tPbmx5IC1hbmQgJFJvbGxiYWNrKSB7IHRocm93ICdDSE9PU0VfT05FX0FDVElPTicgfQokYWN0aW9uID0gaWYgKCRDaGVja09ubHkpIHsgJ2NoZWNrJyB9IGVsc2VpZiAoJFJvbGxiYWNrKSB7ICdyb2xsYmFjaycgfSBlbHNlIHsgJ3B1Ymxpc2gnIH0KJFBheWxvYWQgPSAnWkhWdGJYaz0nCiRhcGtOYW1lID0gJ0JMT0ZZLVNUUkVBTS02MS4wLjE3LVVOSVZFUlNBTC1PV05FUi1RQS5hcGsnCiRhcGtMZW5ndGggPSAyNDE4MjQ5MTgKJGFwa0hhc2ggPSAnODMwOGE2ZDdhYTMwMjA0MzlmMTdiNTk0ODk5YWNlMzYwNzA5YjM4NGRlYTAzMGM5ODgzYzhhMzY5YTU1NjYxMCcKJGFyY2hpdmVOYW1lID0gJ0JMT0ZZLVY2MS4wLjE3LVVOSVZFUlNBTC1PV05FUi1RQS43eicKJGFyY2hpdmVMZW5ndGggPSA4MzY2NTMyOQokYXJjaGl2ZUhhc2ggPSAnYWJmYTMzZWM3YmQ5OGYxMWQ1ZTk0MWEzNjkyY2RlNTEwOWE5NGM4OWMzNTIzYWFjZTUxYmQxNTQyZTU1MDYyYicKJHppcEhhc2hlcyA9IEB7CiAgICA4NDIxMTY1OSA9ICc3MDFjMzVlOWEzNWExYTIwZjkzZjRhZGQ4NDAwYThhMGEwMWRlMmE5ZTEwOWVmZmI5YmQzMTk3MTM0ZTI0YjEyJwp9CiRwYXNzRmlsZSA9IEpvaW4tUGF0aCAkZW52OlVTRVJQUk9GSUxFICdCTE9GWS1RQS1QQVNTV09SRC5zZWN1cmUnCiRzc2hEaXIgPSBKb2luLVBhdGggJGVudjpVU0VSUFJPRklMRSAnLnNzaCcKJHdvcmsgPSBKb2luLVBhdGggKFtJTy5QYXRoXTo6R2V0VGVtcFBhdGgoKSkgKCdCTE9GWTYxMDE3LScgKyBbR3VpZF06Ok5ld0d1aWQoKS5Ub1N0cmluZygnTicpKQokY2ZnID0gSm9pbi1QYXRoICR3b3JrICdzc2hfY29uZmlnJwokbG9jYWxBcmNoaXZlID0gSm9pbi1QYXRoICR3b3JrICRhcmNoaXZlTmFtZQokbG9jYWxBcGsgPSBKb2luLVBhdGggJHdvcmsgJGFwa05hbWUKCmZ1bmN0aW9uIEdldC1CbG9meVBhY2thZ2VGaWxlcyB7CiAgICAkY29uZmlndXJlZCA9ICRudWxsCiAgICB0cnkgewogICAgICAgICRmID0gR2V0LUl0ZW1Qcm9wZXJ0eSAtTGl0ZXJhbFBhdGggJ0hLQ1U6XFNvZnR3YXJlXE1pY3Jvc29mdFxXaW5kb3dzXEN1cnJlbnRWZXJzaW9uXEV4cGxvcmVyXFVzZXIgU2hlbGwgRm9sZGVycycKICAgICAgICAkY29uZmlndXJlZCA9IFtFbnZpcm9ubWVudF06OkV4cGFuZEVudmlyb25tZW50VmFyaWFibGVzKFtzdHJpbmddJGYuJ3szNzRERTI5MC0xMjNGLTQ1NjUtOTE2NC0zOUM0OTI1RTQ2N0J9JykKICAgIH0gY2F0Y2gge30KICAgICRyb290cyA9IEAoJGNvbmZpZ3VyZWQsKEpvaW4tUGF0aCAkZW52OlVTRVJQUk9GSUxFICdEb3dubG9hZHMnKSwkUFNTY3JpcHRSb290LFtFbnZpcm9ubWVudF06OkdldEZvbGRlclBhdGgoJ0Rlc2t0b3BEaXJlY3RvcnknKSkgfAogICAgICAgIFdoZXJlLU9iamVjdCB7ICRfIC1hbmQgKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJF8gLVBhdGhUeXBlIENvbnRhaW5lciAtRXJyb3JBY3Rpb24gU2lsZW50bHlDb250aW51ZSkgfSB8CiAgICAgICAgU2VsZWN0LU9iamVjdCAtVW5pcXVlCiAgICBmb3JlYWNoICgkZm9sZGVyIGluICRyb290cykgewogICAgICAgIEdldC1DaGlsZEl0ZW0gLUxpdGVyYWxQYXRoICRmb2xkZXIgLURpcmVjdG9yeSAtRmlsdGVyICdCTE9GWSonIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlIHwKICAgICAgICAgICAgV2hlcmUtT2JqZWN0IHsgJF8uTmFtZSAtbWF0Y2ggJ15CTE9GWSg/OjE3fFstX102MVwuMFwuMTcpJyAtYW5kICEoJF8uQXR0cmlidXRlcyAtYmFuZCBbSU8uRmlsZUF0dHJpYnV0ZXNdOjpSZXBhcnNlUG9pbnQpIH0gfAogICAgICAgICAgICBGb3JFYWNoLU9iamVjdCB7IEdldC1DaGlsZEl0ZW0gLUxpdGVyYWxQYXRoICRfLkZ1bGxOYW1lIC1GaWxlIC1SZWN1cnNlIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlIH0KICAgICAgICBHZXQtQ2hpbGRJdGVtIC1MaXRlcmFsUGF0aCAkZm9sZGVyIC1GaWxlIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCiAgICB9Cn0KCmZ1bmN0aW9uIEV4cGFuZC1CbG9meUFwayhbc3RyaW5nXSRhcmNoaXZlKSB7CiAgICAkc2V2ZW4gPSAkbnVsbAogICAgZm9yZWFjaCAoJGJhc2UgaW4gQCgkZW52OlByb2dyYW1XNjQzMiwkZW52OlByb2dyYW1GaWxlcywke2VudjpQcm9ncmFtRmlsZXMoeDg2KX0pKSB7CiAgICAgICAgaWYgKCEkYmFzZSkgeyBjb250aW51ZSB9CiAgICAgICAgJGV4ZSA9IEpvaW4tUGF0aCAkYmFzZSAnNy1aaXBcN3ouZXhlJwogICAgICAgIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRleGUgLVBhdGhUeXBlIExlYWYpIHsgJHNldmVuID0gJGV4ZTsgYnJlYWsgfQogICAgfQogICAgaWYgKCEkc2V2ZW4pIHsgdGhyb3cgJzdaSVBfUkVRVUlSRUQnIH0KICAgIGlmICghKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJHBhc3NGaWxlIC1QYXRoVHlwZSBMZWFmKSkgeyB0aHJvdyAnU0FWRURfUUFfUEFTU1dPUkRfUkVRVUlSRUQnIH0KICAgICRwcm9jID0gTmV3LU9iamVjdCBTeXN0ZW0uRGlhZ25vc3RpY3MuUHJvY2VzcwogICAgJHByb2MuU3RhcnRJbmZvLkZpbGVOYW1lID0gJHNldmVuCiAgICAkcHJvYy5TdGFydEluZm8uQXJndW1lbnRzID0gJ3ggLXQ3eiAteSAtc2NjVVRGLTggLW8iJyArICR3b3JrICsgJyIgIicgKyAkYXJjaGl2ZSArICciICInICsgJGFwa05hbWUgKyAnIicKICAgICRwcm9jLlN0YXJ0SW5mby5Vc2VTaGVsbEV4ZWN1dGUgPSAkZmFsc2UKICAgICRwcm9jLlN0YXJ0SW5mby5SZWRpcmVjdFN0YW5kYXJkSW5wdXQgPSAkdHJ1ZQogICAgJHByb2MuU3RhcnRJbmZvLlJlZGlyZWN0U3RhbmRhcmRPdXRwdXQgPSAkdHJ1ZQogICAgJHByb2MuU3RhcnRJbmZvLlJlZGlyZWN0U3RhbmRhcmRFcnJvciA9ICR0cnVlCiAgICAkcHJvYy5TdGFydEluZm8uQ3JlYXRlTm9XaW5kb3cgPSAkdHJ1ZQogICAgJHB0ciA9IFtJbnRQdHJdOjpaZXJvCiAgICAkc2VjcmV0ID0gJG51bGwKICAgICRieXRlcyA9ICRudWxsCiAgICAkY2hhcnMgPSAkbnVsbAogICAgJHN0YXJ0ZWQgPSAkZmFsc2UKICAgIHRyeSB7CiAgICAgICAgdHJ5IHsKICAgICAgICAgICAgJHNlY3JldCA9IENvbnZlcnRUby1TZWN1cmVTdHJpbmcgLVN0cmluZyAoW0lPLkZpbGVdOjpSZWFkQWxsVGV4dCgkcGFzc0ZpbGUpLlRyaW0oKSkKICAgICAgICB9IGNhdGNoIHsgdGhyb3cgJ1FBX1BBU1NXT1JEX1VOQVZBSUxBQkxFX0ZPUl9XSU5ET1dTX0FDQ09VTlQnIH0KICAgICAgICBpZiAoISRzZWNyZXQgLW9yICEkc2VjcmV0Lkxlbmd0aCkgeyB0aHJvdyAnU0FWRURfUUFfUEFTU1dPUkRfUkVRVUlSRUQnIH0KICAgICAgICAkc3RhcnRlZCA9IFN0YXJ0LUJsb2Z5UHJvY2VzcyAkcHJvYwogICAgICAgICRzdGRvdXQgPSAkcHJvYy5TdGFuZGFyZE91dHB1dC5SZWFkVG9FbmRBc3luYygpCiAgICAgICAgJHN0ZGVyciA9ICRwcm9jLlN0YW5kYXJkRXJyb3IuUmVhZFRvRW5kQXN5bmMoKQogICAgICAgICRwdHIgPSBbUnVudGltZS5JbnRlcm9wU2VydmljZXMuTWFyc2hhbF06OlNlY3VyZVN0cmluZ1RvQlNUUigkc2VjcmV0KQogICAgICAgICRjaGFycyA9IE5ldy1PYmplY3QgJ2NoYXJbXScgKCRzZWNyZXQuTGVuZ3RoICsgMikKICAgICAgICBbUnVudGltZS5JbnRlcm9wU2VydmljZXMuTWFyc2hhbF06OkNvcHkoJHB0ciwgJGNoYXJzLCAwLCAkc2VjcmV0Lkxlbmd0aCkKICAgICAgICAkY2hhcnNbJHNlY3JldC5MZW5ndGhdID0gW2NoYXJdMTMKICAgICAgICAkY2hhcnNbJHNlY3JldC5MZW5ndGggKyAxXSA9IFtjaGFyXTEwCiAgICAgICAgJGJ5dGVzID0gW1RleHQuRW5jb2RpbmddOjpVVEY4LkdldEJ5dGVzKCRjaGFycykKICAgICAgICAkaW5wdXRQaXBlID0gJHByb2MuU3RhbmRhcmRJbnB1dC5CYXNlU3RyZWFtCiAgICAgICAgdHJ5IHsgJGlucHV0UGlwZS5Xcml0ZSgkYnl0ZXMsMCwkYnl0ZXMuTGVuZ3RoKSB9IGZpbmFsbHkgeyAkaW5wdXRQaXBlLkNsb3NlKCkgfQogICAgICAgIGlmICghJHByb2MuV2FpdEZvckV4aXQoMjQwMDAwKSkgeyB0aHJvdyAnRVhUUkFDVElPTl9USU1FT1VUJyB9CiAgICAgICAgaWYgKCRwcm9jLkV4aXRDb2RlIC1uZSAwKSB7IHRocm93ICdBUEtfRVhUUkFDVElPTl9GQUlMRUQnIH0KICAgIH0gZmluYWxseSB7CiAgICAgICAgaWYgKCRwdHIgLW5lIFtJbnRQdHJdOjpaZXJvKSB7IFtSdW50aW1lLkludGVyb3BTZXJ2aWNlcy5NYXJzaGFsXTo6WmVyb0ZyZWVCU1RSKCRwdHIpIH0KICAgICAgICBpZiAoJG51bGwgLW5lICRjaGFycykgeyBbQXJyYXldOjpDbGVhcigkY2hhcnMsMCwkY2hhcnMuTGVuZ3RoKSB9CiAgICAgICAgaWYgKCRudWxsIC1uZSAkYnl0ZXMpIHsgW0FycmF5XTo6Q2xlYXIoJGJ5dGVzLDAsJGJ5dGVzLkxlbmd0aCkgfQogICAgICAgIGlmICgkc2VjcmV0KSB7ICRzZWNyZXQuRGlzcG9zZSgpIH0KICAgICAgICBpZiAoJHN0YXJ0ZWQgLWFuZCAhJHByb2MuSGFzRXhpdGVkKSB7IHRyeSB7ICRwcm9jLktpbGwoKTsgJHByb2MuV2FpdEZvckV4aXQoKSB9IGNhdGNoIHt9IH0KICAgICAgICAkcHJvYy5EaXNwb3NlKCkKICAgIH0KfQoKZnVuY3Rpb24gT3Blbi1CbG9meUFwayhbc3RyaW5nXSRwYXRoKSB7CiAgICAjIEhhc2ggYW5kIHNlbmQgdGhlIHNhbWUgbG9ja2VkIGZpbGUgaGFuZGxlIHNvIHRoYXQgdGhlIHBhdGggY2Fubm90IGJlIHN3YXBwZWQuCiAgICAkc3RyZWFtID0gW0lPLkZpbGVdOjpPcGVuKCRwYXRoLCBbSU8uRmlsZU1vZGVdOjpPcGVuLCBbSU8uRmlsZUFjY2Vzc106OlJlYWQsIFtJTy5GaWxlU2hhcmVdOjpSZWFkKQogICAgJHZhbGlkID0gJGZhbHNlCiAgICB0cnkgewogICAgICAgIGlmICgkc3RyZWFtLkxlbmd0aCAtbmUgJGFwa0xlbmd0aCkgeyByZXR1cm4gfQogICAgICAgICR2YWxpZCA9IChHZXQtRmlsZUhhc2ggLUlucHV0U3RyZWFtICRzdHJlYW0gLUFsZ29yaXRobSBTSEEyNTYpLkhhc2ggLWVxICRhcGtIYXNoCiAgICAgICAgaWYgKCEkdmFsaWQpIHsgcmV0dXJuIH0KICAgICAgICAkc3RyZWFtLlBvc2l0aW9uID0gMAogICAgICAgIHJldHVybiAkc3RyZWFtCiAgICB9IGZpbmFsbHkgeyBpZiAoISR2YWxpZCkgeyAkc3RyZWFtLkRpc3Bvc2UoKSB9IH0KfQoKZnVuY3Rpb24gRmluZC1CbG9meUFwayB7CiAgICAkZmlsZXMgPSBAKEdldC1CbG9meVBhY2thZ2VGaWxlcyB8IFdoZXJlLU9iamVjdCB7CiAgICAgICAgISgkXy5BdHRyaWJ1dGVzIC1iYW5kIFtJTy5GaWxlQXR0cmlidXRlc106OlJlcGFyc2VQb2ludCkgLWFuZCAoCiAgICAgICAgICAgICgkXy5FeHRlbnNpb24gLWVxICcuYXBrJyAtYW5kICRfLkxlbmd0aCAtZXEgJGFwa0xlbmd0aCkgLW9yCiAgICAgICAgICAgICgkXy5FeHRlbnNpb24gLWVxICcuN3onIC1hbmQgJF8uTGVuZ3RoIC1lcSAkYXJjaGl2ZUxlbmd0aCkgLW9yCiAgICAgICAgICAgICgkXy5FeHRlbnNpb24gLWVxICcuemlwJyAtYW5kICRfLkxlbmd0aCAtaW4gJHppcEhhc2hlcy5LZXlzKQogICAgICAgICkKICAgIH0pCiAgICBmb3JlYWNoICgkZmlsZSBpbiAkZmlsZXMpIHsKICAgICAgICBpZiAoJGZpbGUuRXh0ZW5zaW9uIC1uZSAnLmFwaycpIHsgY29udGludWUgfQogICAgICAgICRhcGsgPSBPcGVuLUJsb2Z5QXBrICRmaWxlLkZ1bGxOYW1lCiAgICAgICAgaWYgKCRhcGspIHsgcmV0dXJuICRhcGsgfQogICAgfQogICAgJGFyY2hpdmUgPSAkbnVsbAogICAgZm9yZWFjaCAoJGZpbGUgaW4gJGZpbGVzKSB7CiAgICAgICAgaWYgKCRmaWxlLkV4dGVuc2lvbiAtZXEgJy43eicpIHsKICAgICAgICAgICAgaWYgKChHZXQtRmlsZUhhc2ggLUxpdGVyYWxQYXRoICRmaWxlLkZ1bGxOYW1lIC1BbGdvcml0aG0gU0hBMjU2KS5IYXNoIC1uZSAkYXJjaGl2ZUhhc2gpIHsgY29udGludWUgfQogICAgICAgICAgICBbSU8uRmlsZV06OkNvcHkoJGZpbGUuRnVsbE5hbWUsICRsb2NhbEFyY2hpdmUsICRmYWxzZSkKICAgICAgICB9IGVsc2VpZiAoJGZpbGUuRXh0ZW5zaW9uIC1lcSAnLnppcCcpIHsKICAgICAgICAgICAgaWYgKChHZXQtRmlsZUhhc2ggLUxpdGVyYWxQYXRoICRmaWxlLkZ1bGxOYW1lIC1BbGdvcml0aG0gU0hBMjU2KS5IYXNoIC1uZSAkemlwSGFzaGVzW1tpbnRdJGZpbGUuTGVuZ3RoXSkgeyBjb250aW51ZSB9CiAgICAgICAgICAgIEFkZC1UeXBlIC1Bc3NlbWJseU5hbWUgU3lzdGVtLklPLkNvbXByZXNzaW9uLkZpbGVTeXN0ZW0KICAgICAgICAgICAgJHppcCA9IFtJTy5Db21wcmVzc2lvbi5aaXBGaWxlXTo6T3BlblJlYWQoJGZpbGUuRnVsbE5hbWUpCiAgICAgICAgICAgIHRyeSB7CiAgICAgICAgICAgICAgICAkZW50cnkgPSAkemlwLkdldEVudHJ5KCRhcmNoaXZlTmFtZSkKICAgICAgICAgICAgICAgIGlmICghJGVudHJ5IC1vciAkZW50cnkuTGVuZ3RoIC1uZSAkYXJjaGl2ZUxlbmd0aCkgeyB0aHJvdyAnSU5WQUxJRF9aSVBfRU5UUlknIH0KICAgICAgICAgICAgICAgIFtJTy5Db21wcmVzc2lvbi5aaXBGaWxlRXh0ZW5zaW9uc106OkV4dHJhY3RUb0ZpbGUoJGVudHJ5LCAkbG9jYWxBcmNoaXZlKQogICAgICAgICAgICB9IGZpbmFsbHkgeyAkemlwLkRpc3Bvc2UoKSB9CiAgICAgICAgfSBlbHNlIHsgY29udGludWUgfQogICAgICAgICRhcmNoaXZlID0gJGxvY2FsQXJjaGl2ZQogICAgICAgIGJyZWFrCiAgICB9CiAgICBpZiAoISRhcmNoaXZlKSB7IHRocm93ICdFWFBFQ1RFRF9CTE9GWV82MS4wLjE3X1pJUF83Wl9PUl9BUEtfSU5fRE9XTkxPQURTJyB9CiAgICBpZiAoKEdldC1GaWxlSGFzaCAtTGl0ZXJhbFBhdGggJGFyY2hpdmUgLUFsZ29yaXRobSBTSEEyNTYpLkhhc2ggLW5lICRhcmNoaXZlSGFzaCkgeyB0aHJvdyAnQVJDSElWRV9IQVNIX01JU01BVENIJyB9CiAgICBFeHBhbmQtQmxvZnlBcGsgJGFyY2hpdmUKICAgICRhcGsgPSBPcGVuLUJsb2Z5QXBrICRsb2NhbEFwawogICAgaWYgKCEkYXBrKSB7IHRocm93ICdBUEtfSEFTSF9PUl9TSVpFX01JU01BVENIJyB9CiAgICByZXR1cm4gJGFwawp9CgpmdW5jdGlvbiBTdGFydC1CbG9meVByb2Nlc3MoW0RpYWdub3N0aWNzLlByb2Nlc3NdJHByb2MpIHsKICAgICMgQXZvaWQgYSAuTkVUIEZyYW1ld29yayBjb25zb2xlLWVuY29kaW5nIHByZWFtYmxlIG9uIHJlZGlyZWN0ZWQgc3RkaW4uCiAgICAkcHJpb3JFbmNvZGluZyA9IFtDb25zb2xlXTo6SW5wdXRFbmNvZGluZwogICAgJGhhc1ByZWFtYmxlID0gJHByaW9yRW5jb2RpbmcuR2V0UHJlYW1ibGUoKS5MZW5ndGggLWd0IDAKICAgIHRyeSB7CiAgICAgICAgaWYgKCRoYXNQcmVhbWJsZSkgeyBbQ29uc29sZV06OklucHV0RW5jb2RpbmcgPSBbVGV4dC5VVEY4RW5jb2RpbmddOjpuZXcoJGZhbHNlKSB9CiAgICAgICAgcmV0dXJuICRwcm9jLlN0YXJ0KCkKICAgIH0gZmluYWxseSB7CiAgICAgICAgaWYgKCRoYXNQcmVhbWJsZSkgeyBbQ29uc29sZV06OklucHV0RW5jb2RpbmcgPSAkcHJpb3JFbmNvZGluZyB9CiAgICB9Cn0KCmZ1bmN0aW9uIE5ldy1CbG9meVJlY2VpdmVyIHsKICAgICMgVGhpcyBlbnRpcmUgY29tbWFuZCBydW5zIG9uIG9uZSBTU0ggY29ubmVjdGlvbi4gTm8gc2Vjb25kIGhvc3QgbG9va3VwIGFmdGVyIFJFQURZLgogICAgJGd1YXJkID0gQCcKc2V0IC1ldQp1bWFzayAwNzcKeyBkb2NrZXIgaW5zcGVjdCAtLXR5cGUgY29udGFpbmVyIC0tZm9ybWF0ICd7ey5OYW1lfX0ge3suU3RhdGUuUnVubmluZ319JyBmaXh0dXJlLXNpdGUgfCBncmVwIC1GeHEgJy9maXh0dXJlLXNpdGUgdHJ1ZScgJiYgZG9ja2VyIGluc3BlY3QgLS10eXBlIGNvbnRhaW5lciAtLWZvcm1hdCAne3tyYW5nZSAuTW91bnRzfX17e3ByaW50bG4gLkRlc3RpbmF0aW9ufX17e2VuZH19JyBmaXh0dXJlLXNpdGUgfCBncmVwIC1FeHEgJy9kYXRhKC9yZWxlYXNlcyk/JzsgfSB8fCB7IGVjaG8gQkxPRllfV1JPTkdfVEFSR0VUOyBleGl0IDc4OyB9CmQ9JChta3RlbXAgLWQgL3RtcC9ibG9meTYxMDE3LlhYWFhYWFhYWFhYWCkKdHJhcCAncm0gLWYgLS0gJGQvcnVuLnNoICRkL2luc3RhbGxlci5hcGs7IHJtZGlyIC0tICRkJyBFWElUCnRyYXAgJ2V4aXQgMScgSFVQIElOVCBURVJNCmVjaG8gQkxPRllfNjEwMTdfUkVBRFkKaGVhZCAtYyBAU0laRUAgPiAkZC9ydW4uc2gKZWNobyBAU0hBQCcgICckZC9ydW4uc2ggfCBzaGEyNTZzdW0gLS1jaGVjayAtLXN0YXR1cyAtCidACiAgICAkc2hhID0gW1NlY3VyaXR5LkNyeXB0b2dyYXBoeS5TSEEyNTZdOjpDcmVhdGUoKQogICAgdHJ5IHsgJGRpZ2VzdCA9IFtCaXRDb252ZXJ0ZXJdOjpUb1N0cmluZygkc2hhLkNvbXB1dGVIYXNoKCRzY3JpcHRCeXRlcykpLlJlcGxhY2UoJy0nLCcnKS5Ub0xvd2VySW52YXJpYW50KCkgfQogICAgZmluYWxseSB7ICRzaGEuRGlzcG9zZSgpIH0KICAgICRjbWQgPSAoJGd1YXJkLlRyaW0oKSAtcmVwbGFjZSAnXHI/XG4nLCc7ICcpLlJlcGxhY2UoJ0BTSVpFQCcsIFtzdHJpbmddJHNjcmlwdEJ5dGVzLkxlbmd0aCkuUmVwbGFjZSgnQFNIQUAnLCAkZGlnZXN0KQogICAgaWYgKCRhY3Rpb24gLWVxICdwdWJsaXNoJykgewogICAgICAgICRjbWQgKz0gJzsgY2F0ID4gJGQvaW5zdGFsbGVyLmFwazsgZWNobyAnICsgJGFwa0hhc2ggKyAiICcgJyIgKyAnJGQvaW5zdGFsbGVyLmFwayB8IHNoYTI1NnN1bSAtLWNoZWNrIC0tc3RhdHVzIC0nCiAgICAgICAgJGNtZCArPSAnOyBiYXNoICRkL3J1bi5zaCBwdWJsaXNoICRkL2luc3RhbGxlci5hcGsnCiAgICB9IGVsc2UgewogICAgICAgICRjbWQgKz0gJzsgYmFzaCAkZC9ydW4uc2ggJyArICRhY3Rpb24gKyAnIC0nCiAgICB9CiAgICByZXR1cm4gJGNtZAp9CgpmdW5jdGlvbiBJbnZva2UtQmxvZnlTc2goW3N0cmluZ10kdGFyZ2V0KSB7CiAgICBXcml0ZS1Ib3N0ICgnQ09OTkVDVElORz0nICsgJHRhcmdldCkKICAgICRwcm9jID0gTmV3LU9iamVjdCBTeXN0ZW0uRGlhZ25vc3RpY3MuUHJvY2VzcwogICAgJHByb2MuU3RhcnRJbmZvLkZpbGVOYW1lID0gJHNzaFBhdGgKICAgICRwcm9jLlN0YXJ0SW5mby5Bcmd1bWVudHMgPSAnLVQgLUYgIicgKyAkY2ZnICsgJyIgJyArICR0YXJnZXQgKyAnICInICsgJHJlY2VpdmVyICsgJyInCiAgICAkcHJvYy5TdGFydEluZm8uVXNlU2hlbGxFeGVjdXRlID0gJGZhbHNlCiAgICAkcHJvYy5TdGFydEluZm8uQ3JlYXRlTm9XaW5kb3cgPSAkdHJ1ZQogICAgJHByb2MuU3RhcnRJbmZvLlJlZGlyZWN0U3RhbmRhcmRJbnB1dCA9ICR0cnVlCiAgICAkcHJvYy5TdGFydEluZm8uUmVkaXJlY3RTdGFuZGFyZE91dHB1dCA9ICR0cnVlCiAgICAkcHJvYy5TdGFydEluZm8uUmVkaXJlY3RTdGFuZGFyZEVycm9yID0gJHRydWUKICAgICRzdGFydGVkID0gJGZhbHNlCiAgICB0cnkgewogICAgICAgICRzdGFydGVkID0gU3RhcnQtQmxvZnlQcm9jZXNzICRwcm9jCiAgICAgICAgJHN0ZGVyciA9ICRwcm9jLlN0YW5kYXJkRXJyb3IuUmVhZFRvRW5kQXN5bmMoKQogICAgICAgICRjbG9jayA9IFtEaWFnbm9zdGljcy5TdG9wd2F0Y2hdOjpTdGFydE5ldygpCiAgICAgICAgJGxpbWl0ID0gaWYgKCR0YXJnZXQgLWVxICdibG9meS1saW5vZGUnKSB7IDIyMDAwIH0gZWxzZSB7IDQ2MDAwIH0KICAgICAgICB3aGlsZSAoJHRydWUpIHsKICAgICAgICAgICAgJHJlbWFpbmluZyA9ICRsaW1pdCAtIFtpbnRdJGNsb2NrLkVsYXBzZWRNaWxsaXNlY29uZHMKICAgICAgICAgICAgaWYgKCRyZW1haW5pbmcgLWxlIDApIHsgcmV0dXJuICRmYWxzZSB9CiAgICAgICAgICAgICRsaW5lID0gJHByb2MuU3RhbmRhcmRPdXRwdXQuUmVhZExpbmVBc3luYygpCiAgICAgICAgICAgIGlmICghJGxpbmUuV2FpdCgkcmVtYWluaW5nKSAtb3IgJG51bGwgLWVxICRsaW5lLlJlc3VsdCkgeyByZXR1cm4gJGZhbHNlIH0KICAgICAgICAgICAgaWYgKCRsaW5lLlJlc3VsdCAtY2VxICdCTE9GWV9XUk9OR19UQVJHRVQnKSB7IHRocm93ICdVTkVYUEVDVEVEX0VOR0lORScgfQogICAgICAgICAgICBpZiAoJGxpbmUuUmVzdWx0IC1jZXEgJ0JMT0ZZXzYxMDE3X1JFQURZJykgeyBicmVhayB9CiAgICAgICAgfQogICAgICAgICMgRnJvbSB0aGlzIHBvaW50LCBmYWlsdXJlIGlzIHRlcm1pbmFsLiBOZXZlciByZXRyeSBhIHBvc3NpYmx5IGFwcGxpZWQgYWN0aW9uLgogICAgICAgIFdyaXRlLUhvc3QgJ0VOR0lORV9WRVJJRklFRD1QQVNTJwogICAgICAgICRzdGRvdXQgPSAkcHJvYy5TdGFuZGFyZE91dHB1dC5SZWFkVG9FbmRBc3luYygpCiAgICAgICAgJHBpcGUgPSAkcHJvYy5TdGFuZGFyZElucHV0LkJhc2VTdHJlYW0KICAgICAgICB0cnkgewogICAgICAgICAgICAkcGlwZS5Xcml0ZSgkc2NyaXB0Qnl0ZXMsMCwkc2NyaXB0Qnl0ZXMuTGVuZ3RoKQogICAgICAgICAgICBpZiAoJGFjdGlvbiAtZXEgJ3B1Ymxpc2gnKSB7CiAgICAgICAgICAgICAgICBXcml0ZS1Ib3N0ICdVUExPQURJTkdfVkVSSUZJRURfQVBLJwogICAgICAgICAgICAgICAgJGNvcHkgPSAkYXBrU3RyZWFtLkNvcHlUb0FzeW5jKCRwaXBlKQogICAgICAgICAgICAgICAgaWYgKCEkY29weS5XYWl0KDE4MDAwMDApKSB7IHRocm93ICdBUEtfVVBMT0FEX1RJTUVPVVQnIH0KICAgICAgICAgICAgfQogICAgICAgIH0gZmluYWxseSB7ICRwaXBlLkNsb3NlKCkgfQogICAgICAgIGlmICghJHByb2MuV2FpdEZvckV4aXQoOTAwMDAwKSkgeyB0aHJvdyAnUkVTVUxUX1RJTUVPVVRfVVNFX0NIRUNLT05MWScgfQogICAgICAgIGlmICghJHN0ZG91dC5XYWl0KDUwMDApKSB7IHRocm93ICdSRVNVTFRfVElNRU9VVF9VU0VfQ0hFQ0tPTkxZJyB9CiAgICAgICAgaWYgKCRzdGRvdXQuUmVzdWx0KSB7IFdyaXRlLUhvc3QgKCRzdGRvdXQuUmVzdWx0LlRyaW1FbmQoKSkgfQogICAgICAgIGlmICgkc3RkZXJyLldhaXQoMjAwMCkpIHsKICAgICAgICAgICAgZm9yZWFjaCAoJG1lc3NhZ2UgaW4gKCRzdGRlcnIuUmVzdWx0IC1zcGxpdCAnXHI/XG4nKSkgewogICAgICAgICAgICAgICAgaWYgKCRtZXNzYWdlIC1jbWF0Y2ggJ14oQkxPRllfU1RPUD18SFRUUFNfW0EtWl9dK19GQUlMRUQ9fFNUUkVBTV9DQVRBTE9HX0NIRUNLX0ZBSUxFRCApW2EtekEtWjAtOV8uLV17MSw4MH0kJykgewogICAgICAgICAgICAgICAgICAgIFdyaXRlLUhvc3QgJG1lc3NhZ2UKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgfQogICAgICAgIH0KICAgICAgICBpZiAoJHByb2MuRXhpdENvZGUgLW5lIDApIHsgdGhyb3cgKCdSRU1PVEVfRkFJTEVEX1VTRV9DSEVDS09OTFkgRVhJVD0nICsgJHByb2MuRXhpdENvZGUpIH0KICAgICAgICAkbGluZXMgPSAkc3Rkb3V0LlJlc3VsdCAtc3BsaXQgJ1xyP1xuJwogICAgICAgICRhbHJlYWR5ID0gJGxpbmVzIC1jY29udGFpbnMgJ1NUUkVBTV9BTFJFQURZX1BVQkxJU0hFRD02MS4wLjE3JwogICAgICAgICR2ZXJpZmllZCA9ICRsaW5lcyAtY2NvbnRhaW5zICdIVFRQU19DT01QTEVURT02MS4wLjE3X1BBU1MnCiAgICAgICAgJGNvbmZpcm1lZCA9IHN3aXRjaCAoJGFjdGlvbikgewogICAgICAgICAgICAncHVibGlzaCcgeyAkdmVyaWZpZWQgLWFuZCAoJGFscmVhZHkgLW9yICgkbGluZXMgLWNjb250YWlucyAnQkxPRllfUFVCTElTSD1TVUNDRVNTJykpIH0KICAgICAgICAgICAgJ2NoZWNrJyB7ICgkbGluZXMgLWNjb250YWlucyAnQ0hFQ0tfT05MWT1PSycpIC1vciAoJHZlcmlmaWVkIC1hbmQgJGFscmVhZHkpIH0KICAgICAgICAgICAgJ3JvbGxiYWNrJyB7ICgkbGluZXMgLWNjb250YWlucyAnUk9MTEJBQ0tfT0s9NTYuMC41JykgLWFuZCAoJGxpbmVzIC1jY29udGFpbnMgJ0hUVFBTX0NPTVBMRVRFPTU2LjAuNV9QQVNTJykgfQogICAgICAgIH0KICAgICAgICBpZiAoISRjb25maXJtZWQpIHsgdGhyb3cgJ1VOQ09ORklSTUVEX1JFU1VMVF9VU0VfQ0hFQ0tPTkxZJyB9CiAgICAgICAgcmV0dXJuICR0cnVlCiAgICB9IGZpbmFsbHkgewogICAgICAgIGlmICgkc3RhcnRlZCAtYW5kICEkcHJvYy5IYXNFeGl0ZWQpIHsgdHJ5IHsgJHByb2MuS2lsbCgpOyAkcHJvYy5XYWl0Rm9yRXhpdCgpIH0gY2F0Y2gge30gfQogICAgICAgICRwcm9jLkRpc3Bvc2UoKQogICAgfQp9CgpmdW5jdGlvbiBUZXN0LUJsb2Z5S25vd25Ib3N0KFtzdHJpbmddJGFkZHJlc3MpIHsKICAgIGlmICghJGtleWdlbiAtb3IgIShUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRrbm93bkhvc3RzIC1QYXRoVHlwZSBMZWFmKSkgeyByZXR1cm4gJGZhbHNlIH0KICAgICYgJGtleWdlbiAtRiAkYWRkcmVzcyAtZiAka25vd25Ib3N0cyAyPiRudWxsIHwgT3V0LU51bGwKICAgIHJldHVybiAoJExBU1RFWElUQ09ERSAtZXEgMCkKfQoKZnVuY3Rpb24gSW52b2tlLUJsb2Z5QWN0aW9uIHsKICAgICMgUHJlZmVyIHRoZSBzYW1lIHRydXN0ZWQganVtcCByb3V0ZSBhcyB0aGUgZXhpc3RpbmcgV2luZG93cyBwdWJsaXNoZXIuCiAgICAkZGlyZWN0ID0gJzE5Mi4wLjIuMScKICAgICRwcml2YXRlS25vd24gPSBUZXN0LUJsb2Z5S25vd25Ib3N0ICcxOTIuMC4yLjEnCiAgICAkYWxsb3dEaXJlY3QgPSBUZXN0LUJsb2Z5S25vd25Ib3N0ICRkaXJlY3QKICAgICRqdW1wS25vd24gPSBUZXN0LUJsb2Z5S25vd25Ib3N0ICcxOTIuMC4yLjEnCiAgICAkY29uZmlnID0gQCcKSG9zdCAqCiAgICBVc2VyIHJvb3QKICAgIFBvcnQgMjIKICAgIEJhdGNoTW9kZSB5ZXMKICAgIFN0cmljdEhvc3RLZXlDaGVja2luZyB5ZXMKICAgIFVwZGF0ZUhvc3RLZXlzIG5vCiAgICBGb3J3YXJkQWdlbnQgbm8KICAgIEZvcndhcmRYMTEgbm8KICAgIENvbm5lY3Rpb25BdHRlbXB0cyAxCiAgICBTZXJ2ZXJBbGl2ZUludGVydmFsIDEyCiAgICBTZXJ2ZXJBbGl2ZUNvdW50TWF4IDUKICAgIElkZW50aXRpZXNPbmx5IHllcwpIb3N0IGJsb2Z5LWhvc3RicnIKICAgIEhvc3ROYW1lIDE5Mi4wLjIuMQogICAgQ29ubmVjdFRpbWVvdXQgMTIKICAgIElkZW50aXR5RmlsZSB+Ly5zc2gvdGVzdF9nYXRld2F5Ckhvc3QgYmxvZnktZW5naW5lLXZpYS1ob3N0YnJyCiAgICBIb3N0TmFtZSAxOTIuMC4yLjEKICAgIENvbm5lY3RUaW1lb3V0IDI4CiAgICBJZGVudGl0eUZpbGUgfi8uc3NoL3Rlc3RfaWRlbnRpdHkKICAgIFByb3h5SnVtcCBibG9meS1ob3N0YnJyCidACiAgICBpZiAoISRwcml2YXRlS25vd24gLWFuZCAkYWxsb3dEaXJlY3QpIHsKICAgICAgICAkY29uZmlnICs9IFtFbnZpcm9ubWVudF06Ok5ld0xpbmUgKyAnICAgIEhvc3RLZXlBbGlhcyAxOTIuMC4yLjEnCiAgICB9CiAgICBpZiAoJGFsbG93RGlyZWN0KSB7CiAgICAgICAgJGNvbmZpZyArPSBbRW52aXJvbm1lbnRdOjpOZXdMaW5lICsgQCIKSG9zdCBibG9meS1saW5vZGUKICAgIEhvc3ROYW1lICRkaXJlY3QKICAgIENvbm5lY3RUaW1lb3V0IDEyCiAgICBJZGVudGl0eUZpbGUgfi8uc3NoL3Rlc3RfaWRlbnRpdHkKIkAKICAgIH0KICAgIFtJTy5GaWxlXTo6V3JpdGVBbGxUZXh0KCRjZmcsICRjb25maWcgKyBbRW52aXJvbm1lbnRdOjpOZXdMaW5lLCBbVGV4dC5FbmNvZGluZ106OkFTQ0lJKQogICAgaWYgKCgkcHJpdmF0ZUtub3duIC1vciAkYWxsb3dEaXJlY3QpIC1hbmQgJGp1bXBLbm93biAtYW5kIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoIChKb2luLVBhdGggJHNzaERpciAndGVzdF9nYXRld2F5JykgLVBhdGhUeXBlIExlYWYpKSB7CiAgICAgICAgaWYgKEludm9rZS1CbG9meVNzaCAnYmxvZnktZW5naW5lLXZpYS1ob3N0YnJyJykgeyByZXR1cm4gfQogICAgfQogICAgaWYgKCRhbGxvd0RpcmVjdCAtYW5kIChJbnZva2UtQmxvZnlTc2ggJ2Jsb2Z5LWxpbm9kZScpKSB7IHJldHVybiB9CiAgICB0aHJvdyAnTk9fVkVSSUZJRURfRU5HSU5FX0NPTk5FQ1RJT05fQ0hFQ0tfS0VZU19PUl9LTk9XTl9IT1NUUycKfQoKJHV0ZjggPSBbVGV4dC5VVEY4RW5jb2RpbmddOjpuZXcoJGZhbHNlLCAkdHJ1ZSkKJHNjcmlwdFRleHQgPSAkdXRmOC5HZXRTdHJpbmcoW0NvbnZlcnRdOjpGcm9tQmFzZTY0U3RyaW5nKCRQYXlsb2FkKSkuVHJpbVN0YXJ0KFtjaGFyXTB4ZmVmZikKaWYgKFtzdHJpbmddOjpJc051bGxPcldoaXRlU3BhY2UoJHNjcmlwdFRleHQpKSB7IHRocm93ICdNSVNTSU5HX1BBWUxPQUQnIH0KJHNjcmlwdEJ5dGVzID0gJHV0ZjguR2V0Qnl0ZXMoKCRzY3JpcHRUZXh0IC1yZXBsYWNlICdcclxuPycsIFtjaGFyXTEwKSkKJHJlY2VpdmVyID0gTmV3LUJsb2Z5UmVjZWl2ZXIKJHNzaFBhdGggPSAoR2V0LUNvbW1hbmQgc3NoLmV4ZSAtQ29tbWFuZFR5cGUgQXBwbGljYXRpb24gfCBTZWxlY3QtT2JqZWN0IC1GaXJzdCAxKS5Tb3VyY2UKJGtleWdlbiA9IChHZXQtQ29tbWFuZCBzc2gta2V5Z2VuLmV4ZSAtQ29tbWFuZFR5cGUgQXBwbGljYXRpb24gLUVycm9yQWN0aW9uIFNpbGVudGx5Q29udGludWUgfCBTZWxlY3QtT2JqZWN0IC1GaXJzdCAxKS5Tb3VyY2UKJGtub3duSG9zdHMgPSBKb2luLVBhdGggJHNzaERpciAna25vd25faG9zdHMnCmlmICghKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggKEpvaW4tUGF0aCAkc3NoRGlyICd0ZXN0X2lkZW50aXR5JykgLVBhdGhUeXBlIExlYWYpKSB7IHRocm93ICdFTkdJTkVfS0VZX1JFUVVJUkVEJyB9CiRhcGtTdHJlYW0gPSAkbnVsbAokbnVsbCA9IE5ldy1JdGVtIC1QYXRoICR3b3JrIC1JdGVtVHlwZSBEaXJlY3RvcnkKdHJ5IHsKICAgIFdyaXRlLUhvc3QgKCdCTE9GWV82MS4wLjE3X0FDVElPTj0nICsgJGFjdGlvbikKICAgIGlmICgkYWN0aW9uIC1lcSAncHVibGlzaCcpIHsKICAgICAgICAkYXBrU3RyZWFtID0gRmluZC1CbG9meUFwawogICAgICAgIFdyaXRlLUhvc3QgJ1NJR05FRF9BUEtfVkVSSUZJRUQ9UEFTUycKICAgIH0KICAgIEludm9rZS1CbG9meUFjdGlvbgogICAgV3JpdGUtSG9zdCAoJ0JMT0ZZXzYxLjAuMTdfU1VDQ0VTUz0nICsgJGFjdGlvbikKfSBmaW5hbGx5IHsKICAgIGlmICgkYXBrU3RyZWFtKSB7ICRhcGtTdHJlYW0uRGlzcG9zZSgpIH0KICAgIGZvcmVhY2ggKCRpdGVtIGluIEAoJGxvY2FsQXBrLCAkbG9jYWxBcmNoaXZlLCAkY2ZnKSkgewogICAgICAgIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRpdGVtIC1QYXRoVHlwZSBMZWFmKSB7IFJlbW92ZS1JdGVtIC1MaXRlcmFsUGF0aCAkaXRlbSAtRm9yY2UgLUVycm9yQWN0aW9uIFNpbGVudGx5Q29udGludWUgfQogICAgfQogICAgdHJ5IHsgW0lPLkRpcmVjdG9yeV06OkRlbGV0ZSgkd29yaywgJGZhbHNlKSB9IGNhdGNoIHsgV3JpdGUtV2FybmluZyAnTE9DQUxfVEVNUF9DTEVBTlVQX0lOQ09NUExFVEUnIH0KfQo='))
+          $ErrorActionPreference='Stop'
+          $t=$null
+          $e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\wrapper.ps1",[ref]$t,[ref]$e)
+          if($e){throw ($e|Out-String)}
+          $workspace=Join-Path $env:RUNNER_TEMP 'offline-fixture'
+          $null=New-Item -ItemType Directory $workspace
+          $env:USERPROFILE=$workspace
+          $scriptRootOrig=$PWD
+          Set-Location $workspace
+          $body=[IO.File]::ReadAllText((Join-Path $scriptRootOrig 'wrapper.ps1'))
+          $part=$body.Substring(0,$body.IndexOf('$utf8 = [Text.UTF8Encoding]'))
+          [IO.File]::WriteAllText("$workspace\tools.ps1",$part)
+          . .\tools.ps1
+          $null=New-Item -ItemType Directory $work
+          $null=New-Item -ItemType Directory "$workspace\Downloads"
+          $source=Join-Path $workspace $apkName
+          [IO.File]::WriteAllBytes($source,[Text.Encoding]::UTF8.GetBytes('not an application - disposable sample'))
+          $apkLength=(Get-Item $source).Length
+          $apkHash=(Get-FileHash $source).Hash
+          $pass=[guid]::NewGuid().ToString('N')
+          ConvertTo-SecureString -String $pass -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath $passFile -Encoding ascii
+          & "$env:ProgramFiles\7-Zip\7z.exe" a -t7z -mhe=on "-p$pass" $archiveName $apkName |Out-Null
+          if ($LASTEXITCODE) {throw 'test pack'}
+          $archiveLength=(Get-Item $archiveName).Length
+          $archiveHash=(Get-FileHash $archiveName).Hash
+          Compress-Archive -Path $archiveName -DestinationPath '.\Downloads\BLOFY-61.0.17.zip'
+          $zipHashes=@{}
+          $zipHashes[[int](Get-Item '.\Downloads\BLOFY-61.0.17.zip').Length]=(Get-FileHash '.\Downloads\BLOFY-61.0.17.zip').Hash
+          Remove-Item -LiteralPath $source, $archiveName
+          $apkStream=Find-BlofyApk
+          if ($apkStream.Length -ne $apkLength -or $apkStream.Position -ne 0) {throw 'APK'}
+          $apkStream.Dispose()
+          $scriptBytes = [Text.Encoding]::UTF8.GetBytes('dummy')
+          $receiver=New-BlofyReceiver
+          if (!$receiver.Contains('head -c 5') -or !$receiver.Contains('publish')) { throw 'receiver' }
+          Write-Host 'WINDOWS_51_OPEN_PASS'
+          $sshPath=Join-Path $workspace 'offline.exe'
+          Add-Type -OutputAssembly $sshPath -OutputType ConsoleApplication -TypeDefinition @'
+          using System;
+          using System.IO;
+          public class TestPipe {
+              public static int Main(string[] args) {
+                  if(args.Length != 5 || !args[4].Contains("head -c 5"))return 1;
+                  Console.WriteLine("BLOFY_61017_READY");
+                  using(var buff=new MemoryStream()) {
+                      Console.OpenStandardInput().CopyTo(buff);
+                      if(System.Text.Encoding.UTF8.GetString(buff.ToArray())!="dummynot an application - disposable sample")return 2;
+                  }
+                  Console.WriteLine("BLOFY_PUBLISH=SUCCESS");
+                  if(args[3]=="test-valid")Console.WriteLine("HTTPS_COMPLETE=61.0.17_PASS");
+                  return 0;
+              }
+          }
+          '@
+          $apkStream=Open-BlofyApk $localApk
+          if(!(Invoke-BlofySsh 'test-valid')) {throw 'PIPE'}
+          $apkStream.Position=0
+          try {
+              $null=Invoke-BlofySsh 'test-incomplete'
+              throw 'MISSING_CONFIRMATION_NOT_REJECTED'
+          } catch {
+              if($_.Exception.Message -ne 'UNCONFIRMED_RESULT_USE_CHECKONLY') {throw}
+          }
+          $apkStream.Dispose()
+          Write-Host 'OFFLINE_BINARY_PIPE_AND_CONFIRMATION=PASS'
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29dec37b50ccb481e5ed83bd0d86d22ee9517b4d
+          persist-credentials: false
+          sparse-checkout: services/update-distribution
+      - name: Check catalog switching, integrity guard, idempotence and rollback on disposable local containers
+        run: |
+          cat > probe.sh <<'BASH'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+          umask 077
+          export LC_ALL=C.UTF-8
+          action=${1:?}
+          src=${2:--}
+          case "$action" in publish|check|rollback) ;; *) exit 2;; esac
+          c=fixture-site
+          name=BLOFY-STREAM-61.0.17.apk
+          hash=8308a6d7aa3020439f17b594899ace360709b384dea030c9883c8a369a556610
+          old=BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk
+          oldhash=2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5
+          fail(){ echo "BLOFY_STOP=$1" >&2; exit 1; }
+          for bin in docker sha256sum python3 install flock stat; do command -v "$bin" >/dev/null || fail "$bin"; done
+          test "$(id -u)" = 0 || fail WRONG_SSH_USER
+          test "$(docker inspect -f '{{.State.Running}}' "$c")" = true || fail WEBSITE_CONTAINER
+          exec 9>/run/lock/blofy-stream-site-update.lock
+          flock -n 9 || fail SITE_BUSY
+          release_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/releases"}}{{.Source}}{{end}}{{end}}' "$c")
+          if [ -z "$release_dir" ];then
+           base=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$c")
+           test -n "$base" || fail MOUNT_NOT_FOUND
+           release_dir="$base/releases"
+          fi
+          test -d "$release_dir" && [[ "$release_dir" == /*/releases ]] || fail UNVERIFIED_RELEASE_DIR
+          file="$release_dir/$name"
+          verify_local(){
+           test -f "$1" && test ! -L "$1" && test "$(stat -c %s "$1")" = "$2" && test "$(sha256sum "$1" | cut -d' ' -f1)" = "$3"
+          }
+          verify_local "$release_dir/$old" 135802180 "$oldhash" || fail PREVIOUS_RELEASE_MISMATCH
+          web="$(docker exec "$c" node -e 'const fs=require("fs");const paths=[process.cwd(),"/app","/app/services/update-distribution","/srv/app","/usr/src/app","/app/src"];for(const p of paths)if(["server.mjs","stream-release.mjs","app-library.mjs"].every(f=>fs.existsSync(p+"/"+f))){console.log(p);break}')"
+          [[ "$web" =~ ^/[a-zA-Z0-9_./-]+$ ]] || fail WEBSITE_PATH
+          db(){
+           docker exec -i -w "$web" "$c" node --input-type=commonjs - "$@" <<'RECORD'
+          const {Client} = require('pg')
+          const assert = require('node:assert/strict')
+          const action=process.argv[2]
+          const slug='blofy-stream'
+          const oldUrl="https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk"
+          const newUrl="https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-61.0.17.apk"
+          const meta="واجهة BLOFY STREAM الجديدة وتقييمات الأفلام والمسلسلات وتحسينات التشغيل والريموت. التحديث اختياري لأندرويد 8 فأحدث. ثبّت فوق التطبيق دون حذفه. إذا كان لديك رمز حماية عام أو ملف أطفال، راجع الدعم قبل التحديث."
+          const client=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000,
+           ssl:String(process.env.PGSSLMODE||'').toLowerCase()==='require'?{rejectUnauthorized:false}:undefined})
+          async function update(){
+           assert.ok(process.env.DATABASE_URL)
+           await client.connect()
+           await client.query('BEGIN')
+           await client.query("SET LOCAL lock_timeout='6s'")
+           const q=await client.query("SELECT slug, version, enabled, download_mode, download_url, apk_size_bytes, devices, architecture, description, previous_version, previous_download_url, previous_apk_size_bytes, previous_saved_at::text, version_updated_at::text FROM blofy_app_catalog WHERE slug=$1 FOR UPDATE",[slug])
+           assert.equal(q.rowCount,1)
+           const a=q.rows[0]
+           assert.ok(a.enabled && a.download_mode==='direct')
+           const old=a.version==='56.0.5' && a.download_url===oldUrl && Number(a.apk_size_bytes)===135802180
+           const fresh=a.version==='61.0.17' && a.download_url===newUrl && Number(a.apk_size_bytes)===241824918
+           assert.ok(old||fresh)
+           if(action==='inspect'){
+             console.log(old?'56.0.5':'61.0.17')
+           }else if(action==='snapshot'){
+             assert.ok(old)
+             console.log(Buffer.from(JSON.stringify(a),'utf8').toString('base64'))
+           }else{
+             const p=JSON.parse(Buffer.from(process.argv[3],'base64').toString('utf8'))
+             assert.equal(p.slug,slug)
+             assert.equal(p.download_url,oldUrl)
+             assert.equal(p.version,'56.0.5')
+             if(action==='publish'){
+               assert.ok(old)
+               assert.deepEqual(p,a)
+               const res=await client.query(`UPDATE blofy_app_catalog SET previous_version=version, previous_download_url=download_url,
+                 previous_apk_size_bytes=apk_size_bytes, previous_saved_at=now(), version=$2, download_url=$3, apk_size_bytes=$4,
+                 description=$5, devices=$6, architecture=$7, version_updated_at=now(), updated_at=now()
+                 WHERE slug=$1 AND enabled AND download_mode='direct' AND version='56.0.5' AND download_url=$8`,
+                 [slug,'61.0.17',newUrl,241824918,meta,'Android 8+ · Android TV · TV Box · Phone · Tablet','Universal',oldUrl])
+               assert.equal(res.rowCount,1)
+             }else if(action==='rollback'){
+               assert.ok(fresh && a.previous_version===p.version && a.previous_download_url===oldUrl && a.description===meta)
+               const res=await client.query(`UPDATE blofy_app_catalog SET version=$2,download_url=$3,apk_size_bytes=$4,description=$5,devices=$6,
+                 architecture=$7,previous_version=$8,previous_download_url=$9,previous_apk_size_bytes=$10,previous_saved_at=$11,version_updated_at=$12,updated_at=now()
+                 WHERE slug=$1 AND enabled AND download_mode='direct' AND version='61.0.17' AND download_url=$13`,
+                 [slug,p.version,oldUrl,p.apk_size_bytes,p.description,p.devices,p.architecture,p.previous_version,p.previous_download_url,p.previous_apk_size_bytes,p.previous_saved_at,p.version_updated_at,newUrl])
+               assert.equal(res.rowCount,1)
+             }else throw Error()
+           }
+           await client.query('COMMIT')
+          }
+          update().catch(async e=>{await client.query("ROLLBACK").catch(()=>{});console.error("STREAM_CATALOG_CHECK_FAILED",String(e.code||"GUARD").substring(0,22));process.exitCode=1}).finally(()=>client.end().catch(()=>{}))
+          RECORD
+          }
+          check_web(){
+           python3 - "$@" <<'HTTPS'
+          import json,sys,urllib.request as req,hashlib
+          URL='https://updates.blofyplayer.com'
+          old=('56.0.5','2.0.0-rc07.56.0.5-STREAM',2000120,135802180,'2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5','BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk')
+          new=('61.0.17','61.0.17',2000199,241824918,'8308a6d7aa3020439f17b594899ace360709b384dea030c9883c8a369a556610','BLOFY-STREAM-61.0.17.apk')
+          version,name,code,size,sha,filename=next(item for item in [old,new] if item[0]==sys.argv[1])
+          mode=sys.argv[2]
+          def check(b,why):
+           if not b:raise RuntimeError(why)
+          def get(path,head=False,ua='BLOFY-PLAYER/2.0.0-rc07.56.0.5-STREAM (2000120)'):
+           request=req.Request(URL+path,method=('HEAD' if head else 'GET'),headers={'User-Agent':ua,'Cache-Control':'no-cache','Accept-Encoding':'identity','Pragma':'no-cache'})
+           r=req.urlopen(request,timeout=45)
+           check(r.status==200 and r.url==URL+path,'unexpected_response')
+           return r
+          def filecheck(path,full):
+           with get(path,not full) as r:
+            check(r.headers.get_content_type()=='application/vnd.android.package-archive','APK_type')
+            check(int(r.headers.get('Content-length',0))==size,'APK_size')
+            if full:
+             h=hashlib.sha256()
+             n=0
+             while True:
+              chunk=r.read(1024*1024)
+              if not chunk:break
+              n+=len(chunk);h.update(chunk)
+             check(n==size and h.hexdigest()==sha,'APK_digest')
+          def verify():
+           if mode=='file':
+            filecheck('/files/releases/'+filename,True)
+            return
+           download='/d/blofy-stream'
+           with get('/stream/release.json') as r:
+            a=json.loads(r.read(65536))['release']['app']
+            check(a['packageName']=='tv.blofy.player.v2.stream' and a['versionName']==name and a['versionCode']==code,'update_version')
+            check(a.get('minSupportedVersionCode',1)==1 and not a.get('mandatory'),'optional_update')
+            check(a['apkSizeBytes']==size and a['sha256']==sha and a['downloadUrl']==URL+download,'update_integrity')
+           with get('/release.json',ua='BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM (2000084)') as r:
+            legacy=json.loads(r.read(65536))['release']['app']
+            check(legacy==a,'legacy_feed')
+           with get('/apps/blofy-stream',ua='Mozilla/5.0') as r:
+            html=r.read(3000000).decode('utf-8')
+            check(version in html and download in html and '/download/apps/blofy-stream' in html,'website_card')
+           filecheck('/download/apps/blofy-stream',False)
+           filecheck(download,mode=='complete')
+          try:
+           verify()
+           print('HTTPS_'+mode.upper()+'='+version+'_PASS')
+          except Exception as e:
+           print('HTTPS_'+mode.upper()+'_FAILED='+(str(e) if type(e)==RuntimeError else type(e).__name__),file=sys.stderr)
+           sys.exit(1)
+          HTTPS
+          }
+          wait_web(){
+           local count
+           for count in {1..24}; do
+            if check_web "$1" summary 2>/dev/null; then return 0;fi
+            sleep 4
+           done
+           check_web "$1" summary
+          }
+          current="$(db inspect)" || fail CATALOG
+          echo "STREAM_CATALOG_BEFORE=$current"
+          state=/tmp/isolated-test-site-history/61.0.17
+          work=$(mktemp -d /tmp/blofy-site-check.XXXXXXXX)
+          prev="$work/live"
+          next="$work/prepared"
+          mkdir "$prev" "$next"
+          tmpfile=
+          restart_guard=0
+          revert_catalog=0
+          snapshot=''
+          cleanup(){
+           local rc=$?
+           trap - EXIT INT TERM HUP
+           set +e
+           if [ "$rc" != 0 ]; then
+             if [ "$revert_catalog" = 1 ];then
+                if [ "$(db inspect)" = 61.0.17 ]; then
+                 if db rollback "$snapshot"; then echo RESTORED_CATALOG=56.0.5; else echo RECOVERY_NEEDED=CATALOG; restart_guard=0;fi
+                elif [ "$(db inspect)" != 56.0.5 ];then echo RECOVERY_NEEDED=CATALOG; restart_guard=0;fi
+             fi
+             if [ "$restart_guard" = 1 ];then
+                if docker cp "$prev/server.mjs" "$c:$web/server.mjs" && docker cp "$prev/stream-release.mjs" "$c:$web/stream-release.mjs" && docker restart -t 20 "$c" >/dev/null;then echo WEBSITE_FILES_RESTORED=YES;else echo RECOVERY_NEEDED=WEBSITE;fi
+             fi
+             if [ "$revert_catalog" = 1 ] || [ "$restart_guard" = 1 ];then
+               if wait_web "$current";then echo "RECOVERY_VERIFIED=$current";else echo RECOVERY_NEEDS_REVIEW;fi
+             fi
+           fi
+           if [ -n "$tmpfile" ];then rm -f -- "$tmpfile";fi
+           rm -rf -- "$work"
+           exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if [ "$action" = rollback ];then
+           if [ "$current" = 61.0.17 ];then
+             test -s "$state/before.row" || fail NO_PREVIOUS_ROW
+             db rollback "$(cat "$state/before.row")"
+           fi
+           wait_web 56.0.5
+           check_web 56.0.5 complete
+           echo ROLLBACK_OK=56.0.5
+           exit 0
+          fi
+          if [ "$current" = 61.0.17 ];then
+           verify_local "$file" 241824918 "$hash" || fail CURRENT_APK_MISMATCH
+           if check_web 61.0.17 summary;then
+            check_web 61.0.17 complete
+            echo STREAM_ALREADY_PUBLISHED=61.0.17
+            exit 0
+           fi
+           # Repair the release handlers if the host re-created the site from an old image.
+           test -s "$state/before.row" || fail PREVIOUS_METADATA_MISSING
+          else
+           check_web 56.0.5 summary
+          fi
+          for f in server.mjs stream-release.mjs;do
+           docker cp "$c:$web/$f" "$prev/$f"
+           test -f "$prev/$f" && test ! -L "$prev/$f" || fail SITE_SOURCE_NOT_REGULAR
+          done
+          python3 - "$prev" "$next" <<'PATCH'
+          from pathlib import Path
+          import sys
+          src=Path(sys.argv[1])
+          dst=Path(sys.argv[2])
+          dst.mkdir(exist_ok=True)
+          def one(code,search,insert):
+           if insert in code:return code
+           if code.count(search)!=1:raise ValueError("Unexpected update service layout, aborting before changes")
+           return code.replace(search,insert)
+          server=(src/'server.mjs').read_text()
+          feed=(src/'stream-release.mjs').read_text()
+          if not all(k in server for k in ["'/stream/release.json'", "getApp('blofy-stream')","streamReleaseMetadata","STREAM_5605_APK","/files/releases/"]):raise ValueError("Unknown website version")
+          if not all(k in feed for k in ['STREAM_5605_APK','2000120','tv.blofy.player.v2.stream','STREAM_PUBLIC_DOWNLOAD']):raise ValueError("Unknown STREAM feed")
+          needle='localReleaseMatch[1] === STREAM_5605_APK;'
+          server=one(server,needle,"localReleaseMatch[1] === 'BLOFY-STREAM-61.0.17.apk' ||\n        "+needle)
+          needle='export function streamReleaseMetadata(app) {'
+          addition="""
+            // BLOFY STREAM 61.0.17. This branch is active only while its exact signed file is listed.
+            if (app?.slug === 'blofy-stream' && app.enabled === true &&
+                app.downloadMode === 'direct' && app.version === '61.0.17' &&
+                app.downloadUrl === 'https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-61.0.17.apk' &&
+                Number(app.apkSizeBytes) === 241824918) {
+              return {release:{app:{
+                versionCode:2000199, versionName:'61.0.17', minSupportedVersionCode:1,
+                packageName:'tv.blofy.player.v2.stream', apkSizeBytes:241824918,
+                sha256:'8308a6d7aa3020439f17b594899ace360709b384dea030c9883c8a369a556610',
+                downloadUrl:STREAM_PUBLIC_DOWNLOAD,
+                releaseNotes:'تحديث اختياري لأندرويد 8 فأحدث. تحسين تشغيل أفلام HEVC والحلقات وعرض التقييمات.  حدّث فوق التطبيق دون حذفه. قد تحتاج إلى استعادة الاشتراك من داخل التطبيق. إذا عندك رمز حماية عام أو تستخدم ملف أطفال أو جهازك أقدم من أندرويد 8، ابقَ على نسختك الحالية وتواصل مع الدعم قبل التحديث.'
+              }}};
+            }"""
+          feed=one(feed,needle,needle+addition)
+          for f,s in [('server.mjs',server),('stream-release.mjs',feed)]:
+           (dst/f).write_text(s)
+          PATCH
+          changed=0
+          for f in server.mjs stream-release.mjs;do
+           docker exec -i -w "$web" "$c" node --input-type=module --check <"$next/$f"
+           if ! cmp -s "$prev/$f" "$next/$f";then changed=1;fi
+           chmod --reference="$prev/$f" "$next/$f"
+          done
+          echo SITE_RELEASE_RULES=CHECKED
+          if [ "$action" = check ];then echo CHECK_ONLY=OK;exit 0;fi
+          verify_local "$src" 241824918 "$hash" || fail NEW_APK_MISMATCH
+          mkdir -p "$state"
+          if [ "$current" = 56.0.5 ];then
+           snapshot=$(db snapshot)
+           test -n "$snapshot" || fail MISSING_SNAPSHOT
+           printf '%s\n' "$snapshot" > "$state/before.row.tmp"
+           mv "$state/before.row.tmp" "$state/before.row"
+          fi
+          backup=$(mktemp -d "$state/site.XXXXXXXX")
+          cp -a "$prev" "$next" "$backup/"
+          echo "SITE_BACKUP=$backup"
+          if [ ! -e "$file" ];then
+           tmpfile=$(mktemp "$release_dir/.stream-61017.XXXXXXXX")
+           install -m 0644 "$src" "$tmpfile"
+           verify_local "$tmpfile" 241824918 "$hash" || fail STAGE_MISMATCH
+           ln "$tmpfile" "$file"
+           rm -f -- "$tmpfile"; tmpfile=
+          fi
+          verify_local "$file" 241824918 "$hash" || fail CONFLICTING_FILE
+          echo PRIVATE_INPUT_EXCLUDED=YES
+          if [ "$changed" = 1 ];then
+           restart_guard=1
+           for f in stream-release.mjs server.mjs;do
+            docker cp "$next/$f" "$c:$web/$f"
+            docker exec -w "$web" "$c" node --check "$f"
+           done
+           docker restart -t 20 "$c" >/dev/null
+           wait_web "$current"
+          fi
+          check_web 61.0.17 file
+          if [ "$current" = 56.0.5 ];then
+           revert_catalog=1
+           db publish "$snapshot"
+          fi
+          wait_web 61.0.17
+          check_web 61.0.17 complete
+          restart_guard=0
+          revert_catalog=0
+          echo 'BLOFY_PUBLISH=SUCCESS'
+          echo 'SITE=https://updates.blofyplayer.com/apps/blofy-stream'
+          echo 'DOWNLOAD=https://updates.blofyplayer.com/d/blofy-stream'
+          echo 'STREAM=61.0.17 CODE=2000199 UPDATE=OPTIONAL'
+          BASH
+          set -euo pipefail
+          mkdir -p box/releases web
+          cp services/update-distribution/{server,app-library,stream-release,stream-upload-oidc}.mjs web/
+          p=$(openssl rand -hex 24)
+          docker network create testnet >/dev/null
+          docker run --name catalogdb --network testnet -d -e POSTGRES_PASSWORD="$p" postgres:16-alpine >/dev/null
+          for n in {1..40}; do if docker exec catalogdb pg_isready -h 127.0.0.1 -U postgres >/dev/null;then break;fi;sleep 1;done
+          docker exec catalogdb pg_isready -h 127.0.0.1 -U postgres
+          docker exec -i catalogdb psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+          CREATE TABLE blofy_app_catalog (slug text primary key, version text, download_url text, apk_size_bytes bigint, download_mode text, enabled boolean, devices text, architecture text, description text, previous_version text, previous_download_url text, previous_apk_size_bytes bigint, previous_saved_at timestamptz, version_updated_at timestamptz, updated_at timestamptz);
+          INSERT INTO blofy_app_catalog(slug,version,download_url,apk_size_bytes,download_mode,enabled,devices,architecture,description) VALUES
+          ('blofy-stream','56.0.5','https://updates.blofyplayer.com/files/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk',135802180,'direct',true,'devices','architecture','description'),('blofy-player','75','unchanged',1,'direct',true,'devices','architecture','description');
+          SQL
+          cat > web/mock.mjs <<'NODE'
+          import http from 'node:http'
+          import pg from 'pg'
+          import fs from 'node:fs'
+          import {streamReleaseMetadata,legacyStreamReleaseMetadata,isLegacyStreamUpdater} from './stream-release.mjs'
+          const p=new pg.Pool({connectionString:process.env.DATABASE_URL})
+          const source=fs.readFileSync('server.mjs','utf8')
+          http.createServer(async (req,res)=>{
+           const r=(await p.query("SELECT * FROM blofy_app_catalog WHERE slug='blofy-stream'")).rows[0]
+           const app={...r,downloadMode:r.download_mode,downloadUrl:r.download_url,apkSizeBytes:Number(r.apk_size_bytes)}
+           const path=req.url
+           if(path==='/stream/release.json')return res.end(JSON.stringify(streamReleaseMetadata(app)))
+           if(isLegacyStreamUpdater(path,req.method,req.headers['user-agent']))return res.end(JSON.stringify(legacyStreamReleaseMetadata(streamReleaseMetadata(app))))
+           if(path==='/apps/blofy-stream')return res.end(app.version+'/d/blofy-stream /download/apps/blofy-stream')
+           let file=path.split('/').at(-1)
+           if(path==='/d/blofy-stream'||path==='/download/apps/blofy-stream')file=r.download_url.split('/').at(-1)
+           if(file==='BLOFY-STREAM-61.0.17.apk'&&!source.includes("localReleaseMatch[1] === 'BLOFY-STREAM-61.0.17.apk'")){res.writeHead(404);return res.end()}
+           const size=fs.statSync('/data/releases/'+file).size
+           res.writeHead(200,{'Content-Length':size,'Content-Type':'application/vnd.android.package-archive'})
+           if(req.method==='HEAD')return res.end()
+           if(path==='/d/blofy-stream'&&app.version==='61.0.17'&&fs.existsSync('/data/testbad'))return res.end(Buffer.alloc(size,3))
+           fs.createReadStream('/data/releases/'+file).pipe(res)
+          }).listen(3210)
+          NODE
+          cat > web/Dockerfile <<'DOCKER'
+          FROM node:22-alpine
+          WORKDIR /app
+          RUN npm install --no-audit --no-fund pg@8
+          COPY . .
+          CMD ["node","mock.mjs"]
+          DOCKER
+          docker build -q -t web-test web
+          docker run -d --name fixture-site --network testnet -e DATABASE_URL="postgresql://postgres:$p@catalogdb:5432/postgres" -v "$PWD/box:/data" -p 127.0.0.1:18222:3210 web-test
+          unset p
+          truncate -s 135802180 box/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk
+          truncate -s 241824918 new.apk
+          python3 - <<'PY'
+          import hashlib,pathlib
+          s=pathlib.Path('probe.sh').read_text()
+          for f,h in [('box/releases/BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk','2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5'),('new.apk','8308a6d7aa3020439f17b594899ace360709b384dea030c9883c8a369a556610')]:
+           new=hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest()
+           s=s.replace(h,new)
+           if f.startswith('box/'):
+            path=pathlib.Path('web/stream-upload-oidc.mjs')
+            content=path.read_text().replace(h,new)
+            path.write_text(content)
+          s=s.replace('request=req.Request(URL+path','request=req.Request("http://127.0.0.1:18222"+path').replace('r.url==URL+path','r.url=="http://127.0.0.1:18222"+path')
+          pathlib.Path("probe.sh").write_text(s)
+          PY
+          docker cp web/stream-upload-oidc.mjs fixture-site:/app/stream-upload-oidc.mjs
+          docker restart fixture-site
+          sleep 3
+          sudo bash probe.sh check -
+          if sudo bash probe.sh publish web/mock.mjs; then exit 1; fi
+          sudo bash probe.sh publish "$PWD/new.apk" | tee output
+          grep -q 'BLOFY_PUBLISH=SUCCESS' output
+          sudo bash probe.sh publish "$PWD/new.apk" | grep 'STREAM_ALREADY_PUBLISHED'
+          sudo bash probe.sh rollback - | grep ROLLBACK_OK
+          touch box/testbad
+          if sudo bash probe.sh publish "$PWD/new.apk" > result;then exit 1;fi
+          cat result
+          grep 'RECOVERY_VERIFIED=56.0.5' result
+          test "$(docker exec catalogdb psql -U postgres -tAc "SELECT count(*) FROM blofy_app_catalog WHERE (slug='blofy-player' AND download_url='unchanged') OR (slug='blofy-stream' AND version='56.0.5' AND description='description')")" = 2
+          echo SITE_UPDATE_AND_ROLLBACK_TESTS=OK
+
+  public-read:
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Confirm existing public STREAM website, legacy metadata and HEAD responses, read only
+        run: |
+          python3 - 56.0.5 summary <<'PYTHON'
+          import json,sys,urllib.request as req,hashlib
+          URL='https://updates.blofyplayer.com'
+          old=('56.0.5','2.0.0-rc07.56.0.5-STREAM',2000120,135802180,'2f54afcc8453ed59fb5a5cdd5f1527d5c5aa233e9576432f9c26d5c54b317dc5','BLOFY-STREAM-56.0.5-OWNER-SIGNED.apk')
+          new=('61.0.17','61.0.17',2000199,241824918,'8308a6d7aa3020439f17b594899ace360709b384dea030c9883c8a369a556610','BLOFY-STREAM-61.0.17.apk')
+          version,name,code,size,sha,filename=next(item for item in [old,new] if item[0]==sys.argv[1])
+          mode=sys.argv[2]
+          def check(b,why):
+           if not b:raise RuntimeError(why)
+          def get(path,head=False,ua='BLOFY-PLAYER/2.0.0-rc07.56.0.5-STREAM (2000120)'):
+           request=req.Request(URL+path,method=('HEAD' if head else 'GET'),headers={'User-Agent':ua,'Cache-Control':'no-cache','Accept-Encoding':'identity','Pragma':'no-cache'})
+           r=req.urlopen(request,timeout=45)
+           check(r.status==200 and r.url==URL+path,'unexpected_response')
+           return r
+          def filecheck(path,full):
+           with get(path,not full) as r:
+            check(r.headers.get_content_type()=='application/vnd.android.package-archive','APK_type')
+            check(int(r.headers.get('Content-length',0))==size,'APK_size')
+            if full:
+             h=hashlib.sha256()
+             n=0
+             while True:
+              chunk=r.read(1024*1024)
+              if not chunk:break
+              n+=len(chunk);h.update(chunk)
+             check(n==size and h.hexdigest()==sha,'APK_digest')
+          def verify():
+           if mode=='file':
+            filecheck('/files/releases/'+filename,True)
+            return
+           download='/d/blofy-stream'
+           with get('/stream/release.json') as r:
+            a=json.loads(r.read(65536))['release']['app']
+            check(a['packageName']=='tv.blofy.player.v2.stream' and a['versionName']==name and a['versionCode']==code,'update_version')
+            check(a.get('minSupportedVersionCode',1)==1 and not a.get('mandatory'),'optional_update')
+            check(a['apkSizeBytes']==size and a['sha256']==sha and a['downloadUrl']==URL+download,'update_integrity')
+           with get('/release.json',ua='BLOFY-PLAYER/2.0.0-rc07.55.8.7-STREAM (2000084)') as r:
+            legacy=json.loads(r.read(65536))['release']['app']
+            check(legacy==a,'legacy_feed')
+           with get('/apps/blofy-stream',ua='Mozilla/5.0') as r:
+            html=r.read(3000000).decode('utf-8')
+            check(version in html and download in html and '/download/apps/blofy-stream' in html,'website_card')
+           filecheck('/download/apps/blofy-stream',False)
+           filecheck(download,mode=='complete')
+          try:
+           verify()
+           print('HTTPS_'+mode.upper()+'='+version+'_PASS')
+          except Exception as e:
+           print('HTTPS_'+mode.upper()+'_FAILED='+(str(e) if type(e)==RuntimeError else type(e).__name__),file=sys.stderr)
+           sys.exit(1)
+          PYTHON
