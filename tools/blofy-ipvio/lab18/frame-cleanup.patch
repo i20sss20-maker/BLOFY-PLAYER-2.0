@@ -1,0 +1,58 @@
+diff --git a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+index 33be389..3ba204e 100644
+--- a/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
++++ b/app/src/main/java/com/ipvio/stream/BlofyPremium.kt
+@@ -926,21 +926,17 @@ internal class BlofyFirstFrameGuard {
+     private var seen=false
+     private var attempted=false
+     private var total=0
+-    private fun select(key:String) {
+-        if(source!=key) {
+-            source=key
+-            since=null
+-            seen=false
+-            attempted=false
+-        }
+-    }
+-    // Reset observation, but retain the session-wide retry budget.
+-    fun resetObservation(){
+-        source=null
++    // Only newRequest can renew the session-wide retry budget.
++    private fun resetSource(key:String?) {
++        source=key
+         since=null
+         seen=false
+         attempted=false
+     }
++    private fun select(key:String) {
++        if(source!=key) resetSource(key)
++    }
++    fun resetObservation() = resetSource(null)
+     fun rendered(key:String) {
+         select(key)
+         seen=true
+diff --git a/app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt b/app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt
+index 24e251c..42aa815 100644
+--- a/app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt
++++ b/app/src/test/java/com/ipvio/stream/BlofyFirstFrameGuardTest.kt
+@@ -50,4 +50,20 @@ class BlofyFirstFrameGuardTest{
+         assertFalse(g.observe("c",1000,true))
+         assertFalse(g.observe("c",30000,true))
+     }
++    @Test fun switchingSourceDropsTheOldTimerAndFrameButKeepsSessionBudget(){
++        val g=BlofyFirstFrameGuard()
++        assertFalse(g.observe("a",0,true))
++        assertFalse(g.observe("b",15000,true))
++        assertTrue(g.observe("b",26000,true))
++        g.rendered("b")
++        assertFalse(g.observe("c",27000,true))
++        assertFalse(g.hasFrame("b"))
++        assertTrue(g.observe("c",38000,true))
++        g.resetObservation()
++        assertFalse(g.observe("d",39000,true))
++        assertFalse(g.observe("d",50000,true))
++        g.newRequest()
++        assertFalse(g.observe("d",51000,true))
++        assertTrue(g.observe("d",62000,true))
++    }
+ }
