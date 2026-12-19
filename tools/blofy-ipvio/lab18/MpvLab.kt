@@ -82,7 +82,7 @@ internal fun MpvLab(c:MainActivity, loop:QaLoopback, done:(String)->Unit) {
                         val decoderDrops=p.getPropertyInt("decoder-frame-drop-count")
                         phase="release"
                         "PLAYER_FRAME_PASS=1 PLAYER_PROGRESS_PASS=1 PLAYER_PAUSE_PASS=1 PLAYER_RESUME_PASS=1"+
-                        " PLAYER_SIZE=$size PAUSE_DRIFT_MS=$drift PROGRESS_MS=$progress STARTED_MS=$started"+
+                        " PLAYER_SIZE=$size PAUSE_DRIFT_MS=$drift PROGRESS_MS=$progression STARTED_MS=$started"+
                         " HWDEC=$hw AO=$audio DROPS=$drops DECODER_DROPS=$decoderDrops HTTP_PLAYBACK_PASS=1"
                     }
                 } finally {

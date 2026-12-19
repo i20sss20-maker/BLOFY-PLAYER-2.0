@@ -9,14 +9,14 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: blofy-offline-lab18
-  cancel-in-progress: true
+  group: blofy-offline-lab18-b
+  cancel-in-progress: false
 jobs:
   playback:
     strategy:
       fail-fast: false
       matrix:
-        variant: [media3, mpv]
+        variant: [mpv, media3]
     if: github.ref == 'refs/heads/dev/blofy-v61.0.18-mpv-lab'
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -199,6 +199,47 @@ jobs:
           fetch_decoder x86 17277035676 0e5c0f6f114a3f1d6f7c4ea8c5b355f8aaf755d6b6ec401ef8013d826a9261b7
           echo "HEVC_RETRY=VERIFIED BASE=61.0.16"
 
+          # The original test asserts an obsolete package and a removed third attempt.
+          # Restore the matching two-host check only under src/test. No APK inputs change.
+          cat > "$RUNNER_TEMP/origins15.patch" <<'ORIGINS15'
+          --- a/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+          +++ b/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt
+          @@ -51,14 +51,21 @@
+               }
+           
+               @Test
+          -    fun attempts_useDifferentOrigins_andRejectBadInput() {
+          -        val a0 = TrailerLogic.attempt(0, "dQw4w9WgXcQ")!!
+          -        val a1 = TrailerLogic.attempt(1, "dQw4w9WgXcQ")!!
+          -        val a2 = TrailerLogic.attempt(2, "dQw4w9WgXcQ")!!
+          -        assertTrue(a0.baseUrl == "https://www.youtube-nocookie.com")
+          -        assertTrue(a1.baseUrl == "https://com.ipvio.stream" && a1.html.contains("origin=https://com.ipvio.stream"))
+          -        assertTrue(a1.html.contains("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?"))
+          -        assertTrue(a2.html.contains("https://www.youtube.com/embed/dQw4w9WgXcQ?"))
+          +    fun attempts_useTheInstalledPackageForBothHosts_andRejectBadInput() {
+          +        val origin = "https://tv.blofy.player.v2.stream"
+          +        val hosts = listOf("https://www.youtube-nocookie.com", "https://www.youtube.com")
+          +        assertEquals(hosts.size, TrailerLogic.ATTEMPTS)
+          +        for ((index, host) in hosts.withIndex()) {
+          +            for (preview in listOf(false, true)) {
+          +                val attempt = requireNotNull(TrailerLogic.attempt(index, "dQw4w9WgXcQ", preview))
+          +                assertEquals("$origin/", attempt.baseUrl)
+          +                assertTrue(attempt.html.contains("src=\"$host/embed/dQw4w9WgXcQ?"))
+          +                assertTrue(attempt.html.contains("&origin=$origin\""))
+          +                assertFalse(attempt.html.contains("https://com.ipvio.stream"))
+          +                assertNull(TrailerLogic.attempt(index, "bad id!", preview))
+          +                assertNull(TrailerLogic.attempt(index, null, preview))
+          +            }
+          +        }
+                   assertNull(TrailerLogic.attempt(TrailerLogic.ATTEMPTS, "dQw4w9WgXcQ"))
+                   assertNull(TrailerLogic.attempt(-1, "dQw4w9WgXcQ"))
+                   assertNull(TrailerLogic.attempt(0, "bad id!"))
+          ORIGINS15
+          git apply --check --directory=ipvio "$RUNNER_TEMP/origins15.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/origins15.patch"
+          echo "de59d717589f91b4f8dee22aa524f255201f86850653f0ef0002d409a4f86318  ipvio/app/src/test/java/com/ipvio/stream/TrailerLogicTest.kt" | sha256sum -c -
+          echo "1d35ae4ea78bfb7d62785a526781a8dde097da323ebfd64099675388c487f812  ipvio/app/src/main/java/com/ipvio/stream/TrailerLogic.kt" | sha256sum -c -
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -222,7 +263,10 @@ jobs:
           if [ "$TEST_VARIANT" = mpv ]; then
             cp tools/blofy-ipvio/lab18/MpvLab.kt "$dir/"
             sed -i 's/private class QaLoopback/internal class QaLoopback/;s/else QaPlayerProbe(c,current)/else MpvLab(c,current)/' "$dir/V6117Codecs.kt"
-            echo 'dependencies { debugImplementation("dev.jdtech.mpv:libmpv:1.0.0") }' >> ipvio/app/build.gradle.kts
+            # Only the disposable MPV fixture loads the MPV JNI library. Place its
+            # runtime first and verify the actual packaged bytes before execution.
+            sed -i '/implementation("org.videolan.android:libvlc-all:/i\    debugImplementation("dev.jdtech.mpv:libmpv:1.0.0")' ipvio/app/build.gradle.kts
+            echo 'android { packaging { jniLibs { pickFirsts += "**/libc++_shared.so"; keepDebugSymbols += "**/libc++_shared.so" } } }' >> ipvio/app/build.gradle.kts
           fi
           mkdir -p ipvio/app/src/debug/assets
           base64 -d tools/blofy-ipvio/qa6102.b64 > ipvio/app/src/debug/assets/offline-test.mp4
@@ -288,6 +332,14 @@ jobs:
               }
             }
           }
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  maxHeapSize = '2450m'
+                  environment 'IPVIO_MEASURE', '1'
+                  environment 'IPVIO_MEASURE_OUT', System.getenv('RUNNER_TEMP') + '/bench.txt'
+                  environment 'IPVIO_MEASURE_N', '500000'
+              }
+          }
           GRADLE
           (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:testDebugUnitTest :app:assembleDebug) ||
             (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 --refresh-dependencies :app:testDebugUnitTest :app:assembleDebug)
@@ -297,8 +349,15 @@ jobs:
           tests=[E.parse(f).getroot() for f in glob.glob('ipvio/app/build/test-results/testDebugUnitTest/TEST-*.xml')]
           assert any('BlofyFirstFrameGuardTest' in t.get('name') for t in tests)
           print('LAB_TESTS', {k:sum(int(x.get(k,'0')) for x in tests) for k in ['tests','failures','errors','skipped']})
+          assert not any(int(t.get(k,0)) for t in tests for k in ["failures","errors","skipped"])
           PYTEST
           unzip -Z1 ipvio/app/build/outputs/apk/debug/app-debug.apk | grep '^lib/x86/'
+          if [ "$TEST_VARIANT" = mpv ]; then
+            lib=$(find "$HOME/.gradle/caches" -type f -path '*/libmpv-1.0.0/jni/x86/libc++_shared.so' -print -quit)
+            test -s "$lib"
+            unzip -p ipvio/app/build/outputs/apk/debug/app-debug.apk 'lib/x86/libc++_shared.so' | cmp - "$lib"
+            echo "MPV_RUNTIME_MATCH=PASS"
+          fi
       - name: Measure fullscreen playback and capture real frames in the centre of the TV screen
         timeout-minutes: 15
         run: |
@@ -396,6 +455,9 @@ jobs:
               print('DECODER_CHAIN='+','.join(names),flush=True)
               for ln in lines:
                   if ln.startswith('TRACE17='):print(ln[:500],flush=True)
+              for ln in adb('logcat','-d','-v','raw').decode(errors='replace').splitlines():
+                  if re.search('Error opening/initializing|No video|No audio|Failed to initialize|Error loading|[Vv]ideo output|[Aa]udio output|Failed to open|UnsatisfiedLinkError|cannot locate symbol',ln) and '://' not in ln:
+                      print('DIAG='+ln[:145],flush=True)
               return names
           def image_proof():
               samples=[]
