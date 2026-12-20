@@ -1,7 +1,7 @@
 name: BLOFY 61.0.19 isolated Android owner build
 on:
   push:
-    branches: [dev/blofy-v61.0.19-restore17-qa]
+    branches: [qa/61019-original-codecs]
     paths:
       - .github/workflows/blofy-v61019-network.yml
       - tools/blofy-ipvio/network19.patch.gz.b64
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   candidate:
     environment: Production
-    if: github.ref == 'refs/heads/dev/blofy-v61.0.19-restore17-qa'
+    if: github.ref == 'refs/heads/qa/61019-original-codecs'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           git init -q
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
-          for file in tools/blofy-ipvio/network19.patch.gz.b64 tools/blofy-ipvio/hevc17.patch.gz.b64 tools/blofy-ipvio/hevc17/README.md tools/blofy-ipvio/hevc17/build/build.sh tools/blofy-ipvio/hevc17/native/blofyhevc.c tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.1-tv.patch tools/blofy-ipvio/ratings16.patch.gz.b64 tools/blofy-ipvio/verify_arm_apk.py; do
+          for file in tools/blofy-ipvio/pinned17/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86_64/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md tools/blofy-ipvio/network19.patch.gz.b64 tools/blofy-ipvio/hevc17.patch.gz.b64 tools/blofy-ipvio/hevc17/README.md tools/blofy-ipvio/hevc17/build/build.sh tools/blofy-ipvio/hevc17/native/blofyhevc.c tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.1-tv.patch tools/blofy-ipvio/ratings16.patch.gz.b64 tools/blofy-ipvio/verify_arm_apk.py; do
             mkdir -p "$(dirname "$file")"
             blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
             for wait in 0 4 8 12; do
@@ -176,26 +176,14 @@ jobs:
           echo "1f780fd59e4de9dc0f09e5bfca61fbccc16616b9705b18ef994d0f8647efd772  $RUNNER_TEMP/net.patch" | sha256sum -c -
           git apply --check --directory=ipvio "$RUNNER_TEMP/net.patch"
           git apply --directory=ipvio "$RUNNER_TEMP/net.patch"
-          fetch_decoder() {
-            local abi="$1" id="$2" digest="$3"
-            local zip="$RUNNER_TEMP/codec-$abi.zip"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg name "hevc17-$abi" --arg digest "sha256:$digest" '.workflow_run.id==50409596440 and .workflow_run.head_sha=="a86469388038e0001e6cad943385559c62be3d59" and .digest==$digest and .expired==false and .name==$name' >/dev/null
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
-            echo "$digest  $zip" | sha256sum -c -
-            local out="ipvio/app/src/main/jniLibs/$abi"
-            mkdir -p "$out" ipvio/app/src/main/assets/hevc-licenses
-            unzip -p "$zip" libblofyhevc.so > "$out/libblofyhevc.so"
-            sha256sum "$out/libblofyhevc.so"
-            for file in FFmpeg-LICENSE.md FFmpeg-LGPL-2.1.txt; do
-              unzip -p "$zip" "$file" > "ipvio/app/src/main/assets/hevc-licenses/$file"
-            done
-          }
-          mkdir -p ipvio/app/src/main/assets/hevc-licenses
+          cp -R tools/blofy-ipvio/pinned17/app/src/main/. ipvio/app/src/main/
           cp tools/blofy-ipvio/hevc17/README.md ipvio/app/src/main/assets/hevc-licenses/
-          fetch_decoder armeabi-v7a 17277455271 c10b07de9fc19deb4070bafa5002de838e07ab77579613a3cab7fd455aa7cc16
-          fetch_decoder x86 17277035676 0e5c0f6f114a3f1d6f7c4ea8c5b355f8aaf755d6b6ec401ef8013d826a9261b7
-          fetch_decoder x86_64 17275952495 5045f42ae2d5a7abc80d35b6185a5957f70d5b62b2198a0c04e43323ac5ab6c2
-          fetch_decoder arm64-v8a 17275822924 545d71c7cf0f963480ddc399602274f615e83cd711a1cd8684abdc49ba25f178
+          echo "4b0889b9c8e8a507e73c1727378611b94b4a7d09c60279e406db617e0df2b638  ipvio/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so" | sha256sum -c -
+          echo "8da7ee66ae1f87bd382b4a878e2996413e5d2ab8abd91c69f1d0aa8f7dbf38f7  ipvio/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so" | sha256sum -c -
+          echo "93a768609169dff93602af5ffd238b4827851dd4269a6c31acb4aba5e9f6304c  ipvio/app/src/main/jniLibs/x86/libblofyhevc.so" | sha256sum -c -
+          echo "e0b9d34f6007b5a52bfc1663a358e129b6510b4674571c3a32b855f47d80bc99  ipvio/app/src/main/jniLibs/x86_64/libblofyhevc.so" | sha256sum -c -
+          echo "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt" | sha256sum -c -
+          echo "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md" | sha256sum -c -
           echo "HEVC_RETRY=VERIFIED BASE=61.0.16"
           # The original test asserts an obsolete package and a removed third attempt.
           # Restore the matching two-host check only under src/test. No APK inputs change.
@@ -374,7 +362,7 @@ jobs:
       fail-fast: false
       matrix:
         flavor: [UNIVERSAL]
-    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/dev/blofy-v61.0.19-restore17-qa'
+    if: github.repository == 'i20sss20-maker/BLOFY-PLAYER-2.0' && github.ref == 'refs/heads/qa/61019-original-codecs'
     runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 20
