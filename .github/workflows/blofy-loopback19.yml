@@ -1,0 +1,148 @@
+name: BLOFY 61.0.19 loopback dual stack transport checks
+on:
+  push:
+    branches: [qa/blofy-61019-loopback]
+permissions: {}
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Test the production route policy using loopback only
+        shell: bash
+        run: |
+          set -eu
+          for p in com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0 com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0; do
+            curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$p.jar" -o "${p##*/}.jar"
+          done
+          cat > BlofyNetwork18.kt <<'POLICY'
+          package com.ipvio.stream
+          
+          import okhttp3.*
+          import java.net.InetAddress
+          import java.net.ProtocolException
+          import java.util.concurrent.*
+          
+          internal object BlofyNetwork18 {
+              // Bounded queue: broken custom resolvers must not accumulate work per HLS segment.
+              private val workers=ThreadPoolExecutor(0,2,30,TimeUnit.SECONDS,SynchronousQueue<Runnable>())
+              fun order(ips:List<InetAddress>,failed:Int=0):List<InetAddress>{
+                  val unique=ips.distinct().sortedBy { if(it.address.size==failed) 1 else 0 }
+                  if(unique.size<2)return unique
+                  val other=unique.indexOfFirst{it.address.size!=unique[0].address.size}
+                  if(other<2)return unique
+                  return unique.toMutableList().apply{add(1,removeAt(other))}
+              }
+              fun resolve(host:String,failed:Int=0):List<InetAddress>{
+                  if(AppDns.servers.isNotEmpty() && !DnsLogic.isIpLiteral(host) && !host.equals("localhost",true)){
+                      val job=try{workers.submit(Callable{AppDns.lookup(host)})}catch(_:RejectedExecutionException){null}
+                      if(job!=null)try{
+                          val ips=job.get(1500,TimeUnit.MILLISECONDS)
+                          if(ips.isNotEmpty())return order(ips,failed)
+                      }catch(e:InterruptedException){
+                          Thread.currentThread().interrupt()
+                          throw java.net.UnknownHostException("Cancelled DNS lookup").apply{initCause(e)}
+                      }catch(_:TimeoutException){job.cancel(true)}
+                       catch(_:ExecutionException){ /* use device resolver */ }
+                  }
+                  return order(Dns.SYSTEM.lookup(host),failed)
+              }
+              // Let OkHttp retry TCP routes, never replay a sent request to the same
+              // URL. State is per call, even when the HTTP pool is shared.
+              internal class Sent {
+                  private val urls=HashSet<HttpUrl>()
+                  fun admit(url:HttpUrl)=urls.add(url)
+              }
+              fun resilient(builder:OkHttpClient.Builder):OkHttpClient.Builder =
+                  builder.retryOnConnectionFailure(true)
+                      .addInterceptor{chain->
+                          chain.proceed(chain.request().newBuilder().tag(Sent::class.java,Sent()).build())
+                      }.addNetworkInterceptor{chain->
+                          val req=chain.request()
+                          if(req.tag(Sent::class.java)?.admit(req.url)!=true)
+                              throw ProtocolException("Duplicate media exchange")
+                          chain.proceed(req)
+                      }
+              val dns=object:Dns{override fun lookup(hostname:String)=resolve(hostname)}
+          }
+          
+          // One per selection. Keep the original transport until a recoverable network
+          // fault. Only the existing player retry can issue another media request.
+          internal class BlofyRouteRecovery {
+              @Volatile var active=false
+                  private set
+              fun failed(error:Throwable){
+                  val chain=generateSequence(error){it.cause}.take(12).toList()
+                  if(chain.any{it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException ||
+                          it is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ||
+                          (it is java.io.InterruptedIOException && it !is java.net.SocketTimeoutException)})return
+                  if(chain.any{it is java.net.SocketTimeoutException || it is java.net.SocketException ||
+                          it is java.net.UnknownHostException || it is java.io.EOFException})active=true
+              }
+              fun noData(){active=true}
+              val pool by lazy{ConnectionPool(3,30,TimeUnit.SECONDS)}
+              fun adapt(builder:OkHttpClient.Builder,failed:Int=0):OkHttpClient.Builder {
+                  val resolver=object:Dns {
+                      override fun lookup(hostname:String):List<InetAddress>{
+                          val ips=BlofyNetwork18.resolve(hostname,failed)
+                          return if(failed!=0)ips else BlofyNetwork18.order(ips,ips.firstOrNull()?.address?.size?:0)
+                      }
+                  }
+                  return BlofyNetwork18.resilient(builder).connectionPool(pool)
+                      .protocols(listOf(Protocol.HTTP_1_1)).dns(resolver).connectTimeout(2500,TimeUnit.MILLISECONDS)
+              }
+          }
+          POLICY
+          cat > Http.kt <<'STUB'
+          package androidx.media3.datasource
+          interface HttpDataSource { class InvalidResponseCodeException:java.io.IOException() }
+          STUB
+          cat > Test.kt <<'TEST'
+          package com.ipvio.stream
+          import java.net.*
+          import java.io.*
+          import okhttp3.*
+          import com.sun.net.httpserver.HttpServer
+          import java.util.concurrent.atomic.AtomicInteger
+          object AppDns {
+              val servers=listOf("fixture")
+              var ips=listOf<InetAddress>()
+              fun lookup(host:String)=ips
+          }
+          object DnsLogic {fun isIpLiteral(host:String)=false}
+          fun main(){
+              for((bad,good) in listOf("::1" to "127.0.0.1","127.0.0.1" to "::1")){
+                  val valid=InetAddress.getByName(good)
+                  AppDns.ips=listOf(valid,InetAddress.getByName(bad))
+                  for(status in listOf(200,401,408,503)){
+                      val hits=AtomicInteger()
+                      val failures=AtomicInteger()
+                      val server=HttpServer.create(InetSocketAddress(valid,0),0)
+                      server.createContext("/media"){e->
+                          hits.incrementAndGet()
+                          e.sendResponseHeaders(status,2)
+                          e.responseBody.use{it.write("ok".toByteArray())}
+                      }
+                      server.start()
+                      try {
+                          val client=BlofyRouteRecovery().run{
+                              check(!active)
+                              failed(java.net.ConnectException())
+                              check(active)
+                              adapt(OkHttpClient.Builder(),AppDns.ips.first().address.size)
+                          }.proxy(Proxy.NO_PROXY).eventListener(object:okhttp3.EventListener(){
+                                  override fun connectFailed(call:Call,inetSocketAddress:InetSocketAddress,proxy:Proxy,protocol:Protocol?,ioe:IOException){failures.incrementAndGet()}
+                              }).build()
+                          val req=Request.Builder().url("http://fixture.invalid:"+server.address.port+"/media").build()
+                          try{client.newCall(req).execute().use{check(it.code==status && it.body!!.string()=="ok")}}
+                          catch(ex:java.net.ProtocolException){check(status==408)}
+                          check(hits.get()==1 && failures.get()>=1)
+                          println("PASS $bad -> $good status=$status sent="+hits.get())
+                      }finally{server.stop(0)}
+                  }
+              }
+          }
+          TEST
+          cp=okhttp-4.12.0.jar:okio-jvm-3.6.0.jar
+          kotlinc -cp "$cp" *.kt -include-runtime -d probe.jar
+          java -cp "probe.jar:$cp" com.ipvio.stream.TestKt
