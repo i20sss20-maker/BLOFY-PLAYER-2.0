@@ -1,0 +1,409 @@
+name: BLOFY 61.0.20 Android TV Media3 live MPEG-TS, growing HLS and episodic playback
+on:
+  push:
+    branches: [qa/blofy-61020-stream]
+    paths:
+      - .github/workflows/blofy-v6120-tv-livecheck.yml
+      - tools/blofy-ipvio/hevc17.patch.gz.b64
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-16k-6120-tv-livecheck
+  cancel-in-progress: true
+jobs:
+  livecheck:
+    if: github.ref == 'refs/heads/qa/blofy-61020-stream'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - name: Read required build inputs at this exact revision via the repository API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
+          for file in tools/blofy-ipvio/pinned17/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86_64/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md .github/workflows/blofy-v61019-network.yml tools/blofy-ipvio/network20.patch.gz.b64 tools/blofy-ipvio/hevc17.patch.gz.b64 tools/blofy-ipvio/hevc17/README.md tools/blofy-ipvio/hevc17/build/build.sh tools/blofy-ipvio/hevc17/native/blofyhevc.c tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.1-tv.patch tools/blofy-ipvio/ratings16.patch.gz.b64 tools/blofy-ipvio/V6110Livecheck.kt tools/blofy-ipvio/qa6102.b64; do
+            mkdir -p "$(dirname "$file")"
+            blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
+            for wait in 0 4 8 12; do
+              sleep "$wait"
+              if gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 -d > "$file.tmp" && test "$(git hash-object "$file.tmp")" = "$blob"; then
+                mv "$file.tmp" "$file"
+                break
+              fi
+            done
+            test -s "$file"
+          done
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          echo APPLY=v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          echo APPLY=v61.0.1-tv.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          grep -Fq 'versionCode = 2000183' ipvio/app/build.gradle.kts
+          base64 -d tools/blofy-ipvio/ratings16.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner16.patch"
+          echo "5c14d2085d0953d44a7b249eb2511da078c7d4bf1a769effe55b41480c5217b7  $RUNNER_TEMP/owner16.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          grep -Fq 'versionCode = 2000198' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          test ! -f ipvio/app/src/main/java/com/ipvio/stream/BlofyBufferWatch.kt
+          cat > "$RUNNER_TEMP/verified16.txt" <<'VERIFY16'
+          7a3d2f57daa6f3ce7de7c655e8d84af08e31a1517efe44b3822830eb53e41cd3  ipvio/app/build.gradle.kts
+          8fa43ffdf273068a93dabe6372a5535a66764c7da53dbc72aca346253e8ec220  ipvio/app/src/main/java/com/ipvio/stream/AppDns.kt
+          aa27a0cced5886b4da8db149ac5b0513bbcc3913098c0b44b58121105511c08f  ipvio/app/src/main/java/com/ipvio/stream/AppVpn.kt
+          b6a44d4df67bb7b8625e3cf82b5f5dc79f5f27a420ba595b6dfd569ce2dde26f  ipvio/app/src/main/java/com/ipvio/stream/Billboard.kt
+          a295dd2e416752d16f953a84c01aa295c5b9b1cc8ae7ec58f974bf917f52519a  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt
+          08a4051c28406ab8b5201374a14b8fd61dcb99e658653e97ccd83b3cc0e4c7e8  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+          29ff11c9dfb0feb5e0ba42f8783bebf2d36c47ab353eb2b30d87209cc803e28a  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountWire.kt
+          236ea2048d0720db6443589c1af2fb1be89c5b1b68aaf082331d427481acf754  ipvio/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt
+          719511585bef18e5d999277457368e3c91069d3eb0bc344d259404a60594ebc0  ipvio/app/src/main/java/com/ipvio/stream/BlofyAudioDecoderPolicy.kt
+          a58f5908b1456fdfdd5fdde02243a57f0f4db060ac06be92cbb79747307c41c6  ipvio/app/src/main/java/com/ipvio/stream/BlofyCatalogContent.kt
+          e23aea1b62e1125f7d7a68fae0ee5e66a753838aa425f143229e33f6b89a770f  ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          f739800cfd595c29f87043884a1c615dd66469d81d88d14a52a1dac22c48ede5  ipvio/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          4b02a5813fef9ce25ddd543be892d1c1ac2e86c0c0bf48d388fae729af809159  ipvio/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt
+          4444e9c9ca1d94dd2f64bf6952497f2c3017bb0a792a490370af098ab2fc32d5  ipvio/app/src/main/java/com/ipvio/stream/BlofyDeviceIdentity.kt
+          aacd75f5c95bcb1a0b33396ce1a4ec4734b041e70f1f55a34cfccfc14d694970  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+          67955cc6187bff86a02c64e03bbfa45cb445c0f93ca3240d572a183c70fa7a32  ipvio/app/src/main/java/com/ipvio/stream/BlofyExtendedRatings.kt
+          b5ac114cca2f39f8ac9fd318be908b2700fa0f80c8fec385e4626e55f011ea3d  ipvio/app/src/main/java/com/ipvio/stream/BlofyFeedScores.kt
+          32e89e8d5f92299a9d2cbe2acb51b1f7e756fd1db98e67794dade946c59675de  ipvio/app/src/main/java/com/ipvio/stream/BlofyFilterRules.kt
+          ae53dbb5eec019d840827c7cb06c69a7c2d42b8871e51f18f4525c1383fcadf4  ipvio/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt
+          ddde4152ab26e801e9cf53601df0bb2c25776bd0c514fa63f63ad3c2d5f5c52c  ipvio/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+          6d0d17167f7f775ae54fad139d756c6ef294ded50cb531e90259a6d92c0ffe42  ipvio/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
+          678d285a675ec03689e9fe1774495811154482adbf958376f8d4120a8f26ee52  ipvio/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+          1b9ceb9b95e6bf2d0cab5bc4698631975b9ff12e0aa9eafd78107e2d8acf06e4  ipvio/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+          8108b3a45e04139e2c979ced2621dcc0cfd66326c2454ad1b439ba3eff84a183  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalContentLock.kt
+          340114f36af796a6584bb9460bec99143590a73d2f5ad16fc2b1286c9454480e  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalRecovery.kt
+          db130613c1f7b943eb948a3a0fdc8744006641a5ab5564e5eba15d3141caf2d6  ipvio/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+          314ae337dfa7462b6bbf700ae7786e95d64174a5dee5efec026460571ff188ec  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
+          1072f9ebec9b15f108949607e0ca989538100e8d4fd612fd303ea2b020af47bb  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
+          08c3f92ebc68092bf99a384f7b31ae16eecfda43178c88fba312e0e8f918e8ae  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
+          8b23e97c0c20f7883022a9d86d48b2c9b9fe34d247204f614e9ee1b521380769  ipvio/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt
+          3fbf0492ec5737ea79d65d2340ddb7b726eb2a47c190c37f5e383366734243d2  ipvio/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+          b2e1c89028c32a17b9b1949f1571c58fb6160f93e094db78ddc9fc493371ad8f  ipvio/app/src/main/java/com/ipvio/stream/BlofyQualityChoice.kt
+          bac6e9e4bf1bb4825002bf111aca7d80d8d0a4dbf76ae3ebce2b38fe3a811dd9  ipvio/app/src/main/java/com/ipvio/stream/BlofyRatingRecord.kt
+          cf8f4d1102f7898d2bbfd3d9ff298c85f29c0d62ec11d5ad65e33a91615e00a9  ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+          1d06c5f8a65e96754d65bf61ac30bd56084a6b4f964502326ae09768f9fac5ce  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+          5454fe06e1ab3c3f3b6b0d9be6d936ed1dc38675fcb255a8796972522a788d40  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
+          1f42ae26afdf3ce8e1a83fffd3dd2e7f92fc7d1dd4c368cabc220500ca8be948  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkRules.java
+          da32479ec0e02a45f508bd2502d4c170c2bdec27b947012e874b50fd83c70a1c  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+          e1ce914c4116aa19ca80a6d15dc3e22570c4f2944f2d7ab011361d1d3782062b  ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          5a9c756778d1ac6206df463f0474f32317389ba0401ba91b06c5218dd841e091  ipvio/app/src/main/java/com/ipvio/stream/Catalog.kt
+          81d47322e65d3592149ca029a59411d85958444c810cd96fe9e530fc01f9a637  ipvio/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
+          f425abeabaa11cc1f5abfa43a107ed34b787a6f594014285451f50c5bb4dd284  ipvio/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+          4882b04e7ff09c3f29d442304bb7064ce55bc9c8fd8345d0c610d451daa63b05  ipvio/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+          3aedc2a56f55506170b4aa24e2d554da506c5f96b744226abe48e3e5118576cf  ipvio/app/src/main/java/com/ipvio/stream/DownloadStore.kt
+          943ab90ba3ed810e2c0ecbab323ed6d9b6e90ae9eab5372d079c4f381d17d927  ipvio/app/src/main/java/com/ipvio/stream/General.kt
+          eed84f5a776311fc7a005da15b710e29dc9a2ab91fcb3af328cbcb4ff0640496  ipvio/app/src/main/java/com/ipvio/stream/HomeDb.kt
+          81693833368582ec69b93588d125c5a06e41f42c0fc2e8bb3a7df6d4f89d442a  ipvio/app/src/main/java/com/ipvio/stream/HomeLayout.kt
+          002ea883e9ef92d69bedb4765ce7df304a34d7073e9c904144821ecf482ac209  ipvio/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          4a16989c1aa0d01fd90a2a64743a9a2aa776bef6e996940cccc36b5370390857  ipvio/app/src/main/java/com/ipvio/stream/HostFailover.kt
+          0892082fe8791f235d59cea20a1e7473c8a5521c3a2b22303a2ab6d8875a7182  ipvio/app/src/main/java/com/ipvio/stream/LazySeries.kt
+          486d026ea21bc0f98848c2620305f0b2a12db25c9cf0f2295500e0029fd85ec8  ipvio/app/src/main/java/com/ipvio/stream/LivePreview.kt
+          b01c648c2bf3bd5e135e3f81369b6611a4cfeb316b1561d89cb6e2df38e5fe17  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
+          f56c818b00a2edbea39878d5b73665430be2438e1afa8c80ef4c2a08585e9e81  ipvio/app/src/main/java/com/ipvio/stream/Mem.kt
+          b397e4ed5c91625e8ca4bff033100c264cce27f4965bfc6ccd60d386713583cf  ipvio/app/src/main/java/com/ipvio/stream/Meta.kt
+          173283407343783f61f8033578fd91a05ad6fd6aac30892dde71c0820bbbb97f  ipvio/app/src/main/java/com/ipvio/stream/Models.kt
+          24dbb7f64b4f43be1fadec932e4740cb7b2129431126caa9fe202370992584e1  ipvio/app/src/main/java/com/ipvio/stream/Playback.kt
+          c6fee9ff24d664e55e672236796f0b1114153a629187262d90af721488b3107a  ipvio/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+          83b9d38e9bb4dbb040b23a6aeb1d9a8de73ff4764bede875cb7887ce5b1fd12d  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          5b4eba7f94ee0e1cdf5e2bcc383ebfcb62592d1663012720370162d898409562  ipvio/app/src/main/java/com/ipvio/stream/PlayerSync.kt
+          7f0b9f739d3a2a7b6c6c90c92b7571e8d6067ef52284999c4e8e9d286b3bdd19  ipvio/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt
+          483bbf949e510d50fd209abd3ac460d3994567fab4eb892cc2ad7ff4b056b9dc  ipvio/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+          ca933a141211fc86a8bdb5fe1bd055f60850ae270e0bd53bd515fce8bfaeada3  ipvio/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+          6e5c59bbc3a5b5a0e1ac7fb7a86ea9cd49db77d80ec8ba794c26fe4499e4beba  ipvio/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt
+          c9a510518b54b0db1523f496b72d11ccab722786fd2dfbb7cfb81f233e0b2778  ipvio/app/src/main/java/com/ipvio/stream/SoftAudio.kt
+          bc84cef73731fa240a4b26416d7a1328e14d8750cc6a4300da7c9a3c0aa730d7  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
+          dfc28ee4af4a6dc47987502a9b3648971bbb16dc233d0e51c8dcb378c57965f6  ipvio/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
+          1d35ae4ea78bfb7d62785a526781a8dde097da323ebfd64099675388c487f812  ipvio/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+          187465d8bf197411d5a651061413aad59de2148c32035533bc1eb8499c6da55e  ipvio/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+          e3ccb3cb6fd496efae862d2e58cc480113be0ae0114c31904c8224f3654996e5  ipvio/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+          d5770b1a41b325d0f0cf4b587a95ee536255501e76781e6d2fbb928ca7e403f1  ipvio/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+          5c3f82ea28e9572b9dad2a700a2c8b0c4089002adcbb49496bd00984c118fda3  ipvio/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
+          91c2f1566b37cf62e4daff53deda52439a2bfafc03cc70c7b573c25c8b751833  ipvio/app/src/test/java/com/ipvio/stream/BlofyFiveRatingsTest.kt
+          06f5eca3b173a72a853ee173d7ec7f51004b87e8aa9b80c55753dfa87ccd80e9  ipvio/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+          c0cb48d0dc8c847e27337f35e0fe1f3fb3a1a8b3dd00ef62a5a2c6cba97771dc  ipvio/app/src/test/java/com/ipvio/stream/BlofyWorkReaderTest.kt
+          6dc12cb2baa88e5361db4357f313607208f8341d79c4928d4a54b125541107c0  ipvio/app/src/test/java/com/ipvio/stream/TopRatedLogicTest.kt
+          VERIFY16
+          sha256sum -c "$RUNNER_TEMP/verified16.txt" >/dev/null
+          echo "MORNING_RATINGS=VERIFIED BASE=61.0.1"
+          base64 -d tools/blofy-ipvio/hevc17.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/hevc17.patch"
+          echo "d9a21a2a8a0dd0b3045b412fd9795c2c43e00e602984590c01d6394cb6616fc0  $RUNNER_TEMP/hevc17.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          sha256sum -c - <<'PINS'
+          4a3869b5011ff3f9e59ca67493670a9fae08eb19dbfd026a7b2d3995d21d0d76  ipvio/app/build.gradle.kts
+          7486dbde2b3c5da45de5b31e6f4e27286079f3227b85076ed87dc221d83c6f2f  ipvio/app/src/test/java/com/ipvio/stream/BlofyHevcPolicyTest.kt
+          851d139c126ddc485a342bb1b544f4e793f4894ea41f051a605264b858fd0a3c  ipvio/app/src/test/java/com/ipvio/stream/EpisodeStartWindowTest.kt
+          d0ea5ccb083d17f970345a755fd103a9556893197be4bcccdf06f2ecfaf04795  ipvio/app/src/test/java/com/ipvio/stream/BlofySeriesDirectoryTest.kt
+          ac33aa795659f611e13ed6640e091c1b074cc2d93f7519a26513dcaada6af2fd  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcRenderer.java
+          4d449304c48ffe40b0b6a125750b84ed9a4b06261c67f43cfee460d2cb55d3ff  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          c0b9da0e437677abf72e4c47bc33fa5a69c95bbaa9cee3ece24a1bbab220e32f  ipvio/app/src/main/java/com/ipvio/stream/LazySeries.kt
+          5f217921407b208218774a8f5109b934a1965aa658f61b915dc585d6506086ce  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
+          880a76716eae5f022bfdc977927b4f7d79d7c34cd0e5608299a80a103b9404fb  ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+          24a583a91aac981643fe57260aae0dd0dc22801f121edb248c592aa19d9a2b7c  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcDecoder.java
+          1a14169cbaf3641ec5338a39ab3b86723d8af872adb31d5f81f9beb2e216772a  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
+          914ec44a4a0efabc3bd2b2657cf15bd6387b44648125ffccd5cb4da5fada7a24  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+          41bc25a5506fd4855dd8a8cdb825cf7e64e32ba4ee985fd01321f1946b4a6b0f  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPolicy.kt
+          PINS
+          base64 -d tools/blofy-ipvio/network20.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/net.patch"
+          echo "f15d530d4feb0bab13ac4f4934ef1551735b1788c860abdb9591639aa218d690  $RUNNER_TEMP/net.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/net.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/net.patch"
+          cp -R tools/blofy-ipvio/pinned17/app/src/main/. ipvio/app/src/main/
+          cp tools/blofy-ipvio/hevc17/README.md ipvio/app/src/main/assets/hevc-licenses/
+          echo "4b0889b9c8e8a507e73c1727378611b94b4a7d09c60279e406db617e0df2b638  ipvio/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so" | sha256sum -c -
+          echo "8da7ee66ae1f87bd382b4a878e2996413e5d2ab8abd91c69f1d0aa8f7dbf38f7  ipvio/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so" | sha256sum -c -
+          echo "93a768609169dff93602af5ffd238b4827851dd4269a6c31acb4aba5e9f6304c  ipvio/app/src/main/jniLibs/x86/libblofyhevc.so" | sha256sum -c -
+          echo "e0b9d34f6007b5a52bfc1663a358e129b6510b4674571c3a32b855f47d80bc99  ipvio/app/src/main/jniLibs/x86_64/libblofyhevc.so" | sha256sum -c -
+          echo "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt" | sha256sum -c -
+          echo "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md" | sha256sum -c -
+          echo "HEVC_RETRY=VERIFIED BASE=61.0.16"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - name: Instrument the disposable debug copy only
+        run: |
+          set -euo pipefail
+          test ! -e ipvio/secrets.properties
+          test ! -e ipvio/keystore.properties
+          dir=ipvio/app/src/debug/java/com/ipvio/stream
+          mkdir -p "$dir"
+          cp tools/blofy-ipvio/V6110Livecheck.kt "$dir/"
+          python3 - <<'INJECT'
+          from pathlib import Path
+          p=Path('ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt')
+          s=p.read_text()
+          assert s.count('source.open(spec).also')==1
+          p.write_text(s.replace('source.open(spec).also','''if(measuring && java.io.File(context.filesDir,"qa_inject").delete()){
+                              throw androidx.media3.datasource.HttpDataSource.HttpDataSourceException.createForIOException(
+                                  java.net.UnknownHostException("offline fixture"),spec,androidx.media3.datasource.HttpDataSource.HttpDataSourceException.TYPE_OPEN)
+                          }
+                          source.open(spec).also'''))
+          p=Path('ipvio/app/src/debug/java/com/ipvio/stream/V6110Livecheck.kt')
+          s=p.read_text().replace('fun healthy() {','val injected=File(c.filesDir,"qa_dns").exists()\n                fun healthy() {')
+          s=s.replace('&& p.playerError == null)', '&& (p.playerError == null || (injected && p.currentPosition==0L)))')
+          s=s.replace('check(finalTrace["cause"]=="NONE"&&!loop.rejected)','''if(injected){
+                              check(finalTrace["lastNet"]=="DNS" && finalTrace["opens"]!!.toInt()>=2 && finalTrace["phase"]=="FRAME")
+                              check(loop.count.get()==1 && !loop.rejected)
+                          }else check(finalTrace["cause"]=="NONE"&&!loop.rejected)''')
+          p.write_text(s)
+          INJECT
+          mkdir -p ipvio/app/src/debug/assets
+          base64 -d tools/blofy-ipvio/qa6102.b64 > ipvio/app/src/debug/assets/offline-test.mp4
+          test -s ipvio/app/src/debug/assets/offline-test.mp4
+          if ! command -v ffmpeg >/dev/null || ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          # These H.264 TS segments use a continuous timeline with a keyframe every two seconds.
+          # The loopback server serves them both as one open-ended response and a growing HLS event.
+          (
+            cd ipvio/app/src/debug/assets
+            ffmpeg -nostdin -v error -y -stream_loop -1 -i offline-test.mp4 -t 30 -map 0:v:0 -an \
+              -vf fps=24 -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
+              -threads 2 -g 48 -keyint_min 48 -sc_threshold 0 \
+              -f hls -hls_time 2 -hls_list_size 0 -hls_segment_type mpegts \
+              -hls_segment_filename 'seg%d.ts' generated.m3u8
+            test "$(grep -c '^#EXTINF:2.000000,' generated.m3u8)" -eq 15
+            for i in $(seq 0 14); do test -s "seg$i.ts"; done
+            rm generated.m3u8
+          )
+          grep -Fq 'android:usesCleartextTraffic="true"' ipvio/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("ipvio/app/src/main/java/com/ipvio/stream")
+          def insert(file,before,after):
+              p=root/(file+".kt")
+              code=p.read_text()
+              assert code.count(before)==1,before
+              p.write_text(code.replace(before,after))
+          tag="AppContent(); SportAlertHost(); AppToastHost()"
+          insert("MainActivity",tag,"V6110Livecheck(checkNotNull(generateSequence(c as android.content.Context){(it as? android.content.ContextWrapper)?.baseContext}.filterIsInstance<MainActivity>().firstOrNull()))")
+          insert("MainActivity","App(pick) }","App(false) }")
+          PY
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug) ||
+            (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 --refresh-dependencies :app:assembleDebug)
+          test -s ipvio/app/build/outputs/apk/debug/app-debug.apk
+      - name: Exercise live streams and a series episode on the actual Media3 player in isolation
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          image='system-images;android-34;android-tv;x86'
+          for api in 31 30 33; do
+            if grep -Fq "system-images;android-$api;android-tv;x86 " "$RUNNER_TEMP/images"; then
+                image="system-images;android-$api;android-tv;x86"
+                break
+            fi
+          done
+          echo "TV_IMAGE=$image"
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n home61 -p "$ANDROID_AVD_HOME/home61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/home61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
+          cfg="$ANDROID_AVD_HOME/home61.avd/config.ini"
+          sed -i -E '/^(hw.lcd.(width|height|density)|skin.(name|path|dynamic))[[:space:]]*=/d' "$cfg"
+          printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=160\nskin.name=1280x720\nskin.path=1280x720\nskin.dynamic=yes\n' >> "$cfg"
+          emulator -list-avds | grep -Fx home61
+          sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+          emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
+          sleep 4
+          timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
+          timeout 90 bash -c 'until adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null && adb shell service check window | grep -q "window: found"; do sleep 2; done'
+          adb shell pm list features | grep -F feature:android.software.leanback
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          app=tv.blofy.player.v2.stream.test
+          check_isolation() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+          }
+          check_isolation
+          adb shell settings put secure screensaver_enabled 0
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell cat /proc/meminfo | head -n 4
+          adb shell wm size 1280x720
+          adb shell wm density 160
+          adb shell input keyevent KEYCODE_DPAD_RIGHT
+          adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
+          package=tv.blofy.player.v2.stream.test
+          adb shell run-as "$package" mkdir -p files
+          mkdir -p captures
+          errors=0
+          for pattern in ts episode hls dns; do
+          adb shell am force-stop "$package"
+          adb shell run-as "$package" rm -f files/qa_player files/qa_pause files/qa_playing files/qa_dns files/qa_inject files/qa_case_ts files/qa_case_episode files/qa_case_hls
+          if [ "$pattern" = dns ]; then adb shell run-as "$package" touch files/qa_case_ts files/qa_dns files/qa_inject; else adb shell run-as "$package" touch "files/qa_case_$pattern"; fi
+          echo "TEST_CASE=$pattern"
+          adb logcat -c
+          adb shell am start -W -n "$package/com.ipvio.stream.MainActivity" >/dev/null
+          adb shell dumpsys gfxinfo "$package" reset >/dev/null
+          python3 - "$package" "$pattern" <<'PY' || errors=$((errors+1))
+          import pathlib, re, sys, subprocess as sp, time
+          pkg=sys.argv[1]
+          def adb(*args):
+              return sp.check_output(['adb',*args],timeout=18)
+          def shot(label):
+              pathlib.Path('captures',sys.argv[2]+'-'+label+'.png').write_bytes(adb('exec-out','screencap','-p'))
+          try:
+              pid=adb('shell','pidof','-s',pkg).strip()
+              assert pid
+              end=time.monotonic()+85
+              captured=set()
+              while time.monotonic()<end:
+                  files=adb('shell','run-as',pkg,'ls','files').decode().split()
+                  for marker in ('qa_playing','qa_pause'):
+                      if marker in files and marker not in captured:
+                          captured.add(marker)
+                          shot(marker)
+                  if 'qa_player' in files:
+                      result=adb('shell','run-as',pkg,'cat','files/qa_player').decode().strip()
+                      if result:break
+                  assert adb('shell','pidof','-s',pkg).strip()==pid
+                  time.sleep(.18)
+              else:raise RuntimeError('No playback report within 85 s')
+              print(result,flush=True)
+              assert result.startswith('PLAYER_FRAME_PASS=1') and 'HTTP_PLAYBACK_PASS=1' in result
+              assert adb('shell','pidof','-s',pkg).strip()==pid
+              assert 'CASE='+('ts' if sys.argv[2]=='dns' else sys.argv[2])+' ' in result
+              assert 'PLAYER_PROGRESS_PASS=1' in result and 'PLAYER_RELEASE_PASS=1' in result
+              if sys.argv[2]=='episode':
+                  assert 'KIND=EPISODE' in result and 'PLAYER_RESUME_PASS=1' in result
+              else:
+                  assert 'KIND=CHANNEL' in result
+              memory=adb('shell','dumpsys','meminfo',pkg).decode()
+              print('MEM_KIB',' '.join(' '.join(line.split()) for line in memory.splitlines() if re.search(r'^\s*(TOTAL PSS|Java Heap:|Graphics:|Native Heap:)',line)))
+              frames=adb('shell','dumpsys','gfxinfo',pkg).decode()
+              print('FRAMES',' '.join(line.strip() for line in frames.splitlines() if line.strip().startswith(('Total frames rendered:','Janky frames:','95th percentile:'))))
+              log=adb('logcat','-b','events','-d','-v','brief','am_anr:I','am_crash:I','*:S').decode()
+              assert not [ln for ln in log.splitlines() if pkg in ln and re.search('am_anr|am_crash',ln)]
+              print('SAME_PROCESS=PASS APP_CRASH_ANR_EVENTS=0')
+          except Exception:
+              shot('failure')
+              log=adb('logcat','-d','-v','raw','-s','AndroidRuntime:E','*:S').decode()
+              print('\n'.join(ln[:200] for ln in log.splitlines() if 'Exception' in ln or 'com.ipvio.stream.' in ln)[:1800])
+              raise
+          PY
+          done
+          test "$(ip -o link show | wc -l)" = 1
+          adb kill-server
+          echo "LIVE_EPISODE_FAILED_CASES=$errors"
+          test "$errors" = 0
+          }
+          run_offline_check </dev/null
+          OFFLINE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-6119-tv-loopback-livecheck
+          path: captures/*.png
+          retention-days: 2
+          if-no-files-found: warn
