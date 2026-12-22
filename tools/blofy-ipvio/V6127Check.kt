@@ -63,7 +63,8 @@ internal fun V6110Livecheck(c:MainActivity){
     LaunchedEffect(Unit){
         delay(9000)
         val scores=BlofyCentralServices.cachedPosterScores(item,null)
-        val ok=scores?.complete()==true&&resolved.get()==1&&posts.get()==2
+        val warm=File(c.filesDir,"qa_case_warm").exists()
+        val ok=scores?.complete()==true&&(if(warm)resolved.get()==0&&posts.get()==0 else resolved.get()==1&&posts.get()==2)
         File(c.filesDir,"qa_done").writeText(if(ok)"PASS" else "fields="+BlofyPoster27.count(scores)+" resolve="+resolved.get()+" posts="+posts.get()+" stats="+BlofyRatingStats.summary(false))
     }
 }

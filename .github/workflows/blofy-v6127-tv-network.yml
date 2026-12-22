@@ -300,8 +300,9 @@ jobs:
           adb shell run-as "$package" mkdir -p files
           mkdir -p captures
           errors=0
-          for pattern in missing nested; do
+          for pattern in missing nested warm; do
           adb shell am force-stop "$package"
+          if [[ "$pattern" == nested ]]; then adb shell pm clear tv.blofy.player.v2.stream.test; adb shell run-as "$package" mkdir -p files; fi
           adb shell run-as "$package" rm -f files/qa_done files/qa_case_missing files/qa_case_nested
           adb shell run-as "$package" touch "files/qa_case_$pattern"
           adb logcat -c
