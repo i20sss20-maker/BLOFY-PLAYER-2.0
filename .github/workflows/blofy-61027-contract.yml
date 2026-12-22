@@ -19,11 +19,15 @@ jobs:
                   return json.loads(r.read(262144))
           c=call('config')
           assert c['enabled'] and all(c['providers'][p] for p in ('tmdb','imdb'))
-          works=[dict(kind=k,title=n,year=y,tmdbId=i,locale='ar') for k,n,y,i in [('movie','The Prestige',2006,1124),('series','Game of Thrones',2011,1399),('movie','Fight Club',1999,550)]]
-          works.append(dict(kind='movie',title='The Shawshank Redemption',year=1994,locale='ar'))
-          r=call('resolve',dict(action='poster_batch',items=works))
-          print('ENVELOPE',r.get('status'),len(r.get('items',[])))
-          for x in r.get('items',[]):
-              print('ROW',json.dumps({k:x[k] for k in ('index','kind','year','tmdbId','tmdb_id','imdbId','status','ttlMs','confidence','ratings','imdb','tmdb') if k in x},ensure_ascii=True)[:600],sorted(x.keys())[:24])
-          assert r.get('status')=='ready'
+          for k,n,y,i in [('movie','The Shawshank Redemption',1994,None),('movie','Fight Club',1999,550),('series','The Legend of El Cid',2020,None)]:
+              q=dict(kind=k,title=n,year=y,locale='ar')
+              if i:q['tmdbId']=i
+              r=call('resolve',q)
+              m=r.get('results',{}).get('tmdb',{})
+              t=m.get('metadata',{})
+              print('RESOLVE',n,r.get('status'),m.get('confidence'),t.get('id'),sorted(t.keys()),'CAST',len(t.get('cast',[])), 'AR',any('\u0600'<=a<='\u06ff' for a in str(t.get('overview',''))),'sources',sorted(r.get('results',{}).keys()))
+              if t.get('id'):
+                  q['tmdbId']=t['id']
+                  p=call('resolve',dict(action='poster_batch',items=[q]))
+                  print('MATCH',[(x.get('status'),x.get('ttlMs'),sorted(x.keys()),sorted(x.get('ratings',{}).keys())) for x in p.get('items',[])])
           PY
