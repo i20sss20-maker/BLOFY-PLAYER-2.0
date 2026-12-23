@@ -234,7 +234,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/films.zip" -d ipvio/app/src/main/assets
           base64 -d tools/blofy-ipvio/clip30.b64 > ipvio/app/src/main/assets/qa30.ts
           for i in {1..22}; do printf '#EXTINF:-1,Guest %s\nhttp://127.0.0.1:19353/%s.ts\n' "$i" "$i"; done > ipvio/app/src/main/assets/demo22.m3u
-          sed -i "s/private fun filterAndSort(/internal fun filterAndSort(/" "$dir/BrowseScreen.kt"
+          sed -i "s/private fun filterAndSort(/internal fun filterAndSort(/" "ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt"
           cat > "$dir/V6110Livecheck.kt" <<'QA31'
           package com.ipvio.stream
           
