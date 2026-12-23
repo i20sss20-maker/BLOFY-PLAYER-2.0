@@ -393,7 +393,7 @@ jobs:
                   index=4
                   delay(5500)
                   File(c.filesDir,"film_ready").writeText("ok")
-                  withTimeout(45000){while(!File(c.filesDir,"offer_now").exists())delay(200)}
+                  withTimeout(80000){while(!File(c.filesDir,"offer_now").exists())delay(200)}
                   index=5
                   delay(3000)
                   val events=File(c.filesDir,"preview_events").readLines()
@@ -479,7 +479,7 @@ jobs:
             test -z "$(ip -4 route show default)"
             test -z "$(ip -6 route show default)"
             adb start-server
-          emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 2048 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 3072 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           export EMU_PID=$pid
@@ -520,18 +520,18 @@ jobs:
           for n in {1..76}; do adb shell run-as "$package" test -e files/film_ready && break; sleep 1; done
           adb exec-out screencap -p > captures/home.png
           adb shell input keyevent 23
-          sleep 4
+          sleep 6
           adb exec-out screencap -p > captures/detail1.png
           adb shell input keyevent 4
           sleep 4
           adb shell input keyevent 21
-          sleep 4
+          sleep 6
           adb exec-out screencap -p > captures/left.png
           adb shell input keyevent 23
-          sleep 4
+          sleep 6
           adb exec-out screencap -p > captures/detail2.png
           adb shell input keyevent 4
-          sleep 4
+          sleep 6
           adb exec-out screencap -p > captures/return.png
           adb shell run-as "$package" touch files/offer_now
           sleep 6
