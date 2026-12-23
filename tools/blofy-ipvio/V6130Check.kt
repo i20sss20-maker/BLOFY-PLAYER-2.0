@@ -67,7 +67,7 @@ internal fun V6110Livecheck(c:MainActivity){
     var index by remember{mutableIntStateOf(0)}
     if(index<2)androidx.compose.runtime.CompositionLocalProvider(LocalTrial30 provides rows){LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)}
     else if(index==2)TrialChannels30(trial,{},{})
-    else if(index==4)DemoCinema30{}
+    else if(index==4)DemoLanding30(onLive={},header={m->HeaderBar(m,{},{},{})})
     else if(index==5)DemoOffer30{}
     LaunchedEffect(Unit){
         val frames=File(c.filesDir,"preview_ok")
@@ -86,6 +86,7 @@ internal fun V6110Livecheck(c:MainActivity){
         check(trial.open(c))
         trial.close()
         check(DemoCatalog30.films.all{m->listOf(m.poster,m.backdrop).all{asset->c.assets.open("cinema30/$asset.jpg").use{android.graphics.BitmapFactory.decodeStream(it)!=null}}})
+        check(!trial.showLive)
         index=4
         delay(3000)
         File(c.filesDir,"film_ready").writeText("ok")
