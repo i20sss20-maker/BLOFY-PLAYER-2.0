@@ -87,13 +87,17 @@ internal fun V6110Livecheck(c:MainActivity){
         trial.close()
         check(DemoCatalog30.films.all{m->listOf(m.poster,m.backdrop).all{asset->c.assets.open("cinema30/$asset.jpg").use{android.graphics.BitmapFactory.decodeStream(it)!=null}}})
         check(!trial.showLive)
+        java.io.File(c.filesDir,"preview_events").writeText("")
         index=4
-        delay(3000)
+        delay(5500)
         File(c.filesDir,"film_ready").writeText("ok")
         withTimeout(45000){while(!File(c.filesDir,"offer_now").exists())delay(200)}
         index=5
         delay(3000)
-        File(c.filesDir,"qa_done").writeText("SUBSCRIBER rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean)"PASS" else "FAIL")
+        val events=File(c.filesDir,"preview_events").readLines()
+        val countOK=DemoCatalog30.films.all{m->listOf(true,false).all{d->events.any{it.startsWith(m.trailer+" "+d+" ")}}}
+        val released=TrailerHole.rect==null&&TrailerHole.stopCurrent==null
+        File(c.filesDir,"qa_done").writeText("SUBSCRIBER cinema="+countOK+" events="+events.size+" released="+released+" rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean&&countOK&&released)"PASS" else "FAIL")
     }
 }
 private fun File.readTextSafe()=if(exists())readText() else ""
