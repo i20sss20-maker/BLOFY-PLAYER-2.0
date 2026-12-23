@@ -67,6 +67,8 @@ internal fun V6110Livecheck(c:MainActivity){
     var index by remember{mutableIntStateOf(0)}
     if(index<2)androidx.compose.runtime.CompositionLocalProvider(LocalTrial30 provides rows){LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)}
     else if(index==2)TrialChannels30(trial,{},{})
+    else if(index==4)DemoCinema30{}
+    else if(index==5)DemoOffer30{}
     LaunchedEffect(Unit){
         val frames=File(c.filesDir,"preview_ok")
         repeat(2){i->
@@ -83,6 +85,13 @@ internal fun V6110Livecheck(c:MainActivity){
         val clean=PlaylistStore.channels.single()===existing&&PlaylistStore.lists.single()==saved&&!trial.permits(rows.first())&&ZapContext.list.single()===existing&&ZapContext.key=="Group"&&LastFocus.pending=="owned"
         check(trial.open(c))
         trial.close()
+        check(DemoCatalog30.films.all{m->listOf(m.poster,m.backdrop).all{asset->c.assets.open("cinema30/$asset.jpg").use{android.graphics.BitmapFactory.decodeStream(it)!=null}}})
+        index=4
+        delay(3000)
+        File(c.filesDir,"film_ready").writeText("ok")
+        withTimeout(45000){while(!File(c.filesDir,"offer_now").exists())delay(200)}
+        index=5
+        delay(3000)
         File(c.filesDir,"qa_done").writeText("SUBSCRIBER rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean)"PASS" else "FAIL")
     }
 }
