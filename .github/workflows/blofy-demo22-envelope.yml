@@ -1,0 +1,26 @@
+name: Demo22 private input preparation
+on:
+  push:
+    branches: [qa/blofy-61028-demo22]
+    paths: [.github/workflows/blofy-demo22-envelope.yml]
+permissions: {}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    environment: Production
+    timeout-minutes: 5
+    steps:
+      - name: Create temporary recipient for QA build
+        env:
+          OWNER_ARCHIVE_PASSWORD: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${#OWNER_ARCHIVE_PASSWORD}" -ge 24
+          openssl req -new -newkey rsa:3072 -x509 -days 1 -subj /CN=Demo22 -passout env:OWNER_ARCHIVE_PASSWORD -keyout recipient.pem -out public.crt 2>/dev/null
+          echo "QA_CERT=$(base64 -w0 public.crt)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo22-encrypted-recipient
+          path: recipient.pem
+          retention-days: 1
