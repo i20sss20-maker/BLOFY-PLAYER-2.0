@@ -47,11 +47,26 @@ internal fun V6110Livecheck(c:MainActivity){
         }
         onDispose{sock.close()}
     }
-    val rows=remember{check(DemoMode.enter(c));PlaylistStore.channels.toList()}
+    val saved=remember{PL("Saved","http://127.0.0.1:19353/test.m3u")}
+    val existing=remember{Item("owned",Kind.LIVE,"Existing",null,"http://127.0.0.1:19353/original.ts",null,"Group")}
+    val trial=remember{
+        check(DemoMode.enter(c))
+        check(PlaylistStore.channels.size==22)
+        DemoMode.exit()
+        PlaylistStore.lists.add(saved)
+        PlaylistStore.showDemo(listOf(existing))
+        ZapContext.list=listOf(existing)
+        ZapContext.key="Group"
+        LastFocus.pending="owned"
+        Trial30().also{check(it.open(c))}
+    }
+    val rows=trial.rows
+    check(PlaylistStore.channels.single()===existing&&PlaylistStore.lists.single()==saved)
+
     val logos=remember{rows.count{row->c.assets.open(row.logo!!.removePrefix("file:///android_asset/")).use{android.graphics.BitmapFactory.decodeStream(it)!=null}}}
     var index by remember{mutableIntStateOf(0)}
-    if(index<2)LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)
-    else if(index==2)LiveTab(rows,rows.groupBy{it.group},emptyList(),{})
+    if(index<2)androidx.compose.runtime.CompositionLocalProvider(LocalTrial30 provides rows){LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)}
+    else if(index==2)TrialChannels30(trial,{},{})
     LaunchedEffect(Unit){
         val frames=File(c.filesDir,"preview_ok")
         repeat(2){i->
@@ -61,12 +76,14 @@ internal fun V6110Livecheck(c:MainActivity){
         delay(2500)
         val played=rows.take(2).all{frames.readTextSafe().contains(it.id+"\n")}
         val count=n.get()
-        val valid=rows.size==22&&logos==22&&played&&count>=2&&rows.all{DemoMode.permits(it)}
+        val valid=rows.size==22&&logos==22&&played&&count>=2&&rows.all{trial.permits(it)}&&!trial.permits(existing)&&!DemoMode.active
         index=3
         delay(400)
-        DemoMode.exit()
-        val clean=!DemoMode.active&&PlaylistStore.channels.isEmpty()&&!DemoMode.permits(rows.first())
-        File(c.filesDir,"qa_done").writeText("GUEST rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean)"PASS" else "FAIL")
+        trial.close()
+        val clean=PlaylistStore.channels.single()===existing&&PlaylistStore.lists.single()==saved&&!trial.permits(rows.first())&&ZapContext.list.single()===existing&&ZapContext.key=="Group"&&LastFocus.pending=="owned"
+        check(trial.open(c))
+        trial.close()
+        File(c.filesDir,"qa_done").writeText("SUBSCRIBER rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean)"PASS" else "FAIL")
     }
 }
 private fun File.readTextSafe()=if(exists())readText() else ""
