@@ -1,0 +1,72 @@
+package com.ipvio.stream
+
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.*
+import androidx.media3.common.Player
+import kotlinx.coroutines.*
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+@Composable
+internal fun V6110Livecheck(c:MainActivity){
+    remember{
+        check(BuildConfig.DEBUG&&c.packageName=="tv.blofy.player.v2.stream.test")
+        General.setLang(c,"ar")
+        AppSettings.init(c); WatchStore.init(c); History.init(c); Library.init(c)
+        QualityStore.init(c); PrivateCats.init(c); PlaybackPrefs.init(c); PlayerSync.init(c)
+        AudioLevel.init(c); DeadLinks.init(c); ChannelLists.init(c); Reminders.init(c)
+        Look.motionChoice=2
+        BlofyCentralServices.initializeRatingRetention(c)
+        true
+    }
+
+    val sock=remember{ServerSocket(19353,8,InetAddress.getByName("127.0.0.1"))}
+    val n=remember{AtomicInteger()}
+    DisposableEffect(sock){
+        thread(isDaemon=true){
+            val bytes=c.assets.open("qa30.ts").use{it.readBytes()}
+            while(!sock.isClosed){
+                val s=runCatching{sock.accept()}.getOrNull()?:break
+                runCatching{s.use{
+                    it.soTimeout=3000
+                    val r=it.getInputStream().bufferedReader()
+                    while(!r.readLine().isNullOrEmpty()){}
+                    n.incrementAndGet()
+                    val out=it.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray())
+                    out.write(bytes);out.flush()
+                }}
+            }
+        }
+        onDispose{sock.close()}
+    }
+    val rows=remember{check(DemoMode.enter(c));PlaylistStore.channels.toList()}
+    val logos=remember{rows.count{row->c.assets.open(row.logo!!.removePrefix("file:///android_asset/")).use{android.graphics.BitmapFactory.decodeStream(it)!=null}}}
+    var index by remember{mutableIntStateOf(0)}
+    if(index<2)LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)
+    else if(index==2)LiveTab(rows,rows.groupBy{it.group},emptyList(),{})
+    LaunchedEffect(Unit){
+        val frames=File(c.filesDir,"preview_ok")
+        repeat(2){i->
+            withTimeoutOrNull(17000L){while(!frames.readTextSafe().contains(rows[i].id+"\n"))delay(150)}
+            index++
+        }
+        delay(2500)
+        val played=rows.take(2).all{frames.readTextSafe().contains(it.id+"\n")}
+        val count=n.get()
+        val valid=rows.size==22&&logos==22&&played&&count>=2&&rows.all{DemoMode.permits(it)}
+        index=3
+        delay(400)
+        DemoMode.exit()
+        val clean=!DemoMode.active&&PlaylistStore.channels.isEmpty()&&!DemoMode.permits(rows.first())
+        File(c.filesDir,"qa_done").writeText("GUEST rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean)"PASS" else "FAIL")
+    }
+}
+private fun File.readTextSafe()=if(exists())readText() else ""
