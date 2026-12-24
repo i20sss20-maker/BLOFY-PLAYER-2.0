@@ -1,0 +1,776 @@
+name: BLOFY 61.0.44 private Android TV guest preview
+on:
+  push:
+    branches: [qa/blofy-61044a-performance]
+    paths:
+      - .github/workflows/blofy-v6144a-tv-db.yml
+      - tools/blofy-ipvio/hevc17.patch.gz.b64
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: blofy-16k-6144a-tv-db
+  cancel-in-progress: true
+jobs:
+  livecheck:
+    if: github.ref == 'refs/heads/qa/blofy-61044a-performance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_RUN: '50188203515'
+      SOURCE_COMMIT: '92316b9bd702fd7ab662a158540e72cf476c24a4'
+      SOURCE_ARTIFACT: '17178354506'
+      SOURCE_DIGEST: '62b6f95884aadd08c42317781899a59dfabe26de773681f53b421d7a67267e27'
+    steps:
+      - name: Read required build inputs at this exact revision via the repository API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" > "$RUNNER_TEMP/sources.json"
+          for file in tools/blofy-ipvio/fix44.patch.gz.b64 tools/blofy-ipvio/fix43.patch.gz.b64 tools/blofy-ipvio/fix42.patch.gz.b64 tools/blofy-ipvio/fix41.patch.gz.b64 tools/blofy-ipvio/fix40.patch.gz.b64 tools/blofy-ipvio/fix39.patch.gz.b64 tools/blofy-ipvio/fix38.patch.gz.b64 tools/blofy-ipvio/fix37.patch.gz.b64 tools/blofy-ipvio/fix36.patch.gz.b64 tools/blofy-ipvio/fix35.patch.gz.b64 tools/blofy-ipvio/fix34.patch.gz.b64 tools/blofy-ipvio/fix31.patch.gz.b64 tools/blofy-ipvio/films30_0 tools/blofy-ipvio/films30_1 tools/blofy-ipvio/films30_2 tools/blofy-ipvio/films30_3 tools/blofy-ipvio/films30_4 tools/blofy-ipvio/films30_5 tools/blofy-ipvio/films30_6 tools/blofy-ipvio/films30_7 tools/blofy-ipvio/films30_8 tools/blofy-ipvio/cast30_0 tools/blofy-ipvio/cast30_1 tools/blofy-ipvio/fix30e.patch.gz.b64 tools/blofy-ipvio/fix30d.patch.gz.b64 tools/blofy-ipvio/fix30c.patch.gz.b64 tools/blofy-ipvio/fix30b.patch.gz.b64 tools/blofy-ipvio/clip30.b64 tools/blofy-ipvio/fix30.patch.gz.b64 tools/blofy-ipvio/logos30_0 tools/blofy-ipvio/logos30_1 tools/blofy-ipvio/logos30_2 tools/blofy-ipvio/fix29.patch.gz.b64 tools/blofy-ipvio/pinned17/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/jniLibs/x86_64/libblofyhevc.so tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt tools/blofy-ipvio/pinned17/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md .github/workflows/blofy-v61019-network.yml tools/blofy-ipvio/fix28.patch.gz.b64 tools/blofy-ipvio/hevc17.patch.gz.b64 tools/blofy-ipvio/hevc17/README.md tools/blofy-ipvio/hevc17/build/build.sh tools/blofy-ipvio/hevc17/native/blofyhevc.c tools/blofy-ipvio/patches/v61.0.0-rebuild.patch tools/blofy-ipvio/patches/v61.0.1-tv.patch tools/blofy-ipvio/ratings16.patch.gz.b64 tools/blofy-ipvio/V6130Check.kt tools/blofy-ipvio/qa6102.b64; do
+            mkdir -p "$(dirname "$file")"
+            blob=$(jq -er --arg f "$file" '.tree[]|select(.path==$f and .type=="blob")|.sha' "$RUNNER_TEMP/sources.json")
+            for wait in 0 4 8 12; do
+              sleep "$wait"
+              if gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 -d > "$file.tmp" && test "$(git hash-object "$file.tmp")" = "$blob"; then
+                mv "$file.tmp" "$file"
+                break
+              fi
+            done
+            test -s "$file"
+          done
+      - name: Recover exact V60.0.21 native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" | jq -e --arg sha "$SOURCE_COMMIT" --arg digest "sha256:$SOURCE_DIGEST" --argjson run "$SOURCE_RUN" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest and .expired==false and .name=="BLOFY-V60.0.21-UNSIGNED-QA"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/source.zip"
+          echo "$SOURCE_DIGEST  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source" && sha256sum -c SHA256SUMS)
+          mkdir ipvio
+          tar -xzf "$RUNNER_TEMP/source/BLOFY-STREAM-corresponding-source.tar.gz" -C ipvio
+          test -f ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          grep -Fq 'versionCode = 2000181' ipvio/app/build.gradle.kts
+          echo APPLY=v61.0.0-rebuild.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.0-rebuild.patch
+          echo APPLY=v61.0.1-tv.patch
+          git apply --check --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          git apply --directory=ipvio tools/blofy-ipvio/patches/v61.0.1-tv.patch
+          grep -Fq 'versionCode = 2000183' ipvio/app/build.gradle.kts
+          base64 -d tools/blofy-ipvio/ratings16.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/owner16.patch"
+          echo "5c14d2085d0953d44a7b249eb2511da078c7d4bf1a769effe55b41480c5217b7  $RUNNER_TEMP/owner16.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/owner16.patch"
+          grep -Fq 'versionCode = 2000198' ipvio/app/build.gradle.kts
+          grep -Fq 'minSdk = 26' ipvio/app/build.gradle.kts
+          test ! -f ipvio/app/src/main/java/com/ipvio/stream/BlofyBufferWatch.kt
+          cat > "$RUNNER_TEMP/verified16.txt" <<'VERIFY16'
+          7a3d2f57daa6f3ce7de7c655e8d84af08e31a1517efe44b3822830eb53e41cd3  ipvio/app/build.gradle.kts
+          8fa43ffdf273068a93dabe6372a5535a66764c7da53dbc72aca346253e8ec220  ipvio/app/src/main/java/com/ipvio/stream/AppDns.kt
+          aa27a0cced5886b4da8db149ac5b0513bbcc3913098c0b44b58121105511c08f  ipvio/app/src/main/java/com/ipvio/stream/AppVpn.kt
+          b6a44d4df67bb7b8625e3cf82b5f5dc79f5f27a420ba595b6dfd569ce2dde26f  ipvio/app/src/main/java/com/ipvio/stream/Billboard.kt
+          a295dd2e416752d16f953a84c01aa295c5b9b1cc8ae7ec58f974bf917f52519a  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountAdapter.kt
+          08a4051c28406ab8b5201374a14b8fd61dcb99e658653e97ccd83b3cc0e4c7e8  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountRatings.kt
+          29ff11c9dfb0feb5e0ba42f8783bebf2d36c47ab353eb2b30d87209cc803e28a  ipvio/app/src/main/java/com/ipvio/stream/BlofyAccountWire.kt
+          236ea2048d0720db6443589c1af2fb1be89c5b1b68aaf082331d427481acf754  ipvio/app/src/main/java/com/ipvio/stream/BlofyAttempt.kt
+          719511585bef18e5d999277457368e3c91069d3eb0bc344d259404a60594ebc0  ipvio/app/src/main/java/com/ipvio/stream/BlofyAudioDecoderPolicy.kt
+          a58f5908b1456fdfdd5fdde02243a57f0f4db060ac06be92cbb79747307c41c6  ipvio/app/src/main/java/com/ipvio/stream/BlofyCatalogContent.kt
+          e23aea1b62e1125f7d7a68fae0ee5e66a753838aa425f143229e33f6b89a770f  ipvio/app/src/main/java/com/ipvio/stream/BlofyCentralServices.kt
+          f739800cfd595c29f87043884a1c615dd66469d81d88d14a52a1dac22c48ede5  ipvio/app/src/main/java/com/ipvio/stream/BlofyCinemaPresentation.kt
+          4b02a5813fef9ce25ddd543be892d1c1ac2e86c0c0bf48d388fae729af809159  ipvio/app/src/main/java/com/ipvio/stream/BlofyDetailRecovery.kt
+          4444e9c9ca1d94dd2f64bf6952497f2c3017bb0a792a490370af098ab2fc32d5  ipvio/app/src/main/java/com/ipvio/stream/BlofyDeviceIdentity.kt
+          aacd75f5c95bcb1a0b33396ce1a4ec4734b041e70f1f55a34cfccfc14d694970  ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+          67955cc6187bff86a02c64e03bbfa45cb445c0f93ca3240d572a183c70fa7a32  ipvio/app/src/main/java/com/ipvio/stream/BlofyExtendedRatings.kt
+          b5ac114cca2f39f8ac9fd318be908b2700fa0f80c8fec385e4626e55f011ea3d  ipvio/app/src/main/java/com/ipvio/stream/BlofyFeedScores.kt
+          32e89e8d5f92299a9d2cbe2acb51b1f7e756fd1db98e67794dade946c59675de  ipvio/app/src/main/java/com/ipvio/stream/BlofyFilterRules.kt
+          ae53dbb5eec019d840827c7cb06c69a7c2d42b8871e51f18f4525c1383fcadf4  ipvio/app/src/main/java/com/ipvio/stream/BlofyGenreAliases.kt
+          ddde4152ab26e801e9cf53601df0bb2c25776bd0c514fa63f63ad3c2d5f5c52c  ipvio/app/src/main/java/com/ipvio/stream/BlofyHealth.kt
+          6d0d17167f7f775ae54fad139d756c6ef294ded50cb531e90259a6d92c0ffe42  ipvio/app/src/main/java/com/ipvio/stream/BlofyHome61.kt
+          678d285a675ec03689e9fe1774495811154482adbf958376f8d4120a8f26ee52  ipvio/app/src/main/java/com/ipvio/stream/BlofyLibraryIndex.kt
+          1b9ceb9b95e6bf2d0cab5bc4698631975b9ff12e0aa9eafd78107e2d8acf06e4  ipvio/app/src/main/java/com/ipvio/stream/BlofyNativeFeatures.kt
+          8108b3a45e04139e2c979ced2621dcc0cfd66326c2454ad1b439ba3eff84a183  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalContentLock.kt
+          340114f36af796a6584bb9460bec99143590a73d2f5ad16fc2b1286c9454480e  ipvio/app/src/main/java/com/ipvio/stream/BlofyOriginalRecovery.kt
+          db130613c1f7b943eb948a3a0fdc8744006641a5ab5564e5eba15d3141caf2d6  ipvio/app/src/main/java/com/ipvio/stream/BlofyPaidRoutes.kt
+          314ae337dfa7462b6bbf700ae7786e95d64174a5dee5efec026460571ff188ec  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlaybackHandoff.kt
+          1072f9ebec9b15f108949607e0ca989538100e8d4fd612fd303ea2b020af47bb  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlayerDirections.kt
+          08c3f92ebc68092bf99a384f7b31ae16eecfda43178c88fba312e0e8f918e8ae  ipvio/app/src/main/java/com/ipvio/stream/BlofyPlayerSources.kt
+          8b23e97c0c20f7883022a9d86d48b2c9b9fe34d247204f614e9ee1b521380769  ipvio/app/src/main/java/com/ipvio/stream/BlofyPublicRatings.kt
+          3fbf0492ec5737ea79d65d2340ddb7b726eb2a47c190c37f5e383366734243d2  ipvio/app/src/main/java/com/ipvio/stream/BlofyQuality.kt
+          b2e1c89028c32a17b9b1949f1571c58fb6160f93e094db78ddc9fc493371ad8f  ipvio/app/src/main/java/com/ipvio/stream/BlofyQualityChoice.kt
+          bac6e9e4bf1bb4825002bf111aca7d80d8d0a4dbf76ae3ebce2b38fe3a811dd9  ipvio/app/src/main/java/com/ipvio/stream/BlofyRatingRecord.kt
+          cf8f4d1102f7898d2bbfd3d9ff298c85f29c0d62ec11d5ad65e33a91615e00a9  ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+          1d06c5f8a65e96754d65bf61ac30bd56084a6b4f964502326ae09768f9fac5ce  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+          5454fe06e1ab3c3f3b6b0d9be6d936ed1dc38675fcb255a8796972522a788d40  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkReader.kt
+          1f42ae26afdf3ce8e1a83fffd3dd2e7f92fc7d1dd4c368cabc220500ca8be948  ipvio/app/src/main/java/com/ipvio/stream/BlofyWorkRules.java
+          da32479ec0e02a45f508bd2502d4c170c2bdec27b947012e874b50fd83c70a1c  ipvio/app/src/main/java/com/ipvio/stream/BrowseDb.kt
+          e1ce914c4116aa19ca80a6d15dc3e22570c4f2944f2d7ab011361d1d3782062b  ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt
+          5a9c756778d1ac6206df463f0474f32317389ba0401ba91b06c5218dd841e091  ipvio/app/src/main/java/com/ipvio/stream/Catalog.kt
+          81d47322e65d3592149ca029a59411d85958444c810cd96fe9e530fc01f9a637  ipvio/app/src/main/java/com/ipvio/stream/CatalogLogic.kt
+          f425abeabaa11cc1f5abfa43a107ed34b787a6f594014285451f50c5bb4dd284  ipvio/app/src/main/java/com/ipvio/stream/DetailScreen.kt
+          4882b04e7ff09c3f29d442304bb7064ce55bc9c8fd8345d0c610d451daa63b05  ipvio/app/src/main/java/com/ipvio/stream/DevicePerf.kt
+          3aedc2a56f55506170b4aa24e2d554da506c5f96b744226abe48e3e5118576cf  ipvio/app/src/main/java/com/ipvio/stream/DownloadStore.kt
+          943ab90ba3ed810e2c0ecbab323ed6d9b6e90ae9eab5372d079c4f381d17d927  ipvio/app/src/main/java/com/ipvio/stream/General.kt
+          eed84f5a776311fc7a005da15b710e29dc9a2ab91fcb3af328cbcb4ff0640496  ipvio/app/src/main/java/com/ipvio/stream/HomeDb.kt
+          81693833368582ec69b93588d125c5a06e41f42c0fc2e8bb3a7df6d4f89d442a  ipvio/app/src/main/java/com/ipvio/stream/HomeLayout.kt
+          002ea883e9ef92d69bedb4765ce7df304a34d7073e9c904144821ecf482ac209  ipvio/app/src/main/java/com/ipvio/stream/HomeScreen.kt
+          4a16989c1aa0d01fd90a2a64743a9a2aa776bef6e996940cccc36b5370390857  ipvio/app/src/main/java/com/ipvio/stream/HostFailover.kt
+          0892082fe8791f235d59cea20a1e7473c8a5521c3a2b22303a2ab6d8875a7182  ipvio/app/src/main/java/com/ipvio/stream/LazySeries.kt
+          486d026ea21bc0f98848c2620305f0b2a12db25c9cf0f2295500e0029fd85ec8  ipvio/app/src/main/java/com/ipvio/stream/LivePreview.kt
+          b01c648c2bf3bd5e135e3f81369b6611a4cfeb316b1561d89cb6e2df38e5fe17  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
+          f56c818b00a2edbea39878d5b73665430be2438e1afa8c80ef4c2a08585e9e81  ipvio/app/src/main/java/com/ipvio/stream/Mem.kt
+          b397e4ed5c91625e8ca4bff033100c264cce27f4965bfc6ccd60d386713583cf  ipvio/app/src/main/java/com/ipvio/stream/Meta.kt
+          173283407343783f61f8033578fd91a05ad6fd6aac30892dde71c0820bbbb97f  ipvio/app/src/main/java/com/ipvio/stream/Models.kt
+          24dbb7f64b4f43be1fadec932e4740cb7b2129431126caa9fe202370992584e1  ipvio/app/src/main/java/com/ipvio/stream/Playback.kt
+          c6fee9ff24d664e55e672236796f0b1114153a629187262d90af721488b3107a  ipvio/app/src/main/java/com/ipvio/stream/PlayerNet.kt
+          83b9d38e9bb4dbb040b23a6aeb1d9a8de73ff4764bede875cb7887ce5b1fd12d  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          5b4eba7f94ee0e1cdf5e2bcc383ebfcb62592d1663012720370162d898409562  ipvio/app/src/main/java/com/ipvio/stream/PlayerSync.kt
+          7f0b9f739d3a2a7b6c6c90c92b7571e8d6067ef52284999c4e8e9d286b3bdd19  ipvio/app/src/main/java/com/ipvio/stream/PlaylistCacheIO.kt
+          483bbf949e510d50fd209abd3ac460d3994567fab4eb892cc2ad7ff4b056b9dc  ipvio/app/src/main/java/com/ipvio/stream/PlaylistStore.kt
+          ca933a141211fc86a8bdb5fe1bd055f60850ae270e0bd53bd515fce8bfaeada3  ipvio/app/src/main/java/com/ipvio/stream/SettingsHub.kt
+          6e5c59bbc3a5b5a0e1ac7fb7a86ea9cd49db77d80ec8ba794c26fe4499e4beba  ipvio/app/src/main/java/com/ipvio/stream/SettingsResetLogic.kt
+          c9a510518b54b0db1523f496b72d11ccab722786fd2dfbb7cfb81f233e0b2778  ipvio/app/src/main/java/com/ipvio/stream/SoftAudio.kt
+          bc84cef73731fa240a4b26416d7a1328e14d8750cc6a4300da7c9a3c0aa730d7  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
+          dfc28ee4af4a6dc47987502a9b3648971bbb16dc233d0e51c8dcb378c57965f6  ipvio/app/src/main/java/com/ipvio/stream/TopRatedLogic.kt
+          1d35ae4ea78bfb7d62785a526781a8dde097da323ebfd64099675388c487f812  ipvio/app/src/main/java/com/ipvio/stream/TrailerLogic.kt
+          187465d8bf197411d5a651061413aad59de2148c32035533bc1eb8499c6da55e  ipvio/app/src/main/java/com/ipvio/stream/TrailerPreview.kt
+          e3ccb3cb6fd496efae862d2e58cc480113be0ae0114c31904c8224f3654996e5  ipvio/app/src/main/java/com/ipvio/stream/XtreamApi.kt
+          d5770b1a41b325d0f0cf4b587a95ee536255501e76781e6d2fbb928ca7e403f1  ipvio/app/src/main/java/com/ipvio/stream/XtreamLogic.kt
+          5c3f82ea28e9572b9dad2a700a2c8b0c4089002adcbb49496bd00984c118fda3  ipvio/app/src/test/java/com/ipvio/stream/Blofy6101Test.kt
+          91c2f1566b37cf62e4daff53deda52439a2bfafc03cc70c7b573c25c8b751833  ipvio/app/src/test/java/com/ipvio/stream/BlofyFiveRatingsTest.kt
+          06f5eca3b173a72a853ee173d7ec7f51004b87e8aa9b80c55753dfa87ccd80e9  ipvio/app/src/test/java/com/ipvio/stream/BlofyV61RatingsTest.kt
+          c0cb48d0dc8c847e27337f35e0fe1f3fb3a1a8b3dd00ef62a5a2c6cba97771dc  ipvio/app/src/test/java/com/ipvio/stream/BlofyWorkReaderTest.kt
+          6dc12cb2baa88e5361db4357f313607208f8341d79c4928d4a54b125541107c0  ipvio/app/src/test/java/com/ipvio/stream/TopRatedLogicTest.kt
+          VERIFY16
+          sha256sum -c "$RUNNER_TEMP/verified16.txt" >/dev/null
+          echo "MORNING_RATINGS=VERIFIED BASE=61.0.1"
+          base64 -d tools/blofy-ipvio/hevc17.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/hevc17.patch"
+          echo "d9a21a2a8a0dd0b3045b412fd9795c2c43e00e602984590c01d6394cb6616fc0  $RUNNER_TEMP/hevc17.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          git apply --reverse --check --directory=ipvio "$RUNNER_TEMP/hevc17.patch"
+          sha256sum -c - <<'PINS'
+          4a3869b5011ff3f9e59ca67493670a9fae08eb19dbfd026a7b2d3995d21d0d76  ipvio/app/build.gradle.kts
+          7486dbde2b3c5da45de5b31e6f4e27286079f3227b85076ed87dc221d83c6f2f  ipvio/app/src/test/java/com/ipvio/stream/BlofyHevcPolicyTest.kt
+          851d139c126ddc485a342bb1b544f4e793f4894ea41f051a605264b858fd0a3c  ipvio/app/src/test/java/com/ipvio/stream/EpisodeStartWindowTest.kt
+          d0ea5ccb083d17f970345a755fd103a9556893197be4bcccdf06f2ecfaf04795  ipvio/app/src/test/java/com/ipvio/stream/BlofySeriesDirectoryTest.kt
+          ac33aa795659f611e13ed6640e091c1b074cc2d93f7519a26513dcaada6af2fd  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcRenderer.java
+          4d449304c48ffe40b0b6a125750b84ed9a4b06261c67f43cfee460d2cb55d3ff  ipvio/app/src/main/java/com/ipvio/stream/PlayerScreen.kt
+          c0b9da0e437677abf72e4c47bc33fa5a69c95bbaa9cee3ece24a1bbab220e32f  ipvio/app/src/main/java/com/ipvio/stream/LazySeries.kt
+          5f217921407b208218774a8f5109b934a1965aa658f61b915dc585d6506086ce  ipvio/app/src/main/java/com/ipvio/stream/Store.kt
+          880a76716eae5f022bfdc977927b4f7d79d7c34cd0e5608299a80a103b9404fb  ipvio/app/src/main/java/com/ipvio/stream/BlofyScopedPlayback.kt
+          24a583a91aac981643fe57260aae0dd0dc22801f121edb248c592aa19d9a2b7c  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcDecoder.java
+          1a14169cbaf3641ec5338a39ab3b86723d8af872adb31d5f81f9beb2e216772a  ipvio/app/src/main/java/com/ipvio/stream/MainActivity.kt
+          914ec44a4a0efabc3bd2b2657cf15bd6387b44648125ffccd5cb4da5fada7a24  ipvio/app/src/main/java/com/ipvio/stream/BlofyV60LiveBuffer.kt
+          41bc25a5506fd4855dd8a8cdb825cf7e64e32ba4ee985fd01321f1946b4a6b0f  ipvio/app/src/main/java/com/ipvio/stream/BlofyHevcPolicy.kt
+          PINS
+          base64 -d tools/blofy-ipvio/fix28.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/net.patch"
+          echo "26407617c1ce96d118bb2b1d803777b60661c47d8996bec02465dc99b0d15667  $RUNNER_TEMP/net.patch" | sha256sum -c -
+          git apply --check --directory=ipvio "$RUNNER_TEMP/net.patch"
+          git apply --directory=ipvio "$RUNNER_TEMP/net.patch"
+          base64 -d tools/blofy-ipvio/fix29.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/stable29.patch"
+          echo "329d8c714de39afd88e9fb82ad02993b1072e2f27b326dc775dfe55372333209  $RUNNER_TEMP/stable29.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/stable29.patch"
+          sed -i 's/versionCode = 2000210/versionCode = 2000226/;s/versionName = "61.0.28"/versionName = "61.0.44"/' ipvio/app/build.gradle.kts
+          ! grep -q SYSTEM_ALERT_WINDOW ipvio/app/src/main/AndroidManifest.xml || exit 1
+          ! sed -n '/class BootReceiver/,$p' ipvio/app/src/main/java/com/ipvio/stream/General.kt | grep -q startActivity || exit 1
+          cp -R tools/blofy-ipvio/pinned17/app/src/main/. ipvio/app/src/main/
+          cp tools/blofy-ipvio/hevc17/README.md ipvio/app/src/main/assets/hevc-licenses/
+          echo "4b0889b9c8e8a507e73c1727378611b94b4a7d09c60279e406db617e0df2b638  ipvio/app/src/main/jniLibs/arm64-v8a/libblofyhevc.so" | sha256sum -c -
+          echo "8da7ee66ae1f87bd382b4a878e2996413e5d2ab8abd91c69f1d0aa8f7dbf38f7  ipvio/app/src/main/jniLibs/armeabi-v7a/libblofyhevc.so" | sha256sum -c -
+          echo "93a768609169dff93602af5ffd238b4827851dd4269a6c31acb4aba5e9f6304c  ipvio/app/src/main/jniLibs/x86/libblofyhevc.so" | sha256sum -c -
+          echo "e0b9d34f6007b5a52bfc1663a358e129b6510b4674571c3a32b855f47d80bc99  ipvio/app/src/main/jniLibs/x86_64/libblofyhevc.so" | sha256sum -c -
+          echo "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LGPL-2.1.txt" | sha256sum -c -
+          echo "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af  ipvio/app/src/main/assets/hevc-licenses/FFmpeg-LICENSE.md" | sha256sum -c -
+          echo "HEVC_RETRY=VERIFIED BASE=61.0.16"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - name: Instrument the disposable debug copy only
+        run: |
+          set -euo pipefail
+          test ! -e ipvio/secrets.properties
+          test ! -e ipvio/keystore.properties
+          dir=ipvio/app/src/debug/java/com/ipvio/stream
+          mkdir -p "$dir"
+          base64 -d tools/blofy-ipvio/fix30.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/stable30.patch"
+          echo "a6bf905bf6d03052595a7d46f95ebd2c845f739cc4636d467ba7603b39a38ccf  $RUNNER_TEMP/stable30.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/stable30.patch"
+          cat tools/blofy-ipvio/logos30_* | base64 -d > "$RUNNER_TEMP/logos.zip"
+          echo "e3163a4e5ddf857dd6b5b750cf81ab7e452d35c2302e47221106151d449d9cb3  $RUNNER_TEMP/logos.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/logos.zip" -d ipvio/app/src/main/assets
+          base64 -d tools/blofy-ipvio/fix30b.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/sub.patch"
+          echo "3753da5091cb46eb1606773920430810ab2c095d2fe673922c0913dd1ef920aa  $RUNNER_TEMP/sub.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/sub.patch"
+          base64 -d tools/blofy-ipvio/fix30c.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/sub.patch"
+          echo "9ce9379610641876aeed57fc4484a66671a2d58fcb48ba4c0e7c009d0746a9ec  $RUNNER_TEMP/sub.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/sub.patch"
+          base64 -d tools/blofy-ipvio/fix30d.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/sub.patch"
+          echo "ea2a30684aeda72cb39b32f1356e814d3a062f37d45cb06cb035ef101612b079  $RUNNER_TEMP/sub.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/sub.patch"
+          base64 -d tools/blofy-ipvio/fix30e.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/sub.patch"
+          echo "6351d9edb972776fbe0e05a10cd9bc8eac4d447699119b89d31c7bb6f32d4831  $RUNNER_TEMP/sub.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/sub.patch"
+          base64 -d tools/blofy-ipvio/fix31.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/perf31.patch"
+          echo "ae4335c46bc8574251d87a079c888fe0263395dd08573c1a1cdc84e40eb192f0  $RUNNER_TEMP/perf31.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/perf31.patch"
+          base64 -d tools/blofy-ipvio/fix34.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/film34.patch"
+          echo "22b03580320c1435ddb8fcc336d26cbb36639e8af223921e5f63104b9277c86e  $RUNNER_TEMP/film34.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/film34.patch"
+          base64 -d tools/blofy-ipvio/fix35.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/home35.patch"
+          echo "2262cc1a3e54288431bc7af1db9d420b932ce53e9d913f689beb46a5afb9b7e1  $RUNNER_TEMP/home35.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/home35.patch"
+          base64 -d tools/blofy-ipvio/fix36.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/home36.patch"
+          echo "c12aa205fe73c28d744a1b2a35058be5482ba48e70ba2c325ee15ef0d5f6f23e  $RUNNER_TEMP/home36.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/home36.patch"
+          base64 -d tools/blofy-ipvio/fix37.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/home37.patch"
+          echo "6d0a5925da43786f6e62ba8d08dab028370f5eace4adb36f89bb5cf6d5f1fa03  $RUNNER_TEMP/home37.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/home37.patch"
+          base64 -d tools/blofy-ipvio/fix38.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/reader38.patch"
+          echo "9c6acaabe118dcce23668a897bc0091cfb4e1fbdde0f3ff3a49a587c26ac4b7d  $RUNNER_TEMP/reader38.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/reader38.patch"
+          base64 -d tools/blofy-ipvio/fix39.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/live39.patch"
+          echo "877be04fa4329672f82a553e09382081df6b6a242704ba2031153fd4a5c75ada  $RUNNER_TEMP/live39.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/live39.patch"
+          base64 -d tools/blofy-ipvio/fix40.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/work40.patch"
+          echo "dfc6780a9d4d5bcb78b737d3570cc61ad8022f9d235ea340812d8c73ee2b74c5  $RUNNER_TEMP/work40.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/work40.patch"
+          base64 -d tools/blofy-ipvio/fix41.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/ratings41.patch"
+          echo "c824a476e35ac012e12aa35756804a40e610fae8797fe513701ddad7c84e64ba  $RUNNER_TEMP/ratings41.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/ratings41.patch"
+          base64 -d tools/blofy-ipvio/fix42.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/ratings42.patch"
+          echo "8ed6974980b5edec24f68aa3497e88691dd424762fef8cafa055f76f7cdc8f5a  $RUNNER_TEMP/ratings42.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/ratings42.patch"
+          base64 -d tools/blofy-ipvio/fix43.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/live43.patch"
+          echo "68a683ba8781ef5dbc88f71dbf8546beccf3129426269d9385f52213eab34242  $RUNNER_TEMP/live43.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/live43.patch"
+          base64 -d tools/blofy-ipvio/fix44.patch.gz.b64 | gzip -dc > "$RUNNER_TEMP/live44.patch"
+          echo "700d70ebbe74168d9a9ed7cf5f21a501ac09355904b596c4c60bc66e6284c894  $RUNNER_TEMP/live44.patch" | sha256sum -c -
+          git apply --directory=ipvio "$RUNNER_TEMP/live44.patch"
+          # This debug emulator job alone substitutes the manufacturer input.
+          sed -i 's/Live44.systemFirst(live,selected,android.os.Build.MANUFACTURER,android.os.Build.BRAND)/Live44.systemFirst(live,selected,"HUAWEI","HUAWEI")/' ipvio/app/src/main/java/com/ipvio/stream/BlofyEngine.kt
+          curl --retry 3 --max-time 150 -fsSL https://files.tmdb.org/p/exports/tv_series_ids_12_23_2026.json.gz -o "$RUNNER_TEMP/tv40.gz"
+          curl --retry 3 --max-time 150 -fsSL https://files.tmdb.org/p/exports/movie_ids_12_23_2026.json.gz -o "$RUNNER_TEMP/film40.gz"
+          echo "1aa0827268d93db993bcdddfb99a0f49d936b8254f55ed225935ceea56945d83  $RUNNER_TEMP/tv40.gz" | sha256sum -c -
+          echo "79966dd9457d59719df87b3174eee860cb6d2a0f2347ad8966fa3fd49fefe86a  $RUNNER_TEMP/film40.gz" | sha256sum -c -
+          python3 ipvio/qa40/index.py "$RUNNER_TEMP/tv40.gz" "$RUNNER_TEMP/film40.gz" ipvio/app/src/main/assets
+          cat tools/blofy-ipvio/cast30_* | base64 -d > "$RUNNER_TEMP/cast.zip"
+          echo "d7351b12555ee256b043f2181cd0417bb116c6c997e87ff75a5070e1daaa4910  $RUNNER_TEMP/cast.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cast.zip" -d ipvio/app/src/main/assets
+          cat tools/blofy-ipvio/films30_* | base64 -d > "$RUNNER_TEMP/films.zip"
+          echo "55204f3242023a9cf05243ca72ae11fb9ba9bd9f86d4a1a13f533ac752c3676b  $RUNNER_TEMP/films.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/films.zip" -d ipvio/app/src/main/assets
+          base64 -d tools/blofy-ipvio/clip30.b64 > ipvio/app/src/main/assets/qa30.ts
+          for i in {1..22}; do printf '#EXTINF:-1,Guest %s\nhttp://127.0.0.1:19353/%s.ts\n' "$i" "$i"; done > ipvio/app/src/main/assets/demo22.m3u
+          sed -i "s/private fun filterAndSort(/internal fun filterAndSort(/" "ipvio/app/src/main/java/com/ipvio/stream/BrowseScreen.kt"
+          cat > "$dir/V6110Livecheck.kt" <<'QA31'
+          package com.ipvio.stream
+          
+          import androidx.compose.ui.Modifier
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.runtime.*
+          import androidx.media3.common.Player
+          import kotlinx.coroutines.*
+          import java.io.File
+          import java.net.InetAddress
+          import okhttp3.ResponseBody.Companion.toResponseBody
+          import java.net.ServerSocket
+          import java.net.Socket
+          import java.util.concurrent.atomic.AtomicInteger
+          import kotlin.concurrent.thread
+          
+          @Composable
+          internal fun V6110Livecheck(c:MainActivity){
+              remember{
+                  check(BuildConfig.DEBUG&&c.packageName=="tv.blofy.player.v2.stream.test")
+                  General.setLang(c,"ar")
+                  AppSettings.init(c); WatchStore.init(c); History.init(c); Library.init(c)
+                  QualityStore.init(c); PrivateCats.init(c); PlaybackPrefs.init(c); PlayerSync.init(c)
+                  AudioLevel.init(c); DeadLinks.init(c); ChannelLists.init(c); Reminders.init(c)
+                  Look.motionChoice=2
+                  BlofyCentralServices.initializeRatingRetention(c)
+                  true
+              }
+          
+              val sock=remember{ServerSocket(19353,8,InetAddress.getByName("127.0.0.1"))}
+              val n=remember{AtomicInteger()}
+              val attempts43=remember{AtomicInteger()}
+              DisposableEffect(sock){
+                  thread(isDaemon=true){
+                      val bytes=c.assets.open("qa30.ts").use{it.readBytes()}
+                      while(!sock.isClosed){
+                          val s=runCatching{sock.accept()}.getOrNull()?:break
+                          runCatching{s.use{
+                              it.soTimeout=3000
+                              val r=it.getInputStream().bufferedReader()
+                              val first37=r.readLine().orEmpty()
+                              while(!r.readLine().isNullOrEmpty()){}
+                              if(first37.startsWith("GET /live/qa/test/43.ts ")&&attempts43.incrementAndGet()==1){
+                                  it.getOutputStream().write("HTTP/1.1 456 Refused\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                                  return@use
+                              }
+                              if(first37.contains("player_api.php")){
+                                  val body37=when{
+                                      first37.contains("get_live_categories")->"""[{"category_id":"4","category_name":"Sample"}]"""
+                                      first37.contains("get_live_streams")->"""[{"category_id":"4","stream_id":"10","stream_icon":"https://example.invalid/a.png"}]"""
+                                      else->"""{"info":{"plot":"fixture"},"movie_data":{"releaseYear":2019}}"""
+                                  }.toByteArray()
+                                  val os37=it.getOutputStream()
+                                  os37.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+body37.size+"\r\n\r\n").toByteArray())
+                                  os37.write(body37);os37.flush()
+                                  return@use
+                              }
+                              if(n.get()>=2)Thread.sleep(180)
+                              n.incrementAndGet()
+                              val out=it.getOutputStream()
+                              out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray())
+                              out.write(bytes);out.flush()
+                          }}
+                      }
+                  }
+                  onDispose{sock.close()}
+              }
+              val saved=remember{PL("Saved","http://127.0.0.1:19353/test.m3u")}
+              val existing=remember{Item("owned",Kind.LIVE,"Existing",null,"http://127.0.0.1:19353/original.ts",null,"Group")}
+              val trial=remember{
+                  check(DemoMode.enter(c))
+                  check(PlaylistStore.channels.size==22)
+                  DemoMode.exit()
+                  PlaylistStore.lists.add(saved)
+                  PlaylistStore.showDemo(listOf(existing))
+                  ZapContext.list=listOf(existing)
+                  ZapContext.key="Group"
+                  LastFocus.pending="owned"
+                  Trial30().also{check(it.open(c))}
+              }
+              val rows=trial.rows
+              check(PlaylistStore.channels.single()===existing&&PlaylistStore.lists.single()==saved)
+          
+              val logos=remember{rows.count{row->c.assets.open(row.logo!!.removePrefix("file:///android_asset/")).use{android.graphics.BitmapFactory.decodeStream(it)!=null}}}
+              var index by remember{mutableIntStateOf(0)}
+              if(index<2)androidx.compose.runtime.CompositionLocalProvider(LocalTrial30 provides rows){LivePreview(rows[index],true,Modifier.fillMaxSize(),channelPanel=true)}
+              else if(index==2)TrialChannels30(trial,{},{})
+              else if(index==4)DemoLanding30(onLive={},header={m->HeaderBar(m,{},{},{})})
+              else if(index==5)DemoOffer30{}
+              else if(index==6){
+                  val first34=remember{androidx.compose.ui.focus.FocusRequester()}
+                  val state34=androidx.compose.foundation.lazy.rememberLazyListState()
+                  val cards34=remember{List(10){Item("qa"+it,Kind.MOVIE,"Fixture "+it,2021,"http://127.0.0.1:19353/f"+it,null,"Group")}}
+                  var window34 by remember{mutableStateOf(cards34.take(5))}
+                  CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl){
+                      CardRow("QA",window34,CARD_POSTER,{},{},state34,firstCard=first34,stableShelf34=true)
+                  }
+                  LaunchedEffect(Unit){
+                      delay(700)
+                      check(first34.requestFocus())
+                      withContext(Dispatchers.IO){
+                          val a=XtreamLogic.Acct("https://example.invalid","u","p")
+                          WorkIndex40.load(c)
+                          check(BlofyWorkReader.title("The Good Doctor [ES]",2017,true)?.name=="The Good Doctor")
+                          check(Match42.adjacent(1942,1943,289,289,100,289,false,false))
+                          check(!Match42.adjacent(1942,1943,289,289,100,null,false,false))
+                          check(WorkIndex40.ids("MobLand",true)==listOf(247718))
+                          check(WorkIndex40.ids("Tulsa King",true)==listOf(153312))
+                          check(WorkIndex40.ids("Stranger Things",true)==listOf(66732))
+                          check(WorkIndex40.ids("12 12 12",true)==listOf(254630))
+                          check(WorkIndex40.ids("The Lord of the Rings: The Rings of Power",true)==listOf(84773))
+                          check(WorkIndex40.ids("FBI",true)==listOf(80748))
+                          check(WorkIndex40.ids("CIA",true).size==2)
+                          check(585511 in WorkIndex40.ids("Luck",false))
+                          val cached=Live39(File(c.cacheDir,"qa39"))
+                          cached.save((1..174).associate{it.toString() to "Sports "+it})
+                          val local=okhttp3.OkHttpClient.Builder().addInterceptor{chain->
+                              val payload=if(chain.request().url.queryParameter("action")=="get_live_categories")"[]" else
+                                  (1..64).joinToString(",","[","]"){"""{"stream_id":$it,"category_id":$it,"name":"Channel $it"}"""}
+                              okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                                  .code(200).message("OK").body(payload.toResponseBody()).build()
+                          }.build()
+                          val reader=XtreamApi(local,"qa")
+                          reader.history39=cached
+                          val labels=reader.missingLiveLabels(a)
+                          val input=(1..64).map{Item(it.toString(),Kind.LIVE,"Channel "+it,null,XtreamLogic.liveUrl(a,it.toString()),null,"Sonstige")}
+                          val joined=LiveRows39.join(input,LiveRows39.scope(a,labels)){true}
+                          check(reader.state39=="cache/empty" && joined.size==64 && joined.all{it.group=="Sports "+it.id})
+                      }
+                      File(c.filesDir,"focus_start").writeText("OK")
+                      withTimeout(12000){while(Billboard.focused?.id!="qa1")delay(80)}
+                      repeat(21){t->
+                          window34=HomeFocus34.keep(window34,if(t%4==0) emptyList() else cards34.reversed(),true)
+                          delay(85)
+                          check(Billboard.focused?.id=="qa1")
+                      }
+                      File(c.filesDir,"focus_updated").writeText("OK")
+                      withTimeout(12000){while(Billboard.focused?.id!="qa0")delay(80)}
+                      File(c.filesDir,"focus_done").writeText("MATCH42=PASS INDEX40=PASS LIVE_CACHE_64=PASS RTL_FOCUS_21=PASS")
+                  }
+              }
+              LaunchedEffect(Unit){
+                  val frames=File(c.filesDir,"preview_ok")
+                  repeat(2){i->
+                      withTimeoutOrNull(17000L){while(!frames.readTextSafe().contains(rows[i].id+"\n"))delay(150)}
+                      index++
+                  }
+                  delay(2500)
+                  val played=rows.take(2).all{frames.readTextSafe().contains(it.id+"\n")}
+                  val count=n.get()
+                  val valid=rows.size==22&&logos==22&&played&&count>=2&&rows.all{trial.permits(it)}&&!trial.permits(existing)&&!DemoMode.active
+                  index=3
+                  delay(400)
+                  trial.close()
+                  val clean=PlaylistStore.channels.single()===existing&&PlaylistStore.lists.single()==saved&&!trial.permits(rows.first())&&ZapContext.list.single()===existing&&ZapContext.key=="Group"&&LastFocus.pending=="owned"
+                  check(trial.open(c))
+                  trial.close()
+                  check(DemoCatalog30.films.all{m->listOf(m.poster,m.backdrop).all{asset->c.assets.open("cinema30/$asset.jpg").use{android.graphics.BitmapFactory.decodeStream(it)!=null}}})
+                  check(!trial.showLive)
+                  withContext(Dispatchers.IO){
+                      val startedAt=android.os.SystemClock.elapsedRealtime()
+                      val legacy=File(c.cacheDir,"library-facts-61-3.sqlite")
+                      if(!legacy.exists()){
+                          android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(legacy,null).use{db->
+                              db.execSQL("CREATE TABLE facts(scope TEXT NOT NULL,k INTEGER NOT NULL,t INTEGER NOT NULL,untilMs INTEGER NOT NULL,mask INTEGER NOT NULL,i REAL,m REAL,tr REAL,c REAL,a REAL,PRIMARY KEY(scope,k)) WITHOUT ROWID")
+                              db.execSQL("INSERT INTO facts VALUES('test-other-profile',10,991,"+(System.currentTimeMillis()+1200000)+",0,7,8,NULL,0,66)")
+                          }
+                      }
+                      BlofyLibraryIndex.init(c)
+                      BlofyLibraryIndex.restore()
+                      val points=(0..9).map{v->BlofyFeedScores.pack(mapOf("imdb_rating" to v.toString(),"tmdb_rating" to v.toString(),"trakt_rating" to v.toString(),"rt_critics" to (v*10).toString(),"rt_audience" to (v*10).toString()))}
+                      val large=List(46357){j->Item("m"+j,Kind.MOVIE,"Fixture "+j,null,"http://127.0.0.1:19353/m"+j,null,"Test").copy(tmdb=j+1,feedScores=points[j%10])}
+                      val expected=large.count{(it.tmdb-1)%10>=8}
+                      val counts=(9..13).map{sort->
+                          val found=filterAndSort(large,BrowseKey(sort,4,"0-0",null,null,0),null){}
+                          check(found.size==expected){"unexpected count "+sort+" "+found.size}
+                          check(found.first().tmdb==10&&found.last().tmdb==46349)
+                          found.size
+                      }
+                      val fixture32=large.take(800).mapIndexed{n,i->if(n in 1..119)i.copy(feedScores=0L) else i}
+                      val first32=fixture32.first().copy(feedScores=points[9])
+                      val all32=listOf(first32)+fixture32.drop(1)
+                      suspend fun shelf32(list:List<Item>)=BlofyLocal28.rank(list.asSequence().chunked(120),4,emptyList(),{}){
+                          val score=blofySourceScore(it,9,namedOnly=true,scan=true)
+                          if(score==null)null else score to BlofyHome61.identity(it,null)
+                      }
+                      val before32=shelf32(all32.take(120))
+                      val after32=shelf32(all32)
+                      check(before32.size==1&&after32.size==30)
+                      val series32=after32.map{it.copy(id="s"+it.id,kind=Kind.SERIES)}
+                      val featured32=blofyCinemaFeatured(after32,series32,Home32.BANNERS)
+                      check(featured32.distinctBy{it.id}.size==30&&featured32.count{it.kind==Kind.SERIES}==15)
+                      val mix33=Home32.Pool(false)
+                      large.forEachIndexed{n,i->mix33.sampleMovie(if(n>=46000)i else i.copy(tmdb=0,year=2000)){true}}
+                      val sampled33=mix33.batches().flatten()
+                      check(sampled33.size==288&&sampled33.count{it.tmdb>0}>=200)
+                      val sample34=BlofyWorkReader.title("EN - Heat.1995.1080p.BluRay.mkv",null,false)
+                      check(sample34?.name=="Heat"&&sample34.year==1995)
+                      check(BlofyWorkReader.title("★ أفلام | الرحلة(٢٠٢٠) مترجم ★",null,false)?.name=="الرحلة")
+                      check(Movie34.settleMs(400,100)==50L&&Movie34.settleMs(600,100)==0L)
+                      check(before32.single().id==first32.id)
+                      val read34=XtreamApi::class.java.getDeclaredMethod("flat",android.util.JsonReader::class.java,java.lang.Boolean.TYPE).apply{isAccessible=true}
+                      val api34=XtreamApi(okhttp3.OkHttpClient(),"QA")
+                      for(cat34 in listOf("Sports","News")){
+                          val idx34=LiveCategories34.Index(LiveCategories34.parse("""{"data":[{"id":"007","name":"$cat34"}]}"""))
+                          for(raw34 in listOf("""{"category_id":0,"category_ids":[98,7]}""","""{"category":{"id":7}}""")){
+                              val f34=read34.invoke(api34,android.util.JsonReader(java.io.StringReader(raw34)),true) as Map<String,String>
+                              check(idx34.group(f34)==cat34)
+                          }
+                      }
+                      val sf34=File(c.cacheDir,"qa-series34.json")
+                      val sm34=ProviderInfo::class.java.getDeclaredMethod("findSeries",File::class.java,Item::class.java).apply{isAccessible=true}
+                      val si34=Item("qa",Kind.SERIES,"Tulsa King",2022,"",null,"Series")
+                      sf34.writeText("""[{"name":"Tulsa King","year":"2003","tmdb_id":456},{"name":"Tulsa King","firstAirDate":"2022-11-13","external_ids":{"tmdb_id":777},"ratings":{"trakt":7.6,"rt_critics":71,"rt_audience":85,"imdb":8.2,"tmdb":7.8}}]""")
+                      val picked34=sm34.invoke(ProviderInfo,sf34,si34) as Meta
+                      check(picked34.lookupTmdb==777 && picked34.sourceImdb==8.2 && picked34.sourceTmdb==7.8 && picked34.sourceTrakt==7.6 && picked34.sourceCritics==71.0 && picked34.sourceAudience==85.0)
+                      sf34.writeText("""[{"name":"Tulsa King","year":2022,"tmdb_id":123},{"name":"Tulsa King","year":2022,"tmdb_id":777}]""")
+                      check(sm34.invoke(ProviderInfo,sf34,si34)==null)
+                      sf34.delete()
+                      check(BlofyWorkReader.title("Ali G: Who Iz I?",2026,false)?.name=="Ali G: Who Iz I")
+                      check(BlofyWorkReader.title("S.W.A.T. Exiles",null,true)?.name=="S.W.A.T. Exiles")
+                      check(Lookup34.alternate("Squid Game لعبة الحبار",2021)=="Squid Game")
+                      check(Lookup34.alternate("المداح أسطورة العهد",2021)==null)
+                      val clock33=java.text.SimpleDateFormat("HH:mm",java.util.Locale.US)
+                      clock33.timeZone=Home33.zone(java.util.TimeZone.getTimeZone("GMT"),"SA")
+                      check(clock33.format(java.util.Date(588L*60000L))=="12:48")
+                      val fresh=large.first().copy(feedScores=0L)
+                      val owner=BlofyDetailOwner.capture()
+                      BlofyLibraryIndex.rememberExternal(owner,listOf(BlofyLibraryIndex.Update(fresh,1,BlofyCentralServices.PosterScores(8.0,8.1,trakt=8.4,rtCritics=0.0,rtAudience=77.0),0,300000L)))
+                      check(BlofyLibraryIndex.cached(fresh)?.rtCritics==0.0)
+                      val path=File(c.cacheDir,"library-facts-61-3.sqlite")
+                      android.database.sqlite.SQLiteDatabase.openDatabase(path.absolutePath,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use{db->
+                          db.rawQuery("SELECT i,t,tr,c,a,retryMs FROM facts WHERE t=1",null).use{cur->check(cur.moveToFirst()&&cur.getDouble(4)==77.0)}
+                      }
+                      val input=large.take(1070)
+                      val first=filterAndSort(input,BrowseKey(9,4,"0-0",null,null,0),null){}
+                      repeat(21){
+                          val idx=it*5
+                          val found=filterAndSort(input,BrowseKey(9,4,"0-0",null,null,0),null){}
+                          check(found[idx].id==first[idx].id && found.size==first.size)
+                      }
+                      val measured=android.os.SystemClock.elapsedRealtime()-startedAt
+                      val probe35=Item("probe35",Kind.MOVIE,"Interstellar",2014,"http://127.0.0.1:19353/m35",null,"Test")
+                      val films36=List(8){probe35.copy(id="mv"+it)}
+                      var tested36=films36.take(5)
+                      repeat(21){step36->
+                          tested36=Home36.merge(tested36,films36.take(if(step36%2==0)2 else 3)){8.0 to it.id}
+                          check(tested36.size==5)
+                      }
+                      check(Home36.index(films36.reversed(),BlofyHome61.focusId("",films36[2]))==5)
+                      BlofyAccountRatings.init(c)
+                      val live37=XtreamApi(okhttp3.OkHttpClient(),"QA").sample37(XtreamLogic.Acct("http://127.0.0.1:19353","test","test"),false){true}
+                      check(live37.contains("Grouped 1/1")&&live37.contains("URLs 1/1"))
+                      val numeric37=probe35.copy(id="numeric",title="1917",year=null,url="http://127.0.0.1:19353/movie/test/test/17.mp4")
+                      val late37=probe35.copy(id="late",title="Petite maman",year=2021,url="http://127.0.0.1:19353/m37")
+                      val incomplete35=List(300){probe35.copy(id="skip"+it,kind=Kind.LIVE)}+listOf(probe35,numeric37,late37)
+                      withTimeout(33000L){
+                          val worker35=launch{BlofyLibraryIndex.roll35(incomplete35,emptyList(),0,false)}
+                          try{
+                              while(listOf(probe35,numeric37,late37).any{BlofyLibraryIndex.cached(it)?.complete()!=true})delay(160)
+                              check(BlofyLibraryIndex.publicId(numeric37)==530915)
+                              check(BlofyLibraryIndex.publicId(late37)==749004)
+                              check(BlofyLibraryIndex.homeRows(Kind.MOVIE,0).map{it.id}.containsAll(listOf("probe35","numeric","late")))
+                              check(BlofyLibraryIndex.publicId(probe35)==157336)
+                              check(BlofyLibraryIndex.homeRows(Kind.MOVIE,0).any{it.id=="probe35"})
+                              check(BlofyLibraryIndex.cached(probe35)?.rtAudience==87.0)
+                          }finally{worker35.cancelAndJoin()}
+                      }
+                      android.database.sqlite.SQLiteDatabase.openDatabase(path.absolutePath,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use{db->
+                          db.rawQuery("SELECT i,m,tr,c,a FROM facts WHERE t=157336",null).use{cur->check(cur.moveToFirst()&&(0..4).none{cur.isNull(it)})}
+                      }
+                      val client=okhttp3.OkHttpClient.Builder().eventListenerFactory{Route31.Probe("LOOP")}.build()
+                      val url43="http://127.0.0.1:19353/live/qa/test/43.ts"
+                      check(Live43.eligible("http://127.0.0.1:19353/get.php?username=qa&password=test",url43,true,false))
+                      val trace44=BlofyExternalTransport()
+                      val transport44=BlofyNetwork.factory(c,androidx.media3.datasource.DefaultHttpDataSource.Factory(),true,trace44)
+                      val spec44=androidx.media3.datasource.DataSpec(android.net.Uri.parse(url43))
+                      val source44=transport44.createDataSource()
+                      val status43=try{source44.open(spec44);0}catch(err44:androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException){err44.responseCode}finally{source44.close()}
+                      check(status43==456&&attempts43.get()==1&&trace44.report().contains("transport=SYSTEM"))
+                      delay(checkNotNull(Live43.retry(status43,true,0,true)))
+                      val next44=transport44.createDataSource()
+                      try{next44.open(spec44);check(next44.read(ByteArray(188),0,188)>0)}finally{next44.close()}
+                      check(attempts43.get()==2&&Live43.retry(456,true,1,true)==null)
+                      client.newCall(okhttp3.Request.Builder().url("http://127.0.0.1:19353/delay.ts").build()).execute().use{check(it.isSuccessful)}
+                      val log=Route31.report()
+                      check(!log.contains("127.0.0.1")&&!log.contains("delay.ts")&&log.contains("LOOP"))
+                      File(c.filesDir,"perf31").writeText("FILTER_46357="+counts+" HOME37=3_OF_3_YEAR_LIVE_PASS HOME36=5_2_3x21_PASS HOME35=301_ID_SQLITE_5_PASS MOVIE34=PASS LIVE_GROUPS34=PASS SERIES34=PASS TITLES34=PASS SAMPLE33=288 CLOCK33=12:48 HOME32=1to30 BANNERS32=30 index=PASS repeat21=PASS testMs="+measured+"\n"+log)
+                  }
+                  java.io.File(c.filesDir,"preview_events").writeText("")
+                  index=4
+                  delay(5500)
+                  File(c.filesDir,"film_ready").writeText("ok")
+                  withTimeout(80000){while(!File(c.filesDir,"offer_now").exists())delay(200)}
+                  index=5
+                  delay(3000)
+                  val events=File(c.filesDir,"preview_events").readLines()
+                  val countOK=DemoCatalog30.films.all{m->listOf(true,false).all{d->events.any{it.startsWith(m.trailer+" "+d+" ")}}}
+                  val released=TrailerHole.rect==null&&TrailerHole.stopCurrent==null
+                  index=6
+                  File(c.filesDir,"qa_done").writeText("SUBSCRIBER cinema="+countOK+" events="+events.size+" released="+released+" rows="+rows.size+" logos="+logos+" frames="+played+" requests="+count+" exit="+clean+" "+if(valid&&clean&&countOK&&released)"PASS" else "FAIL")
+              }
+          }
+          private fun File.readTextSafe()=if(exists())readText() else ""
+          
+          QA31
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("ipvio/app/src/main/java/com/ipvio/stream")
+          def insert(file,before,after):
+              p=root/(file+".kt")
+              code=p.read_text()
+              assert code.count(before)==1,before
+              p.write_text(code.replace(before,after))
+          insert("TrailerPreview","way.baseUrl, way.html,", 'way.baseUrl, """<body style="margin:0"><video style="width:100%;height:100%;object-fit:cover" autoplay playsinline muted loop onplaying="console.log(\'IPVIO_TRAILER_STATE 1\')" src="data:video/webm;base64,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"></video></body>""",')
+          insert("TrailerPreview","if (TrailerLogic.isPlaying(msg)) playing = true", r'''if (TrailerLogic.isPlaying(msg)) {playing=true;java.io.File(ctx.filesDir,"preview_events").appendText(key+" "+detailPage+" "+sound+"\n")}''')
+          insert("LivePreview",'Diag.note("BLOFY preview first frame ms="','java.io.File(ctx.filesDir,"preview_ok").appendText(item.id+"\\n")\n                                    Diag.note("BLOFY preview first frame ms="')
+          insert("PlaylistStore","@Volatile private var appCtx: Context? = null","@Volatile private var appCtx: Context? = null\n    internal fun qaDb(c:Context){appCtx=c.applicationContext;dbKey=2876}")
+          insert("BlofyCentralServices","internal fun facetsVersion()","internal fun qaFacetTick(){facetVersion.incrementAndGet()}\n    internal fun facetsVersion()")
+          tag="AppContent(); SportAlertHost(); AppToastHost()"
+          insert("MainActivity",tag,"V6110Livecheck(checkNotNull(generateSequence(c as android.content.Context){(it as? android.content.ContextWrapper)?.baseContext}.filterIsInstance<MainActivity>().firstOrNull()))")
+          insert("MainActivity","App(pick) }","App(false) }")
+          insert("PlaylistStore","@Volatile private var primaryUrl: String? = null",'@Volatile private var primaryUrl: String? = "http://127.0.0.1:19353/list.m3u"')
+          hook35='        val isMetadata=path=="/api/metadata/v1/resolve"'
+          insert("BlofyCentralServices",hook35,hook35+'''
+                  if(isMetadata){
+                      val ids37=mapOf("1917" to 530915,"Petite maman" to 749004,"Interstellar" to 157336)
+                      val name37=body.optString("title")
+                      if(name37=="1917"||name37=="Petite maman"){
+                          if(body.optInt("year")!=(if(name37=="1917")2019 else 2021))return@withContext JSONObject().put("status","not_matched")
+                          val d37=JSONObject("""{"status":"matched","results":{"tmdb":{"confidence":95,"metadata":{"rating":7.1}},"imdb":{"confidence":95,"metadata":{"rating":7.3}}}}""")
+                          d37.getJSONObject("results").getJSONObject("tmdb").getJSONObject("metadata").put("id",ids37[name37]).put("year",body.getInt("year"))
+                          return@withContext d37
+                      }
+                      val rows37=body.optJSONArray("items")
+                      if(rows37!=null&&rows37.optJSONObject(0)?.optString("title").orEmpty() in ids37.keys){
+                          val answers=org.json.JSONArray()
+                          for(x in 0 until rows37.length()){
+                              val q=rows37.getJSONObject(x)
+                              val id=ids37[q.optString("title")]?:0
+                              val a=JSONObject().put("status","miss").put("index",x)
+                              if(id>0&&q.optInt("tmdbId")==id)a.put("status","hit").put("kind","movie").put("tmdbId",id).put("ttlMs",300000).put("ratings",JSONObject("""{"trakt":8.1,"rt_critics":73,"rt_audience":87}"""))
+                              answers.put(a)
+                          }
+                          return@withContext JSONObject().put("status","ready").put("items",answers)
+                      }
+                  }
+                  if(isMetadata && body.optString("title")=="Interstellar")
+                      return@withContext JSONObject("""{"status":"matched","results":{"tmdb":{"confidence":95,"metadata":{"id":157336,"releaseDate":"2014-11-04","rating":8.495}},"imdb":{"confidence":95,"metadata":{"rating":8.7}}}}""")
+                  if(isMetadata && body.optJSONArray("items")?.optJSONObject(0)?.optString("title")=="Interstellar"){
+                      val withId=body.getJSONArray("items").getJSONObject(0).optInt("tmdbId")==157336
+                      return@withContext if(withId)JSONObject("""{"status":"ready","items":[{"status":"hit","index":0,"kind":"movie","tmdbId":157336,"ttlMs":300000,"ratings":{"trakt":8.89627,"rt_critics":73,"rt_audience":87}}]}""")else JSONObject("""{"status":"ready","items":[{"status":"miss","index":0}]}""")
+                  }
+          ''')
+          insert("BlofyCentralServices",'private const val METADATA_ORIGIN = "https://api.blofyplayer.com"','private const val METADATA_ORIGIN = "http://127.0.0.1:19353"')
+          PY
+          cat > "$RUNNER_TEMP/central.init.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            // Same Maven Central coordinates on alternate HTTPS distribution endpoints.
+            ['https://maven-central.storage-download.googleapis.com/maven2/', 'https://repo1.maven.org/maven2/'].each { location ->
+              settings.pluginManagement.repositories.maven {
+                url = new java.net.URI(location)
+                content { includeGroupByRegex('org[.]jetbrains[.]kotlin.*') }
+              }
+            }
+          }
+          GRADLE
+          (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 :app:assembleDebug) ||
+            (cd ipvio && gradle --no-daemon -I "$RUNNER_TEMP/central.init.gradle" --max-workers=2 --refresh-dependencies :app:assembleDebug)
+          test -s ipvio/app/build/outputs/apk/debug/app-debug.apk
+      - name: Exercise poster recovery with local metadata
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          trap 'echo "Device setup failed, line $LINENO"; tail -20 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' ERR
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          image='system-images;android-34;android-tv;x86'
+          for api in 31 30 33; do
+            if grep -Fq "system-images;android-$api;android-tv;x86 " "$RUNNER_TEMP/images"; then
+                image="system-images;android-$api;android-tv;x86"
+                break
+            fi
+          done
+          echo "TV_IMAGE=$image"
+          sdkmanager 'emulator' 'platform-tools' "$image" >/dev/null
+          printf 'no\n' | avdmanager create avd -n home61 -p "$ANDROID_AVD_HOME/home61.avd" -k "$image" --force
+          test -s "$ANDROID_AVD_HOME/home61.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$ANDROID_AVD_HOME/home61.avd" "$(cut -d';' -f2 <<<"$image")" > "$ANDROID_AVD_HOME/home61.ini"
+          cfg="$ANDROID_AVD_HOME/home61.avd/config.ini"
+          sed -i -E '/^(hw.lcd.(width|height|density)|skin.(name|path|dynamic))[[:space:]]*=/d' "$cfg"
+          printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=160\nskin.name=1280x720\nskin.path=1280x720\nskin.dynamic=yes\n' >> "$cfg"
+          emulator -list-avds | grep -Fx home61
+          sudo chown "$USER" /dev/kvm
+          # The emulator, ADB server and fixture server share a fresh loopback-only
+          # network namespace. Android TV production images need no root privileges.
+          sudo -n unshare --net -- bash -ec '
+            ip link set lo up
+            exec sudo -H -u "$1" -- env PATH="$2" ANDROID_HOME="$3" ANDROID_SDK_ROOT="$3" RUNNER_TEMP="$4" ANDROID_SERIAL=emulator-5554 ANDROID_USER_HOME="$4/android-user" ANDROID_AVD_HOME="$4/android-user/avd" ANDROID_EMULATOR_HOME="$4/android-user" bash -se
+          ' -- "$USER" "$PATH" "$ANDROID_HOME" "$RUNNER_TEMP" <<'OFFLINE'
+          set -euo pipefail
+          run_offline_check() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+          emulator -avd home61 -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -feature -Vulkan -memory 3072 -partition-size 4096 -cores 2 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          export EMU_PID=$pid
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$EMU_PID" || exit 1; sleep 2; done'
+          sleep 4
+          timeout 60 bash -c 'until adb shell pm path android | grep -q package:; do sleep 2; done'
+          timeout 90 bash -c 'until adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null && adb shell service check window | grep -q "window: found"; do sleep 2; done'
+          adb shell pm list features | grep -F feature:android.software.leanback
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          app=tv.blofy.player.v2.stream.test
+          check_isolation() {
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+          }
+          check_isolation
+          adb shell settings put secure screensaver_enabled 0
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell cat /proc/meminfo | head -n 4
+          adb shell wm size 1280x720
+          adb shell wm density 160
+          adb shell input keyevent KEYCODE_DPAD_RIGHT
+          adb install -t ipvio/app/build/outputs/apk/debug/app-debug.apk
+          package=tv.blofy.player.v2.stream.test
+          adb shell run-as "$package" mkdir -p files
+          mkdir -p captures
+          errors=0
+          for pattern in browse; do
+          adb shell am force-stop "$package"
+          if [[ "$pattern" == nested ]]; then adb shell pm clear tv.blofy.player.v2.stream.test; adb shell run-as "$package" mkdir -p files; fi
+          adb shell run-as "$package" rm -f files/qa_done files/qa_case_missing files/qa_case_nested
+          adb shell run-as "$package" touch "files/qa_case_$pattern"
+          adb logcat -c
+          adb shell am start -W -n "$package/com.ipvio.stream.MainActivity"
+          for n in {1..76}; do adb shell run-as "$package" test -e files/film_ready && break; sleep 1; done
+          adb exec-out screencap -p > captures/home.png
+          adb shell input keyevent 23
+          sleep 6
+          adb exec-out screencap -p > captures/detail1.png
+          adb shell input keyevent 4
+          sleep 4
+          adb shell input keyevent 21
+          sleep 6
+          adb exec-out screencap -p > captures/left.png
+          adb shell input keyevent 23
+          sleep 6
+          adb exec-out screencap -p > captures/detail2.png
+          adb shell input keyevent 4
+          sleep 6
+          adb exec-out screencap -p > captures/return.png
+          adb shell run-as "$package" touch files/offer_now
+          sleep 6
+          adb shell run-as "$package" cat files/perf31 || true
+          adb shell run-as "$package" cat files/preview_events || true
+          adb exec-out screencap -p > "captures/$pattern.png"
+          for n in {1..8}; do adb shell run-as "$package" test -e files/focus_start && break; sleep 1; done
+          adb shell input keyevent 21
+          for n in {1..9}; do adb shell run-as "$package" test -e files/focus_updated && break; sleep 1; done
+          adb shell input keyevent 22
+          sleep 2
+          if ! adb shell run-as "$package" cat files/focus_done | tee /dev/stderr | grep -q PASS; then errors=$((errors+1)); fi
+          if adb shell run-as "$package" cat files/qa_done | tee /dev/stderr | grep -q PASS; then echo "HUAWEI_SIM_SYSTEM_456=PASS HTTP456_SEQUENCE=PASS DETAIL_$pattern=PASS"; else echo "DETAIL_$pattern=FAIL"; errors=$((errors+1)); fi
+          adb logcat -d -s AndroidRuntime:E | tail -20 || true
+          done
+          test "$(ip -o link show | wc -l)" = 1
+          adb kill-server
+          echo "LIVE_EPISODE_FAILED_CASES=$errors"
+          test "$errors" = 0
+          }
+          run_offline_check </dev/null
+          OFFLINE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BLOFY-6137-tv-loopback-livecheck
+          path: captures/*.png
+          retention-days: 2
+          if-no-files-found: warn
+
+# 4bdf26ac9674c727b303a6ad5fb26485a8fefb00
+
+# QA
