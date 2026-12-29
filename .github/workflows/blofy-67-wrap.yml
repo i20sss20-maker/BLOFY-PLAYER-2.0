@@ -1,0 +1,23 @@
+name: One-time public recipient for private QA inputs
+on:
+  push:
+    branches: [qa/blofy-61067a-performance]
+    paths: [.github/workflows/blofy-67-wrap.yml]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    environment: Production
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          PASS: ${{ secrets.BLOFY_OWNER_QA_ARCHIVE_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          test "${#PASS}" -ge 24
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes-256-cbc -pass env:PASS -out "$RUNNER_TEMP/key.pem" 2>/dev/null
+          echo "RECIPIENT=$(openssl pkey -in "$RUNNER_TEMP/key.pem" -passin env:PASS -pubout -outform DER | base64 -w0)"
+          echo "WRAPPED=$(base64 -w0 "$RUNNER_TEMP/key.pem")"
+          rm "$RUNNER_TEMP/key.pem"
